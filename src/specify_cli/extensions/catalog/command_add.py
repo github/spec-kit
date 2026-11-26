@@ -34,6 +34,11 @@ def catalog_add(
     project_root = _commands._require_specify_project()
     specify_dir = project_root / ".specify"
 
+    name = name.strip()
+    if not name:
+        _commands.console.print("[red]Error:[/red] Catalog name must not be blank.")
+        raise typer.Exit(1)
+
     # Validate URL
     tmp_catalog = ExtensionCatalog(project_root)
     try:
@@ -70,7 +75,8 @@ def catalog_add(
 
     # Check for duplicate name
     for existing in catalogs:
-        if isinstance(existing, dict) and existing.get("name") == name:
+        existing_name = existing.get("name") if isinstance(existing, dict) else None
+        if existing_name is not None and str(existing_name).strip() == name:
             if all(
                 existing.get(field) == entry[field]
                 for field in (
