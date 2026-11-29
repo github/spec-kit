@@ -1661,9 +1661,16 @@ def install_integration_events(
 
     config_path = project_root / config_file
     _ensure_safe_destination(config_path, project_root)
-    manifest.set_ownership(config_file, "partial")
+    if fmt != "ts-extension":
+        manifest.set_ownership(config_file, "partial")
 
-    if fmt == "ts-plugin":
+    if fmt == "ts-extension":
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        _write_text(config_path, _build_ts_extension(filtered), encoding="utf-8")
+        manifest.record_file(config_file, config_path.read_bytes())
+        created.append(config_path)
+
+    elif fmt == "ts-plugin":
         # Opencode TS plugin custom merge
         plugin_rel = ".opencode/plugin/speckit-events.ts"
         plugin_path = project_root / plugin_rel
@@ -1914,6 +1921,10 @@ def _remove_native_event_hooks(
     if not config_file:
         return
     config_path = project_root / config_file
+    if fmt in ("ts-plugin", "ts-extension"):
+        _remove_owned_ts_event_file(integration, project_root, manifest)
+    if fmt == "ts-extension":
+        return
     if not config_path.exists():
         return
     _ensure_safe_destination(config_path, project_root)
@@ -2061,18 +2072,41 @@ def remove_integration_events(
     _remove_native_event_hooks(integration, project_root, manifest)
     _cleanup_shared_dispatcher(integration, project_root, manifest, force=force)
 
-    # Clean up opencode TS plugin (owned solely by the opencode integration).
-    if integration.key == "opencode":
-        plugin_rel = ".opencode/plugin/speckit-events.ts"
-        if plugin_rel in manifest.files:
-            plugin_path = project_root / plugin_rel
-            if plugin_path.exists():
-                _ensure_safe_destination(plugin_path, project_root)
-                _unlink_file(plugin_path, missing_ok=True)
-                from ..integrations.manifest import _prune_empty_parents
 
-                _prune_empty_parents(project_root, plugin_path.parent, {project_root})
-            manifest.remove(plugin_rel)
+def _owned_ts_event_file(integration: IntegrationBase) -> str | None:
+    fmt = getattr(integration, "events_format", None)
+    if fmt == "ts-plugin":
+        return ".opencode/plugin/speckit-events.ts"
+    if fmt == "ts-extension":
+        return getattr(integration, "events_config_file", None)
+    return None
+
+
+def _remove_owned_ts_event_file(
+    integration: IntegrationBase, project_root: Path, manifest: IntegrationManifest,
+) -> None:
+    from ..integrations.manifest import IntegrationManifest, _prune_empty_parents
+
+    rel = _owned_ts_event_file(integration)
+    if not rel:
+        return
+    owner = manifest
+    if rel not in owner.files:
+        try:
+            owner = IntegrationManifest.load(integration.key, project_root)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as exc:
+            logger.warning("Could not read prior event manifest for '%s': %s", integration.key, exc)
+            return
+    if rel not in owner.files or owner.is_recovered(rel) or owner.ownership_modes.get(rel) == "partial":
+        return
+    event_path = project_root / rel
+    _ensure_safe_destination(event_path, project_root)
+    if event_path.exists():
+        _unlink_file(event_path, missing_ok=True)
+        _prune_empty_parents(project_root, event_path.parent, {project_root})
+    manifest.remove(rel)
 
 
 def events_stale_exclusions(integration_key: str) -> set[str]:
@@ -2085,8 +2119,9 @@ def events_stale_exclusions(integration_key: str) -> set[str]:
     config_file = getattr(integration, "events_config_file", None)
     if config_file:
         exclusions.add(config_file)
-    if integration_key == "opencode":
-        exclusions.add(".opencode/plugin/speckit-events.ts")
+    owned_ts_file = _owned_ts_event_file(integration)
+    if owned_ts_file:
+        exclusions.add(owned_ts_file)
     # C3: the shared dispatcher is written into every event-capable
     # integration's manifest but is reference-counted across them. An upgrade
     # with --events false omits events.py from the new manifest, so the generic
@@ -2252,6 +2287,81 @@ def _toml_quote(value: str) -> str:
     """Render *value* as a TOML basic string via the shared escaper."""
     from .._toml_string import escape_toml_basic
     return escape_toml_basic(value)
+
+
+def _build_ts_extension(filtered_events: ResolvedEvents) -> str:
+    """Render a session-start extension whose output is projected per agent run."""
+    calls: list[str] = []
+    for cfg in filtered_events.get("session_start", []):
+        command = json.dumps(str(cfg.get("command", "")))
+        try:
+            timeout = int(cfg.get("timeout", 60))
+        except (TypeError, ValueError):
+            timeout = 60
+        calls.append(
+            f"        try {{ const text = runEvent({command}, \"session_start\", event, ctx, {timeout}); "
+            "if (text) contexts.push(text); } catch (e) { console.error(e); }"
+        )
+    return '''import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+
+function canImportSpecifyCli(py) {
+  try {
+    execFileSync(py, ['-c', 'import specify_cli'], {
+      stdio: ['ignore', 'ignore', 'ignore'],
+      timeout: 10000,
+    });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function runEvent(command, eventName, event, ctx, timeoutSec) {
+  const directory = ctx.cwd;
+  const DISPATCHER = path.join(directory, '.specify', 'events.py');
+  const venvPy = path.join(directory, '.venv', 'bin', 'python');
+  const venvWin = path.join(directory, '.venv', 'Scripts', 'python.exe');
+  const INTERPRETER = (
+    (fs.existsSync(venvPy) && canImportSpecifyCli(venvPy) && venvPy) ||
+    (fs.existsSync(venvWin) && canImportSpecifyCli(venvWin) && venvWin) ||
+    (process.platform === 'win32' ? 'python' : 'python3')
+  );
+  return execFileSync(INTERPRETER, [DISPATCHER, command, eventName, String(timeoutSec)], {
+    cwd: ctx.cwd,
+    input: JSON.stringify({ input: event, output: {} }),
+    stdio: ['pipe', 'pipe', 'inherit'],
+    encoding: 'utf-8',
+    timeout: (timeoutSec + BUFFER) * 1000,
+  });
+}
+
+export default function (pi) {
+  const sessionStartCache = new Map();
+  pi.on("session_start", (event, ctx) => {
+    sessionStartCache.delete(ctx.sessionManager.getSessionId());
+  });
+  pi.on("session_shutdown", (event, ctx) => {
+    sessionStartCache.delete(ctx.sessionManager.getSessionId());
+  });
+  pi.on("before_agent_start", (event, ctx) => {
+    try {
+      const sessionId = ctx.sessionManager.getSessionId();
+      let cached = sessionStartCache.get(sessionId);
+      if (cached === undefined) {
+        const contexts = [];
+CALLS
+        cached = contexts.join("\\n\\n");
+        sessionStartCache.set(sessionId, cached);
+      }
+      if (cached) return { systemPrompt: event.systemPrompt + "\\n\\n" + cached };
+    } catch (e) {
+      console.error(e);
+    }
+  });
+}
+'''.replace("BUFFER", str(EVENT_TIMEOUT_BUFFER)).replace("CALLS", "\n".join(calls))
 
 
 def _build_opencode_plugin(

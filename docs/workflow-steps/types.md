@@ -75,6 +75,7 @@ handlers you want to keep.
 | ----------- | ---------------------------------- |
 | `agy` | [Antigravity](../integrations/agy.md#runtime-events-and-additional-context) |
 | `copilot` | [Copilot](../integrations/copilot.md#additional-context-and-folder-trust) |
+| `pi` | [Pi](../integrations/pi.md#runtime-events-and-additional-context) |
 
 An integration's agent-side trust, authentication, and feature gates are
 outside Spec Kit's control. Older external adapters that override
