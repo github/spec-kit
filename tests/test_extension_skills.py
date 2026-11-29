@@ -3247,6 +3247,33 @@ class TestFailedInstallRollsBackNativeOutputs:
         manager = self._install_expecting_failure(project_dir, temp_dir)
         self._assert_no_outputs(project_dir, manager)
 
+    def test_plain_retry_preserves_config_after_failed_force_reinstall(
+        self, project_dir, temp_dir, monkeypatch
+    ):
+        from specify_cli.extensions import ExtensionRegistry
+
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        source = _create_extension_dir(temp_dir)
+        config_name = "test-ext-config.yml"
+        (source / config_name).write_text("setting: default\n", encoding="utf-8")
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(source, "1.0.0")
+        config = manager.extensions_dir / "test-ext" / config_name
+        config.write_text("setting: custom\n", encoding="utf-8")
+
+        def fail_registry(self, extension_id, entry):
+            raise RuntimeError("simulated registry-write failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ExtensionRegistry, "add", fail_registry)
+            with pytest.raises(RuntimeError, match="simulated registry-write failure"):
+                manager.install_from_directory(source, "1.0.0", force=True)
+
+        retry = ExtensionManager(project_dir)
+        retry.install_from_directory(source, "1.0.0")
+        assert config.read_text(encoding="utf-8") == "setting: custom\n"
+        assert retry.registry.is_installed("test-ext")
+
     def test_rollback_preserves_preexisting_user_skill_dir(
         self, project_dir, temp_dir, monkeypatch
     ):

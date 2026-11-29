@@ -2679,7 +2679,9 @@ class ExtensionManager:
                     shutil.rmtree(backup_config_dir)
                 elif backup_config_dir.exists():
                     backup_config_dir.unlink()
-                did_remove = self.remove(manifest.id)
+                # Native installs use the durable kept-config rescue below so
+                # registration rollback and later retries preserve user edits.
+                did_remove = self.remove(manifest.id, keep_config=not generic_active)
             finally:
                 after_file_change(dest_dir)
                 after_file_change(backup_config_dir)
@@ -3246,10 +3248,10 @@ class ExtensionManager:
             hooks_started = True
             hook_executor.register_hooks(manifest)
 
-            # Restore config files from backup when --force triggered a removal.
+            # Generic force reinstalls restore config files from their backup.
             # Only restore *.yml config files to match what remove() backs up,
             # so unexpected artifacts in .backup/ are not resurrected.
-            if did_remove:
+            if did_remove and generic_active:
                 backup_config_dir = self.extensions_dir / ".backup" / manifest.id
                 if backup_config_dir.is_symlink():
                     backup_config_dir.unlink()
