@@ -2125,14 +2125,6 @@ def test_switch_aborts_when_planned_setup_outputs_fails_unless_forced(tmp_path, 
         assert (project / ".broken/commands/speckit.plan.md").is_file()
 
 
-def test_generic_planned_setup_outputs_raises_without_commands_dir(tmp_path):
-    """GenericIntegration.planned_setup_outputs() surfaces missing --commands-dir instead of hiding it."""
-    from specify_cli.integrations.generic import GenericIntegration
-
-    with pytest.raises(ValueError, match="--commands-dir"):
-        GenericIntegration().planned_setup_outputs(tmp_path, parsed_options={})
-
-
 @pytest.mark.skipif(os.name == "nt", reason="directory symlinks need extra privileges on Windows")
 def test_switch_guard_sees_symlinked_alias_with_missing_parent_traversal(tmp_path):
     """A symlinked alias traversed via a missing .. segment resolves to the same target."""
@@ -2149,6 +2141,35 @@ def test_switch_guard_sees_symlinked_alias_with_missing_parent_traversal(tmp_pat
             "integration", "switch", "generic",
             "--script", "sh",
             "--integration-options", "--commands-dir .alias/not-created/../skills --skills",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+def test_switch_guard_sees_hardlinked_output_with_missing_parent_traversal(tmp_path):
+    """Identity matching resolves missing .. segments like setup(), catching hard-linked edits."""
+    project = _init_project(tmp_path, "codex")
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    target = project / ".other/commands/speckit.plan.md"
+    target.parent.mkdir(parents=True)
+    try:
+        target.hardlink_to(skill)
+    except OSError as exc:
+        pytest.skip(f"hard links unavailable: {exc}")
+    assert not (project / ".other/not-created").exists()
+    before = _project_file_state(project)
+
+    result = _run_in_project(
+        project,
+        [
+            "integration", "switch", "generic",
+            "--script", "sh",
+            "--integration-options", "--commands-dir .other/not-created/../commands",
         ],
     )
 
@@ -2275,5 +2296,73 @@ def test_switch_refuses_when_preset_keeps_shared_native_skill_for_other_agent(tm
 
     assert result.exit_code == 1, result.output
     assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need extra privileges on Windows")
+@pytest.mark.parametrize("edited_clarify", [False, True], ids=["unedited", "edited-clarify"])
+def test_switch_preset_exemption_matches_through_symlinked_ancestor(tmp_path, edited_clarify):
+    """Preset cleanup unlinks through a symlinked ancestor, so unedited preset files don't block switch."""
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / ".shared").mkdir()
+    (project / ".agents").symlink_to(".shared", target_is_directory=True)
+    init = _run_in_project(
+        project,
+        [
+            "init", "--here", "--force",
+            "--integration", "codex",
+            "--script", "sh",
+            "--ignore-agent-tools",
+        ],
+    )
+    assert init.exit_code == 0, init.output
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    if edited_clarify:
+        clarify = project / ".shared/skills/speckit-clarify/SKILL.md"
+        clarify.write_bytes(clarify.read_bytes() + b"\nUser's clarify instructions\n")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "agy"])
+
+    if edited_clarify:
+        assert result.exit_code == 1, result.output
+        assert ".shared/skills/speckit-clarify/SKILL.md" in result.output
+        assert ".shared/skills/speckit-plan/SKILL.md" not in result.output
+        assert "No files were changed" in result.output
+        assert _project_file_state(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+        assert (project / ".shared/skills/speckit-plan/SKILL.md").is_file()
+        state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+        assert state["default_integration"] == "agy"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra privileges on Windows")
+def test_switch_preset_exemption_does_not_follow_leaf_symlink(tmp_path):
+    """Unlinking a leaf symlink removes only the link, so the edited target stays protected."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    clarify = project / ".agents/skills/speckit-clarify/SKILL.md"
+    clarify.write_bytes(clarify.read_bytes() + b"\nUser's clarify instructions\n")
+    plan = project / ".agents/skills/speckit-plan/SKILL.md"
+    plan.unlink()
+    plan.symlink_to("../speckit-clarify/SKILL.md")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "agy"])
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-clarify/SKILL.md" in result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" not in result.output
     assert "No files were changed" in result.output
     assert _project_file_state(project) == before

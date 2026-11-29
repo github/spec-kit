@@ -62,14 +62,16 @@ def _setup_output_matcher(
         )
     )
 
-    planned = [project_root / Path(item) for item in raw_planned]
-    paths = {os.path.normcase(os.path.realpath(path)) for path in planned}
+    planned = [
+        Path(os.path.realpath(project_root / Path(item))) for item in raw_planned
+    ]
+    paths = {os.path.normcase(path) for path in planned}
     identities = {_file_identity(path) for path in planned} - {None}
 
     def writes(rel: str) -> bool:
-        path = project_root / rel
+        path = Path(os.path.realpath(project_root / rel))
         return (
-            os.path.normcase(os.path.realpath(path)) in paths
+            os.path.normcase(path) in paths
             or _file_identity(path) in identities
         )
 
@@ -99,8 +101,15 @@ def _setup_output_matcher_or_exit(
         raise typer.Exit(1) from exc
 
 
+def _entry_path_key(path: Path) -> str:
+    """Return a key for *path*'s directory entry: real parent plus unresolved leaf."""
+    return os.path.normcase(
+        os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    )
+
+
 def _preset_removed_paths(project_root: Path, agent_key: str) -> set[str]:
-    """Return normalized exact paths preset cleanup for *agent_key* will unlink."""
+    """Return normalized directory-entry keys preset cleanup for *agent_key* will unlink."""
     from ..presets import PresetManager
 
     try:
@@ -109,7 +118,7 @@ def _preset_removed_paths(project_root: Path, agent_key: str) -> set[str]:
         # The cleanup itself is best-effort (_unregister_presets_for_agent);
         # if its plan fails, exempt nothing.
         return set()
-    return {os.path.normcase(os.path.abspath(path)) for path in planned}
+    return {_entry_path_key(path) for path in planned}
 
 
 def _exit_if_setup_overwrites_modified(
@@ -119,7 +128,7 @@ def _exit_if_setup_overwrites_modified(
     overwritten = [
         rel for rel in manifest.check_modified()
         if target_writes(rel)
-        and os.path.normcase(os.path.abspath(project_root / rel)) not in removed_paths
+        and _entry_path_key(project_root / rel) not in removed_paths
     ]
     if overwritten:
         console.print(
