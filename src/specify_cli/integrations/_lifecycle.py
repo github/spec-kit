@@ -515,6 +515,7 @@ def _journalled(
 @contextmanager
 def extension_registration_journal(root: Path, home_scopes: list[Path]):
     """Roll back the writes made while publishing an extension's outputs."""
+    from ..extensions import ExtensionError
     from ..file_helper import FileHelper
 
     if lifecycle_owns_rollback():
@@ -548,9 +549,16 @@ def extension_registration_journal(root: Path, home_scopes: list[Path]):
         observe = file_change_observer.get()
         created = directory_creation_observer.get()
         assert observe is not None and created is not None
-        writes = file_change_observer.set(
-            lambda path, before, removal: observe(project_path(path), before, removal)
-        )
+
+        def observe_output(path: Path, before: bool, removal: bool) -> None:
+            try:
+                observe(project_path(path), before, removal)
+            except installer.IntegrationInstallError as exc:
+                # Registration skips invalid commands. A journal refusal must
+                # instead fail the installation before committing the registry.
+                raise ExtensionError(f"Cannot register extension output: {exc}") from exc
+
+        writes = file_change_observer.set(observe_output)
         directories = directory_creation_observer.set(lambda path: created(project_path(path)))
         try:
             yield

@@ -2667,6 +2667,19 @@ class ExtensionManager:
         # extension (configs stranded in .backup/).
         did_remove = False
         if force and self.registry.is_installed(manifest.id):
+            if not generic_active:
+                from ..file_helper import FileHelper, FileHelperError
+
+                try:
+                    with FileHelper(self.project_root) as files:
+                        files.iterdir(
+                            dest_dir,
+                            select=lambda name: name.endswith(("-config.yml", "-config.local.yml")),
+                        )
+                except FileNotFoundError:
+                    pass
+                except (OSError, FileHelperError) as exc:
+                    raise ValidationError(f"Cannot preserve config for '{manifest.id}': {exc}") from exc
             # Clear any stale backup from a previous remove so that only the
             # backup produced by the current remove() call is restored later.
             backup_config_dir = self.extensions_dir / ".backup" / manifest.id

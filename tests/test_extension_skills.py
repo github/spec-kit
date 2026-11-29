@@ -3274,6 +3274,59 @@ class TestFailedInstallRollsBackNativeOutputs:
         assert config.read_text(encoding="utf-8") == "setting: custom\n"
         assert retry.registry.is_installed("test-ext")
 
+    def test_blocked_native_destination_cannot_commit_registration(self, project_dir, temp_dir):
+        from specify_cli.extensions import ExtensionError
+
+        if not _can_create_symlink(temp_dir):
+            pytest.skip("symlinks unavailable")
+        _create_init_options(project_dir, ai="gemini", ai_skills=False)
+        shared = project_dir / "shared-commands"
+        shared.mkdir()
+        gemini = project_dir / ".gemini"
+        gemini.mkdir()
+        (gemini / "commands").symlink_to(shared, target_is_directory=True)
+
+        manager = ExtensionManager(project_dir)
+        source = _create_extension_dir(temp_dir)
+        with pytest.raises(ExtensionError, match="Cannot register extension output"):
+            manager.install_from_directory(source, "1.0.0")
+
+        assert not manager.registry.is_installed("test-ext")
+        assert list(shared.iterdir()) == []
+
+    @pytest.mark.parametrize("suffix", ["-config.yml", "-config.local.yml"])
+    def test_force_reinstall_preflights_config_before_removing_old_install(
+        self, project_dir, temp_dir, suffix
+    ):
+        from specify_cli.extensions import HookExecutor, ValidationError
+
+        if not _can_create_symlink(temp_dir):
+            pytest.skip("symlinks unavailable")
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        (project_dir / ".claude/skills").mkdir(parents=True)
+        source = _create_extension_dir(temp_dir)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(source, "1.0.0")
+
+        config = manager.extensions_dir / "test-ext" / f"test-ext{suffix}"
+        saved_settings = project_dir / "settings.yml"
+        saved_settings.write_text("setting: custom\n", encoding="utf-8")
+        config.symlink_to(saved_settings)
+        installed = manager.registry.get("test-ext")
+        hooks = HookExecutor(project_dir).get_project_config()
+        skill = project_dir / ".claude/skills/speckit-test-ext-hello/SKILL.md"
+        original = skill.read_bytes()
+
+        with pytest.raises(ValidationError) as failure:
+            manager.install_from_directory(source, "1.0.0", force=True)
+
+        assert manager.registry.get("test-ext") == installed
+        assert HookExecutor(project_dir).get_project_config() == hooks
+        assert skill.read_bytes() == original
+        assert config.is_symlink() and config.readlink() == saved_settings
+        assert saved_settings.read_text(encoding="utf-8") == "setting: custom\n"
+        assert "Cannot preserve config" in str(failure.value)
+
     def test_rollback_preserves_preexisting_user_skill_dir(
         self, project_dir, temp_dir, monkeypatch
     ):
