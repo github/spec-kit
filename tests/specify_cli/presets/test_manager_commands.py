@@ -3193,3 +3193,177 @@ class TestRemoveReconciliation:
         assert ".specify/extensions/fakeext/agents/control/commander.md" in content
         assert "Read agents/control" not in content
         assert "## Extra" in content
+
+
+class TestPlannedUnregisterAgentArtifacts(PresetArtifactTestHelpers):
+    """Direct contract tests for ``PresetManager.planned_unregister_agent_artifacts()``."""
+
+    @staticmethod
+    def _snapshot_project(project_dir: Path) -> dict[Path, tuple[bytes, int]]:
+        return {
+            path.relative_to(project_dir): (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in project_dir.rglob("*")
+            if path.is_file()
+        }
+
+    def _assert_plan_matches_cleanup(
+        self,
+        manager: PresetManager,
+        project_dir: Path,
+        agent_name: str,
+        expected_removed: set[Path],
+    ) -> None:
+        before = self._snapshot_project(project_dir)
+
+        planned = manager.planned_unregister_agent_artifacts(agent_name)
+
+        assert self._snapshot_project(project_dir) == before, (
+            "planned_unregister_agent_artifacts() must not modify any project file or registry"
+        )
+        planned_rel = {path.relative_to(project_dir) for path in planned}
+
+        manager.unregister_agent_artifacts(agent_name)
+
+        after_files = {
+            path.relative_to(project_dir)
+            for path in project_dir.rglob("*")
+            if path.is_file()
+        }
+        removed = set(before) - after_files
+        assert planned_rel == removed
+        assert removed == expected_removed
+
+    def test_plan_matches_cleanup_native_skills_agent(self, project_dir, temp_dir):
+        """Native /SKILL.md agent: planned paths equal the SKILL.md files cleanup unlinks."""
+        self._write_init_options(project_dir, ai="codex", ai_skills=True)
+        (project_dir / ".agents" / "skills").mkdir(parents=True)
+        preset_dir = self._create_multi_command_preset(
+            temp_dir, "plan-native-preset", ["speckit.specify", "speckit.plan"]
+        )
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(preset_dir, "0.1.5")
+
+        self._assert_plan_matches_cleanup(
+            manager,
+            project_dir,
+            "codex",
+            {
+                Path(".agents/skills/speckit-specify/SKILL.md"),
+                Path(".agents/skills/speckit-plan/SKILL.md"),
+            },
+        )
+
+    def test_plan_matches_cleanup_shared_native_skills_directory(
+        self, project_dir, temp_dir
+    ):
+        """Shared native skills dir: names kept by another agent are excluded from plan and cleanup."""
+        self._write_init_options(project_dir, ai="codex", ai_skills=True)
+        (project_dir / ".agents" / "skills").mkdir(parents=True)
+        preset_dir = self._create_multi_command_preset(
+            temp_dir, "plan-shared-native-preset", ["speckit.specify", "speckit.plan"]
+        )
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(preset_dir, "0.1.5")
+
+        # Simulate agy also owning speckit.plan in the shared .agents/skills dir.
+        metadata = manager.registry.get("plan-shared-native-preset")
+        registered_commands = dict(metadata["registered_commands"])
+        registered_commands["agy"] = ["speckit.plan"]
+        manager.registry.update(
+            "plan-shared-native-preset", {"registered_commands": registered_commands}
+        )
+
+        self._assert_plan_matches_cleanup(
+            manager,
+            project_dir,
+            "codex",
+            {Path(".agents/skills/speckit-specify/SKILL.md")},
+        )
+        assert (project_dir / ".agents/skills/speckit-plan/SKILL.md").is_file()
+
+    def test_plan_matches_cleanup_legacy_flat_list_registered_skills(
+        self, project_dir, temp_dir
+    ):
+        """Legacy flat-list registered_skills: plan infers ownership without migrating disk."""
+        self._write_init_options(project_dir, ai="copilot", ai_skills=True)
+        copilot_skills_dir = project_dir / ".github" / "skills"
+        claude_skills_dir = project_dir / ".claude" / "skills"
+        self._create_skill(copilot_skills_dir, "speckit-specify")
+        self._create_skill(claude_skills_dir, "speckit-specify")
+        preset_dir = self._create_command_preset(
+            temp_dir,
+            "plan-legacy-list-preset",
+            "speckit.specify",
+            "Legacy list plan test",
+            "preset body",
+        )
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(preset_dir, "0.1.5")
+
+        claude_skill = claude_skills_dir / "speckit-specify" / "SKILL.md"
+        claude_skill.write_text(
+            "---\nname: speckit-specify\nmetadata:\n"
+            "  source: preset:plan-legacy-list-preset\n---\n\npreset body\n",
+            encoding="utf-8",
+        )
+        manager.registry.update(
+            "plan-legacy-list-preset", {"registered_skills": ["speckit-specify"]}
+        )
+
+        self._assert_plan_matches_cleanup(
+            manager,
+            project_dir,
+            "copilot",
+            {Path(".github/skills/speckit-specify/SKILL.md")},
+        )
+        assert claude_skill.is_file()
+
+    def test_plan_matches_cleanup_excludes_user_replaced_skill(
+        self, project_dir, temp_dir
+    ):
+        """User-replaced preset skill without metadata.source is excluded from plan and kept."""
+        self._write_init_options(project_dir, ai="copilot", ai_skills=True)
+        skills_dir = project_dir / ".github" / "skills"
+        self._create_skill(skills_dir, "speckit-specify")
+        self._create_skill(skills_dir, "speckit-plan")
+        preset_dir = self._create_multi_command_preset(
+            temp_dir, "plan-replaced-preset", ["speckit.specify", "speckit.plan"]
+        )
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(preset_dir, "0.1.5")
+
+        replaced_skill = skills_dir / "speckit-plan" / "SKILL.md"
+        personal_text = "# Personal planning skill\nDo not remove.\n"
+        replaced_skill.write_text(personal_text, encoding="utf-8")
+
+        self._assert_plan_matches_cleanup(
+            manager,
+            project_dir,
+            "copilot",
+            {Path(".github/skills/speckit-specify/SKILL.md")},
+        )
+        assert replaced_skill.read_text(encoding="utf-8") == personal_text
+
+    def test_plan_matches_cleanup_copilot_commands_and_prompts(
+        self, project_dir, temp_dir
+    ):
+        """Copilot commands mode: planned paths include both .agent.md and .prompt.md companions."""
+        self._write_init_options(project_dir, ai="copilot", ai_skills=False)
+        (project_dir / ".github" / "agents").mkdir(parents=True)
+        preset_dir = self._create_multi_command_preset(
+            temp_dir, "plan-copilot-cmds-preset", ["speckit.specify", "speckit.plan"]
+        )
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(preset_dir, "0.1.5")
+
+        self._assert_plan_matches_cleanup(
+            manager,
+            project_dir,
+            "copilot",
+            {
+                Path(".github/agents/speckit.specify.agent.md"),
+                Path(".github/prompts/speckit.specify.prompt.md"),
+                Path(".github/agents/speckit.plan.agent.md"),
+                Path(".github/prompts/speckit.plan.prompt.md"),
+            },
+        )

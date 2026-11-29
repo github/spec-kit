@@ -46,36 +46,57 @@ def _setup_output_matcher(
     """Return a predicate for the project paths ``setup()`` writes to.
 
     Queries ``integration.planned_setup_outputs()`` and matches any project
-    path that names a planned file or refers to the same existing file
-    (device and inode), so symlinks, hard links and case-insensitive
-    spellings that ``setup()`` would write through match too.
+    path whose ``os.path.realpath()`` equals a planned file's real path or
+    that refers to the same existing file (device and inode), so symlinks
+    (including through not-yet-created ``..`` components), hard links and
+    case-insensitive spellings that ``setup()`` would write through match too.
     """
     opts = {"raw_options": raw_options}
     if script_type is not None:
         opts["script_type"] = script_type
-    try:
-        raw_planned = list(
-            integration.planned_setup_outputs(
-                project_root,
-                parsed_options=parsed_options,
-                **opts,
-            )
+    raw_planned = list(
+        integration.planned_setup_outputs(
+            project_root,
+            parsed_options=parsed_options,
+            **opts,
         )
-    except (ValueError, OSError):
-        raw_planned = []
+    )
 
     planned = [project_root / Path(item) for item in raw_planned]
-    paths = {os.path.normcase(os.path.abspath(path)) for path in planned}
+    paths = {os.path.normcase(os.path.realpath(path)) for path in planned}
     identities = {_file_identity(path) for path in planned} - {None}
 
     def writes(rel: str) -> bool:
         path = project_root / rel
         return (
-            os.path.normcase(os.path.abspath(path)) in paths
+            os.path.normcase(os.path.realpath(path)) in paths
             or _file_identity(path) in identities
         )
 
     return writes
+
+
+def _setup_output_matcher_or_exit(
+    target, integration, project_root, parsed_options, raw_options, *, script_type=None
+):
+    """Build ``_setup_output_matcher`` or abort before teardown on planning errors."""
+    try:
+        return _setup_output_matcher(
+            integration,
+            project_root,
+            parsed_options,
+            raw_options,
+            script_type=script_type,
+        )
+    except (ValueError, OSError) as exc:
+        console.print(
+            f"[red]Error:[/red] Cannot determine setup outputs for '{escape(target)}': "
+            f"{escape(_cli_error_detail(exc))}"
+        )
+        console.print(
+            "Use [cyan]--force[/cyan] to skip this check. No files were changed."
+        )
+        raise typer.Exit(1) from exc
 
 
 def _preset_removed_paths(project_root: Path, agent_key: str) -> set[str]:
@@ -278,7 +299,8 @@ def integration_switch(
             if not force:
                 _exit_if_setup_overwrites_modified(
                     target,
-                    _setup_output_matcher(
+                    _setup_output_matcher_or_exit(
+                        target,
                         target_integration,
                         project_root,
                         target_parsed_options,
@@ -304,7 +326,8 @@ def integration_switch(
                 if not force:
                     _exit_if_setup_overwrites_modified(
                         target,
-                        _setup_output_matcher(
+                        _setup_output_matcher_or_exit(
+                            target,
                             target_integration,
                             project_root,
                             target_parsed_options,

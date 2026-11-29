@@ -2076,23 +2076,86 @@ def test_switch_respects_custom_planned_setup_outputs_override(tmp_path, monkeyp
     assert _project_file_state(project) == before
 
 
-@pytest.mark.parametrize("exc", [ValueError("bad layout"), OSError("unreadable")])
-def test_setup_output_matcher_handles_planned_outputs_error(tmp_path, exc):
-    """A failing planned_setup_outputs() override yields no matches instead of crashing."""
+@pytest.mark.parametrize("exc", [ValueError("bad layout"), OSError("unreadable")], ids=["value-error", "os-error"])
+@pytest.mark.parametrize("force", [False, True], ids=["unforced", "force"])
+def test_switch_aborts_when_planned_setup_outputs_fails_unless_forced(tmp_path, monkeypatch, exc, force):
+    """A failing planned_setup_outputs() aborts before teardown unless --force skips the check."""
+    from specify_cli.integrations import INTEGRATION_REGISTRY
     from specify_cli.integrations.base import MarkdownIntegration
-    from specify_cli.integrations.command_switch import _setup_output_matcher
 
     class BrokenPlanIntegration(MarkdownIntegration):
         key = "broken-plan-test"
-        config = {"name": "Broken", "folder": ".broken/", "commands_subdir": "commands"}
-        registrar_config = {"dir": ".broken/commands", "format": "markdown", "args": "$ARGUMENTS", "extension": ".md"}
+        config = {
+            "name": "Broken Plan",
+            "folder": ".broken/",
+            "commands_subdir": "commands",
+            "install_url": None,
+            "requires_cli": False,
+        }
+        registrar_config = {
+            "dir": ".broken/commands",
+            "format": "markdown",
+            "args": "$ARGUMENTS",
+            "extension": ".md",
+        }
 
         def planned_setup_outputs(self, project_root, parsed_options=None, **opts):
             raise exc
 
-    writes = _setup_output_matcher(BrokenPlanIntegration(), tmp_path, None, None)
+    project = _init_project(tmp_path, "codex")
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    monkeypatch.setitem(INTEGRATION_REGISTRY, BrokenPlanIntegration.key, BrokenPlanIntegration())
+    before = _project_file_state(project)
 
-    assert not writes(".broken/commands/speckit.plan.md")
+    args = ["integration", "switch", BrokenPlanIntegration.key] + (["--force"] if force else [])
+    result = _run_in_project(project, args)
+
+    if not force:
+        assert result.exit_code == 1, result.output
+        assert BrokenPlanIntegration.key in result.output
+        assert str(exc) in result.output
+        assert "--force" in result.output
+        assert "No files were changed" in result.output
+        assert _project_file_state(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+        state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+        assert state["default_integration"] == BrokenPlanIntegration.key
+        assert (project / ".broken/commands/speckit.plan.md").is_file()
+
+
+def test_generic_planned_setup_outputs_raises_without_commands_dir(tmp_path):
+    """GenericIntegration.planned_setup_outputs() surfaces missing --commands-dir instead of hiding it."""
+    from specify_cli.integrations.generic import GenericIntegration
+
+    with pytest.raises(ValueError, match="--commands-dir"):
+        GenericIntegration().planned_setup_outputs(tmp_path, parsed_options={})
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need extra privileges on Windows")
+def test_switch_guard_sees_symlinked_alias_with_missing_parent_traversal(tmp_path):
+    """A symlinked alias traversed via a missing .. segment resolves to the same target."""
+    project = _init_project(tmp_path, "codex")
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    (project / ".alias").symlink_to(".agents", target_is_directory=True)
+    assert not (project / ".agents/not-created").exists()
+    before = _project_file_state(project)
+
+    result = _run_in_project(
+        project,
+        [
+            "integration", "switch", "generic",
+            "--script", "sh",
+            "--integration-options", "--commands-dir .alias/not-created/../skills --skills",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
 
 
 def test_switch_refuses_overwriting_retained_preset_skill_replaced_by_user(tmp_path):

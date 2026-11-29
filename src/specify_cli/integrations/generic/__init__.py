@@ -279,12 +279,9 @@ class GenericIntegration(MarkdownIntegration):
         templates = self.list_command_templates()
         if not templates:
             return []
-        try:
-            commands_dir = self._resolve_commands_dir(parsed_options, opts)
-        except ValueError:
-            return []
+        commands_dir = self._resolve_commands_dir(parsed_options, opts)
         if not isinstance(commands_dir, str):
-            return []
+            raise ValueError("--commands-dir must be a string for the generic integration")
         base = project_root / commands_dir
         if self.is_skills_mode(parsed_options, project_root):
             return [

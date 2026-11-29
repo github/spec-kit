@@ -495,6 +495,8 @@ tracked file. The default covers command files under `commands_dest()` and
 skills under `skills_dest()` (or `_get_skills_dir()` for command integrations
 in skills mode). Override it when `setup()` writes core outputs elsewhere or
 adds companion files, returning the `Path` objects `setup()` will write.
+If it raises `ValueError` or `OSError`, an unforced switch stops before
+teardown with that message.
 
 Event cleanup releases only the departing integration's dispatcher claim.
 It deletes `.specify/events.py` only when that integration's current or prior
