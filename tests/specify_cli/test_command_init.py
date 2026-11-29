@@ -142,7 +142,7 @@ def test_reinit_preserves_feature_numbering(tmp_path: Path, monkeypatch, numberi
     assert updated["here"] is True
 
 
-def test_init_copilot_with_missing_config_in_symlinked_hooks_dir(tmp_path, monkeypatch):
+def test_init_copilot_refuses_symlinked_hooks_dir(tmp_path, monkeypatch):
     project = tmp_path / "project"
     outside = tmp_path / "outside"
     (project / ".github").mkdir(parents=True)
@@ -156,8 +156,30 @@ def test_init_copilot_with_missing_config_in_symlinked_hooks_dir(tmp_path, monke
         "--ignore-agent-tools", "--force",
     ])
 
+    assert result.exit_code != 0, result.output
+    assert "Refusing to record symlinked manifest path:" in result.output
+    assert ".github/hooks/speckit.json (symlinked at .github/hooks)" in result.output
+    assert hooks.is_symlink()
+    assert not list(outside.iterdir())
+
+
+def test_init_copilot_with_events_disabled_allows_symlinked_hooks_dir(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    outside = tmp_path / "outside"
+    (project / ".github").mkdir(parents=True)
+    outside.mkdir()
+    hooks = project / ".github/hooks"
+    _symlink_or_skip(hooks, outside, directory=True)
+    monkeypatch.chdir(project)
+
+    result = CliRunner().invoke(app, [
+        "init", ".", "--integration", "copilot", "--script", "sh",
+        "--ignore-agent-tools", "--force", "--integration-options=--events false",
+    ])
+
     assert result.exit_code == 0, result.output
     assert hooks.is_symlink()
+    assert not (hooks / "speckit.json").exists()
     assert not list(outside.iterdir())
 
 

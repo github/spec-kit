@@ -17,6 +17,21 @@ specify init my-project --integration copilot
 For an existing Spec Kit project, use `specify integration install copilot`.
 See [integration management](cli.md) for activation, upgrades, and removal.
 
+## Additional Context and Folder Trust
+
+Copilot CLI loads repository hooks in `-p` mode only in a trusted folder.
+Trust the folder through Copilot's trust prompt or `trustedFolders` in
+`~/.copilot/config.json`, or use `--trust-folder` for a single run.
+`COPILOT_ALLOW_ALL=true` also trusts the folder but approves all tools. In an
+untrusted folder Copilot skips hooks, drops additional context, and still exits
+successfully. Spec Kit does not add trust flags automatically.
+
+Spec Kit does not write hooks through a symlinked `.github/hooks` directory, so
+`init`, `integration install`, and `integration upgrade` fail there with events
+enabled. Use `--integration-options="--events false"` to
+opt out of events, disabling `additional_context` delivery and extension event
+hooks for Copilot.
+
 ## Default Skills Layout
 
 Skills are installed as `.github/skills/speckit-<command>/SKILL.md`.
@@ -102,7 +117,9 @@ a newly created settings file is manifest-tracked.
 
 ## Runtime Events and Workflow Permissions
 
-Native events use `.github/hooks/speckit.json`.
+With events enabled, Copilot projects get `.specify/events.py` and
+`.github/hooks/speckit.json` by default, including a built-in `session_start`
+handler for additional context.
 `--integration-options="--events false"` disables Spec Kit event handlers.
 See [runtime events](cli.md#runtime-events).
 
