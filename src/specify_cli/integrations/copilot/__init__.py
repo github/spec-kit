@@ -172,8 +172,6 @@ class CopilotIntegration(IntegrationBase):
     # for prompt steps and dispatch_command() for command steps.
     supported_dispatch_settings = frozenset({"reasoning_effort", "context_size"})
 
-    context_delivery_events = frozenset({"session_start"})
-
     CANONICAL_TO_NATIVE = {
         "session_start": "sessionStart",
         "pre_tool_use": "preToolUse",

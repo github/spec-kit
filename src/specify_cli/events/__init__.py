@@ -25,7 +25,7 @@ import sys
 import subprocess
 import platform
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 import yaml
 import typer
@@ -38,6 +38,8 @@ if TYPE_CHECKING:
 
     from ..integrations.base import IntegrationBase
     from ..integrations.manifest import IntegrationManifest
+
+_EVENT_HANDLER_READERS: dict[str, Callable[[IntegrationBase, Path], dict[str, list[str]] | None]] = {}
 
 logger = logging.getLogger(__name__)
 
@@ -1088,9 +1090,12 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
     else:
         state, state_error = try_read_integration_json(project_root)
         state = state or {}
-        if state_error is not None or integration.key not in installed_integration_keys(state):
-            reason = "the integration is not installed or its state cannot be read"
-            remedy = f"Run 'specify integration upgrade {integration.key}'."
+        if state_error is not None:
+            reason = "the integration state cannot be read"
+            remedy = "Fix or delete .specify/integration.json, then retry."
+        elif integration.key not in installed_integration_keys(state):
+            reason = "the integration is not installed"
+            remedy = f"Run 'specify integration install {integration.key}'."
         else:
             _, options = _resolve_integration_options(integration, state, integration.key, None)
             if options and str(options.get("events", "true")).lower() in ("false", "0", "no", "off"):
@@ -1103,19 +1108,20 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
                 reason = "the session_start handler was removed by an override"
                 remedy = "Check event configuration."
             else:
-                config = getattr(integration, "events_config_file", None)
-                paths = [project_root / EVENTS_DISPATCHER_REL]
-                if config:
-                    paths.append(project_root / config)
-                try:
-                    current = bool(config) and all(
-                        ADDITIONAL_CONTEXT_HANDLER in path.read_text(encoding="utf-8") for path in paths
-                    )
-                except (OSError, UnicodeError):
-                    current = False
-                if not current:
-                    reason = "the event dispatcher or native events config is missing or outdated"
-                    remedy = f"Run 'specify integration upgrade {integration.key}'."
+                handlers = integration.installed_event_handlers(project_root)
+                if handlers is None:
+                    reason = "the integration cannot report installed handlers"
+                else:
+                    try:
+                        current = _dispatcher_matches_template((project_root / EVENTS_DISPATCHER_REL).read_bytes())
+                    except OSError:
+                        current = False
+                    installed = handlers.get(event) if isinstance(handlers, dict) else None
+                    if not isinstance(installed, list) or ADDITIONAL_CONTEXT_HANDLER not in installed:
+                        current = False
+                    if not current:
+                        reason = "the event dispatcher or native events config is missing or outdated"
+                        remedy = f"Run 'specify integration upgrade {integration.key}'."
     if reason is None:
         return None
     registry = dispatch_registry.get()
@@ -1420,6 +1426,48 @@ def _dispatcher_command(
             if native_event:
                 base += f" {_shell_quote(native_event, target_os)}"
     return base
+
+
+def _parse_dispatcher_command(command: str, *, target_os: str = "host") -> tuple[str, str, str | None] | None:
+    """Recover handler, canonical event and envelope from a generated command.
+
+    This parses the POSIX and PowerShell forms emitted by `_dispatcher_command`;
+    it does not execute the command or accept arbitrary shell syntax.
+    """
+    if target_os == "windows":
+        if not command.startswith("& "):
+            return None
+        tokens = []
+        remaining = command[2:]
+        while remaining:
+            match = re.match(r"'((?:[^']|'')*)'(?:\s+|$)", remaining)
+            if match is None:
+                return None
+            tokens.append(match.group(1).replace("''", "'"))
+            remaining = remaining[match.end():]
+    elif target_os in ("host", "posix"):
+        try:
+            tokens = shlex.split(command)
+        except ValueError:
+            return None
+    else:
+        return None
+    if not 5 <= len(tokens) <= 7 or not tokens[0] or not tokens[4].isdigit():
+        return None
+    if tokens[1] not in (EVENTS_DISPATCHER_REL, "${CLAUDE_PROJECT_DIR}/" + EVENTS_DISPATCHER_REL):
+        return None
+    dispatcher = (
+        '"${CLAUDE_PROJECT_DIR}/' + EVENTS_DISPATCHER_REL + '"'
+        if tokens[1].startswith("${CLAUDE_PROJECT_DIR}/")
+        else _shell_quote(tokens[1], target_os)
+    )
+    rendered = " ".join([_shell_quote(tokens[0], target_os), dispatcher,
+                         *(_shell_quote(token, target_os) for token in tokens[2:])])
+    if target_os == "windows":
+        rendered = "& " + rendered
+    if rendered != command:
+        return None
+    return tokens[2], tokens[3], tokens[5] if len(tokens) >= 6 else None
 
 
 def context_envelope_for(integration: IntegrationBase, canonical_event: str) -> str | None:
@@ -1796,6 +1844,14 @@ def _other_event_integrations_reference_dispatcher(
     return False
 
 
+def _dispatcher_matches_template(content: bytes) -> bool:
+    """Accept only the generated dispatcher, with LF or CRLF line endings."""
+    return content in (
+        _EVENTS_DISPATCHER_TEMPLATE.encode("utf-8"),
+        _EVENTS_DISPATCHER_TEMPLATE.replace("\n", "\r\n").encode("utf-8"),
+    )
+
+
 def _cleanup_shared_dispatcher(
     integration: IntegrationBase, project_root: Path, manifest: IntegrationManifest,
     *,
@@ -1842,10 +1898,7 @@ def _cleanup_shared_dispatcher(
                 return
             # Another integration may have regenerated the shared file since
             # this manifest recorded it. Accept only exact generated LF/CRLF.
-            matches = hashlib.sha256(content).hexdigest() == expected_hash or content in (
-                _EVENTS_DISPATCHER_TEMPLATE.encode("utf-8"),
-                _EVENTS_DISPATCHER_TEMPLATE.replace("\n", "\r\n").encode("utf-8"),
-            )
+            matches = hashlib.sha256(content).hexdigest() == expected_hash or _dispatcher_matches_template(content)
             if not matches:
                 logger.warning("Preserving modified dispatcher: %s", dispatcher_path)
                 return

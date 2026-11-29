@@ -760,6 +760,12 @@ class IntegrationBase(ABC):
         validates it first and only the passed settings are forwarded to
         ``build_exec_args()``, so builders that predate them keep working.
 
+        *additional_context* uses child-only environment transport via
+        ``dispatch_environment()``; an inherited value is removed when unset.
+        Delivery requires a declaration and an installed hook. Overrides must
+        preserve this isolation. See ``design/integration.md``, "Context
+        delivery for command steps".
+
         Returns a dict with ``exit_code``, ``stdout``, and ``stderr``.
         Raises ``NotImplementedError`` if the integration does not
         support CLI dispatch.
@@ -1447,6 +1453,13 @@ class IntegrationBase(ABC):
     ) -> None:
         """Remove Specify-authored event entries from native config."""
         remove_integration_events(self, project_root, manifest, force=force)
+
+    def installed_event_handlers(self, project_root: Path) -> dict[str, list[str]] | None:
+        """Report installed canonical handlers, or None if the format cannot be read."""
+        from ..events import _EVENT_HANDLER_READERS
+
+        reader = _EVENT_HANDLER_READERS.get(getattr(self, "events_format", None))
+        return reader(self, project_root) if reader is not None else None
 
     def supports_events(self) -> bool:
         """Return True if this integration supports agent-native events."""

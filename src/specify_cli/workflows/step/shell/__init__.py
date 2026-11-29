@@ -12,6 +12,7 @@ import re
 import subprocess
 from typing import Any
 
+from specify_cli.integrations._context import dispatch_environment
 from specify_cli.workflows.base import StepBase, StepContext, StepResult, StepStatus
 from specify_cli.workflows.expressions import evaluate_expression
 from specify_cli.workflows.step._env_values import environment_value_error
@@ -89,7 +90,7 @@ class ShellStep(StepBase):
                 output={"exit_code": -1, "stdout": "", "stderr": "invalid timeout"},
             )
 
-        env = {**os.environ}
+        env = dispatch_environment(None)
         for name, template in config.get("env", {}).items():
             try:
                 value = evaluate_expression(template, context)

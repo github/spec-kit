@@ -508,7 +508,10 @@ def test_windows_environment_override_is_case_insensitive(monkeypatch):
     import specify_cli.workflows.step.shell as shell_module
 
     parent_env = {"PATH": "inherited", "SPECKIT_WORKFLOW_DIR": "stale"}
-    monkeypatch.setattr(shell_module, "os", SimpleNamespace(name="nt", environ=parent_env))
+    mocked_os = SimpleNamespace(name="nt", environ=parent_env)
+    monkeypatch.setattr(shell_module, "os", mocked_os)
+    import specify_cli.integrations._context as context_module
+    monkeypatch.setattr(context_module, "os", mocked_os)
 
     def capture_run(command, **kwargs):
         assert kwargs["env"] == {"PATH": "configured"}
@@ -819,3 +822,22 @@ def test_captured_stdout_with_newline_compares_as_number(
     other_branch = "else-ran" if expected_branch == "then-ran" else "then-ran"
     assert expected_branch in state.step_results
     assert other_branch not in state.step_results
+
+
+@pytest.mark.parametrize("inherited,binding,expected", [
+    (None, None, None), ("parent", None, None), ("parent", "explicit", "explicit"),
+])
+def test_shell_context_environment_isolation(project_dir, monkeypatch, inherited, binding, expected):
+    name = "SPECKIT_ADDITIONAL_CONTEXT"
+    if inherited is None:
+        monkeypatch.delenv(name, raising=False)
+    else:
+        monkeypatch.setenv(name, inherited)
+    run = _python_run(project_dir, "import os, json\nprint(json.dumps(os.environ.get('SPECKIT_ADDITIONAL_CONTEXT')))\n")
+    config = {"id": "shell", "run": run, "env": {"PYTHONIOENCODING": "utf-8"}}
+    if binding is not None:
+        config["env"][name] = binding
+    result = ShellStep().execute(config, StepContext(project_root=str(project_dir)))
+    assert result.status == StepStatus.COMPLETED
+    assert json.loads(result.output["stdout"]) == expected
+    assert os.environ.get(name) == inherited

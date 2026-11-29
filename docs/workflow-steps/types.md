@@ -61,7 +61,7 @@ The integration must have events enabled and its current hooks installed; run
 
 ```yaml
 integrations:
-  copilot:
+  example-agent:
     events:
       session_start:
         command: __speckit_additional_context__
@@ -70,9 +70,7 @@ integrations:
 An override replaces the integration's entire event map, so include any other
 handlers you want to keep.
 
-| Integration | Guide and agent-side preconditions |
-| ----------- | ---------------------------------- |
-| `copilot` | [Copilot](../integrations/copilot.md#additional-context-and-folder-trust) |
+No built-in integration declares support yet.
 
 An integration's agent-side trust, authentication, and feature gates are
 outside Spec Kit's control. Older external adapters that override

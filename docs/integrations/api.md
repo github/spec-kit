@@ -372,5 +372,8 @@ only when their non-interactive CLI loads and fires the hook, passes the
 environment through, and injects its output into the model. The event must be
 mapped to a native event with a non-suppressing envelope, and
 `dispatch_command` must accept and honor `additional_context`. Document trust,
-authentication, or feature-flag preconditions and provide live evidence. See
+authentication, or feature-flag preconditions and provide live evidence. Implement
+`installed_event_handlers(project_root)` when the event format has no shared
+reader; return canonical event names mapped to lists of installed handler names,
+or `None` if the installation cannot be inspected. See
 [the integration contract](../../design/integration.md#context-delivery-for-command-steps).

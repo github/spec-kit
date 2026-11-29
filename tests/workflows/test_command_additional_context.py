@@ -7,7 +7,8 @@ import pytest
 import yaml
 
 from specify_cli.events import install_integration_events, resolve_events
-from specify_cli.integrations import get_integration
+from specify_cli.integrations import INTEGRATION_REGISTRY
+from tests.fixtures.context_delivery import FakeContextIntegration
 from specify_cli.integrations._context import ADDITIONAL_CONTEXT_ENV
 from specify_cli.integrations.manifest import IntegrationManifest
 from specify_cli.workflows.base import StepContext, StepStatus
@@ -16,20 +17,21 @@ from specify_cli.workflows.step.command import CommandStep
 
 
 @pytest.fixture
-def installed(project_dir):
-    impl = get_integration("copilot")
+def installed(project_dir, monkeypatch):
+    impl = FakeContextIntegration()
+    monkeypatch.setitem(INTEGRATION_REGISTRY, impl.key, impl)
     state = project_dir / ".specify/integration.json"
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(
         json.dumps(
-            {"default_integration": "copilot", "installed_integrations": ["copilot"]}
-        )
+            {"default_integration": "fake-context", "installed_integrations": ["fake-context"]}
+        ), encoding="utf-8"
     )
     install_integration_events(
         impl,
         project_dir,
-        IntegrationManifest("copilot", project_dir, version="test"),
-        resolve_events("copilot", impl.config, project_dir, None),
+        IntegrationManifest("fake-context", project_dir, version="test"),
+        resolve_events("fake-context", impl.config, project_dir, None),
     )
     return impl
 
@@ -63,7 +65,7 @@ def test_expression_invalid_before_dispatch(monkeypatch, value):
     )
     result = CommandStep().execute(
         config("{{ inputs.ctx }}"),
-        StepContext(inputs={"ctx": value}, default_integration="copilot"),
+        StepContext(inputs={"ctx": value}, default_integration="fake-context"),
     )
     assert result.status == StepStatus.FAILED
     assert "SECRET" not in result.error
@@ -87,17 +89,18 @@ def test_unset_skips_capability_check(monkeypatch, value):
 
 
 def test_missing_root_and_unsupported_fail_before_executable(monkeypatch):
+    monkeypatch.setitem(INTEGRATION_REGISTRY, "fake-context", FakeContextIntegration())
     monkeypatch.setattr(
         "shutil.which",
         lambda _: pytest.fail("capability must precede executable lookup"),
     )
     step = CommandStep()
-    result = step.execute(config("SECRET"), StepContext(default_integration="copilot"))
+    result = step.execute(config("SECRET"), StepContext(default_integration="fake-context"))
     assert "project root" in result.error
     assert "SECRET" not in result.error
     result = step.execute(config("SECRET"), StepContext(default_integration="claude"))
     assert "not declared" in result.error
-    assert "copilot" in result.error
+    assert "fake-context" in result.error
     assert "SECRET" not in result.error
 
 
@@ -116,7 +119,7 @@ def test_expression_dispatch_and_prompt_unchanged(project_dir, installed, monkey
     step = CommandStep()
     context = StepContext(
         inputs={"ctx": "é" * 8192},
-        default_integration="copilot",
+        default_integration="fake-context",
         project_root=str(project_dir),
     )
     plain = step.execute(
@@ -151,7 +154,7 @@ def test_old_override_rejected_only_when_set(project_dir, installed, monkeypatch
 
     monkeypatch.setattr(cls, "dispatch_command", old)
     monkeypatch.setattr("shutil.which", lambda name: name)
-    context = StepContext(default_integration="copilot", project_root=str(project_dir))
+    context = StepContext(default_integration="fake-context", project_root=str(project_dir))
     bad = CommandStep().execute(config("SECRET"), context)
     assert bad.status == StepStatus.FAILED and "does not accept" in bad.error
     assert "SECRET" not in bad.error and not calls
@@ -171,7 +174,7 @@ def test_concurrent_dispatch_isolation(project_dir, installed, monkeypatch):
 
     def run(value):
         context = StepContext(
-            item=value, default_integration="copilot", project_root=str(project_dir)
+            item=value, default_integration="fake-context", project_root=str(project_dir)
         )
         return CommandStep().execute(
             {**config("{{ item }}"), "input": {"args": "{{ item }}"}}, context
@@ -180,7 +183,7 @@ def test_concurrent_dispatch_isolation(project_dir, installed, monkeypatch):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(run, ["one", "two"]))
     assert all(result.status == StepStatus.COMPLETED for result in results)
-    assert sorted(seen) == [("/speckit-plan one", "one"), ("/speckit-plan two", "two")]
+    assert sorted(seen) == [("/speckit.plan one", "one"), ("/speckit.plan two", "two")]
 
 
 def test_resume_and_recording(project_dir, installed, monkeypatch):
@@ -202,7 +205,7 @@ def test_resume_and_recording(project_dir, installed, monkeypatch):
                     "version": "1.0.0",
                 },
                 "inputs": {"ctx": {"type": "string", "default": "first-secret"}},
-                "steps": [{**config("{{ inputs.ctx }}"), "integration": "copilot"}],
+                "steps": [{**config("{{ inputs.ctx }}"), "integration": "fake-context"}],
             }
         )
     )
@@ -213,11 +216,11 @@ def test_resume_and_recording(project_dir, installed, monkeypatch):
     assert resumed.status.value == "completed"
     assert calls == ["first-secret", "second-secret"]
     run_dir = resumed.runs_dir
-    saved = json.loads((run_dir / "state.json").read_text())
+    saved = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
     assert (
         saved["step_results"]["ask"]["output"]["additional_context"] == "second-secret"
     )
-    assert "secret" not in (run_dir / "log.jsonl").read_text()
+    assert "secret" not in (run_dir / "log.jsonl").read_text(encoding="utf-8")
 
 
 def test_fan_out_with_distinct_contexts(project_dir, installed, monkeypatch):
@@ -246,7 +249,7 @@ def test_fan_out_with_distinct_contexts(project_dir, installed, monkeypatch):
                         "max_concurrency": 2,
                         "step": {
                             **config("{{ item }}"),
-                            "integration": "copilot",
+                            "integration": "fake-context",
                             "input": {"args": "{{ item }}"},
                         },
                     }
@@ -256,7 +259,7 @@ def test_fan_out_with_distinct_contexts(project_dir, installed, monkeypatch):
     )
     state = WorkflowEngine(project_dir).execute(definition)
     assert state.status.value == "completed"
-    assert sorted(seen) == [("/speckit-plan one", "one"), ("/speckit-plan two", "two")]
+    assert sorted(seen) == [("/speckit.plan one", "one"), ("/speckit.plan two", "two")]
 
 
 def test_resume_does_not_repeat_completed_command(project_dir, installed, monkeypatch):
@@ -279,11 +282,11 @@ def test_resume_does_not_repeat_completed_command(project_dir, installed, monkey
                 },
                 "inputs": {"ctx": {"type": "string", "default": "first"}},
                 "steps": [
-                    {**config("{{ inputs.ctx }}"), "integration": "copilot"},
+                    {**config("{{ inputs.ctx }}"), "integration": "fake-context"},
                     {
                         **config("{{ inputs.ctx }}"),
                         "id": "second",
-                        "integration": "copilot",
+                        "integration": "fake-context",
                     },
                 ],
             }
@@ -296,3 +299,21 @@ def test_resume_does_not_repeat_completed_command(project_dir, installed, monkey
     assert resumed.status.value == "completed"
     assert calls == ["first", "first", "changed"]
     assert resumed.step_results["ask"]["output"]["additional_context"] == "first"
+
+
+def test_additional_context_expression_error_continues_without_disclosure(project_dir):
+    definition = WorkflowDefinition.from_string(yaml.safe_dump({
+        "schema_version": "1.0",
+        "workflow": {"id": "context-error", "name": "Context Error", "version": "1.0.0"},
+        "inputs": {"ctx": {"type": "string", "default": "NaN"}},
+        "steps": [
+            {**config("{{ inputs.ctx | from_json }}"), "continue_on_error": True},
+            {"id": "after", "type": "shell", "run": "echo after"},
+        ],
+    }))
+    state = WorkflowEngine(project_dir).execute(definition)
+    assert state.step_results["ask"]["status"] == "failed"
+    assert state.step_results["ask"]["error"] == "Command step 'ask': additional_context: expression could not be evaluated."
+    assert state.step_results["after"]["status"] == "completed"
+    assert "NaN" not in state.step_results["ask"]["error"]
+    assert "NaN" not in (state.runs_dir / "log.jsonl").read_text(encoding="utf-8")
