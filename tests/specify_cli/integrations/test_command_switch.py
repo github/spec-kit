@@ -1778,3 +1778,24 @@ def test_setup_output_matcher_uses_skills_dest_of_a_custom_skills_integration(tm
     assert manifest.files
     assert all(rel.startswith(".abilities/abilities/") and writes(rel) for rel in manifest.files)
     assert not writes(".abilities/skills/speckit-plan/SKILL.md")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra privileges on Windows")
+def test_switch_guard_sees_a_symlinked_target_skill_file(tmp_path):
+    """A target SKILL.md that links to an edited tracked file is written through."""
+    project = _init_project(tmp_path, "codex")
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    link = project / ".myagent/skills/speckit-plan/SKILL.md"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(Path("../../../.agents/skills/speckit-plan/SKILL.md"))
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, [
+        "integration", "switch", "generic",
+        "--script", "sh", "--integration-options", "--commands-dir .myagent/skills --skills",
+    ])
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert _project_file_state(project) == before

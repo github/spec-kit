@@ -34,53 +34,52 @@ def _missing_required_options(integration, parsed_options) -> list[str]:
 def _setup_output_matcher(integration, project_root, parsed_options, raw_options):
     """Return a predicate for the project paths ``setup()`` writes commands to.
 
-    Command mode writes ``<registrar dir>/<command_filename()>``. Skills mode
-    writes ``speckit-<name>/SKILL.md`` under ``skills_dest()`` for skills
-    integrations, and under ``_get_skills_dir()`` for command integrations in
-    skills mode (``.github/skills`` for Copilot, ``.bob/skills`` for Bob).
-    Generic reports its outputs through ``upgrade_output_folders()``. A
-    home-scoped directory (Hermes) counts only where it lies inside the
-    project. Paths are compared after resolving symlinks, as ``setup()``
-    writes through them. Companion ``.prompt.md`` wrappers (Copilot commands
-    mode, RovoDev) are left out: no other integration writes those names.
+    Command mode writes ``<directory>/<command_filename()>``; skills mode writes
+    ``<directory>/speckit-<name>/SKILL.md``. The directory is generic's
+    ``--commands-dir``, ``skills_dest()`` for skills integrations,
+    ``_get_skills_dir()`` for command integrations in skills mode
+    (``.github/skills`` for Copilot, ``.bob/skills`` for Bob), and otherwise the
+    registrar directory. A home-scoped directory (Hermes) counts only where it
+    lies inside the project. Each planned file and each checked file is
+    resolved, so a symlinked directory or ``SKILL.md`` that ``setup()`` would
+    write through is compared by its target. Companion ``.prompt.md`` wrappers
+    (Copilot commands mode, RovoDev) are left out: no other integration writes
+    those names.
     """
     def resolved(path: Path) -> str:
         return os.path.normcase(str(path.resolve()))
 
-    files: set[str] = set()
-    folders: set[str] = set()
+    registrar = integration.registrar_config or {}
+    directory = registrar.get("dir") or ""
+    skills = integration.is_skills_mode(parsed_options, project_root)
     if integration.key == "generic":
-        folders.update(
-            resolved(project_root / output)
-            for output in integration.upgrade_output_folders(project_root, parsed_options, raw_options)
-        )
-    else:
-        registrar = integration.registrar_config or {}
-        directory = registrar.get("dir") or ""
-        skills = integration.is_skills_mode(parsed_options, project_root)
-        if directory.startswith("~"):
-            base = Path.home() / directory[1:].lstrip("/")
-        elif skills and registrar.get("extension") == "/SKILL.md":
-            base = integration.skills_dest(project_root)
-        elif skills:
-            from .. import _get_skills_dir
+        try:
+            commands_dir = integration._resolve_commands_dir(parsed_options, {"raw_options": raw_options})
+        except ValueError:
+            commands_dir = None
+        base = project_root / commands_dir if isinstance(commands_dir, str) else None
+    elif directory.startswith("~"):
+        base = Path.home() / directory[1:].lstrip("/")
+    elif skills and registrar.get("extension") == "/SKILL.md":
+        base = integration.skills_dest(project_root)
+    elif skills:
+        from .. import _get_skills_dir
 
-            base = _get_skills_dir(project_root, integration.key)
-        else:
-            base = project_root / directory if directory else None
-        if base is not None and base.resolve().is_relative_to(project_root.resolve()):
-            for template in integration.list_command_templates():
-                if skills:
-                    target = base / f"speckit-{template.stem.replace('.', '-')}" / "SKILL.md"
-                else:
-                    target = base / integration.command_filename(template.stem)
-                files.add(resolved(target))
+        base = _get_skills_dir(project_root, integration.key)
+    else:
+        base = project_root / directory if directory else None
+
+    files: set[str] = set()
+    if base is not None and base.resolve().is_relative_to(project_root.resolve()):
+        for template in integration.list_command_templates():
+            if skills:
+                target = base / f"speckit-{template.stem.replace('.', '-')}" / "SKILL.md"
+            else:
+                target = base / integration.command_filename(template.stem)
+            files.add(resolved(target))
 
     def writes(rel: str) -> bool:
-        path = resolved(project_root / rel)
-        return path in files or any(
-            path == folder or path.startswith(folder + os.sep) for folder in folders
-        )
+        return resolved(project_root / rel) in files
 
     return writes
 
