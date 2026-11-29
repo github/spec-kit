@@ -644,3 +644,31 @@ def test_ctrl_c_while_fan_out_submits_an_item_kills_the_running_captures(
     size = beat.stat().st_size
     time.sleep(1)
     assert beat.stat().st_size == size, "the capture kept running"
+
+
+@pytest.mark.parametrize('capture', [False, True])
+@pytest.mark.parametrize('inherited', [None, 'parent-context'])
+def test_prompt_dispatch_does_not_inherit_command_context(
+    project_dir, monkeypatch, capture, inherited
+):
+    from specify_cli.integrations._context import ADDITIONAL_CONTEXT_ENV
+
+    if inherited is None:
+        monkeypatch.delenv(ADDITIONAL_CONTEXT_ENV, raising=False)
+    else:
+        monkeypatch.setenv(ADDITIONAL_CONTEXT_ENV, inherited)
+    seen = []
+    def run(args, **kwargs):
+        seen.append(kwargs['env'])
+        return type('Result', (), {'returncode': 0})()
+    def bounded(args, **kwargs):
+        seen.append(kwargs['env'])
+        return CapturedProcess(exit_code=0, stdout='', stderr='')
+    monkeypatch.setattr('shutil.which', lambda name: name)
+    monkeypatch.setattr('subprocess.run', run)
+    monkeypatch.setattr('specify_cli.workflows.step.prompt.run_captured', bounded)
+    result = _execute('prompt', project_dir, capture=capture)
+    assert result.status == StepStatus.COMPLETED
+    assert len(seen) == 1 and ADDITIONAL_CONTEXT_ENV not in seen[0]
+    import os
+    assert os.environ.get(ADDITIONAL_CONTEXT_ENV) == inherited

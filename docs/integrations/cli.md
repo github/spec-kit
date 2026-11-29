@@ -434,9 +434,10 @@ Other agent-specific details are listed in the
 Event-capable integrations accept `--events true|false` through the setup
 `--integration-options` string; the default is enabled. Handler definitions
 come from integration defaults, installed extensions, and
-`.specify/integration-events.yml`. Enabling events does not create handlers
-where none are configured, and an integration emits only the native events
-it supports.
+`.specify/integration-events.yml`. Integrations that declare context delivery
+install a built-in `session_start` handler by default. Otherwise enabling
+events does not create handlers where none are configured. An integration
+emits only the native events it supports.
 
 To configure project overrides, create `.specify/integration-events.yml`.
 Replace `<key>` with your integration key and the example command with an

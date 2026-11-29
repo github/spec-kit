@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 import typer
 
+from ..integrations._context import ADDITIONAL_CONTEXT_ENV
 from ..integrations._file_changes import unlink as _unlink_file, write_text as _write_text
 
 if TYPE_CHECKING:
@@ -64,6 +65,8 @@ EVENTS_DISPATCHER_FILENAME = "events.py"
 EVENTS_DISPATCHER_REL = (EVENTS_DISPATCHER_DIR / EVENTS_DISPATCHER_FILENAME).as_posix()
 
 YAML_OVERRIDE_FILENAME = Path(".specify") / "integration-events.yml"
+
+ADDITIONAL_CONTEXT_HANDLER = "__speckit_additional_context__"
 
 _SPECKIT_MARKER = "__speckit_event__"
 
@@ -415,6 +418,9 @@ def main():
         payload = raw.decode("utf-8")
     else:
         payload = "{}"
+    if command_name == __ADDITIONAL_CONTEXT_HANDLER_LITERAL__:
+        _emit(os.environ.get(__ADDITIONAL_CONTEXT_ENV_LITERAL__, ""), envelope, native_event)
+        sys.exit(0)
     project_root = Path(__file__).parent.parent.resolve()
 
     # Preferred path: specify_cli is importable (durable install) — delegate to
@@ -443,7 +449,9 @@ def main():
 
 if __name__ == "__main__":
     main()
-'''
+'''.replace("__ADDITIONAL_CONTEXT_HANDLER_LITERAL__", repr(ADDITIONAL_CONTEXT_HANDLER)).replace(
+    "__ADDITIONAL_CONTEXT_ENV_LITERAL__", repr(ADDITIONAL_CONTEXT_ENV)
+)
 
 # -- TS plugin template (opencode) ----------------------------------------
 
@@ -789,6 +797,9 @@ def resolve_and_run_event_command(
     by the Claude Code hooks spec Gemini/Tabnine/Devin derive from). Only
     used when *envelope* is ``hookSpecificOutput``.
     """
+    if command_name == ADDITIONAL_CONTEXT_HANDLER:
+        _emit_event_stdout(os.environ.get(ADDITIONAL_CONTEXT_ENV, ""), envelope, native_event)
+        return 0
     template_path, ext_id = _find_command_template(command_name, project_root)
     if not template_path:
         logger.warning("Event command '%s' not found", command_name)
@@ -961,6 +972,14 @@ def resolve_events(
 
     events: ResolvedEvents = {}
 
+    # Layer 2: the built-in context handler is installed only for declarers.
+    from ..integrations import get_integration
+    from ..integrations.base import supports_context_delivery
+
+    integration = get_integration(integration_key)
+    if integration is not None and supports_context_delivery(integration, "session_start"):
+        events.setdefault("session_start", []).append({"command": ADDITIONAL_CONTEXT_HANDLER})
+
     # Layer 2: built-in defaults from integration config
     if integration_config and isinstance(integration_config.get("events"), dict):
         for ev, cfg in integration_config["events"].items():
@@ -1044,6 +1063,71 @@ def resolve_events(
                     # else: keep the accumulated built-in + extension layers.
 
     return events
+
+
+def context_delivery_error(integration: IntegrationBase, project_root: Path | None) -> str | None:
+    """Return an actionable reason why session context cannot be delivered."""
+    from ..integration_state import installed_integration_keys, try_read_integration_json
+    from ..integrations import INTEGRATION_REGISTRY
+    from ..integrations._helpers import _resolve_integration_options
+    from ..integrations.base import _accepts_keyword, supports_context_delivery
+    from ..integrations.installer import dispatch_registry
+
+    event = "session_start"
+    declared = integration.context_delivery_events
+    reason = None
+    remedy = ""
+    if not isinstance(declared, (set, frozenset)) or event not in declared:
+        reason = "context delivery is not declared"
+    elif event not in getattr(integration, "CANONICAL_TO_NATIVE", {}) or context_envelope_for(integration, event) == "suppress":
+        reason = "the event mapping or envelope contradicts the declaration"
+    elif not _accepts_keyword(integration.dispatch_command, "additional_context"):
+        reason = "dispatch_command does not accept additional_context"
+    elif project_root is None:
+        reason = "a project root is required"
+    else:
+        state, state_error = try_read_integration_json(project_root)
+        state = state or {}
+        if state_error is not None or integration.key not in installed_integration_keys(state):
+            reason = "the integration is not installed or its state cannot be read"
+            remedy = f"Run 'specify integration upgrade {integration.key}'."
+        else:
+            _, options = _resolve_integration_options(integration, state, integration.key, None)
+            if options and str(options.get("events", "true")).lower() in ("false", "0", "no", "off"):
+                reason = "events are disabled (--events false)"
+                remedy = "Check event configuration."
+            elif not any(
+                handler.get("command") == ADDITIONAL_CONTEXT_HANDLER
+                for handler in resolve_events(integration.key, integration.config, project_root, options).get(event, [])
+            ):
+                reason = "the session_start handler was removed by an override"
+                remedy = "Check event configuration."
+            else:
+                config = getattr(integration, "events_config_file", None)
+                paths = [project_root / EVENTS_DISPATCHER_REL]
+                if config:
+                    paths.append(project_root / config)
+                try:
+                    current = bool(config) and all(
+                        ADDITIONAL_CONTEXT_HANDLER in path.read_text(encoding="utf-8") for path in paths
+                    )
+                except (OSError, UnicodeError):
+                    current = False
+                if not current:
+                    reason = "the event dispatcher or native events config is missing or outdated"
+                    remedy = f"Run 'specify integration upgrade {integration.key}'."
+    if reason is None:
+        return None
+    registry = dispatch_registry.get()
+    if registry is None:
+        registry = INTEGRATION_REGISTRY
+    supporters = sorted(key for key, candidate in registry.items() if supports_context_delivery(candidate, event))
+    listing = ", ".join(supporters) if supporters else "none"
+    return (
+        f"Integration {integration.key!r} cannot deliver additional_context: {reason}. "
+        f"Supporting integrations: {listing}."
+        + (f" {remedy}" if remedy else "")
+    )
 
 
 def _disabled_extension_ids(project_root: Path) -> set[str]:
@@ -1323,7 +1407,7 @@ def _dispatcher_command(
     # applied to the native hook timeout field (in the adapter formatters)
     # so the agent's outer cap fires after the inner subprocess timeout.
     base += f" {_shell_quote(str(resolved_timeout), target_os)}"
-    envelope = _context_envelope_for(integration, event_name)
+    envelope = context_envelope_for(integration, event_name)
     if envelope:
         base += f" {_shell_quote(envelope, target_os)}"
         # hookSpecificOutput requires the native hookEventName inside the
@@ -1336,6 +1420,11 @@ def _dispatcher_command(
             if native_event:
                 base += f" {_shell_quote(native_event, target_os)}"
     return base
+
+
+def context_envelope_for(integration: IntegrationBase, canonical_event: str) -> str | None:
+    """Return the context-injection envelope for an integration and event."""
+    return _context_envelope_for(integration, canonical_event)
 
 
 def _context_envelope_for(integration: IntegrationBase, canonical_event: str) -> str | None:
@@ -1397,7 +1486,7 @@ def install_integration_events(
     # 1. Generate events.py dispatcher script (#12: validate destination first)
     dispatcher_dir = project_root / EVENTS_DISPATCHER_DIR
     dispatcher_path = dispatcher_dir / EVENTS_DISPATCHER_FILENAME
-    _ensure_safe_destination(dispatcher_path)
+    _ensure_safe_destination(dispatcher_path, project_root)
     dispatcher_dir.mkdir(parents=True, exist_ok=True)
     _write_text(dispatcher_path, _EVENTS_DISPATCHER_TEMPLATE, encoding="utf-8")
     dispatcher_path.chmod(0o755)
@@ -1415,13 +1504,14 @@ def install_integration_events(
         return created
 
     config_path = project_root / config_file
+    _ensure_safe_destination(config_path, project_root)
     manifest.set_ownership(config_file, "partial")
 
     if fmt == "ts-plugin":
         # Opencode TS plugin custom merge
         plugin_rel = ".opencode/plugin/speckit-events.ts"
         plugin_path = project_root / plugin_rel
-        _ensure_safe_destination(plugin_path)
+        _ensure_safe_destination(plugin_path, project_root)
         plugin_path.parent.mkdir(parents=True, exist_ok=True)
         _write_text(
             plugin_path,
@@ -1438,7 +1528,7 @@ def install_integration_events(
         # file when the merge actually wrote; a skipped merge (JSONC/malformed)
         # must not be tracked or manifest.uninstall() would later delete the
         # user's untouched file.
-        if _merge_opencode_plugin_ref(config_path, f"./{plugin_rel}"):
+        if _merge_opencode_plugin_ref(config_path, f"./{plugin_rel}", project_root=project_root):
             rel = str(config_path.relative_to(project_root))
             manifest.record_existing(rel, ownership="partial")
             created.append(config_path)
@@ -1477,7 +1567,7 @@ def install_integration_events(
                 )
             copilot_hooks[native] = entries
         # S5: only track when the merge wrote (skips on JSONC/malformed).
-        if _merge_copilot_json(config_path, copilot_hooks):
+        if _merge_copilot_json(config_path, copilot_hooks, project_root=project_root):
             rel = str(config_path.relative_to(project_root))
             manifest.record_existing(rel, ownership="partial")
             created.append(config_path)
@@ -1501,7 +1591,7 @@ def install_integration_events(
                 lines.append('speckit_marker = true')
                 lines.append('')
         # S5: only track when the merge wrote (skips on unreadable file).
-        if _merge_toml_fragment(config_path, "\n".join(lines)):
+        if _merge_toml_fragment(config_path, "\n".join(lines), project_root=project_root):
             rel = str(config_path.relative_to(project_root))
             manifest.record_existing(rel, ownership="partial")
             created.append(config_path)
@@ -1525,7 +1615,7 @@ def install_integration_events(
                 timeout_seconds=timeout,
             ),
             native_timeout=lambda seconds: _native_timeout(integration, seconds),
-            ensure_safe_destination=_ensure_safe_destination,
+            ensure_safe_destination=lambda path: _ensure_safe_destination(path, project_root),
         ):
             rel = config_path.relative_to(project_root).as_posix()
             manifest.record_existing(rel)
@@ -1555,7 +1645,7 @@ def install_integration_events(
         # #7: Cursor's .cursor/hooks.json schema requires top-level
         # "version": 1; ensure it (preserving a user's value if present).
         # S5: only track when the merge wrote (skips on JSONC/malformed).
-        if _merge_json_fragment(config_path, cursor_hooks, version=1):
+        if _merge_json_fragment(config_path, cursor_hooks, version=1, project_root=project_root):
             rel = str(config_path.relative_to(project_root))
             manifest.record_existing(rel, ownership="partial")
             created.append(config_path)
@@ -1591,7 +1681,7 @@ def install_integration_events(
                 for matcher, inner in by_matcher.items()
             ]
         # S5: only track when the merge wrote (skips on JSONC/malformed).
-        if _merge_json_fragment(config_path, nested_hooks):
+        if _merge_json_fragment(config_path, nested_hooks, project_root=project_root):
             rel = str(config_path.relative_to(project_root))
             manifest.record_existing(rel, ownership="partial")
             created.append(config_path)
@@ -1620,7 +1710,7 @@ def install_integration_events(
                 {"matcher": matcher, "hooks": inner}
                 for matcher, inner in by_matcher.items()
             ]
-        if _merge_json_root(config_path, root_hooks):
+        if _merge_json_root(config_path, root_hooks, project_root=project_root):
             rel = str(config_path.relative_to(project_root))
             manifest.record_existing(rel, ownership="partial")
             created.append(config_path)
@@ -1644,27 +1734,32 @@ def _remove_native_event_hooks(
     if not config_file:
         return
     config_path = project_root / config_file
+    _ensure_safe_destination(config_path, project_root)
     if not config_path.exists():
         return
-    _ensure_safe_destination(config_path)
+    removed = False
     if fmt == "copilot-json":
-        _remove_copilot_entries(config_path)
+        removed = _remove_copilot_entries(config_path, project_root=project_root)
     elif fmt == "toml":
-        _remove_toml_entries(config_path)
+        removed = _remove_toml_entries(config_path, project_root=project_root)
     elif fmt == "toml-vibe":
         remove_vibe_hooks = getattr(integration, "remove_vibe_event_hooks", None)
         if not callable(remove_vibe_hooks):
             raise TypeError("toml-vibe integrations must implement remove_vibe_event_hooks")
-        remove_vibe_hooks(
+        removed = remove_vibe_hooks(
             project_root,
-            ensure_safe_destination=_ensure_safe_destination,
+            ensure_safe_destination=lambda path: _ensure_safe_destination(path, project_root),
         )
     elif fmt in ("json-nested", "json-flat"):
-        _remove_json_entries(config_path)
+        removed = _remove_json_entries(config_path, project_root=project_root)
     elif fmt == "json-root-nested":
-        _remove_json_root_entries(config_path)
+        removed = _remove_json_root_entries(config_path, project_root=project_root)
     elif fmt == "ts-plugin":
-        _remove_opencode_entries(config_path)
+        removed = _remove_opencode_entries(config_path, project_root=project_root)
+    if removed:
+        from ..integrations.manifest import _prune_empty_parents
+
+        _prune_empty_parents(project_root, config_path.parent, {project_root})
     # Always drop this integration's manifest claim on the native config,
     # whether the file was deleted or retained with user content (S9). If we
     # kept a retained file tracked, teardown()'s manifest.uninstall(force=True)
@@ -1738,7 +1833,7 @@ def _cleanup_shared_dispatcher(
         return
     dispatcher_path = project_root / dispatcher_rel
     if dispatcher_path.exists():
-        _ensure_safe_destination(dispatcher_path)
+        _ensure_safe_destination(dispatcher_path, project_root)
         if not force:
             try:
                 content = dispatcher_path.read_bytes()
@@ -1777,8 +1872,11 @@ def remove_integration_events(
         if plugin_rel in manifest.files:
             plugin_path = project_root / plugin_rel
             if plugin_path.exists():
-                _ensure_safe_destination(plugin_path)
+                _ensure_safe_destination(plugin_path, project_root)
                 _unlink_file(plugin_path, missing_ok=True)
+                from ..integrations.manifest import _prune_empty_parents
+
+                _prune_empty_parents(project_root, plugin_path.parent, {project_root})
             manifest.remove(plugin_rel)
 
 
@@ -2132,7 +2230,7 @@ def _build_opencode_plugin(
     )
 
 
-def _merge_opencode_plugin_ref(config_path: Path, ref: str) -> bool:
+def _merge_opencode_plugin_ref(config_path: Path, ref: str, *, project_root: Path) -> bool:
     """Merge the speckit-events plugin ref into opencode.json.
 
     Aborts with a warning (#23) when the file cannot be parsed (e.g. JSONC or
@@ -2148,17 +2246,17 @@ def _merge_opencode_plugin_ref(config_path: Path, ref: str) -> bool:
     if ref not in plugins:
         plugins.append(ref)
     existing["plugin"] = plugins
-    _safe_write_json(config_path, existing)
+    _safe_write_json(config_path, existing, project_root=project_root)
     return True
 
 
-def _remove_opencode_entries(config_path: Path) -> bool:
+def _remove_opencode_entries(config_path: Path, *, project_root: Path) -> bool:
     """Remove the speckit-events plugin ref from opencode.json (#23).
 
     Returns True if the file was deleted (now empty of user content), False
     otherwise. Aborts without writing when the file cannot be parsed.
     """
-    _ensure_safe_destination(config_path)
+    _ensure_safe_destination(config_path, project_root)
     existing = _load_user_json(config_path)
     if existing is None:
         return False
@@ -2175,11 +2273,11 @@ def _remove_opencode_entries(config_path: Path) -> bool:
     if not existing:
         _unlink_file(config_path, missing_ok=True)
         return True
-    _safe_write_json(config_path, existing)
+    _safe_write_json(config_path, existing, project_root=project_root)
     return False
 
 
-def _merge_toml_fragment(dst: Path, fragment: str) -> bool:
+def _merge_toml_fragment(dst: Path, fragment: str, *, project_root: Path) -> bool:
     """Merge Specify-owned TOML entries into *dst*, regenerating the file.
 
     An unreadable or undecodable pre-existing file aborts the merge instead
@@ -2190,7 +2288,7 @@ def _merge_toml_fragment(dst: Path, fragment: str) -> bool:
     translation, mangle the line endings of) an untouched pre-existing file
     (#4563).
     """
-    _ensure_safe_destination(dst)
+    _ensure_safe_destination(dst, project_root)
     existing = ""
     if dst.exists():
         try:
@@ -2216,7 +2314,7 @@ def _merge_toml_fragment(dst: Path, fragment: str) -> bool:
     return True
 
 
-def _remove_toml_entries(dst: Path) -> bool:
+def _remove_toml_entries(dst: Path, *, project_root: Path) -> bool:
     """Remove Specify-marked TOML entries; delete the file if now empty (#14).
 
     Returns True if the file was deleted (no user content remained).
@@ -2231,7 +2329,7 @@ def _remove_toml_entries(dst: Path) -> bool:
     # R3: validate the destination before reading/writing so a symlink swap of
     # the config after install can't make teardown overwrite a file outside
     # the project (the merge/write path already validates; teardown must too).
-    _ensure_safe_destination(dst)
+    _ensure_safe_destination(dst, project_root)
     try:
         existing = dst.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -2267,7 +2365,7 @@ def _remove_toml_entries(dst: Path) -> bool:
     return False
 
 
-def _merge_copilot_json(dst: Path, new_hooks: dict[str, list]) -> bool:
+def _merge_copilot_json(dst: Path, new_hooks: dict[str, list], *, project_root: Path) -> bool:
     """Merge Specify-owned hooks into Copilot's dedicated hooks JSON (#8).
 
     A pre-existing user-authored ``.github/hooks/speckit.json`` is merged
@@ -2298,17 +2396,17 @@ def _merge_copilot_json(dst: Path, new_hooks: dict[str, list]) -> bool:
         existing["hooks"] = cleaned_hooks
     else:
         existing.pop("hooks", None)
-    _safe_write_json(dst, existing)
+    _safe_write_json(dst, existing, project_root=project_root)
     return True
 
 
-def _remove_copilot_entries(dst: Path) -> bool:
+def _remove_copilot_entries(dst: Path, *, project_root: Path) -> bool:
     """Remove Specify-owned hooks from Copilot's hooks JSON (#8, #14).
 
     Deletes the file when no user-authored hooks remain; otherwise keeps the
     file with user content. Aborts (no write) on parse failure (#22).
     """
-    _ensure_safe_destination(dst)
+    _ensure_safe_destination(dst, project_root)
     existing = _load_user_json(dst)
     if existing is None:
         return False
@@ -2335,11 +2433,13 @@ def _remove_copilot_entries(dst: Path) -> bool:
     if not user_keys:
         _unlink_file(dst, missing_ok=True)
         return True
-    _safe_write_json(dst, existing)
+    _safe_write_json(dst, existing, project_root=project_root)
     return False
 
 
-def _merge_json_fragment(dst: Path, new_hooks: dict, *, version: int | None = None) -> bool:
+def _merge_json_fragment(
+    dst: Path, new_hooks: dict, *, project_root: Path, version: int | None = None
+) -> bool:
     """Merge Specify-authored hook entries into a native JSON config.
 
     Idempotent: removes ALL prior Specify-marked entries from every event in
@@ -2391,11 +2491,11 @@ def _merge_json_fragment(dst: Path, new_hooks: dict, *, version: int | None = No
         existing[hooks_key] = cleaned_hooks
     else:
         existing.pop(hooks_key, None)
-    _safe_write_json(dst, existing)
+    _safe_write_json(dst, existing, project_root=project_root)
     return True
 
 
-def _merge_json_root(dst: Path, new_hooks: dict) -> bool:
+def _merge_json_root(dst: Path, new_hooks: dict, *, project_root: Path) -> bool:
     """Merge Specify-authored hooks into a root-nested JSON config (Devin U2).
 
     Devin's ``.devin/hooks.v1.json`` is a root event map
@@ -2432,16 +2532,16 @@ def _merge_json_root(dst: Path, new_hooks: dict) -> bool:
     if not existing:
         _unlink_file(dst, missing_ok=True)
         return True
-    _safe_write_json(dst, existing)
+    _safe_write_json(dst, existing, project_root=project_root)
     return True
 
 
-def _remove_json_root_entries(dst: Path) -> bool:
+def _remove_json_root_entries(dst: Path, *, project_root: Path) -> bool:
     """Remove Specify-authored entries from a root-nested JSON config (Devin U2).
 
     Deletes the file when no user content remains (C5/#14 mirror).
     """
-    _ensure_safe_destination(dst)
+    _ensure_safe_destination(dst, project_root)
     existing = _load_user_json(dst)
     if existing is None:
         return False
@@ -2459,7 +2559,7 @@ def _remove_json_root_entries(dst: Path) -> bool:
     if not cleaned:
         _unlink_file(dst, missing_ok=True)
         return True
-    _safe_write_json(dst, cleaned)
+    _safe_write_json(dst, cleaned, project_root=project_root)
     return False
 
 
@@ -2517,9 +2617,9 @@ def _load_user_json(path: Path) -> dict | None:
     return data
 
 
-def _safe_write_json(dst: Path, data: dict) -> None:
+def _safe_write_json(dst: Path, data: dict, *, project_root: Path) -> None:
     """Write *data* as JSON to *dst* after validating the destination (#12)."""
-    _ensure_safe_destination(dst)
+    _ensure_safe_destination(dst, project_root)
     dst.parent.mkdir(parents=True, exist_ok=True)
     # A lone surrogate (\ud800) can't be UTF-8 encoded; write it back as its JSON escape.
     _write_text(
@@ -2530,40 +2630,28 @@ def _safe_write_json(dst: Path, data: dict) -> None:
     )
 
 
-def _ensure_safe_destination(dst: Path) -> None:
-    """Validate a write target is a regular path inside the project (#12).
+def _ensure_safe_destination(dst: Path, project_root: Path) -> None:
+    """Reject traversal and symlinks at or below the project root."""
+    from ..integrations.manifest import _validate_record_path
 
-    Walks each path component and rejects symlinks (which could escape the
-    project — e.g. a symlinked ``.claude`` or ``.specify`` directory pointing
-    outside the repo would redirect writes to external files). Then validates
-    lexical containment so ``..`` traversal is also rejected.
-    """
-    from ..agents import CommandRegistrar
-
-    # Walk each component so a symlinked ancestor (e.g. ``.claude`` → outside)
-    # cannot be silently followed. Mirrors IntegrationManifest.record_existing.
-    walked = dst.anchor and Path(dst.anchor) or Path("/")
-    for part in dst.relative_to(dst.anchor).parts if dst.anchor else dst.parts:
-        walked = walked / part
-        if walked.is_symlink():
-            raise ValueError(
-                f"Refusing to write event config through a symlink: {walked}"
-            )
-
-    # Containment check against the nearest existing ancestor directory.
-    base = dst.parent
-    while not base.exists() and base != base.parent:
-        base = base.parent
-    CommandRegistrar._ensure_inside(dst, base)
+    root = project_root.absolute()
+    dst = dst.absolute()
+    if root.is_symlink():
+        raise ValueError(f"Refusing event config through a symlinked project root: {root}")
+    try:
+        relative = dst.relative_to(root)
+    except ValueError:
+        raise ValueError(f"Event config escapes project root: {dst}") from None
+    _validate_record_path(relative, root)
 
 
-def _remove_json_entries(dst: Path) -> bool:
+def _remove_json_entries(dst: Path, *, project_root: Path) -> bool:
     """Remove Specify-authored entries; delete the file if now empty (#14).
 
     Returns True if the file was deleted (Spec Kit created it and no user
     content remains), False otherwise.
     """
-    _ensure_safe_destination(dst)
+    _ensure_safe_destination(dst, project_root)
     existing = _load_user_json(dst)
     if existing is None:
         return False
@@ -2594,7 +2682,7 @@ def _remove_json_entries(dst: Path) -> bool:
     if not user_keys:
         _unlink_file(dst, missing_ok=True)
         return True
-    _safe_write_json(dst, existing)
+    _safe_write_json(dst, existing, project_root=project_root)
     return False
 
 

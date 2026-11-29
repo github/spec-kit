@@ -98,6 +98,19 @@ def _ensure_safe_manifest_removal(root: Path, path: Path) -> None:
             raise ValueError(f"Refusing deletion through symlinked manifest directory: {current}")
 
 
+def _prune_empty_parents(root: Path, parent: Path, stop_dirs: set[Path]) -> None:
+    """Remove empty parents without following links, stopping at a boundary."""
+    while parent not in stop_dirs:
+        try:
+            _ensure_safe_manifest_removal(root, parent)
+            if parent.is_symlink():
+                break
+            parent.rmdir()
+        except (ValueError, OSError):
+            break
+        parent = parent.parent
+
+
 def _ensure_safe_manifest_directory(root: Path, directory: Path) -> None:
     """Create a manifest directory without following symlinked parents."""
     root_resolved = root.resolve()
@@ -453,14 +466,7 @@ class IntegrationManifest:
             removed.append(path)
             after_file_change(path)
             # Clean up empty parent directories up to project root or stop_dirs
-            parent = path.parent
-            while parent not in stop_set:
-                try:
-                    _ensure_safe_manifest_removal(root, parent)
-                    parent.rmdir()  # only succeeds if empty
-                except (ValueError, OSError):
-                    break
-                parent = parent.parent
+            _prune_empty_parents(root, path.parent, stop_set)
 
         # Remove the manifest file itself
         manifest = root / ".specify" / "integrations" / f"{self.key}.manifest.json"
@@ -485,14 +491,8 @@ class IntegrationManifest:
                 # manifest still on disk its parent is non-empty, so the first
                 # rmdir() raises and breaks immediately.
                 skipped.append(manifest)
-            parent = manifest.parent
-            while manifest_present and parent != root:
-                try:
-                    _ensure_safe_manifest_removal(root, parent)
-                    parent.rmdir()
-                except (ValueError, OSError):
-                    break
-                parent = parent.parent
+            if manifest_present:
+                _prune_empty_parents(root, manifest.parent, {root})
 
         return removed, skipped
 

@@ -33,6 +33,7 @@ from .._toml_string import escape_toml_basic as _escape_toml_basic
 from .._toml_string import has_illegal_toml_control as _has_illegal_toml_control
 from ..events import install_integration_events, remove_integration_events
 from ._capture import run_captured
+from ._context import dispatch_environment
 
 if TYPE_CHECKING:
     from .manifest import IntegrationManifest
@@ -211,6 +212,20 @@ def _accepts_keyword(function: Any, name: str) -> bool:
     )
 
 
+def supports_context_delivery(integration: IntegrationBase, event: str) -> bool:
+    """Whether the integration promises context delivery on this event."""
+    from ..events import context_envelope_for
+
+    declared = integration.context_delivery_events
+    return (
+        isinstance(declared, (set, frozenset))
+        and event in declared
+        and event in getattr(integration, "CANONICAL_TO_NATIVE", {})
+        and context_envelope_for(integration, event) != "suppress"
+        and _accepts_keyword(integration.dispatch_command, "additional_context")
+    )
+
+
 def _dispatch_setting_supporters(name: str, via: str) -> list[str]:
     from . import INTEGRATION_REGISTRY
     from .installer import dispatch_registry
@@ -361,6 +376,9 @@ class IntegrationBase(ABC):
     Safe integrations must emit no files or use a static, unique agent root
     and command directory. Registry tests enforce these invariants.
     """
+
+    context_delivery_events: frozenset[str] = frozenset()
+    """Canonical events on which non-interactive dispatch delivers context."""
 
     supported_dispatch_settings: frozenset[str] = frozenset()
     """Per-step dispatch settings (``DISPATCH_SETTINGS``) this integration translates.
@@ -705,6 +723,7 @@ class IntegrationBase(ABC):
         capture_max_bytes: int | None = None,
         reasoning_effort: str | None = None,
         context_size: str | None = None,
+        additional_context: str | None = None,
     ) -> dict[str, Any]:
         """Dispatch a Spec Kit command through this integration's CLI.
 
@@ -789,6 +808,7 @@ class IntegrationBase(ABC):
             exec_args = [resolved, *exec_args[1:]]
 
         cwd = str(project_root) if project_root else None
+        env = dispatch_environment(additional_context)
 
         if stream:
             # No timeout when streaming — the user sees live output and
@@ -799,6 +819,7 @@ class IntegrationBase(ABC):
                     exec_args,
                     text=True,
                     cwd=cwd,
+                    env=env,
                 )
             except KeyboardInterrupt:
                 return {
@@ -818,6 +839,7 @@ class IntegrationBase(ABC):
                 cwd=cwd,
                 timeout=timeout,
                 max_bytes=capture_max_bytes,
+                env=env,
             ).as_dispatch_result()
 
         result = subprocess.run(
@@ -828,6 +850,7 @@ class IntegrationBase(ABC):
             errors="replace",
             cwd=cwd,
             timeout=timeout,
+            env=env,
         )
         return {
             "exit_code": result.returncode,

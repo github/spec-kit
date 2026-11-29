@@ -22,6 +22,7 @@ from specify_cli.workflows.step._capture import (
     record_capture,
     timeout_error,
 )
+from specify_cli.workflows.step._env_values import environment_value_error
 from specify_cli.workflows.step._dispatch_settings import (
     dispatch_setting_errors,
     dispatch_settings_failure,
@@ -29,6 +30,22 @@ from specify_cli.workflows.step._dispatch_settings import (
 )
 
 _DEFAULT_CAPTURE_TIMEOUT = 600
+_MAX_ADDITIONAL_CONTEXT_BYTES = 16_384
+
+
+def _additional_context_error(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    error = environment_value_error("additional_context", value)
+    if error is not None:
+        return error
+    try:
+        length = len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        return "additional_context cannot be encoded as UTF-8."
+    if length > _MAX_ADDITIONAL_CONTEXT_BYTES:
+        return f"additional_context must be at most {_MAX_ADDITIONAL_CONTEXT_BYTES} UTF-8 bytes, got {length}."
+    return None
 
 
 class CommandStep(StepBase):
@@ -137,6 +154,18 @@ class CommandStep(StepBase):
                 ),
             )
 
+        additional_context = config.get("additional_context")
+        if isinstance(additional_context, str) and "{{" in additional_context:
+            additional_context = evaluate_expression(additional_context, context)
+        context_error = _additional_context_error(additional_context)
+        if context_error is not None:
+            return StepResult(
+                status=StepStatus.FAILED,
+                error=f"Command step {config.get('id', '?')!r}: {context_error}",
+            )
+        if additional_context == "":
+            additional_context = None
+
         dispatch = resolve_dispatch_settings(config, context, "Command")
         if isinstance(dispatch, str):
             return StepResult(status=StepStatus.FAILED, error=dispatch)
@@ -191,6 +220,7 @@ class CommandStep(StepBase):
             "integration": integration,
             "model": model,
             **dispatch.outputs,
+            "additional_context": additional_context,
             "options": options,
             "input": resolved_input,
             "integration_args": integration_args,
@@ -212,6 +242,7 @@ class CommandStep(StepBase):
                 capture_max_bytes=capture_max_bytes,
                 timeout=timeout,
                 **dispatch.settings,
+                **({"additional_context": additional_context} if additional_context is not None else {}),
             )
         except DispatchSettingsError as exc:
             output["exit_code"] = 1
@@ -290,6 +321,7 @@ class CommandStep(StepBase):
         timeout: float = _DEFAULT_CAPTURE_TIMEOUT,
         reasoning_effort: str | None = None,
         context_size: str | None = None,
+        additional_context: str | None = None,
     ) -> dict[str, Any] | None:
         """Invoke *command* by name through the integration CLI.
 
@@ -336,6 +368,12 @@ class CommandStep(StepBase):
             check_dispatch_settings(impl, dispatch_settings, via="dispatch_command")
 
         project_root = Path(context.project_root) if context.project_root else None
+        if additional_context is not None:
+            from specify_cli.events import context_delivery_error
+
+            reason = context_delivery_error(impl, project_root)
+            if reason is not None:
+                raise ValueError(reason)
 
         # Build sample args for fallback executable detection when impl.key is not executable.
         exec_args = impl.build_exec_args(
@@ -384,6 +422,7 @@ class CommandStep(StepBase):
                 integration_options=integration_options,
                 **capture_kwargs,
                 **dispatch_settings,
+                **({"additional_context": additional_context} if additional_context is not None else {}),
             )
         except (NotImplementedError, OSError):
             return None
@@ -505,6 +544,11 @@ class CommandStep(StepBase):
                 f"Command step {config.get('id', '?')!r}: 'model' must be a "
                 f"string, got {type(model).__name__}."
             )
+        additional_context = config.get("additional_context")
+        if not isinstance(additional_context, str) or "{{" not in additional_context:
+            context_error = _additional_context_error(additional_context)
+            if context_error is not None:
+                errors.append(f"Command step {config.get('id', '?')!r}: {context_error}")
         errors.extend(dispatch_setting_errors(config, "Command"))
         errors.extend(capture_errors(config, "Command"))
         # 'timeout' is only applied to a captured step, so a streaming step's

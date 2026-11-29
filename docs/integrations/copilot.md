@@ -17,6 +17,15 @@ specify init my-project --integration copilot
 For an existing Spec Kit project, use `specify integration install copilot`.
 See [integration management](cli.md) for activation, upgrades, and removal.
 
+## Additional Context and Folder Trust
+
+Copilot CLI loads repository hooks in `-p` mode only in a trusted folder.
+Trust the folder through Copilot's trust prompt or `trustedFolders`, or use
+`--trust-folder` for a single run. `COPILOT_ALLOW_ALL=true` also trusts the
+folder but approves all tools. In an untrusted folder Copilot skips hooks,
+drops additional context, and still exits successfully. Spec Kit does not
+add trust flags automatically.
+
 ## Default Skills Layout
 
 Skills are installed as `.github/skills/speckit-<command>/SKILL.md`.

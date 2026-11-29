@@ -30,6 +30,7 @@ from typing import Any
 import typer
 
 from .._capture import run_captured
+from .._context import dispatch_environment
 from ..base import (
     IntegrationBase,
     IntegrationOption,
@@ -170,6 +171,8 @@ class CopilotIntegration(IntegrationBase):
     # Translated by both receiving methods defined below: build_exec_args()
     # for prompt steps and dispatch_command() for command steps.
     supported_dispatch_settings = frozenset({"reasoning_effort", "context_size"})
+
+    context_delivery_events = frozenset({"session_start"})
 
     CANONICAL_TO_NATIVE = {
         "session_start": "sessionStart",
@@ -463,6 +466,7 @@ class CopilotIntegration(IntegrationBase):
         capture_max_bytes: int | None = None,
         reasoning_effort: str | None = None,
         context_size: str | None = None,
+        additional_context: str | None = None,
     ) -> dict[str, Any]:
         """Dispatch via ``--agent speckit.<stem>`` instead of slash-commands.
 
@@ -522,6 +526,7 @@ class CopilotIntegration(IntegrationBase):
             cli_args.extend(["--output-format", "json"])
 
         cwd = str(project_root) if project_root else None
+        env = dispatch_environment(additional_context)
 
         if stream:
             try:
@@ -529,6 +534,7 @@ class CopilotIntegration(IntegrationBase):
                     cli_args,
                     text=True,
                     cwd=cwd,
+                    env=env,
                 )
             except KeyboardInterrupt:
                 return {
@@ -548,6 +554,7 @@ class CopilotIntegration(IntegrationBase):
                 cwd=cwd,
                 timeout=timeout,
                 max_bytes=capture_max_bytes,
+                env=env,
             ).as_dispatch_result()
 
         result = subprocess.run(
@@ -558,6 +565,7 @@ class CopilotIntegration(IntegrationBase):
             errors="replace",
             cwd=cwd,
             timeout=timeout,
+            env=env,
         )
         return {
             "exit_code": result.returncode,

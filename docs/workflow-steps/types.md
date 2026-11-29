@@ -40,6 +40,50 @@ For positional arguments and named runtime options, see
 `reasoning_effort` and `context_size`, see
 [Reasoning effort and context size](#reasoning-effort-and-context-size).
 
+## Additional Context for Command Steps
+
+A `command` step can send extra text to the agent separately from its command
+arguments and prompt:
+
+```yaml
+- id: plan
+  command: speckit.plan
+  additional_context: "{{ inputs.background }}"
+```
+
+The value must resolve to a string of at most 16,384 UTF-8 bytes, without NUL
+characters. Null and an empty string mean unset. The text is delivered once
+per `session_start`; if the agent fires that event again (for example after
+compaction), it is delivered again. The prompt and `$ARGUMENTS` are unchanged.
+The integration must have events enabled and its current hooks installed; run
+`specify integration upgrade <key>` after upgrading Spec Kit. An override in
+`.specify/integration-events.yml` must retain the built-in handler, for example:
+
+```yaml
+integrations:
+  copilot:
+    events:
+      session_start:
+        command: __speckit_additional_context__
+```
+
+An override replaces the integration's entire event map, so include any other
+handlers you want to keep.
+
+| Integration | Guide and agent-side preconditions |
+| ----------- | ---------------------------------- |
+| `copilot` | [Copilot](../integrations/copilot.md#additional-context-and-folder-trust) |
+
+An integration's agent-side trust, authentication, and feature gates are
+outside Spec Kit's control. Older external adapters that override
+`dispatch_command` without the context keyword cannot receive context; when
+unset, those legacy overrides are responsible for clearing inherited context.
+
+> **Plain-text state:** The resolved value is recorded as
+> `steps.<id>.output.additional_context` in the run's `state.json` for resume.
+> It is not written to `log.jsonl`. Do not put secrets in this field unless you
+> are comfortable with them being stored in plain text.
+
 ## Prompt Steps
 
 Send an arbitrary inline prompt to an integration CLI (no command file needed):

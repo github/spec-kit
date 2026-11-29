@@ -14,6 +14,7 @@ from typing import Any
 
 from specify_cli.workflows.base import StepBase, StepContext, StepResult, StepStatus
 from specify_cli.workflows.expressions import evaluate_expression
+from specify_cli.workflows.step._env_values import environment_value_error
 
 
 def _reject_json_constant(value: str) -> Any:
@@ -184,16 +185,7 @@ class ShellStep(StepBase):
 
     @staticmethod
     def _environment_value_error(name: str, value: Any) -> str | None:
-        if not isinstance(value, str):
-            return f"env {name!r} must be a string, got {type(value).__name__}."
-        if "\x00" in value:
-            return f"env {name!r} must not contain NUL characters."
-        if os.name == "posix":
-            try:
-                os.fsencode(value)
-            except UnicodeEncodeError:
-                return f"env {name!r} cannot be encoded for the process environment."
-        return None
+        return environment_value_error(f"env {name!r}", value)
 
     @classmethod
     def _binding_errors(cls, config: dict[str, Any]) -> list[str]:

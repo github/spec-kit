@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from specify_cli.integrations._capture import run_captured
+from specify_cli.integrations._context import dispatch_environment
 from specify_cli.integrations.base import (
     DispatchSettingsError,
     check_dispatch_settings,
@@ -320,6 +321,7 @@ class PromptStep(StepBase):
 
         import subprocess
 
+        env = dispatch_environment(None)
         if capture_max_bytes is not None:
             try:
                 return run_captured(
@@ -327,6 +329,7 @@ class PromptStep(StepBase):
                     cwd=str(project_root),
                     timeout=timeout,
                     max_bytes=capture_max_bytes,
+                    env=env,
                 ).as_dispatch_result()
             except OSError:
                 return None
@@ -337,6 +340,7 @@ class PromptStep(StepBase):
                 text=True,
                 cwd=str(project_root),
                 timeout=timeout,
+                env=env,
             )
             return {
                 "exit_code": result.returncode,

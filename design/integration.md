@@ -111,6 +111,24 @@ setting. An integration that declares support and then ignores the value, for
 example by absorbing it in `**kwargs`, drops it silently: a declaration is a
 promise to translate the setting.
 
+### Context delivery for command steps
+
+An integration may declare `context_delivery_events` as a set or frozenset of
+canonical events. This is a promise that its non-interactive CLI loads the
+project hooks, fires the event, passes its environment to the hook, and feeds
+the envelope output to the model. Effective support also requires a native
+mapping, an envelope other than `suppress`, and a `dispatch_command` accepting
+`additional_context` (or `**kwargs`). Declarations inherit normally; an
+overriding adapter must honor the promise. Test declaration consistency and
+provide live evidence for the agent-side behavior.
+
+Spec Kit installs the hook, runs the handler and writes the envelope. Agent-side
+preconditions such as trust, feature flags and authentication belong in each
+integration's guide; Spec Kit does not bypass them. The base dispatch removes
+inherited context from the child environment even when unset. Legacy overrides
+that do not accept the keyword cannot receive context and must clear inherited
+context themselves when unset.
+
 ## Output flavors
 
 Choose the smallest base class that matches the agent's native format. The
