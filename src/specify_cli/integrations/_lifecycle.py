@@ -515,14 +515,20 @@ def _journalled(
 @contextmanager
 def extension_registration_journal(root: Path, home_scopes: list[Path]):
     """Roll back the writes made while publishing an extension's outputs."""
+    from ..file_helper import FileHelper
+
     if lifecycle_owns_rollback():
         yield
         return
 
-    project = root.absolute()
-    canonical = project.resolve()
+    with FileHelper(root) as project_files:
+        project = project_files.root
+        canonical = project_files.canonical_root
     home = Path.home().absolute()
-    canonical_home = home.resolve()
+    canonical_home = home
+    if home_scopes:
+        with FileHelper(home) as home_files:
+            canonical_home = home_files.canonical_root
 
     def home_path(path: Path) -> Path:
         if path.is_relative_to(canonical_home):

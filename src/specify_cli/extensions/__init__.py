@@ -3195,101 +3195,106 @@ class ExtensionManager:
 
         output_journal = contextlib.nullcontext()
         if not generic_active:
-            project = self.project_root.resolve()
+            project = self.project_root.absolute()
             home_scopes = [
                 directory for directory, root in self._extension_skill_candidate_dirs().items()
                 if root != project
             ]
             output_journal = extension_registration_journal(self.project_root, home_scopes)
-        with output_journal, track_skill_resource_writes() as attempt_resource_writes:
-            try:
-                # Register commands with AI agents (active integration only, #2948)
-                resource_hashes = {} if did_remove else copy.deepcopy(previous_resource_hashes)
+        resource_hashes = {} if did_remove else copy.deepcopy(previous_resource_hashes)
+        hook_executor = HookExecutor(self.project_root)
 
-                for command in manifest.commands:
-                    if command.get("resources"):
-                        resolve_skill_resources(dest_dir, command["resources"])
-                registered_commands = {}
-                if register_commands:
-                    registered_commands = self._register_commands_for_active_agent(
-                        manifest, dest_dir, link_outputs=link_commands,
-                        previous_resource_hashes=previous_resource_hashes,
-                        resource_hashes=resource_hashes, overwrite_modified=force,
-                    )
+        def publish_outputs() -> None:
+            nonlocal hooks_started, registry_started
 
-                # Auto-register extension commands as agent skills when skills mode
-                # was used during project initialisation (feature parity).
-                registered_skills = self._register_extension_skills(
+            # Register commands with AI agents (active integration only, #2948)
+            for command in manifest.commands:
+                if command.get("resources"):
+                    resolve_skill_resources(dest_dir, command["resources"])
+            registered_commands = {}
+            if register_commands:
+                registered_commands = self._register_commands_for_active_agent(
                     manifest, dest_dir, link_outputs=link_commands,
-                    previous_resource_hashes=resource_hashes,
+                    previous_resource_hashes=previous_resource_hashes,
                     resource_hashes=resource_hashes, overwrite_modified=force,
                 )
-                if register_commands and generic_active and manifest.commands:
-                    expected = set(names)
-                    actual = set(
-                        registered_skills if skills else registered_commands.get("generic", [])
+
+            # Auto-register extension commands as agent skills when skills mode
+            # was used during project initialisation (feature parity).
+            registered_skills = self._register_extension_skills(
+                manifest, dest_dir, link_outputs=link_commands,
+                previous_resource_hashes=resource_hashes,
+                resource_hashes=resource_hashes, overwrite_modified=force,
+            )
+            if register_commands and generic_active and manifest.commands:
+                expected = set(names)
+                actual = set(
+                    registered_skills if skills else registered_commands.get("generic", [])
+                )
+                missing = expected - actual
+                if missing:
+                    raise ExtensionError(
+                        "Cannot register generic extension commands: missing invocation "
+                        f"artifacts for {', '.join(sorted(missing))}"
                     )
-                    missing = expected - actual
-                    if missing:
-                        raise ExtensionError(
-                            "Cannot register generic extension commands: missing invocation "
-                            f"artifacts for {', '.join(sorted(missing))}"
-                        )
-                generic_hashes = (
-                    self._generic_artifact_hashes(registered_commands, registered_skills)
-                    if generic_active else {}
-                )
+            generic_hashes = (
+                self._generic_artifact_hashes(registered_commands, registered_skills)
+                if generic_active else {}
+            )
 
-                # Register hooks and update installed list in extensions.yml
-                hook_executor = HookExecutor(self.project_root)
-                hooks_started = True
-                hook_executor.register_hooks(manifest)
+            # Register hooks and update installed list in extensions.yml
+            hooks_started = True
+            hook_executor.register_hooks(manifest)
 
-                # Restore config files from backup when --force triggered a removal.
-                # Only restore *.yml config files to match what remove() backs up,
-                # so unexpected artifacts in .backup/ are not resurrected.
-                if did_remove:
-                    backup_config_dir = self.extensions_dir / ".backup" / manifest.id
-                    if backup_config_dir.is_symlink():
-                        backup_config_dir.unlink()
-                    elif backup_config_dir.is_dir():
-                        for cfg_file in backup_config_dir.iterdir():
-                            if (
-                                cfg_file.is_file()
-                                and not cfg_file.is_symlink()
-                                and (
-                                    cfg_file.name.endswith("-config.yml")
-                                    or cfg_file.name.endswith("-config.local.yml")
-                                )
-                            ):
-                                with changing_file(dest_dir / cfg_file.name):
-                                    shutil.copy2(cfg_file, dest_dir / cfg_file.name)
-                    elif backup_config_dir.exists():
-                        backup_config_dir.unlink()
+            # Restore config files from backup when --force triggered a removal.
+            # Only restore *.yml config files to match what remove() backs up,
+            # so unexpected artifacts in .backup/ are not resurrected.
+            if did_remove:
+                backup_config_dir = self.extensions_dir / ".backup" / manifest.id
+                if backup_config_dir.is_symlink():
+                    backup_config_dir.unlink()
+                elif backup_config_dir.is_dir():
+                    for cfg_file in backup_config_dir.iterdir():
+                        if (
+                            cfg_file.is_file()
+                            and not cfg_file.is_symlink()
+                            and (
+                                cfg_file.name.endswith("-config.yml")
+                                or cfg_file.name.endswith("-config.local.yml")
+                            )
+                        ):
+                            with changing_file(dest_dir / cfg_file.name):
+                                shutil.copy2(cfg_file, dest_dir / cfg_file.name)
+                elif backup_config_dir.exists():
+                    backup_config_dir.unlink()
 
-                normalized_catalog_name = (
-                    catalog_name.strip() if isinstance(catalog_name, str) else ""
-                )
-                source = (
-                    {"kind": "catalog", "catalog": normalized_catalog_name}
-                    if normalized_catalog_name
-                    else "local"
-                )
-                registry_started = True
-                registry_entry = {
-                    "version": manifest.version,
-                    "source": source,
-                    "manifest_hash": manifest.get_hash(),
-                    "enabled": True,
-                    "priority": priority,
-                    "registered_commands": registered_commands,
-                    "registered_skills": registered_skills,
-                }
-                if resource_hashes:
-                    registry_entry["skill_resource_hashes"] = resource_hashes
-                if generic_active:
-                    registry_entry["generic_artifact_hashes"] = generic_hashes
-                self.registry.add(manifest.id, registry_entry)
+            normalized_catalog_name = (
+                catalog_name.strip() if isinstance(catalog_name, str) else ""
+            )
+            source = (
+                {"kind": "catalog", "catalog": normalized_catalog_name}
+                if normalized_catalog_name
+                else "local"
+            )
+            registry_started = True
+            registry_entry = {
+                "version": manifest.version,
+                "source": source,
+                "manifest_hash": manifest.get_hash(),
+                "enabled": True,
+                "priority": priority,
+                "registered_commands": registered_commands,
+                "registered_skills": registered_skills,
+            }
+            if resource_hashes:
+                registry_entry["skill_resource_hashes"] = resource_hashes
+            if generic_active:
+                registry_entry["generic_artifact_hashes"] = generic_hashes
+            self.registry.add(manifest.id, registry_entry)
+
+        with output_journal, track_skill_resource_writes() as attempt_resource_writes:
+            try:
+                publish_outputs()
             except Exception as exc:
                 # Any failed commit must retire outputs before the original error
                 # is re-raised, including errors from hook serialization.

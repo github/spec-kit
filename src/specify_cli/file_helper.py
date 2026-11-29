@@ -252,6 +252,11 @@ class FileHelper:
             object.__setattr__(self, "_windows_root_handle", windows_root_handle)
             object.__setattr__(self, "_root_cleanup", finalize(self, resources.pop_all().close))
 
+    @property
+    def canonical_root(self) -> Path:
+        """Return the resolved identity of the trusted operation root."""
+        return self._canonical_root
+
     def close(self) -> None:
         """Release retained root handles; closing more than once is harmless."""
         self._root_cleanup()
