@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from pathlib import PurePosixPath
+from pathlib import Path
 
 import typer
 from rich.markup import escape
@@ -17,7 +17,6 @@ from ..integration_state import (
 )
 from ._commands import integration_app
 from ._lifecycle import external_lifecycle, lifecycle_owns_rollback, lifecycle_success
-from .installer import _paths_overlap
 from ._helpers import _MANIFEST_READ_ERRORS, _SharedTemplateRefreshError, _clear_init_options_for_integration, _cli_error_detail, _cli_phase_label, _get_speckit_version, _preflight_setup_or_exit, _read_integration_json, _register_extensions_for_agent, _register_presets_for_agent, _remove_integration_json, _resync_manifest_after_registration, _resolve_integration_options, _resolve_script_type, _set_default_integration, _set_default_integration_or_exit, _snapshot_manifest_before_registration, _unregister_extensions_for_agent, _unregister_presets_for_agent, _write_integration_json
 
 
@@ -35,41 +34,53 @@ def _missing_required_options(integration, parsed_options) -> list[str]:
 def _setup_output_matcher(integration, project_root, parsed_options, raw_options):
     """Return a predicate for the project paths ``setup()`` writes commands to.
 
-    Skills mode writes ``<skills dir>/<skill>/SKILL.md`` under the agent's
-    skills directory (``_get_skills_dir``: ``.github/skills`` for Copilot,
-    ``.bob/skills`` for Bob); command mode writes flat
-    ``<registrar dir>/<name><extension>`` files. Generic names its outputs
-    under ``--commands-dir`` through ``upgrade_output_folders()``. Companion
-    ``.prompt.md`` wrappers (Copilot commands mode, RovoDev) are left out:
-    no other integration writes files with those names.
+    Command mode writes ``<registrar dir>/<command_filename()>``. Skills mode
+    writes ``speckit-<name>/SKILL.md`` under ``skills_dest()`` for skills
+    integrations, and under ``_get_skills_dir()`` for command integrations in
+    skills mode (``.github/skills`` for Copilot, ``.bob/skills`` for Bob).
+    Generic reports its outputs through ``upgrade_output_folders()``. A
+    home-scoped directory (Hermes) counts only where it lies inside the
+    project. Paths are compared after resolving symlinks, as ``setup()``
+    writes through them. Companion ``.prompt.md`` wrappers (Copilot commands
+    mode, RovoDev) are left out: no other integration writes those names.
     """
-    outputs = set(integration.upgrade_output_folders(project_root, parsed_options, raw_options))
-    layout = None
-    if integration.key != "generic":
-        if integration.is_skills_mode(parsed_options, project_root):
+    def resolved(path: Path) -> str:
+        return os.path.normcase(str(path.resolve()))
+
+    files: set[str] = set()
+    folders: set[str] = set()
+    if integration.key == "generic":
+        folders.update(
+            resolved(project_root / output)
+            for output in integration.upgrade_output_folders(project_root, parsed_options, raw_options)
+        )
+    else:
+        registrar = integration.registrar_config or {}
+        directory = registrar.get("dir") or ""
+        skills = integration.is_skills_mode(parsed_options, project_root)
+        if directory.startswith("~"):
+            base = Path.home() / directory[1:].lstrip("/")
+        elif skills and registrar.get("extension") == "/SKILL.md":
+            base = integration.skills_dest(project_root)
+        elif skills:
             from .. import _get_skills_dir
 
-            skills_dir = _get_skills_dir(project_root, integration.key)
-            layout = (skills_dir.relative_to(project_root).as_posix(), "/SKILL.md")
+            base = _get_skills_dir(project_root, integration.key)
         else:
-            registrar = integration.registrar_config or {}
-            if registrar.get("dir"):
-                layout = (registrar["dir"], registrar.get("extension") or ".md")
+            base = project_root / directory if directory else None
+        if base is not None and base.resolve().is_relative_to(project_root.resolve()):
+            for template in integration.list_command_templates():
+                if skills:
+                    target = base / f"speckit-{template.stem.replace('.', '-')}" / "SKILL.md"
+                else:
+                    target = base / integration.command_filename(template.stem)
+                files.add(resolved(target))
 
     def writes(rel: str) -> bool:
-        if any(_paths_overlap(rel, output) for output in outputs):
-            return True
-        if layout is None:
-            return False
-        directory, suffix = layout
-        parts = tuple(part.casefold() for part in PurePosixPath(rel).parts)
-        base = tuple(part.casefold() for part in PurePosixPath(directory).parts)
-        if parts[:len(base)] != base:
-            return False
-        rest = parts[len(base):]
-        if suffix == "/SKILL.md":
-            return len(rest) == 2 and rest[1] == "skill.md"
-        return len(rest) == 1 and rest[0].endswith(suffix.casefold())
+        path = resolved(project_root / rel)
+        return path in files or any(
+            path == folder or path.startswith(folder + os.sep) for folder in folders
+        )
 
     return writes
 

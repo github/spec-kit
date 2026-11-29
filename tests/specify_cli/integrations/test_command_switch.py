@@ -1670,9 +1670,7 @@ def _setup_output_cases():
 
     cases = []
     for key, integration in sorted(INTEGRATION_REGISTRY.items()):
-        # "none" writes no commands; Hermes writes its skills under the home
-        # directory, where no project file can collide with them.
-        if key == "none" or (integration.registrar_config or {}).get("dir", "").startswith("~"):
+        if key == "none":
             continue
         names = {option.name for option in integration.options()}
         base = "--commands-dir .myagent/out" if key == "generic" else ""
@@ -1704,5 +1702,79 @@ def test_setup_output_matcher_matches_every_command_file(tmp_path, monkeypatch, 
         if "speckit" in rel and not rel.startswith(".specify/") and not rel.endswith(".prompt.md")
     }
 
-    assert commands
+    # Hermes writes its skills under the home directory, so no project file.
+    assert commands or key == "hermes"
     assert {rel for rel in manifest["files"] if writes(rel)} == commands
+
+
+def test_switch_to_hermes_keeps_project_local_generic_skill(tmp_path, monkeypatch):
+    """Hermes writes under the home directory, not the project's .hermes/skills."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    project = _init_project(tmp_path, "generic", "--commands-dir .hermes/skills --skills")
+    skill = project / ".hermes/skills/speckit-plan/SKILL.md"
+    content = skill.read_bytes() + b"\nUser's planning instructions\n"
+    skill.write_bytes(content)
+
+    result = _run_in_project(project, ["integration", "switch", "hermes"])
+
+    assert result.exit_code == 0, result.output
+    assert skill.read_bytes() == content
+    assert (tmp_path / "home/.hermes/skills/speckit-plan/SKILL.md").is_file()
+
+
+@pytest.mark.parametrize(
+    ("target", "directory", "written"),
+    [("cline", ".clinerules/workflows", "speckit-plan.md"), ("junie", ".junie/commands", "speckit-plan.md")],
+)
+def test_switch_keeps_generic_command_the_target_names_differently(tmp_path, target, directory, written):
+    """Cline and Junie name commands speckit-<name>.md, not generic's speckit.<name>.md."""
+    project = _init_project(tmp_path, "generic", f"--commands-dir {directory}")
+    command = project / directory / "speckit.plan.md"
+    content = command.read_bytes() + b"\nUser's planning instructions\n"
+    command.write_bytes(content)
+
+    result = _run_in_project(project, ["integration", "switch", target])
+
+    assert result.exit_code == 0, result.output
+    assert command.read_bytes() == content
+    assert (project / directory / written).is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need extra privileges on Windows")
+def test_switch_guard_sees_skills_through_a_symlinked_agent_directory(tmp_path):
+    """setup() writes through a symlinked .agents, so the guard compares resolved paths."""
+    project = _init_project(tmp_path, "generic", "--commands-dir .shared/skills --skills")
+    (project / ".agents").symlink_to(".shared", target_is_directory=True)
+    skill = project / ".shared/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "codex"])
+
+    assert result.exit_code == 1, result.output
+    assert ".shared/skills/speckit-plan/SKILL.md" in result.output
+    assert _project_file_state(project) == before
+
+
+def test_setup_output_matcher_uses_skills_dest_of_a_custom_skills_integration(tmp_path):
+    """An adapter's commands_subdir moves its skills; the guard follows skills_dest()."""
+    from specify_cli.integrations.base import SkillsIntegration
+    from specify_cli.integrations.command_switch import _setup_output_matcher
+    from specify_cli.integrations.manifest import IntegrationManifest
+
+    class AbilitiesIntegration(SkillsIntegration):
+        key = "abilities-test"
+        config = {"name": "Abilities", "folder": ".abilities/", "commands_subdir": "abilities"}
+        registrar_config = {
+            "dir": ".abilities/abilities", "format": "markdown",
+            "args": "$ARGUMENTS", "extension": "/SKILL.md",
+        }
+
+    integration = AbilitiesIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path, version="0")
+    integration.setup(tmp_path, manifest, parsed_options=None, script_type="sh")
+    writes = _setup_output_matcher(integration, tmp_path, None, None)
+
+    assert manifest.files
+    assert all(rel.startswith(".abilities/abilities/") and writes(rel) for rel in manifest.files)
+    assert not writes(".abilities/skills/speckit-plan/SKILL.md")
