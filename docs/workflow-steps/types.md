@@ -392,7 +392,9 @@ interpolation: `COUNT: "n={{ inputs.count }}"` produces `n=42` for integer
 representation. To serialize structured data explicitly, use `to_json`.
 
 Bindings override inherited environment values for that subprocess only;
-they do not modify the parent process or subsequent steps. An empty string is
+they do not modify the parent process or subsequent steps. The shell step drops
+inherited `SPECKIT_ADDITIONAL_CONTEXT` (see [Additional Context for Command Steps](#additional-context-for-command-steps)),
+but an explicit `env:` binding can set it. An empty string is
 valid. `SPECKIT_WORKFLOW_DIR` is reserved (case-insensitively) and cannot be
 overridden. Keep environment names and executable-loading settings under the
 workflow author's control: environment binding is a data channel, not a sandbox.
@@ -413,7 +415,7 @@ For example, `PATH` selects executables, `PYTHONPATH` affects Python imports,
 startup behavior. Native loaders and other programs have their own settings;
 these examples are not an exhaustive list. A fixed `run` can therefore execute
 different code even with `strict: true` and no `eval`. Strict mode neither
-filters execution-controlling bindings nor cleans the inherited environment.
+filters execution-controlling bindings nor otherwise cleans the inherited environment.
 Keep those settings literal and author-vetted, or constrain dynamic values to
 an approved set of trusted paths/options. Use unconstrained input or agent
 output only for application-data variables whose consumers handle it as data.

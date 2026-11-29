@@ -1782,9 +1782,9 @@ def _remove_native_event_hooks(
     if not config_file:
         return
     config_path = project_root / config_file
-    _ensure_safe_destination(config_path, project_root)
     if not config_path.exists():
         return
+    _ensure_safe_destination(config_path, project_root)
     removed = False
     if fmt == "copilot-json":
         removed = _remove_copilot_entries(config_path, project_root=project_root)

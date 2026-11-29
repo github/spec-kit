@@ -2807,6 +2807,63 @@ class TestSafeWriteDestination:
         # No content written through the symlink.
         assert not (outside / "settings.json").exists()
 
+    @pytest.mark.parametrize("operation", ["remove", "disable"])
+    @pytest.mark.parametrize("config_state", ["absent", "dangling", "present"])
+    def test_copilot_cleanup_with_symlinked_config_parent(self, tmp_path, operation, config_state):
+        project = tmp_path / "project"
+        outside = tmp_path / "outside"
+        (project / ".github").mkdir(parents=True)
+        outside.mkdir()
+        hooks = project / ".github/hooks"
+        try:
+            hooks.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("Directory links are unavailable")
+        config = outside / "speckit.json"
+        content = '{"hooks": {"sessionStart": [{"__speckit_event__": true}]}}'
+        if config_state == "present":
+            config.write_text(content, encoding="utf-8")
+        elif config_state == "dangling":
+            try:
+                config.symlink_to(outside / "missing.json")
+            except (OSError, NotImplementedError):
+                pytest.skip("File links are unavailable")
+        integration = CopilotIntegration()
+        manifest = IntegrationManifest(integration.key, project)
+
+        def cleanup():
+            if operation == "remove":
+                remove_integration_events(integration, project, manifest)
+            else:
+                install_integration_events(integration, project, manifest, {})
+
+        if config_state == "present":
+            with pytest.raises(ValueError, match="(?i)symlink|escapes|outside"):
+                cleanup()
+            assert config.read_text(encoding="utf-8") == content
+        else:
+            cleanup()
+            assert not config.exists()
+            assert config.is_symlink() is (config_state == "dangling")
+        assert hooks.is_symlink()
+
+    @pytest.mark.parametrize("operation", ["remove", "disable"])
+    def test_copilot_cleanup_with_dangling_config_symlink(self, tmp_path, operation):
+        config = tmp_path / ".github/hooks/speckit.json"
+        config.parent.mkdir(parents=True)
+        try:
+            config.symlink_to(tmp_path / "missing.json")
+        except (OSError, NotImplementedError):
+            pytest.skip("File links are unavailable")
+        integration = CopilotIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        if operation == "remove":
+            remove_integration_events(integration, tmp_path, manifest)
+        else:
+            install_integration_events(integration, tmp_path, manifest, {})
+        assert config.is_symlink()
+        assert not config.exists()
+
     def test_toml_teardown_rejects_symlinked_config(self, tmp_path):
         """R3: TOML teardown validates the destination before read/write, so a
         symlink swap after install can't make uninstall overwrite an external
