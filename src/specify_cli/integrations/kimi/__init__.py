@@ -110,6 +110,21 @@ class KimiIntegration(SkillsIntegration):
             ),
         ]
 
+    def preflight_setup(
+        self,
+        project_root: Path,
+        parsed_options: dict[str, Any] | None = None,
+        *,
+        script_type: str | None = None,
+    ) -> None:
+        """Refuse a symlinked skills destination before anything is removed."""
+        skills_dir = self.skills_dest(project_root)
+        if _has_symlinked_component(skills_dir, project_root):
+            raise ValueError(
+                f"Skills destination {skills_dir} contains a symlinked "
+                f"path component; refusing to install into it."
+            )
+
     def setup(
         self,
         project_root: Path,

@@ -31,23 +31,32 @@ def _missing_required_options(integration, parsed_options) -> list[str]:
     return missing
 
 
-def _setup_output_matcher(integration, project_root, parsed_options, raw_options):
+def _file_identity(path: Path) -> tuple[int, int] | None:
+    """Return the device and inode of an existing file, else ``None``."""
+    try:
+        stat = path.stat()
+    except (OSError, ValueError):
+        return None
+    return (stat.st_dev, stat.st_ino) if stat.st_ino else None
+
+
+def _setup_output_matcher(integration, project_root, parsed_options, raw_options, *, commands=None):
     """Return a predicate for the project paths ``setup()`` writes commands to.
 
     Command mode writes ``<directory>/<command_filename()>``; skills mode writes
     ``<directory>/speckit-<name>/SKILL.md``. The directory is generic's
-    ``--commands-dir``, ``skills_dest()`` for skills integrations,
-    ``_get_skills_dir()`` for command integrations in skills mode
-    (``.github/skills`` for Copilot, ``.bob/skills`` for Bob), and otherwise the
-    registrar directory. A home-scoped directory (Hermes) counts only where it
-    lies inside the project. Each planned file and each checked file is
-    resolved, so a symlinked directory or ``SKILL.md`` that ``setup()`` would
-    write through is compared by its target. Companion ``.prompt.md`` wrappers
-    (Copilot commands mode, RovoDev) are left out: no other integration writes
-    those names.
+    ``--commands-dir``, the home directory for Hermes, ``skills_dest()`` for
+    skills integrations, ``_get_skills_dir()`` for command integrations in
+    skills mode (``.github/skills`` for Copilot, ``.bob/skills`` for Bob), and
+    otherwise ``commands_dest()``. Copilot's commands mode and RovoDev also
+    write ``.prompt.md`` wrappers, and RovoDev writes ``.rovodev/prompts.yml``.
+    A path matches when it names a planned file or is the same file as an
+    existing one (device and inode), so symlinks, hard links and
+    case-insensitive spellings that ``setup()`` would write through match too.
+    ``commands`` limits the plan to those command names (``speckit.<name>``
+    or ``speckit-<name>``), without the wrappers.
     """
-    def resolved(path: Path) -> str:
-        return os.path.normcase(str(path.resolve()))
+    from .base import SkillsIntegration
 
     registrar = integration.registrar_config or {}
     directory = registrar.get("dir") or ""
@@ -60,28 +69,81 @@ def _setup_output_matcher(integration, project_root, parsed_options, raw_options
         base = project_root / commands_dir if isinstance(commands_dir, str) else None
     elif directory.startswith("~"):
         base = Path.home() / directory[1:].lstrip("/")
-    elif skills and registrar.get("extension") == "/SKILL.md":
+    elif skills and isinstance(integration, SkillsIntegration):
         base = integration.skills_dest(project_root)
     elif skills:
         from .. import _get_skills_dir
 
         base = _get_skills_dir(project_root, integration.key)
     else:
-        base = project_root / directory if directory else None
+        try:
+            base = integration.commands_dest(project_root)
+        except ValueError:
+            base = None
 
-    files: set[str] = set()
-    if base is not None and base.resolve().is_relative_to(project_root.resolve()):
-        for template in integration.list_command_templates():
+    planned: list[Path] = []
+    if base is not None:
+        stems = [
+            template.stem for template in integration.list_command_templates()
+            if commands is None
+            or f"speckit.{template.stem}" in commands
+            or f"speckit-{template.stem.replace('.', '-')}" in commands
+        ]
+        for stem in stems:
             if skills:
-                target = base / f"speckit-{template.stem.replace('.', '-')}" / "SKILL.md"
+                planned.append(base / f"speckit-{stem.replace('.', '-')}" / "SKILL.md")
             else:
-                target = base / integration.command_filename(template.stem)
-            files.add(resolved(target))
+                planned.append(base / integration.command_filename(stem))
+        if commands is None and integration.key == "copilot" and not skills:
+            planned += [project_root / ".github/prompts" / f"speckit.{stem}.prompt.md" for stem in stems]
+        elif commands is None and integration.key == "rovodev" and stems:
+            prompts = project_root / ".rovodev/prompts"
+            planned += [prompts / f"speckit-{stem.replace('.', '-')}.prompt.md" for stem in stems]
+            planned.append(project_root / ".rovodev/prompts.yml")
+
+    paths = {os.path.normcase(os.path.abspath(path)) for path in planned}
+    identities = {_file_identity(path) for path in planned} - {None}
 
     def writes(rel: str) -> bool:
-        return resolved(project_root / rel) in files
+        path = project_root / rel
+        return os.path.normcase(os.path.abspath(path)) in paths or _file_identity(path) in identities
 
     return writes
+
+
+def _preset_commands(project_root: Path, agent_key: str) -> set[str]:
+    """Return the command names presets registered for *agent_key*."""
+    from ..presets import PresetRegistry
+
+    try:
+        packs = PresetRegistry(project_root / ".specify" / "presets").list()
+    except (OSError, ValueError):
+        return set()
+    names: set[str] = set()
+    for metadata in packs.values():
+        for field in ("registered_commands", "registered_skills"):
+            registered = metadata.get(field)
+            agent_names = registered.get(agent_key) if isinstance(registered, dict) else None
+            if isinstance(agent_names, list):
+                names.update(name for name in agent_names if isinstance(name, str))
+    return names
+
+
+def _exit_if_setup_overwrites_modified(target, target_writes, manifest, removed_anyway=None) -> None:
+    """Refuse before teardown when target setup would overwrite a modified file."""
+    overwritten = [
+        rel for rel in manifest.check_modified()
+        if target_writes(rel) and not (removed_anyway and removed_anyway(rel))
+    ]
+    if overwritten:
+        console.print(
+            f"[red]Error:[/red] Switching to '{escape(target)}' would overwrite "
+            "modified files in its output directory:"
+        )
+        for rel in overwritten:
+            console.print(f"    {escape(rel)}")
+        console.print("Use [cyan]--force[/cyan] to overwrite them. No files were changed.")
+        raise typer.Exit(1)
 
 
 @integration_app.command("switch")
@@ -244,21 +306,28 @@ def integration_switch(
             # command files, possibly at the same paths (Antigravity and Codex
             # both use .agents/skills; generic writes wherever --commands-dir
             # points). Refuse before removing anything when a modified file is
-            # where the target writes, unless --force.
+            # where the target writes, unless --force. Preset overrides for the
+            # old agent count as modified (the manifest keeps the core hashes)
+            # but are removed after teardown either way, so they don't count.
             if not force:
-                target_writes = _setup_output_matcher(
-                    target_integration, project_root, target_parsed_options, target_raw_options,
-                )
-                overwritten = [rel for rel in old_manifest.check_modified() if target_writes(rel)]
-                if overwritten:
-                    console.print(
-                        f"[red]Error:[/red] Switching to '{escape(target)}' would overwrite "
-                        "modified files in its output directory:"
+                preset_commands = _preset_commands(project_root, installed_key)
+                removed_anyway = None
+                if preset_commands:
+                    old_raw_options, old_parsed_options = _resolve_integration_options(
+                        current_integration, current, installed_key, None
                     )
-                    for rel in overwritten:
-                        console.print(f"    {escape(rel)}")
-                    console.print("Use [cyan]--force[/cyan] to overwrite them. No files were changed.")
-                    raise typer.Exit(1)
+                    removed_anyway = _setup_output_matcher(
+                        current_integration, project_root, old_parsed_options, old_raw_options,
+                        commands=preset_commands,
+                    )
+                _exit_if_setup_overwrites_modified(
+                    target,
+                    _setup_output_matcher(
+                        target_integration, project_root, target_parsed_options, target_raw_options,
+                    ),
+                    old_manifest,
+                    removed_anyway,
+                )
             removed, skipped = current_integration.teardown(
                 project_root, old_manifest, force=force,
             )
@@ -271,6 +340,14 @@ def integration_switch(
             console.print(f"Uninstalling unknown integration '{installed_key}' via manifest")
             try:
                 old_manifest = IntegrationManifest.load(installed_key, project_root)
+                if not force:
+                    _exit_if_setup_overwrites_modified(
+                        target,
+                        _setup_output_matcher(
+                            target_integration, project_root, target_parsed_options, target_raw_options,
+                        ),
+                        old_manifest,
+                    )
                 removed, skipped = old_manifest.uninstall(project_root, force=force)
                 if removed:
                     console.print(f"  Removed {len(removed)} file(s)")
