@@ -168,7 +168,14 @@ def _stable_release_tag_for_version(version_text: str) -> str | None:
     parsed = _parse_version_text(version_text)
     if parsed is None:
         return None
-    if parsed.pre or parsed.post or parsed.dev or parsed.local:
+    # `post` and `dev` are ints, so `.post0`/`.dev0` are 0 and falsy: compare
+    # against None instead of relying on truthiness.
+    if (
+        parsed.pre is not None
+        or parsed.post is not None
+        or parsed.dev is not None
+        or parsed.local is not None
+    ):
         return None
     release = parsed.release
     if len(release) != 3:
@@ -632,6 +639,8 @@ def _detect_install_method(
                     [uv_bin, "tool", "list"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=_TIER3_REGISTRY_TIMEOUT_SECS,
                     env=_scrubbed_env(),
                     check=False,
@@ -656,6 +665,8 @@ def _detect_install_method(
                     [pipx_bin, "list", "--json"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=_TIER3_REGISTRY_TIMEOUT_SECS,
                     env=_scrubbed_env(),
                     check=False,
@@ -1032,6 +1043,8 @@ def _verify_upgrade(plan: _UpgradePlan) -> str | None:
             check=False,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_VERIFY_TIMEOUT_SECS,
             env=_scrubbed_env(),
         )
