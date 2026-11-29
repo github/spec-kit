@@ -2555,6 +2555,37 @@ def _remove_toml_entries(dst: Path, *, project_root: Path) -> bool:
     return False
 
 
+def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]]:
+    """Read owned, correctly routed dispatcher handlers from Copilot hooks."""
+    config_file = getattr(integration, "events_config_file", None)
+    if not config_file:
+        return {}
+    existing = _load_user_json(project_root / config_file)
+    hooks = existing.get("hooks", {}) if existing is not None else {}
+    if not isinstance(hooks, dict):
+        return {}
+    target = "windows" if os.name == "nt" else "posix"
+    field = "powershell" if target == "windows" else "bash"
+    result: dict[str, list[str]] = {}
+    for canonical, native in getattr(integration, "CANONICAL_TO_NATIVE", {}).items():
+        entries = hooks.get(native, [])
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get(_SPECKIT_MARKER) is not True:
+                continue
+            command = entry.get(field)
+            if not isinstance(command, str):
+                continue
+            parsed = _parse_dispatcher_command(command, integration, project_root, target_os=target)
+            if parsed and parsed[1:] == (canonical, context_envelope_for(integration, canonical)):
+                result.setdefault(canonical, []).append(parsed[0])
+    return result
+
+
+_EVENT_HANDLER_READERS["copilot-json"] = _read_copilot_json_handlers
+
+
 def _merge_copilot_json(dst: Path, new_hooks: dict[str, list], *, project_root: Path) -> bool:
     """Merge Specify-owned hooks into Copilot's dedicated hooks JSON (#8).
 

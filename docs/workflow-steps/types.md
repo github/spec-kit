@@ -71,7 +71,9 @@ integrations:
 An override replaces the integration's entire event map, so include any other
 handlers you want to keep.
 
-No built-in integration declares support yet.
+| Integration | Guide and agent-side preconditions |
+| ----------- | ---------------------------------- |
+| `copilot` | [Copilot](../integrations/copilot.md#additional-context-and-folder-trust) |
 
 An integration's agent-side trust, authentication, and feature gates are
 outside Spec Kit's control. Older external adapters that override

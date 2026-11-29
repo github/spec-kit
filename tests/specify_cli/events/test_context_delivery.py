@@ -523,6 +523,7 @@ def test_invalid_installed_native_handler_is_rejected(tmp_path, installed, damag
 
 
 def test_unreadable_handler_report_and_unknown_format(tmp_path, installed, monkeypatch):
+    monkeypatch.setattr(installed, "events_format", "unknown-format")
     assert IntegrationBase.installed_event_handlers(installed, tmp_path) is None
     monkeypatch.setattr(installed, "installed_event_handlers", lambda root: None)
     error = context_delivery_error(installed, tmp_path)
@@ -564,12 +565,14 @@ def test_default_handler_reader_dispatches_by_format(tmp_path, monkeypatch):
     assert seen == [(integration, tmp_path)]
 
 
-def test_copilot_is_not_a_context_delivery_declarer(tmp_path):
+def test_copilot_is_a_context_delivery_declarer(tmp_path):
     copilot = get_integration("copilot")
-    assert resolve_events("copilot", copilot.config, tmp_path, None) == {}
+    assert resolve_events("copilot", copilot.config, tmp_path, None) == {
+        "session_start": [{"command": ADDITIONAL_CONTEXT_HANDLER}]
+    }
     error = context_delivery_error(copilot, tmp_path)
-    assert "not declared" in error
-    assert "Supporting integrations: none" in error
+    assert "not installed" in error
+    assert "Supporting integrations: copilot" in error
 
 
 def test_parse_dispatcher_with_project_venv_interpreter(tmp_path):

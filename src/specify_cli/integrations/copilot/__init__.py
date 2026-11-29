@@ -184,6 +184,7 @@ class CopilotIntegration(IntegrationBase):
     }
     events_config_file = ".github/hooks/speckit.json"
     events_format = "copilot-json"
+    context_delivery_events = frozenset({"session_start"})
     # Copilot consumes additionalContext from sessionStart and drops command
     # hook output from userPromptSubmitted.
     events_context_envelope = {
