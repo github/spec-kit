@@ -191,3 +191,19 @@ def test_unlink_in_directory_preserves_concurrent_replacements(tmp_path, monkeyp
             assert not (tmp_path / "retained" / "SKILL.md").exists()
     elif swap_at in ("after_unlink", "before_rmdir_self") or not descriptor_io:
         assert directory.is_dir()
+
+
+def test_changing_file_reports_completion_when_mutation_raises(tmp_path):
+    path = tmp_path / "file.txt"
+    observed = []
+    token = _file_changes.file_change_observer.set(lambda *args: observed.append(args))
+    try:
+        with pytest.raises(RuntimeError, match="mutation failed"), _file_changes.changing_file(
+            path
+        ):
+            path.write_text("partial")
+            raise RuntimeError("mutation failed")
+    finally:
+        _file_changes.file_change_observer.reset(token)
+
+    assert observed == [(path, True, False), (path, False, False)]

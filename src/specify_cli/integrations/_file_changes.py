@@ -69,8 +69,10 @@ def after_file_change(path: Path) -> None:
 def changing_file(path: Path, *, removal: bool = False):
     """Journal a host mutation without claiming the file for uninstall."""
     before_file_change(path, removal=removal)
-    yield
-    after_file_change(path)
+    try:
+        yield
+    finally:
+        after_file_change(path)
 
 
 def write_text(path: Path, content: str, *, encoding: str = "utf-8", errors: str | None = None) -> int:
