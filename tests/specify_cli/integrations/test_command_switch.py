@@ -1576,3 +1576,59 @@ def test_switch_shared_agent_root_with_distinct_command_directories(tmp_path):
     assert result.exit_code == 0, result.output
     assert command.read_bytes() == content
     assert (project / ".agents/skills/speckit-plan/SKILL.md").is_file()
+
+
+@pytest.mark.parametrize("direction", ["codex-to-generic", "generic-to-codex"])
+def test_switch_generic_sharing_skills_directory_requires_force(tmp_path, direction):
+    """generic with --commands-dir .agents/skills --skills writes where Codex does."""
+    generic_options = "--commands-dir .agents/skills --skills"
+    if direction == "codex-to-generic":
+        project = _init_project(tmp_path, "codex")
+        args = [
+            "integration", "switch", "generic",
+            "--script", "sh", "--integration-options", generic_options,
+        ]
+    else:
+        project = _init_project(tmp_path, "generic", generic_options)
+        args = ["integration", "switch", "codex"]
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, args)
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert _project_file_state(project) == before
+
+
+def test_switch_ignores_modified_files_outside_target_directory(tmp_path):
+    """An edited Codex event config does not block a switch to Antigravity."""
+    project = tmp_path / "proj"
+    (project / ".specify").mkdir(parents=True)
+    (project / ".specify" / "integration-events.yml").write_text(
+        "integrations:\n  codex:\n    events:\n      session_start:\n"
+        "        command: speckit.plan\n",
+        encoding="utf-8",
+    )
+    result = _run_in_project(project, [
+        "init", "--here", "--force", "--integration", "codex",
+        "--script", "sh", "--ignore-agent-tools",
+    ])
+    assert result.exit_code == 0, result.output
+    manifest = json.loads(
+        (project / ".specify/integrations/codex.manifest.json").read_text(encoding="utf-8")
+    )
+    assert ".codex/config.toml" in manifest["files"]
+    config = project / ".codex" / "config.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8") + '\n[profiles.mine]\nmodel = "my-model"\n',
+        encoding="utf-8",
+    )
+
+    result = _run_in_project(project, ["integration", "switch", "agy"])
+
+    assert result.exit_code == 0, result.output
+    assert '[profiles.mine]\nmodel = "my-model"' in config.read_text(encoding="utf-8")
+    state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+    assert state["default_integration"] == "agy"

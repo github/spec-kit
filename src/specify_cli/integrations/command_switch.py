@@ -187,20 +187,29 @@ def integration_switch(
                     f"run [cyan]specify integration uninstall {installed_key}[/cyan], then retry."
                 )
                 raise typer.Exit(1)
-            # A shared output directory (e.g. Antigravity -> Codex) lets
-            # target setup overwrite files teardown would preserve. Refuse
-            # before removing anything unless the user authorizes that loss.
-            current_dir = (current_integration.registrar_config or {}).get("dir")
-            target_dir = (target_integration.registrar_config or {}).get("dir")
-            if not force and current_dir and target_dir and _paths_overlap(current_dir, target_dir):
-                modified = old_manifest.check_modified()
-                if modified:
+            # Teardown keeps modified files, but target setup then writes into
+            # its own output directory, which can be the same one (Antigravity
+            # and Codex both use .agents/skills; generic writes wherever
+            # --commands-dir points). Refuse before removing anything when a
+            # modified file lies where the target writes, unless --force.
+            if not force:
+                target_roots = set(target_integration.upgrade_output_folders(
+                    project_root, target_parsed_options, target_raw_options,
+                ))
+                target_dir = (target_integration.registrar_config or {}).get("dir")
+                if target_dir:
+                    target_roots.add(target_dir)
+                overwritten = [
+                    rel for rel in old_manifest.check_modified()
+                    if any(_paths_overlap(rel, root) for root in target_roots)
+                ]
+                if overwritten:
                     console.print(
-                        "[red]Error:[/red] The target integration shares the current "
-                        "integration's output directory and would overwrite modified files:"
+                        f"[red]Error:[/red] Switching to '{escape(target)}' would overwrite "
+                        "modified files in its output directory:"
                     )
-                    for rel in modified:
-                        console.print(f"    {rel}")
+                    for rel in overwritten:
+                        console.print(f"    {escape(rel)}")
                     console.print("Use [cyan]--force[/cyan] to overwrite them. No files were changed.")
                     raise typer.Exit(1)
             removed, skipped = current_integration.teardown(
