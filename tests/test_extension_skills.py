@@ -3407,6 +3407,44 @@ class TestExtensionSkillUnregistration:
             "a directory outside the project is never recorded"
         )
 
+    def test_retained_record_io_preserves_a_symlink_destination(self, project_dir):
+        if not _can_create_symlink(project_dir):
+            pytest.skip("symlinks not supported")
+        manager = ExtensionManager(project_dir)
+        record = manager._retained_skill_dirs_file()
+        record.parent.mkdir(parents=True)
+        other = project_dir / "other.json"
+        original = '{"unrelated": ["keep"]}'
+        other.write_text(original, encoding="utf-8")
+        record.symlink_to(other)
+
+        assert manager._load_retained_skill_dirs() == {}
+        manager._save_retained_skill_dirs({"test-ext": ["skills/original"]})
+        assert record.is_symlink()
+        assert other.read_text(encoding="utf-8") == original
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX directory permissions required")
+    def test_removal_rollback_restores_skill_directory_mode(self, project_dir, temp_dir):
+        from specify_cli.integrations._lifecycle import _journalled
+
+        project_dir = project_dir.resolve()
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+        directory = project_dir / ".augment/skills/speckit-test-ext-hello"
+        skill = directory / "SKILL.md"
+        original = skill.read_bytes()
+        directory.chmod(0o700)
+
+        with pytest.raises(RuntimeError, match="later integration failure"):
+            with _journalled(project_dir, [directory], [], {"retained": False}):
+                manager._unregister_extension_skills([directory.name], "test-ext")
+                assert not directory.exists()
+                raise RuntimeError("later integration failure")
+
+        assert skill.read_bytes() == original
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+
     @pytest.mark.parametrize("symlink_at_parent", [False, True])
     def test_retained_skill_dir_key_requires_real_directories(
         self, project_dir, symlink_at_parent

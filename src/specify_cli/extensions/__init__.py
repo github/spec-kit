@@ -2320,17 +2320,18 @@ class ExtensionManager:
             integration away and back, even in another process — may
             recreate the skill beside the user's files.
         """
-        from ..integrations._file_changes import unlink
+        from ..integrations._file_changes import unlink_in_directory
 
         removed_owned: List[Path] = []
 
         def retire(skill_subdir: Path, skill_file: Path) -> None:
-            unlink(skill_file)
+            root = self._extension_skill_trusted_root(skill_subdir)
+            if root is None:
+                return
+            unlink_in_directory(skill_file, root=root.resolve())
+            if skill_file.exists() or skill_file.is_symlink():
+                return
             removed_owned.append(skill_subdir)
-            try:
-                skill_subdir.rmdir()
-            except OSError:
-                pass
             if skill_subdir.is_dir():
                 self._remember_retained_skill_dir(extension_id, skill_subdir)
 
@@ -2409,11 +2410,13 @@ class ExtensionManager:
 
     def _load_retained_skill_dirs(self) -> Dict[str, List[str]]:
         """Read the record, tolerating a missing, unreadable, or malformed file."""
+        from ..file_helper import FileHelper, FileHelperError
+
         try:
-            data = json.loads(
-                self._retained_skill_dirs_file().read_text(encoding="utf-8")
-            )
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            name = self._retained_skill_dirs_file().relative_to(self.project_root)
+            with FileHelper(self.project_root) as files:
+                data = json.loads(files.read_text(name))
+        except (OSError, FileHelperError, UnicodeDecodeError, json.JSONDecodeError):
             return {}
         if not isinstance(data, dict):
             return {}
@@ -2424,18 +2427,30 @@ class ExtensionManager:
         }
 
     def _save_retained_skill_dirs(self, data: Dict[str, List[str]]) -> None:
-        from ..integrations._file_changes import unlink, write_text
+        from ..file_helper import FileHelper, SymlinkDeniedError
+        from ..integrations._file_changes import changing_file
+        from ..shared_infra import (
+            SymlinkedSharedPathError,
+            _ensure_safe_shared_destination,
+            _ensure_safe_shared_directory,
+            _write_shared_text,
+        )
 
+        root = self.project_root
         path = self._retained_skill_dirs_file()
         data = {ext_id: entries for ext_id, entries in data.items() if entries}
-        if not data:
-            if path.exists() or path.is_symlink():
-                unlink(path)
+        try:
+            if data:
+                _ensure_safe_shared_directory(root, path.parent)
+                _write_shared_text(root, path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+            else:
+                _ensure_safe_shared_destination(root, path, parent_must_exist=False)
+                if path.is_file():
+                    with FileHelper(root) as files, changing_file(path, removal=True):
+                        files.delete(path.relative_to(root))
+        except (SymlinkedSharedPathError, SymlinkDeniedError):
+            # The record is optional provenance. Leave an unsafe path alone.
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        write_text(
-            path, json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
 
     def _retained_skill_dir_key(self, skill_subdir: Path) -> Optional[str]:
         """The record key for *skill_subdir*: its project-relative POSIX path.
