@@ -43,6 +43,7 @@ def test_pi_extension_generation_and_context_declaration(tmp_path, capsys):
     assert "path.join(directory, '.specify', 'events.py')" in content
     assert 'execFileSync(INTERPRETER, [DISPATCHER, command, eventName, String(timeoutSec)]' in content
     assert 'cwd: ctx.cwd' in content
+    assert "env: { ...process.env, PYTHONIOENCODING: 'utf-8' }" in content
     assert 'timeout: (timeoutSec + 5) * 1000' in content
     assert 'JSON.stringify(' in content
     assert json.dumps('first";$(no)') in content
@@ -87,6 +88,60 @@ def test_pi_unowned_extension_is_not_removed(tmp_path):
     path.write_text('// unowned')
     remove_integration_events(integration, tmp_path, manifest, force=True)
     assert path.read_text() == '// unowned'
+
+
+@pytest.mark.parametrize('damage', [
+    'command', 'removed-handler', 'edited-file', 'missing-file', 'stale-dispatcher',
+    'malformed-header', 'wrong-event', 'regenerated-without-handler',
+])
+def test_pi_context_delivery_rejects_outdated_install(tmp_path, damage):
+    from specify_cli.events import _build_ts_extension
+
+    project = _init_project(tmp_path, 'pi')
+    integration = PiIntegration()
+    extension = project / '.pi/extensions/speckit-events.ts'
+    assert context_delivery_error(integration, project) is None
+    content = extension.read_text(encoding='utf-8')
+    # Windows-generated CRLF is as valid as the LF template.
+    extension.write_bytes(content.replace('\n', '\r\n').encode('utf-8'))
+    assert context_delivery_error(integration, project) is None
+    if damage == 'command':
+        content = content.replace('runEvent("__speckit_additional_context__"', 'runEvent("other"')
+    elif damage == 'removed-handler':
+        content = '\n'.join(line for line in content.split('\n') if 'try { const text = runEvent(' not in line)
+    elif damage == 'edited-file':
+        content += '// edited\n'
+    elif damage == 'missing-file':
+        extension.unlink()
+    elif damage == 'stale-dispatcher':
+        (project / '.specify/events.py').write_text('# stale\n', encoding='utf-8')
+    elif damage == 'malformed-header':
+        content = content.replace(content.splitlines()[0], '// speckit-events: {')
+    elif damage == 'wrong-event':
+        content = content.replace('"session_start"', '"session_end"', 1)
+    else:
+        content = _build_ts_extension({'session_start': [{'command': 'other'}]})
+    if damage not in ('missing-file', 'stale-dispatcher'):
+        extension.write_text(content, encoding='utf-8')
+    error = context_delivery_error(integration, project)
+    assert 'missing or outdated' in error
+    assert 'specify integration upgrade pi' in error
+
+
+@pytest.mark.parametrize('header', [
+    '[]', '{}', '{"session_start": {}}',
+    '{"session_start": [{"command": "x", "timeout": true}]}',
+    '{"session_start": [{"command": null, "timeout": 60}]}',
+    '{"session_start": [{"command": "x"}]}',
+])
+def test_pi_context_delivery_rejects_invalid_header(tmp_path, header):
+    project = _init_project(tmp_path, 'pi')
+    extension = project / '.pi/extensions/speckit-events.ts'
+    content = extension.read_text(encoding='utf-8')
+    extension.write_text('// speckit-events: ' + header + '\n' + content.split('\n', 1)[1], encoding='utf-8')
+    error = context_delivery_error(PiIntegration(), project)
+    assert 'missing or outdated' in error
+    assert 'specify integration upgrade pi' in error
 
 
 @pytest.mark.parametrize('operation', ['disable', 'uninstall', 'switch'])
@@ -146,11 +201,11 @@ def test_pi_extension_runtime_caches_each_session_and_continues_after_failure(tm
     dispatcher.parent.mkdir()
     dispatcher.write_text('''import json, os, sys
 with open("calls.jsonl", "a") as f:
-    f.write(json.dumps({"args": sys.argv[1:], "input": json.load(sys.stdin), "cwd": os.getcwd()}) + "\\n")
+    f.write(json.dumps({"args": sys.argv[1:], "input": json.load(sys.stdin), "cwd": os.getcwd(), "encoding": os.environ.get("PYTHONIOENCODING")}) + "\\n")
 if sys.argv[1] == "fails":
     sys.exit(7)
 if not os.environ.get("EMPTY"):
-    print(sys.argv[1], end="")
+    print(sys.argv[1] + "-α", end="")
 ''')
     harness = tmp_path / 'harness.mjs'
     harness.write_text('''import install from './extension.mjs';
@@ -159,24 +214,25 @@ const handlers = {};
 install({ on: (name, fn) => { handlers[name] = fn; } });
 let id = 'a';
 const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => id } };
-const event = { systemPrompt: 'base' };
+const event = { systemPrompt: 'base' + 'x'.repeat(1024 * 1024), secret: 'do not forward' };
+const expected = event.systemPrompt + '\\n\\nfirst-α\\n\\nlast-α';
 const run = () => handlers.before_agent_start(event, ctx);
-assert.equal(run().systemPrompt, 'base\\n\\nfirst\\n\\nlast');
-assert.equal(run().systemPrompt, 'base\\n\\nfirst\\n\\nlast');
+assert.equal(run().systemPrompt, expected);
+assert.equal(run().systemPrompt, expected);
 id = 'b';
 process.env.EMPTY = '1';
 assert.equal(run(), undefined);
 delete process.env.EMPTY;
 assert.equal(run(), undefined);
 handlers.session_start({}, ctx);
-assert.equal(run().systemPrompt, 'base\\n\\nfirst\\n\\nlast');
+assert.equal(run().systemPrompt, expected);
 handlers.session_shutdown({}, ctx);
-assert.equal(run().systemPrompt, 'base\\n\\nfirst\\n\\nlast');
+assert.equal(run().systemPrompt, expected);
 id = 'a';
-assert.equal(run().systemPrompt, 'base\\n\\nfirst\\n\\nlast');
+assert.equal(run().systemPrompt, expected);
 ''')
     result = subprocess.run(
-        ['node', str(harness)], cwd=tmp_path, env=os.environ.copy(),
+        ['node', str(harness)], cwd=tmp_path, env={**os.environ, 'PYTHONIOENCODING': 'ascii'},
         text=True, capture_output=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
@@ -186,8 +242,33 @@ assert.equal(run().systemPrompt, 'base\\n\\nfirst\\n\\nlast');
         for _ in range(4) for command in ('first', 'fails', 'last')
     ]
     assert all(entry['cwd'] == str(tmp_path) for entry in calls)
-    assert all(entry['input']['input']['systemPrompt'] == 'base' for entry in calls)
+    assert [entry['input'] for entry in calls] == [
+        {'input': {'session_id': session_id, 'cwd': str(tmp_path), 'hook_event_name': 'session_start'}, 'output': {}}
+        for session_id in ('a', 'b', 'b', 'b') for _ in range(3)
+    ]
+    assert all(entry['encoding'] == 'utf-8' for entry in calls)
     assert 'failed' in result.stderr.lower()
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='node not available')
+def test_pi_extension_dispatches_large_prompt_with_actual_dispatcher(tmp_path):
+    project = _init_project(tmp_path, 'pi')
+    extension = project / '.pi/extensions/speckit-events.ts'
+    (project / 'extension.mjs').write_bytes(extension.read_bytes())
+    (project / 'harness.mjs').write_text('''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+const handlers = {};
+install({ on: (name, fn) => { handlers[name] = fn; } });
+const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'session-a' } };
+const prompt = 'x'.repeat(1024 * 1024 + 1);
+assert.equal(handlers.before_agent_start({ systemPrompt: prompt }, ctx).systemPrompt, prompt + '\\n\\ncontext-α');
+''', encoding='utf-8')
+    result = subprocess.run(
+        ['node', 'harness.mjs'], cwd=project,
+        env={**os.environ, 'PYTHONIOENCODING': 'ascii', 'SPECKIT_ADDITIONAL_CONTEXT': 'context-α'},
+        text=True, capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_pi_disable_keeps_shared_dispatcher_for_other_integration(tmp_path):

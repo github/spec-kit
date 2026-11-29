@@ -2291,18 +2291,20 @@ def _toml_quote(value: str) -> str:
 
 def _build_ts_extension(filtered_events: ResolvedEvents) -> str:
     """Render a session-start extension whose output is projected per agent run."""
-    calls: list[str] = []
+    handlers = []
     for cfg in filtered_events.get("session_start", []):
-        command = json.dumps(str(cfg.get("command", "")))
         try:
             timeout = int(cfg.get("timeout", 60))
         except (TypeError, ValueError):
             timeout = 60
-        calls.append(
-            f"        try {{ const text = runEvent({command}, \"session_start\", event, ctx, {timeout}); "
-            "if (text) contexts.push(text); } catch (e) { console.error(e); }"
-        )
-    return '''import { execFileSync } from 'child_process';
+        handlers.append({"command": str(cfg.get("command", "")), "timeout": timeout})
+    events = {"session_start": handlers}
+    calls = [
+        f'        try {{ const text = runEvent({json.dumps(cfg["command"])}, "session_start", payload, ctx, {cfg["timeout"]}); '
+        "if (text) contexts.push(text); } catch (e) { console.error(e); }"
+        for cfg in handlers
+    ]
+    return '// speckit-events: ' + json.dumps(events) + '\n' + '''import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -2332,6 +2334,7 @@ function runEvent(command, eventName, event, ctx, timeoutSec) {
     cwd: ctx.cwd,
     input: JSON.stringify({ input: event, output: {} }),
     stdio: ['pipe', 'pipe', 'inherit'],
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
     encoding: 'utf-8',
     timeout: (timeoutSec + BUFFER) * 1000,
   });
@@ -2351,6 +2354,7 @@ export default function (pi) {
       let cached = sessionStartCache.get(sessionId);
       if (cached === undefined) {
         const contexts = [];
+        const payload = { session_id: sessionId, cwd: ctx.cwd, hook_event_name: "session_start" };
 CALLS
         cached = contexts.join("\\n\\n");
         sessionStartCache.set(sessionId, cached);
@@ -2362,6 +2366,42 @@ CALLS
   });
 }
 '''.replace("BUFFER", str(EVENT_TIMEOUT_BUFFER)).replace("CALLS", "\n".join(calls))
+
+
+def _read_ts_extension_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]]:
+    """Trust the embedded handler inventory only for an exact generated extension."""
+    config_file = getattr(integration, "events_config_file", None)
+    if not config_file or "session_start" not in getattr(integration, "CANONICAL_TO_NATIVE", {}):
+        return {}
+    try:
+        content = (project_root / config_file).read_bytes()
+        first_line = content.split(b"\n", 1)[0].removesuffix(b"\r").decode("utf-8")
+        prefix = "// speckit-events: "
+        if not first_line.startswith(prefix):
+            return {}
+        events = json.loads(first_line[len(prefix):])
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        return {}
+    if not isinstance(events, dict) or set(events) != {"session_start"}:
+        return {}
+    handlers = events["session_start"]
+    if not isinstance(handlers, list) or not all(
+        isinstance(cfg, dict)
+        and set(cfg) == {"command", "timeout"}
+        and isinstance(cfg["command"], str)
+        and bool(cfg["command"].strip())
+        and isinstance(cfg["timeout"], int)
+        and not isinstance(cfg["timeout"], bool)
+        for cfg in handlers
+    ):
+        return {}
+    rendered = _build_ts_extension(events)
+    if content not in (rendered.encode("utf-8"), rendered.replace("\n", "\r\n").encode("utf-8")):
+        return {}
+    return {"session_start": [cfg["command"] for cfg in handlers]}
+
+
+_EVENT_HANDLER_READERS["ts-extension"] = _read_ts_extension_handlers
 
 
 def _build_opencode_plugin(
