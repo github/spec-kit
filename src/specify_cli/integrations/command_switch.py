@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import PurePosixPath
 
 import typer
 from rich.markup import escape
@@ -29,6 +30,48 @@ def _missing_required_options(integration, parsed_options) -> list[str]:
         if option.required and (value is None or (isinstance(value, str) and not value.strip())):
             missing.append(option.name)
     return missing
+
+
+def _setup_output_matcher(integration, project_root, parsed_options, raw_options):
+    """Return a predicate for the project paths ``setup()`` writes commands to.
+
+    Skills mode writes ``<skills dir>/<skill>/SKILL.md`` under the agent's
+    skills directory (``_get_skills_dir``: ``.github/skills`` for Copilot,
+    ``.bob/skills`` for Bob); command mode writes flat
+    ``<registrar dir>/<name><extension>`` files. Generic names its outputs
+    under ``--commands-dir`` through ``upgrade_output_folders()``. Companion
+    ``.prompt.md`` wrappers (Copilot commands mode, RovoDev) are left out:
+    no other integration writes files with those names.
+    """
+    outputs = set(integration.upgrade_output_folders(project_root, parsed_options, raw_options))
+    layout = None
+    if integration.key != "generic":
+        if integration.is_skills_mode(parsed_options, project_root):
+            from .. import _get_skills_dir
+
+            skills_dir = _get_skills_dir(project_root, integration.key)
+            layout = (skills_dir.relative_to(project_root).as_posix(), "/SKILL.md")
+        else:
+            registrar = integration.registrar_config or {}
+            if registrar.get("dir"):
+                layout = (registrar["dir"], registrar.get("extension") or ".md")
+
+    def writes(rel: str) -> bool:
+        if any(_paths_overlap(rel, output) for output in outputs):
+            return True
+        if layout is None:
+            return False
+        directory, suffix = layout
+        parts = tuple(part.casefold() for part in PurePosixPath(rel).parts)
+        base = tuple(part.casefold() for part in PurePosixPath(directory).parts)
+        if parts[:len(base)] != base:
+            return False
+        rest = parts[len(base):]
+        if suffix == "/SKILL.md":
+            return len(rest) == 2 and rest[1] == "skill.md"
+        return len(rest) == 1 and rest[0].endswith(suffix.casefold())
+
+    return writes
 
 
 @integration_app.command("switch")
@@ -187,22 +230,16 @@ def integration_switch(
                     f"run [cyan]specify integration uninstall {installed_key}[/cyan], then retry."
                 )
                 raise typer.Exit(1)
-            # Teardown keeps modified files, but target setup then writes into
-            # its own output directory, which can be the same one (Antigravity
-            # and Codex both use .agents/skills; generic writes wherever
-            # --commands-dir points). Refuse before removing anything when a
-            # modified file lies where the target writes, unless --force.
+            # Teardown keeps modified files, but target setup then writes its
+            # command files, possibly at the same paths (Antigravity and Codex
+            # both use .agents/skills; generic writes wherever --commands-dir
+            # points). Refuse before removing anything when a modified file is
+            # where the target writes, unless --force.
             if not force:
-                target_roots = set(target_integration.upgrade_output_folders(
-                    project_root, target_parsed_options, target_raw_options,
-                ))
-                target_dir = (target_integration.registrar_config or {}).get("dir")
-                if target_dir:
-                    target_roots.add(target_dir)
-                overwritten = [
-                    rel for rel in old_manifest.check_modified()
-                    if any(_paths_overlap(rel, root) for root in target_roots)
-                ]
+                target_writes = _setup_output_matcher(
+                    target_integration, project_root, target_parsed_options, target_raw_options,
+                )
+                overwritten = [rel for rel in old_manifest.check_modified() if target_writes(rel)]
                 if overwritten:
                     console.print(
                         f"[red]Error:[/red] Switching to '{escape(target)}' would overwrite "

@@ -1632,3 +1632,77 @@ def test_switch_ignores_modified_files_outside_target_directory(tmp_path):
     assert '[profiles.mine]\nmodel = "my-model"' in config.read_text(encoding="utf-8")
     state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
     assert state["default_integration"] == "agy"
+
+
+@pytest.mark.parametrize(("target", "skills_dir"), [("copilot", ".github/skills"), ("bob", ".bob/skills")])
+def test_switch_guard_follows_target_skills_directory(tmp_path, target, skills_dir):
+    """Copilot and Bob write skills outside their registrar directory."""
+    project = _init_project(tmp_path, "generic", f"--commands-dir {skills_dir} --skills")
+    skill = project / skills_dir / "speckit-plan" / "SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    before = _project_file_state(project)
+
+    result = _run_in_project(
+        project, ["integration", "switch", target, "--integration-options", "--skills"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert f"{skills_dir}/speckit-plan/SKILL.md" in result.output
+    assert _project_file_state(project) == before
+
+
+def test_switch_keeps_flat_generic_command_in_codex_skills_directory(tmp_path):
+    """Codex writes speckit-<name>/SKILL.md, never generic's flat command files."""
+    project = _init_project(tmp_path, "generic", "--commands-dir .agents/skills")
+    command = project / ".agents/skills/speckit.plan.md"
+    content = command.read_bytes() + b"\nUser's planning instructions\n"
+    command.write_bytes(content)
+
+    result = _run_in_project(project, ["integration", "switch", "codex"])
+
+    assert result.exit_code == 0, result.output
+    assert command.read_bytes() == content
+    assert (project / ".agents/skills/speckit-plan/SKILL.md").is_file()
+
+
+def _setup_output_cases():
+    from specify_cli.integrations import INTEGRATION_REGISTRY
+
+    cases = []
+    for key, integration in sorted(INTEGRATION_REGISTRY.items()):
+        # "none" writes no commands; Hermes writes its skills under the home
+        # directory, where no project file can collide with them.
+        if key == "none" or (integration.registrar_config or {}).get("dir", "").startswith("~"):
+            continue
+        names = {option.name for option in integration.options()}
+        base = "--commands-dir .myagent/out" if key == "generic" else ""
+        cases.append((key, base or None))
+        for flag in ("--skills", "--commands", "--legacy-commands"):
+            if flag in names:
+                cases.append((key, f"{base} {flag}".strip()))
+    return cases
+
+
+@pytest.mark.parametrize(("key", "options"), _setup_output_cases())
+def test_setup_output_matcher_matches_every_command_file(tmp_path, monkeypatch, key, options):
+    """The switch guard recognises each command file setup() writes, and no other file."""
+    from specify_cli.integrations import get_integration
+    from specify_cli.integrations.command_switch import _setup_output_matcher
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    project = _init_project(tmp_path, key, options)
+    state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+    setting = state.get("integration_settings", {}).get(key, {})
+    manifest = json.loads(
+        (project / f".specify/integrations/{key}.manifest.json").read_text(encoding="utf-8")
+    )
+    writes = _setup_output_matcher(
+        get_integration(key), project, setting.get("parsed_options"), setting.get("raw_options")
+    )
+    commands = {
+        rel for rel in manifest["files"]
+        if "speckit" in rel and not rel.startswith(".specify/") and not rel.endswith(".prompt.md")
+    }
+
+    assert commands
+    assert {rel for rel in manifest["files"] if writes(rel)} == commands
