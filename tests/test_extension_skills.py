@@ -3407,6 +3407,27 @@ class TestExtensionSkillUnregistration:
             "a directory outside the project is never recorded"
         )
 
+    @pytest.mark.parametrize("symlink_at_parent", [False, True])
+    def test_retained_skill_dir_key_requires_real_directories(
+        self, project_dir, symlink_at_parent
+    ):
+        if not _can_create_symlink(project_dir):
+            pytest.skip("symlinks not supported")
+
+        manager = ExtensionManager(project_dir)
+        skill_dir = project_dir / "skills" / "original"
+        skill_dir.mkdir(parents=True)
+
+        alias = project_dir / "linked"
+        alias.symlink_to(
+            skill_dir.parent if symlink_at_parent else skill_dir,
+            target_is_directory=True,
+        )
+        candidate = alias / skill_dir.name if symlink_at_parent else alias
+
+        assert manager._retained_skill_dir_key(skill_dir) == "skills/original"
+        assert manager._retained_skill_dir_key(candidate) is None
+
     def test_fallback_preserves_user_retargeted_skill_symlink(
         self, project_dir, temp_dir
     ):

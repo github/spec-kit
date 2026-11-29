@@ -2440,15 +2440,18 @@ class ExtensionManager:
     def _retained_skill_dir_key(self, skill_subdir: Path) -> Optional[str]:
         """The record key for *skill_subdir*: its project-relative POSIX path.
 
-        A directory outside the project (a home-scoped skills root) has no
-        key: the record never authorizes a write outside the project.
+        Only project-local directories with real path components have keys.
         """
+        from ..shared_infra import _validate_safe_shared_directory
+
         try:
-            return (
-                skill_subdir.resolve()
-                .relative_to(self.project_root.resolve())
-                .as_posix()
-            )
+            root = self.project_root.resolve()
+            # Removal supplies a canonical path. Normalize the trusted root's
+            # spelling for registration without resolving components below it.
+            if skill_subdir.is_relative_to(self.project_root):
+                skill_subdir = root / skill_subdir.relative_to(self.project_root)
+            _validate_safe_shared_directory(root, skill_subdir)
+            return skill_subdir.relative_to(root).as_posix()
         except (OSError, ValueError):
             return None
 
