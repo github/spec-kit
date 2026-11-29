@@ -213,7 +213,7 @@ specify integration switch <key>
 | Option                   | Description                                                              |
 | ------------------------ | ------------------------------------------------------------------------ |
 | `--script sh\|ps\|py`    | Script type: `sh` (bash/zsh), `ps` (PowerShell), or `py` (Python)        |
-| `--force`                | Force removal of modified files during uninstall; when the target is already installed, overwrite customized shared infrastructure. Also overwrites modified or unowned extension [skill resource](../extensions/developing.md#skill-resources) copies when the target's skills are rendered |
+| `--force`                | Force removal of modified files during uninstall and allow overwriting modified tracked files in the target's output; when the target is already installed, overwrite customized shared infrastructure. Also overwrites modified or unowned extension [skill resource](../extensions/developing.md#skill-resources) copies when the target's skills are rendered |
 | `--refresh-shared-infra` | Overwrite customized shared scripts, page templates, and `.specify/.gitignore`, including for installed targets and the current default |
 | `--integration-options`  | Options for the target integration when it is not already installed      |
 | `--trust-integration` | Authorize downloading and executing a reviewed external adapter without the interactive trust prompt |
@@ -234,6 +234,12 @@ For a target that is not installed, `--force` controls removal of the outgoing
 integration's edited files; only `--refresh-shared-infra` permits overwriting
 shared customizations. For an installed target, either flag permits that shared
 overwrite. Symlinked shared paths remain protected with either flag.
+
+When the target is not installed and its setup would write over a modified
+tracked file of the current integration (for example, two integrations that
+share `.agents/skills/`, or `generic` with `--commands-dir` pointing into the
+current integration's directory), an unforced `switch` stops before removing
+anything, lists the files, and exits 1. Pass `--force` to overwrite them.
 
 When switching to an external adapter that must be downloaded and installed,
 use `--trust-integration` only after reviewing its code:
@@ -534,7 +540,9 @@ Integrations that share a command directory with another integration, require dy
 
 Manifest-tracked files you've modified are preserved automatically. Only
 unmodified tracked files (matching their original SHA-256 hash) are removed.
-Use `--force` to override this. See
+During an unforced `switch`, if the target integration would write over a
+modified tracked file, the command stops before removing anything, lists the
+affected files, and exits 1. Use `--force` to remove or overwrite them. See
 [uninstall](#uninstall-an-integration) for integration-specific cleanup exceptions.
 
 ### How do I know which key to use?

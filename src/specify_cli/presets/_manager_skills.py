@@ -1222,16 +1222,21 @@ class _PresetSkillMethods:
             else {}
         )
 
-    def _delete_agent_preset_skills(
-        self, agent_name: str, skill_names: List[str], pack_id: str
-    ) -> None:
-        """Delete still-preset-owned skills when an agent is deactivated."""
+    def _planned_agent_preset_skill_deletions(
+        self,
+        agent_name: str,
+        skill_names: List[str],
+        pack_id: str,
+        *,
+        registrar: Optional["CommandRegistrar"] = None,
+    ) -> list[tuple[Path, Path]]:
+        """Return ``(skill_file, root)`` pairs ``_delete_agent_preset_skills`` will unlink."""
         skills_dir = self._safe_skills_dir_for_agent(agent_name)
         if skills_dir is None:
-            return
+            return []
 
-
-        registrar = self._command_registrar()
+        if registrar is None:
+            registrar = self._command_registrar()
         marker = f"preset:{pack_id}"
         override_sources: Dict[str, str] = {}
         manifest = PresetResolver(self.project_root)._get_manifest(
@@ -1250,6 +1255,7 @@ class _PresetSkillMethods:
                         override_sources[skill_name] = (
                             f"override:{command_name}"
                         )
+        deletions: list[tuple[Path, Path]] = []
         for skill_name in skill_names:
             if not self._is_safe_registry_skill_name(skill_name):
                 continue
@@ -1277,12 +1283,24 @@ class _PresetSkillMethods:
             if override_source:
                 owned_sources.add(override_source)
             if source in owned_sources:
-                from ..integrations._file_changes import unlink_in_directory
-
-                unlink_in_directory(
-                    skill_file,
-                    root=self.project_root if skill_file.is_relative_to(self.project_root) else skills_dir,
+                root = (
+                    self.project_root
+                    if skill_file.is_relative_to(self.project_root)
+                    else skills_dir
                 )
+                deletions.append((skill_file, root))
+        return deletions
+
+    def _delete_agent_preset_skills(
+        self, agent_name: str, skill_names: List[str], pack_id: str
+    ) -> None:
+        """Delete still-preset-owned skills when an agent is deactivated."""
+        from ..integrations._file_changes import unlink_in_directory
+
+        for skill_file, root in self._planned_agent_preset_skill_deletions(
+            agent_name, skill_names, pack_id
+        ):
+            unlink_in_directory(skill_file, root=root)
 
     @staticmethod
     def _warn_unrestored_skill(

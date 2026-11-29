@@ -1331,6 +1331,39 @@ class IntegrationBase(ABC):
         The default accepts every setup.
         """
 
+    def planned_setup_outputs(
+        self,
+        project_root: Path,
+        parsed_options: dict[str, Any] | None = None,
+        **opts: Any,
+    ) -> list[Path]:
+        """Return the core command paths ``setup()`` will write.
+
+        ``integration switch`` calls this before teardown to avoid
+        overwriting modified tracked files unless ``--force`` is given.
+        The default covers command files under ``commands_dest()`` and
+        skills under ``skills_dest()`` (for ``SkillsIntegration``) or
+        ``_get_skills_dir()`` (for command integrations in skills mode).
+        Override when ``setup()`` writes core outputs elsewhere or writes
+        additional companion files.
+        """
+        templates = self.list_command_templates()
+        if not templates:
+            return []
+        if self.is_skills_mode(parsed_options, project_root):
+            if isinstance(self, SkillsIntegration):
+                base = self.skills_dest(project_root)
+            else:
+                from .. import _get_skills_dir
+
+                base = _get_skills_dir(project_root, self.key)
+            return [
+                base / f"speckit-{template.stem.replace('.', '-')}" / "SKILL.md"
+                for template in templates
+            ]
+        base = self.commands_dest(project_root)
+        return [base / self.command_filename(template.stem) for template in templates]
+
     def setup(
         self,
         project_root: Path,

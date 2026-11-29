@@ -75,6 +75,22 @@ class HermesIntegration(SkillsIntegration):
 
     # -- Setup -------------------------------------------------------------
 
+    def planned_setup_outputs(
+        self,
+        project_root: Path,
+        parsed_options: dict[str, Any] | None = None,
+        **opts: Any,
+    ) -> list[Path]:
+        """Return the global ``~/.hermes/skills`` paths ``setup()`` writes."""
+        templates = self.list_command_templates()
+        if not templates:
+            return []
+        base = self._hermes_home_skills_dir()
+        return [
+            base / f"speckit-{template.stem.replace('.', '-')}" / "SKILL.md"
+            for template in templates
+        ]
+
     def setup(
         self,
         project_root: Path,

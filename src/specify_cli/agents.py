@@ -1453,34 +1453,18 @@ class CommandRegistrar:
                     continue
         return results
 
-    def unregister_commands(
-        self, registered_commands: Dict[str, List[str]], project_root: Path,
-        *, extension_id: Optional[str] = None, resource_hashes: Optional[dict] = None,
-    ) -> None:
-        """Remove previously registered command files from agent directories.
+    def _iter_unregister_targets(
+        self, registered_commands: Dict[str, List[str]], project_root: Path
+    ) -> list[tuple[Path, Path | None]]:
+        """Return ``(file_path, target_dir)`` pairs ``unregister_commands`` will unlink.
 
-        When a ``legacy_dir`` is configured, files are removed from
-        *both* the canonical and the legacy directory so that orphaned
-        commands left behind after an ``integration upgrade`` are
-        cleaned up as well.
-
-        Args:
-            registered_commands: Dict mapping agent names to command name lists
-            project_root: Path to project root
+        ``target_dir`` is the agent commands directory when an empty parent
+        subdirectory beneath it should be pruned after unlinking, or ``None``
+        for companion prompt files.
         """
         self._ensure_configs()
-        if extension_id and resource_hashes is not None:
-            from .extensions._skill_resources import retire_skill_resources
-
-            skill_names = set()
-            for agent_name, cmd_names in registered_commands.items():
-                config = self.AGENT_CONFIGS.get(agent_name, {})
-                if config.get("extension") == "/SKILL.md":
-                    skill_names.update(
-                        self._compute_output_name(agent_name, name, config)
-                        for name in cmd_names if isinstance(name, str)
-                    )
-            retire_skill_resources(project_root, extension_id, resource_hashes, skill_names)
+        targets: list[tuple[Path, Path | None]] = []
+        seen: set[str] = set()
         for agent_name, cmd_names in registered_commands.items():
             if agent_name not in self.AGENT_CONFIGS:
                 continue
@@ -1518,32 +1502,71 @@ class CommandRegistrar:
                         except ValueError:
                             continue
                         if cmd_file.exists() or cmd_file.is_symlink():
-                            from .integrations._file_changes import after_file_change, before_file_change
-
-                            before_file_change(cmd_file, removal=True)
-                            cmd_file.unlink()
-                            after_file_change(cmd_file)
-                            # For SKILL.md agents each command lives in its own
-                            # subdirectory (e.g. .agents/skills/speckit-ext-cmd/
-                            # SKILL.md).  Remove the parent dir when it becomes
-                            # empty to avoid orphaned directories.
-                            parent = cmd_file.parent
-                            if parent != target_dir and parent.exists():
-                                try:
-                                    parent.rmdir()
-                                except OSError:
-                                    pass
+                            key = os.path.normcase(os.path.abspath(cmd_file))
+                            if key not in seen:
+                                seen.add(key)
+                                targets.append((cmd_file, target_dir))
 
                 if agent_name == "copilot":
                     prompt_file = (
                         project_root / ".github" / "prompts" / f"{cmd_name}.prompt.md"
                     )
                     if prompt_file.exists():
-                        from .integrations._file_changes import after_file_change, before_file_change
+                        key = os.path.normcase(os.path.abspath(prompt_file))
+                        if key not in seen:
+                            seen.add(key)
+                            targets.append((prompt_file, None))
+        return targets
 
-                        before_file_change(prompt_file, removal=True)
-                        prompt_file.unlink()
-                        after_file_change(prompt_file)
+    def unregister_commands(
+        self, registered_commands: Dict[str, List[str]], project_root: Path,
+        *, extension_id: Optional[str] = None, resource_hashes: Optional[dict] = None,
+    ) -> None:
+        """Remove previously registered command files from agent directories.
+
+        When a ``legacy_dir`` is configured, files are removed from
+        *both* the canonical and the legacy directory so that orphaned
+        commands left behind after an ``integration upgrade`` are
+        cleaned up as well.
+
+        Args:
+            registered_commands: Dict mapping agent names to command name lists
+            project_root: Path to project root
+        """
+        self._ensure_configs()
+        if extension_id and resource_hashes is not None:
+            from .extensions._skill_resources import retire_skill_resources
+
+            skill_names = set()
+            for agent_name, cmd_names in registered_commands.items():
+                config = self.AGENT_CONFIGS.get(agent_name, {})
+                if config.get("extension") == "/SKILL.md":
+                    skill_names.update(
+                        self._compute_output_name(agent_name, name, config)
+                        for name in cmd_names if isinstance(name, str)
+                    )
+            retire_skill_resources(project_root, extension_id, resource_hashes, skill_names)
+        for file_path, target_dir in self._iter_unregister_targets(
+            registered_commands, project_root
+        ):
+            if not (file_path.exists() or file_path.is_symlink()):
+                continue
+            from .integrations._file_changes import after_file_change, before_file_change
+
+            before_file_change(file_path, removal=True)
+            file_path.unlink()
+            after_file_change(file_path)
+            if target_dir is not None:
+                # For SKILL.md agents each command lives in its own
+                # subdirectory (e.g. .agents/skills/speckit-ext-cmd/
+                # SKILL.md).  Remove the parent dir when it becomes
+                # empty to avoid orphaned directories.
+                parent = file_path.parent
+                if parent != target_dir and parent.exists():
+                    try:
+                        parent.rmdir()
+                    except OSError:
+                        pass
 
 
 # Populate AGENT_CONFIGS after class definition.

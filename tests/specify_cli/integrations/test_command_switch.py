@@ -2012,3 +2012,205 @@ def test_setup_output_matcher_uses_commands_dest_of_a_command_integration(tmp_pa
     assert manifest.files
     assert all(rel.startswith(".custom/workflows/") and writes(rel) for rel in manifest.files)
     assert not writes(".custom/commands/speckit.plan.md")
+
+
+def test_switch_respects_custom_planned_setup_outputs_override(tmp_path, monkeypatch):
+    """An integration overriding planned_setup_outputs() protects extra setup() writes."""
+    from specify_cli.integrations import INTEGRATION_REGISTRY
+    from specify_cli.integrations.base import MarkdownIntegration
+    from specify_cli.integrations.command_switch import _setup_output_matcher
+
+    extra_rel = ".agents/skills/speckit-plan/SKILL.md"
+
+    class ExtraOutputBase(MarkdownIntegration):
+        key = "extra-output-test"
+        config = {
+            "name": "Extra Output",
+            "folder": ".extra/",
+            "commands_subdir": "commands",
+            "install_url": None,
+            "requires_cli": False,
+        }
+        registrar_config = {
+            "dir": ".extra/commands",
+            "format": "markdown",
+            "args": "$ARGUMENTS",
+            "extension": ".md",
+        }
+
+        def setup(self, project_root, manifest, parsed_options=None, **opts):
+            created = super().setup(project_root, manifest, parsed_options, **opts)
+            created.append(
+                self.write_file_and_record(
+                    "custom extra output\n",
+                    project_root / extra_rel,
+                    project_root,
+                    manifest,
+                )
+            )
+            return created
+
+    class ExtraOutputWithPlan(ExtraOutputBase):
+        def planned_setup_outputs(self, project_root, parsed_options=None, **opts):
+            return [
+                *super().planned_setup_outputs(project_root, parsed_options, **opts),
+                project_root / extra_rel,
+            ]
+
+    project = _init_project(tmp_path, "codex")
+    skill = project / extra_rel
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+
+    # The default planner does not see files written outside commands_dest().
+    default_writes = _setup_output_matcher(ExtraOutputBase(), project, None, None)
+    assert not default_writes(extra_rel)
+
+    monkeypatch.setitem(INTEGRATION_REGISTRY, ExtraOutputWithPlan.key, ExtraOutputWithPlan())
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", ExtraOutputWithPlan.key])
+
+    assert result.exit_code == 1, result.output
+    assert extra_rel in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.parametrize("exc", [ValueError("bad layout"), OSError("unreadable")])
+def test_setup_output_matcher_handles_planned_outputs_error(tmp_path, exc):
+    """A failing planned_setup_outputs() override yields no matches instead of crashing."""
+    from specify_cli.integrations.base import MarkdownIntegration
+    from specify_cli.integrations.command_switch import _setup_output_matcher
+
+    class BrokenPlanIntegration(MarkdownIntegration):
+        key = "broken-plan-test"
+        config = {"name": "Broken", "folder": ".broken/", "commands_subdir": "commands"}
+        registrar_config = {"dir": ".broken/commands", "format": "markdown", "args": "$ARGUMENTS", "extension": ".md"}
+
+        def planned_setup_outputs(self, project_root, parsed_options=None, **opts):
+            raise exc
+
+    writes = _setup_output_matcher(BrokenPlanIntegration(), tmp_path, None, None)
+
+    assert not writes(".broken/commands/speckit.plan.md")
+
+
+def test_switch_refuses_overwriting_retained_preset_skill_replaced_by_user(tmp_path):
+    """A preset skill replaced by personal content is kept by cleanup, so switch must refuse."""
+    project = _init_project(tmp_path, "copilot")
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    plan = project / ".github/skills/speckit-plan/SKILL.md"
+    plan.write_text("# Personal planning skill\nDo not overwrite.\n", encoding="utf-8")
+    before = _project_file_state(project)
+
+    result = _run_in_project(
+        project,
+        [
+            "integration", "switch", "generic",
+            "--script", "sh", "--integration-options", "--commands-dir .github/skills --skills",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert ".github/skills/speckit-plan/SKILL.md" in result.output
+    assert ".github/skills/speckit-tasks/SKILL.md" not in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+def test_switch_preset_exemption_does_not_match_hardlinked_edited_skill(tmp_path):
+    """Preset cleanup unlinks only its own path, never an edited skill hard-linked to it."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    clarify = project / ".agents/skills/speckit-clarify/SKILL.md"
+    clarify.write_bytes(clarify.read_bytes() + b"\nUser's clarify instructions\n")
+    plan = project / ".agents/skills/speckit-plan/SKILL.md"
+    plan.unlink()
+    try:
+        plan.hardlink_to(clarify)
+    except OSError as exc:
+        pytest.skip(f"hard links unavailable: {exc}")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "agy"])
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-clarify/SKILL.md" in result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" not in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.parametrize("replaced", [False, True], ids=["unedited", "replaced-by-user"])
+def test_switch_legacy_flat_list_preset_skills(tmp_path, replaced):
+    """Legacy flat-list registered_skills infers ownership without mutating disk during refusal."""
+    project = _init_project(tmp_path, "copilot")
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    registry_path = project / ".specify/presets/.registry"
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    registry["presets"]["lean"]["registered_skills"] = list(
+        registry["presets"]["lean"]["registered_skills"]["copilot"]
+    )
+    registry_path.write_text(json.dumps(registry, indent=2), encoding="utf-8")
+    plan = project / ".github/skills/speckit-plan/SKILL.md"
+    if replaced:
+        plan.write_text("# Personal planning skill\nDo not overwrite.\n", encoding="utf-8")
+    before = _project_file_state(project)
+
+    result = _run_in_project(
+        project,
+        [
+            "integration", "switch", "generic",
+            "--script", "sh", "--integration-options", "--commands-dir .github/skills --skills",
+        ],
+    )
+
+    if replaced:
+        assert result.exit_code == 1, result.output
+        assert ".github/skills/speckit-plan/SKILL.md" in result.output
+        assert ".github/skills/speckit-tasks/SKILL.md" not in result.output
+        assert "No files were changed" in result.output
+        assert _project_file_state(project) == before
+        after_registry = json.loads(registry_path.read_text(encoding="utf-8"))
+        assert isinstance(after_registry["presets"]["lean"]["registered_skills"], list)
+    else:
+        assert result.exit_code == 0, result.output
+        assert plan.is_file()
+        state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+        assert state["default_integration"] == "generic"
+
+
+def test_switch_refuses_when_preset_keeps_shared_native_skill_for_other_agent(tmp_path):
+    """When cleanup keeps a shared native skill for another agent, switch must not exempt it."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    registry_path = project / ".specify/presets/.registry"
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    registry["presets"]["lean"]["registered_commands"]["agy"] = list(
+        registry["presets"]["lean"]["registered_commands"]["codex"]
+    )
+    registry_path.write_text(json.dumps(registry, indent=2), encoding="utf-8")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "zed"])
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before

@@ -487,6 +487,15 @@ write shared templates, scripts or integration files. Override it to reject a
 setup that would fail partway, raising `ValueError` or `OSError`; the CLI then
 exits with the message and changes nothing. The default accepts every setup.
 
+`integration switch` calls
+`planned_setup_outputs(project_root, parsed_options=None, **opts)` before
+teardown to find the core command paths the target's `setup()` will write,
+and refuses without `--force` when any of them would overwrite a modified
+tracked file. The default covers command files under `commands_dest()` and
+skills under `skills_dest()` (or `_get_skills_dir()` for command integrations
+in skills mode). Override it when `setup()` writes core outputs elsewhere or
+adds companion files, returning the `Path` objects `setup()` will write.
+
 Event cleanup releases only the departing integration's dispatcher claim.
 It deletes `.specify/events.py` only when that integration's current or prior
 manifest records a produced copy and no other installed integration references

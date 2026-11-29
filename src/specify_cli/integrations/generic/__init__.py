@@ -269,6 +269,30 @@ class GenericIntegration(MarkdownIntegration):
             "the output directory is resolved from parsed_options in setup()"
         )
 
+    def planned_setup_outputs(
+        self,
+        project_root: Path,
+        parsed_options: dict[str, Any] | None = None,
+        **opts: Any,
+    ) -> list[Path]:
+        """Return the command or skill paths ``setup()`` writes under ``--commands-dir``."""
+        templates = self.list_command_templates()
+        if not templates:
+            return []
+        try:
+            commands_dir = self._resolve_commands_dir(parsed_options, opts)
+        except ValueError:
+            return []
+        if not isinstance(commands_dir, str):
+            return []
+        base = project_root / commands_dir
+        if self.is_skills_mode(parsed_options, project_root):
+            return [
+                base / _skill_name(template.stem) / "SKILL.md"
+                for template in templates
+            ]
+        return [base / self.command_filename(template.stem) for template in templates]
+
     def setup(
         self,
         project_root: Path,
