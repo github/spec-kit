@@ -483,8 +483,8 @@ options you want to keep. A disabled event set removes previously installed
 Spec Kit hooks rather than merely stopping new hook generation.
 Agent-specific guides identify native event configuration paths and
 limitations. For example, [Antigravity](agy.md#runtime-events-and-additional-context)
-supports only `session_start`. These runtime events are distinct from extension
-command hooks.
+and [Pi](pi.md#runtime-events-and-additional-context) support only
+`session_start`. These runtime events are distinct from extension command hooks.
 
 ## Workflow CLI Dispatch
 

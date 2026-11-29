@@ -2949,7 +2949,7 @@ class TestSafeWriteDestination:
     def test_plugin_remover_rejects_symlinked_plugin(self, tmp_path):
         """OpenCode plugin cleanup validates destination before unlinking."""
         integration = OpencodeIntegration()
-        manifest = _claude_manifest(tmp_path)
+        manifest = IntegrationManifest(integration.key, tmp_path)
         install_integration_events(
             integration, tmp_path, manifest,
             {"session_start": [{"command": "speckit.boot"}]},

@@ -25,6 +25,10 @@ class PiIntegration(MarkdownIntegration):
         "extension": ".md",
     }
     multi_install_safe = True
+    CANONICAL_TO_NATIVE = {"session_start": "before_agent_start"}
+    events_config_file = ".pi/extensions/speckit-events.ts"
+    events_format = "ts-extension"
+    context_delivery_events = frozenset({"session_start"})
 
     def build_exec_args(
         self,

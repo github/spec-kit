@@ -142,6 +142,10 @@ its event arrays contain command handlers directly, while other named
 entries remain user-owned. Integrations whose native hooks run from the config
 file's directory declare `events_cwd_is_config_dir`; dispatcher and
 project-relative interpreter paths are rendered relative to that directory.
+The `ts-extension` event format owns its configured TypeScript file outright;
+it lazily runs session-start handlers and caches their output per session for
+system-prompt projection. The `ts-plugin` format instead owns a separate plugin
+file and merges its reference into the native configuration.
 
 ## Output flavors
 
