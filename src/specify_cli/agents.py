@@ -646,52 +646,41 @@ class CommandRegistrar:
         return hashes.get(relative) == hashlib.sha256(path.read_bytes()).hexdigest()
 
     @classmethod
-    def _skill_output_is_overwritable(cls, dest_file: Path, source_dir: Path) -> bool:
-        """Whether a ``/SKILL.md`` write may replace what is at *dest_file*.
-
-        Every SKILL.md spec-kit generates — through this registrar, the
-        extension skills route, preset skills, or template setup — carries a
-        ``metadata.source`` provenance marker. A file without a readable
-        marker is the user's and must never be overwritten (#5380); a
-        pre-existing skill directory without a SKILL.md is likewise the
-        user's, and adding files to it would leave rollback and removal
-        unable to tell our output from user artifacts. Mirrors the guards
-        ``ExtensionManager._register_extension_skills`` already applies on
-        the supplemental route. A symlink resolving into *source_dir* (a
-        dev-mode link into this source's own cache, possibly stale or
-        broken) is this machinery's output and stays replaceable even
-        though a cached body may carry no marker.
-        """
-        if dest_file.exists() or dest_file.is_symlink():
+    def _skill_output_is_overwritable(
+        cls,
+        dest_file: Path,
+        source_dir: Path,
+        extension_id: str,
+        agent_name: str,
+        output_name: str,
+    ) -> bool:
+        """Allow a new destination or an output owned by this extension."""
+        if dest_file.parent.is_symlink():
+            return False
+        try:
             if dest_file.is_symlink():
-                try:
-                    target = dest_file.resolve(strict=False)
-                    if target.is_relative_to(source_dir.resolve()):
-                        return True
-                except OSError:
-                    return False
-                # A link into any ``.specify-dev/extension-skills`` cache is
-                # spec-kit's own dev-mode output, wherever that source tree
-                # lives (the original --dev directory, not the installed
-                # copy), so it stays replaceable too.
-                parts = target.parts
-                if any(
-                    parts[i] == ".specify-dev"
-                    and parts[i + 1] == "extension-skills"
-                    for i in range(len(parts) - 1)
-                ):
-                    return True
-            try:
-                fm, _ = cls.parse_frontmatter(
-                    dest_file.read_text(encoding="utf-8")
+                cache = source_dir / ".specify-dev"
+                expected = (
+                    cache / "agent-commands" / agent_name / output_name / "SKILL.md",
+                    cache / "extension-skills" / output_name / "SKILL.md",
                 )
-            except (OSError, UnicodeDecodeError):
+                target = dest_file.resolve()
+                return any(target == path.resolve() for path in expected)
+            if not dest_file.exists():
+                return True
+            if not dest_file.is_file() or dest_file.stat().st_nlink > 1:
                 return False
-            metadata = fm.get("metadata") if isinstance(fm, dict) else None
-            source = metadata.get("source") if isinstance(metadata, dict) else None
-            return isinstance(source, str) and bool(source)
-        skill_dir = dest_file.parent
-        return not (skill_dir.exists() or skill_dir.is_symlink())
+            fm, _ = cls.parse_frontmatter(dest_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, RuntimeError):
+            return False
+        metadata = fm.get("metadata") if isinstance(fm, dict) else None
+        source = metadata.get("source") if isinstance(metadata, dict) else None
+        if source == f"extension:{extension_id}":
+            return True
+        if not isinstance(source, str):
+            return False
+        owner, _, command_path = source.partition(":")
+        return owner == extension_id and not relative_extension_path_violation(command_path)
 
     @staticmethod
     def _same_lexical_path(left: Path, right: Path) -> bool:
@@ -1000,7 +989,10 @@ class CommandRegistrar:
             if (
                 agent_name != "generic"
                 and agent_config["extension"] == "/SKILL.md"
-                and not self._skill_output_is_overwritable(dest_file, source_dir)
+                and extension_id
+                and not self._skill_output_is_overwritable(
+                    dest_file, source_dir, extension_id, agent_name, output_name,
+                )
             ):
                 continue
             dest_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1105,7 +1097,10 @@ class CommandRegistrar:
                 if (
                     agent_name != "generic"
                     and agent_config["extension"] == "/SKILL.md"
-                    and not self._skill_output_is_overwritable(alias_file, source_dir)
+                    and extension_id
+                    and not self._skill_output_is_overwritable(
+                        alias_file, source_dir, extension_id, agent_name, alias_output_name,
+                    )
                 ):
                     continue
                 alias_file.parent.mkdir(parents=True, exist_ok=True)

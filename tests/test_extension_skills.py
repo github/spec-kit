@@ -3206,28 +3206,52 @@ class TestRegistrarSkillOverwriteGuard:
         )
         assert (user_dir / "notes.txt").read_text(encoding="utf-8") == "user"
 
-    def test_extension_add_does_not_write_into_preexisting_user_dir(
+    def test_extension_add_and_remove_preserve_files_beside_skill(
         self, project_dir, temp_dir
     ):
-        """A pre-existing directory without SKILL.md stays untouched.
-
-        Without a verifiable ownership marker, rollback and removal cannot
-        distinguish our output from user artifacts — the same rule
-        ``_register_extension_skills`` applies on the supplemental route.
-        """
         _create_init_options(project_dir, ai="claude", ai_skills=True)
         user_dir = project_dir / ".claude" / "skills" / "speckit-test-ext-hello"
         user_dir.mkdir(parents=True)
+        notes = user_dir / "notes.txt"
+        notes.write_text("user notes", encoding="utf-8")
 
         manager = ExtensionManager(project_dir)
         manager.install_from_directory(
             _create_extension_dir(temp_dir), "1.0.0", register_commands=True
         )
 
-        assert not (user_dir / "SKILL.md").exists(), (
-            "registration must not add files to a pre-existing user "
-            "directory (#5380)"
+        assert (user_dir / "SKILL.md").is_file()
+        assert manager.remove("test-ext") is True
+        assert not (user_dir / "SKILL.md").exists()
+        assert notes.read_text(encoding="utf-8") == "user notes"
+
+    @pytest.mark.parametrize("owner", ["third-party", "test-ext"])
+    def test_native_alias_replacement_requires_extension_ownership(
+        self, project_dir, temp_dir, owner
+    ):
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        alias = "speckit.test-ext.greet"
+        ext_dir = _create_extension_dir_with_aliases(
+            temp_dir, "test-ext", [("hello", [alias])]
         )
+        skill_file = (
+            project_dir / ".claude" / "skills" / "speckit-test-ext-greet" / "SKILL.md"
+        )
+        skill_file.parent.mkdir(parents=True)
+        original = f"---\nmetadata:\n  source: {owner}:commands/hello.md\n---\nExisting skill.\n"
+        skill_file.write_text(original, encoding="utf-8")
+
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(ext_dir, "1.0.0")
+        registered = manager.registry.get("test-ext")["registered_commands"]["claude"]
+        if owner == "test-ext":
+            assert alias in registered
+            assert "Run this to hello." in skill_file.read_text(encoding="utf-8")
+        else:
+            assert alias not in registered
+            assert skill_file.read_text(encoding="utf-8") == original
+            assert manager.remove("test-ext") is True
+            assert skill_file.read_text(encoding="utf-8") == original
 
     def test_reregistration_still_overwrites_marker_owned_output(
         self, project_dir, temp_dir
