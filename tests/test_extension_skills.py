@@ -3274,6 +3274,36 @@ class TestFailedInstallRollsBackNativeOutputs:
         assert config.read_text(encoding="utf-8") == "setting: custom\n"
         assert retry.registry.is_installed("test-ext")
 
+    def test_force_reinstall_can_clean_a_linked_directory_in_the_old_package(
+        self, project_dir, temp_dir
+    ):
+        if not _can_create_symlink(temp_dir):
+            pytest.skip("symlinks unavailable")
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        skills_dir = project_dir / ".claude/skills"
+        skills_dir.mkdir(parents=True)
+        source = _create_extension_dir(temp_dir)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(source, "1.0.0")
+
+        installed_dir = manager.extensions_dir / "test-ext"
+        config = installed_dir / "test-ext-config.yml"
+        config.write_text("setting: custom\n", encoding="utf-8")
+        shared = project_dir / "shared"
+        shared.mkdir()
+        note = shared / "note.txt"
+        note.write_text("shared content\n", encoding="utf-8")
+        link = installed_dir / "linked-directory"
+        link.symlink_to(shared, target_is_directory=True)
+
+        manager.install_from_directory(source, "1.0.0", force=True)
+
+        assert not link.is_symlink()
+        assert note.read_text(encoding="utf-8") == "shared content\n"
+        assert config.read_text(encoding="utf-8") == "setting: custom\n"
+        assert manager.registry.is_installed("test-ext")
+        assert (skills_dir / "speckit-test-ext-hello/SKILL.md").is_file()
+
     @pytest.mark.parametrize(
         ("agent", "output_dir"),
         [("gemini", ".gemini/commands"), ("claude", ".claude/skills")],

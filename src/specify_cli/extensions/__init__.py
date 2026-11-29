@@ -3727,6 +3727,8 @@ class ExtensionManager:
         )
 
         if keep_config:
+            from ..file_helper import FileHelper
+
             # Preserve config files, only remove non-config files
             if extension_dir.exists():
                 for child in extension_dir.iterdir():
@@ -3736,10 +3738,9 @@ class ExtensionManager:
                         or child.name.endswith("-config.local.yml")
                     ):
                         continue
-                    if child.is_dir():
-                        shutil.rmtree(child)
-                    else:
-                        child.unlink()
+                    # Delete a link itself and leave its target intact.
+                    with FileHelper(self.project_root, allow_symlinks=True) as files:
+                        files.delete(child, recursive=True)
                 # Write a provenance marker so install_from_directory can
                 # distinguish this --keep-config leftover from a directory left
                 # by a partially-failed install (which must not have its
