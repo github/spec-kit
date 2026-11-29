@@ -1330,10 +1330,11 @@ class ExtensionManager:
             load_init_options,
             resolve_active_skills_dir,
         )
+        from ..integrations._file_changes import make_directories
 
         def _ensure_usable(skills_dir: Path) -> Optional[Path]:
             try:
-                skills_dir.mkdir(parents=True, exist_ok=True)
+                make_directories(skills_dir)
                 if not skills_dir.is_dir():
                     raise NotADirectoryError(f"{skills_dir} is not a directory")
             except (OSError, ValueError) as exc:

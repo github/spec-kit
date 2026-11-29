@@ -25,7 +25,11 @@ from ..integration_state import (
     try_read_integration_json,
 )
 from . import BUILTIN_INTEGRATION_KEYS, INTEGRATION_REGISTRY, installer
-from ._file_changes import directory_creation_observer, file_change_observer
+from ._file_changes import (
+    directory_creation_observer,
+    directory_creation_validator,
+    file_change_observer,
+)
 
 _init_directory: ContextVar[tuple[Path, bool, list[Path]] | None] = ContextVar(
     "external_integration_init_directory", default=None
@@ -449,7 +453,7 @@ def _journalled(
         token = file_change_observer.set(journal.observe)
         directory_token = directory_creation_observer.set(journal.directory_created)
         try:
-            yield
+            yield journal
         except BaseException as operation_error:
             # Keep the snapshots unless restoring them completes cleanly.
             outcome["retained"] = True
@@ -545,24 +549,28 @@ def extension_registration_journal(root: Path, home_scopes: list[Path]):
         return home_path(absolute)
 
     scopes = [home_path(scope) for scope in home_scopes]
-    with _journalled(canonical, [], scopes, {"retained": False}, initial={}):
-        observe = file_change_observer.get()
-        created = directory_creation_observer.get()
-        assert observe is not None and created is not None
-
+    with _journalled(canonical, [], scopes, {"retained": False}, initial={}) as journal:
         def observe_output(path: Path, before: bool, removal: bool) -> None:
             try:
-                observe(project_path(path), before, removal)
+                journal.observe(project_path(path), before, removal)
             except installer.IntegrationInstallError as exc:
                 # Registration skips invalid commands. A journal refusal must
                 # instead fail the installation before committing the registry.
                 raise ExtensionError(f"Cannot register extension output: {exc}") from exc
 
+        def validate_output_directory(path: Path) -> None:
+            try:
+                journal.safe_path(project_path(path), allow_leaf_symlink=False)
+            except installer.IntegrationInstallError as exc:
+                raise ExtensionError(f"Cannot register extension output: {exc}") from exc
+
         writes = file_change_observer.set(observe_output)
-        directories = directory_creation_observer.set(lambda path: created(project_path(path)))
+        directories = directory_creation_observer.set(lambda path: journal.directory_created(project_path(path)))
+        validation = directory_creation_validator.set(validate_output_directory)
         try:
             yield
         finally:
+            directory_creation_validator.reset(validation)
             directory_creation_observer.reset(directories)
             file_change_observer.reset(writes)
 

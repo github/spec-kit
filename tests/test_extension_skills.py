@@ -3274,17 +3274,23 @@ class TestFailedInstallRollsBackNativeOutputs:
         assert config.read_text(encoding="utf-8") == "setting: custom\n"
         assert retry.registry.is_installed("test-ext")
 
-    def test_blocked_native_destination_cannot_commit_registration(self, project_dir, temp_dir):
+    @pytest.mark.parametrize(
+        ("agent", "output_dir"),
+        [("gemini", ".gemini/commands"), ("claude", ".claude/skills")],
+    )
+    def test_blocked_native_destination_cannot_commit_registration(
+        self, project_dir, temp_dir, agent, output_dir
+    ):
         from specify_cli.extensions import ExtensionError
 
         if not _can_create_symlink(temp_dir):
             pytest.skip("symlinks unavailable")
-        _create_init_options(project_dir, ai="gemini", ai_skills=False)
+        _create_init_options(project_dir, ai=agent, ai_skills=False)
         shared = project_dir / "shared-commands"
         shared.mkdir()
-        gemini = project_dir / ".gemini"
-        gemini.mkdir()
-        (gemini / "commands").symlink_to(shared, target_is_directory=True)
+        output = project_dir / output_dir
+        output.parent.mkdir()
+        output.symlink_to(shared, target_is_directory=True)
 
         manager = ExtensionManager(project_dir)
         source = _create_extension_dir(temp_dir)
