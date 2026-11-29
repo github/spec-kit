@@ -16,6 +16,7 @@ from ..integration_state import (
 )
 from ._commands import integration_app
 from ._lifecycle import external_lifecycle, lifecycle_owns_rollback, lifecycle_success
+from .installer import _paths_overlap
 from ._helpers import _MANIFEST_READ_ERRORS, _SharedTemplateRefreshError, _clear_init_options_for_integration, _cli_error_detail, _cli_phase_label, _get_speckit_version, _preflight_setup_or_exit, _read_integration_json, _register_extensions_for_agent, _register_presets_for_agent, _remove_integration_json, _resync_manifest_after_registration, _resolve_integration_options, _resolve_script_type, _set_default_integration, _set_default_integration_or_exit, _snapshot_manifest_before_registration, _unregister_extensions_for_agent, _unregister_presets_for_agent, _write_integration_json
 
 
@@ -186,6 +187,22 @@ def integration_switch(
                     f"run [cyan]specify integration uninstall {installed_key}[/cyan], then retry."
                 )
                 raise typer.Exit(1)
+            # A shared output directory (e.g. Antigravity -> Codex) lets
+            # target setup overwrite files teardown would preserve. Refuse
+            # before removing anything unless the user authorizes that loss.
+            current_dir = (current_integration.registrar_config or {}).get("dir")
+            target_dir = (target_integration.registrar_config or {}).get("dir")
+            if not force and current_dir and target_dir and _paths_overlap(current_dir, target_dir):
+                modified = old_manifest.check_modified()
+                if modified:
+                    console.print(
+                        "[red]Error:[/red] The target integration shares the current "
+                        "integration's output directory and would overwrite modified files:"
+                    )
+                    for rel in modified:
+                        console.print(f"    {rel}")
+                    console.print("Use [cyan]--force[/cyan] to overwrite them. No files were changed.")
+                    raise typer.Exit(1)
             removed, skipped = current_integration.teardown(
                 project_root, old_manifest, force=force,
             )

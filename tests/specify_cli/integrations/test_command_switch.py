@@ -1530,3 +1530,49 @@ def test_unregister_agent_keeps_another_agents_resource_with_same_skill_name(tmp
     assert old.read_text() == "reference"
     hashes = manager.registry.get("res")["skill_resource_hashes"]["project"]
     assert old.relative_to(project).as_posix() in hashes
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [("agy", "codex"), ("docker-agent", "codex"), ("muse", "codex"),
+     ("zed", "codex"), ("codex", "agy")],
+)
+@pytest.mark.parametrize("mode", ["modified", "force", "unmodified"])
+def test_switch_shared_skills_requires_force_for_modified_files(tmp_path, source, target, mode):
+    """The modified-file guarantee also applies when agents share .agents/skills."""
+    project = _init_project(tmp_path, source)
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    if mode != "unmodified":
+        skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    before = _project_file_state(project)
+    args = ["integration", "switch", target]
+    if mode == "force":
+        args.append("--force")
+
+    result = _run_in_project(project, args)
+
+    if mode == "modified":
+        assert result.exit_code == 1, result.output
+        assert "--force" in result.output
+        assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+        assert _project_file_state(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+        assert b"User's planning instructions" not in skill.read_bytes()
+        state = json.loads((project / ".specify/integration.json").read_text())
+        assert state["default_integration"] == target
+        assert not (project / f".specify/integrations/{source}.manifest.json").exists()
+
+
+def test_switch_shared_agent_root_with_distinct_command_directories(tmp_path):
+    """Amp commands and Codex skills can switch without overwriting one another."""
+    project = _init_project(tmp_path, "amp")
+    command = project / ".agents/commands/speckit.plan.md"
+    content = command.read_bytes() + b"\nUser's planning instructions\n"
+    command.write_bytes(content)
+
+    result = _run_in_project(project, ["integration", "switch", "codex"])
+
+    assert result.exit_code == 0, result.output
+    assert command.read_bytes() == content
+    assert (project / ".agents/skills/speckit-plan/SKILL.md").is_file()
