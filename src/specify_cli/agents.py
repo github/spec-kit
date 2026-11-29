@@ -659,6 +659,7 @@ class CommandRegistrar:
         from .extensions import ExtensionManager
         from .extensions._skill_resources import locate_skills_dir
         from .file_helper import FileHelper, SymlinkDeniedError
+        from .presets import PresetRegistry
         from .shared_infra import _validate_safe_shared_directory
 
         located = locate_skills_dir(project_root, dest_file.parent)
@@ -689,7 +690,18 @@ class CommandRegistrar:
         if not isinstance(source, str):
             return False
         owner, _, command_path = source.partition(":")
-        return owner == extension_id and not relative_extension_path_violation(command_path)
+        if owner != extension_id or relative_extension_path_violation(command_path):
+            return False
+        # Older native provenance uses the same form for presets. Preserve a
+        # destination that the same-ID preset recorded for this agent.
+        preset = PresetRegistry(project_root / ".specify" / "presets").get(extension_id) or {}
+        registered = preset.get("registered_commands", {})
+        names = registered.get(agent_name, []) if isinstance(registered, dict) else []
+        return not any(
+            isinstance(name, str)
+            and cls._compute_output_name(agent_name, name, cls.AGENT_CONFIGS[agent_name]) == output_name
+            for name in (names if isinstance(names, list) else [])
+        )
 
     @staticmethod
     def _same_lexical_path(left: Path, right: Path) -> bool:
@@ -789,6 +801,18 @@ class CommandRegistrar:
                 raise ValueError(
                     "resource_hashes is required when registering commands with skill resources"
                 )
+            if agent_name != "generic":
+                from .extensions._skill_resources import locate_skills_dir
+                from .shared_infra import _validate_safe_shared_directory
+
+                located = locate_skills_dir(project_root, commands_dir)
+                if located is None:
+                    return []
+                directory, root = located
+                try:
+                    _validate_safe_shared_directory(root, directory)
+                except (OSError, ValueError):
+                    return []
         commands_dir.mkdir(parents=True, exist_ok=True)
 
         registered = []

@@ -287,7 +287,9 @@ renders primary names and aliases, so integrations whose native command format
 is `SKILL.md` create separate primary and alias skill directories. Native
 skill registration replaces an existing skill only when its provenance names
 the same extension or its symlink points to that extension's development cache
-for the same output. Skipped destinations do not enter the extension registry.
+for the same output. The preset registry disambiguates legacy provenance when
+a preset shares the extension's ID. Skipped destinations stay out of the
+extension registry.
 The generic integration applies its own output ownership checks.
 
 Command-backed integrations configured to use skills take a separate
