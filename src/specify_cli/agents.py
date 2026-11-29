@@ -102,7 +102,10 @@ class CommandRegistrar:
         Returns:
             Tuple of (frontmatter_dict, body_content)
         """
-        if not content.startswith("---"):
+        # A UTF-8 BOM before the opening delimiter is an encoding marker, not
+        # content. Inputs without frontmatter are still returned unchanged.
+        text = content.removeprefix("\ufeff")
+        if not text.startswith("---"):
             return {}, content
 
         # The closing delimiter is a line that is exactly ``---`` (a YAML
@@ -113,7 +116,7 @@ class CommandRegistrar:
         # which truncates the frontmatter and spills the remainder into the
         # body. Match on line boundaries instead, mirroring the line-anchored
         # scan in ``VibeIntegration._inject_frontmatter_flag``.
-        lines = content.splitlines(keepends=True)
+        lines = text.splitlines(keepends=True)
         end_line = next(
             (i for i in range(1, len(lines)) if lines[i].rstrip() == "---"),
             None,
@@ -344,13 +347,15 @@ class CommandRegistrar:
         if self._has_illegal_toml_control(body):
             toml_lines.append(f"prompt = {self._render_basic_toml_string(body)}")
         elif '"""' not in body and "\\" not in body:
-            toml_lines.append('prompt = """')
-            toml_lines.append(body)
-            toml_lines.append('"""')
+            if body.endswith('"'):
+                toml_lines.append('prompt = """\n' + body + '\\\n"""')
+            else:
+                toml_lines.append('prompt = """\n' + body + '"""')
         elif "'''" not in body:
-            toml_lines.append("prompt = '''")
-            toml_lines.append(body)
-            toml_lines.append("'''")
+            if body.endswith("'"):
+                toml_lines.append(f"prompt = {self._render_basic_toml_string(body)}")
+            else:
+                toml_lines.append("prompt = '''\n" + body + "'''")
         else:
             toml_lines.append(f"prompt = {self._render_basic_toml_string(body)}")
 
@@ -409,6 +414,7 @@ class CommandRegistrar:
         extension_id: Optional[str] = None,
         author: object = "github-spec-kit",
         version: str | None = None,
+        rewrite_paths: bool = True,
     ) -> str:
         """Render a command override as a SKILL.md file.
 
@@ -429,7 +435,8 @@ class CommandRegistrar:
         agent_config = self.AGENT_CONFIGS.get(agent_name, {})
         if agent_config.get("extension") == "/SKILL.md":
             body = self.resolve_skill_placeholders(
-                agent_name, frontmatter, body, project_root, extension_id=extension_id
+                agent_name, frontmatter, body, project_root, extension_id=extension_id,
+                rewrite_paths=rewrite_paths,
             )
 
         description = frontmatter.get(
@@ -519,6 +526,7 @@ class CommandRegistrar:
         body: str,
         project_root: Path,
         extension_id: Optional[str] = None,
+        rewrite_paths: bool = True,
     ) -> str:
         """Resolve script placeholders for skills-backed agents."""
         if not isinstance(frontmatter, dict):
@@ -551,9 +559,11 @@ class CommandRegistrar:
 
         body = body.replace("{ARGS}", "$ARGUMENTS").replace("__AGENT__", agent_name)
 
-        return CommandRegistrar.rewrite_project_relative_paths(
-            body, extension_id=extension_id
-        )
+        if rewrite_paths:
+            return CommandRegistrar.rewrite_project_relative_paths(
+                body, extension_id=extension_id
+            )
+        return body
 
     def _convert_argument_placeholder(
         self, content: str, from_placeholder: str, to_placeholder: str
@@ -658,6 +668,17 @@ class CommandRegistrar:
             return None
         return agent
 
+    @staticmethod
+    def _resolve_command_resources(
+        source_dir: Path, commands: List[Dict[str, Any]],
+    ) -> dict[str, list[str]]:
+        from .extensions._skill_resources import resolve_skill_resources
+
+        return {
+            cmd["name"]: resolve_skill_resources(source_dir, cmd["resources"])
+            for cmd in commands if cmd.get("resources")
+        }
+
     @project_registration
     def register_commands(
         self,
@@ -668,10 +689,14 @@ class CommandRegistrar:
         project_root: Path,
         context_note: Optional[str] = None,
         _resolved_dir: Optional[Path] = None,
+        _resolved_resources: Optional[dict[str, list[str]]] = None,
         link_outputs: bool = False,
         extension_id: Optional[str] = None,
         author: object = "github-spec-kit",
         version: str | None = None,
+        previous_resource_hashes: Optional[dict] = None,
+        resource_hashes: Optional[dict] = None,
+        overwrite_modified: bool = False,
     ) -> List[str]:
         """Register commands for a specific agent.
 
@@ -707,7 +732,20 @@ class CommandRegistrar:
         commands_dir = _resolved_dir or self._resolve_agent_dir(
             agent_name, agent_config, project_root,
         )
-        commands_dir.mkdir(parents=True, exist_ok=True)
+        resolved_resources: dict[str, list[str]] = {}
+        if extension_id and agent_config.get("extension") == "/SKILL.md":
+            resolved_resources = (
+                _resolved_resources
+                if _resolved_resources is not None
+                else self._resolve_command_resources(source_dir, commands)
+            )
+            if resolved_resources and resource_hashes is None:
+                raise ValueError(
+                    "resource_hashes is required when registering commands with skill resources"
+                )
+        from .integrations._file_changes import make_directories
+
+        make_directories(commands_dir)
 
         registered = []
         source_root = source_dir.resolve()
@@ -808,12 +846,13 @@ class CommandRegistrar:
                         frontmatter[key] = core_frontmatter[key]
                 frontmatter.pop("strategy", None)
 
-            if extension_id:
-                body = self.rewrite_extension_paths(body, extension_id, source_root)
-
-            frontmatter = self._adjust_script_paths(
-                frontmatter, extension_id=extension_id
-            )
+            copy_mode = bool(extension_id and registrar_writes_skills and cmd_info.get("resources"))
+            if not copy_mode:
+                if extension_id:
+                    body = self.rewrite_extension_paths(body, extension_id, source_root)
+                frontmatter = self._adjust_script_paths(
+                    frontmatter, extension_id=extension_id
+                )
 
             for key in agent_config.get("strip_frontmatter_keys", []):
                 frontmatter.pop(key, None)
@@ -861,6 +900,7 @@ class CommandRegistrar:
                     extension_id=extension_id,
                     author=author,
                     version=version,
+                    rewrite_paths=not copy_mode,
                 )
             elif agent_config["format"] == "markdown":
                 body = self.resolve_skill_placeholders(
@@ -911,7 +951,7 @@ class CommandRegistrar:
             if agent_name == "generic" and (dest_file.exists() or dest_file.is_symlink()):
                 if not self._generic_owned_output(dest_file, source_id, project_root):
                     continue
-            dest_file.parent.mkdir(parents=True, exist_ok=True)
+            make_directories(dest_file.parent)
             self._write_registered_output(
                 dest_file,
                 output,
@@ -927,6 +967,16 @@ class CommandRegistrar:
                 self.write_copilot_prompt(project_root, cmd_name)
 
             registered.append(cmd_name)
+            if copy_mode:
+                from .extensions._skill_resources import deliver_skill_resources
+
+                assert resource_hashes is not None
+                deliver_skill_resources(
+                    project_root, extension_id, commands_dir, output_name, source_dir,
+                    resolved_resources[cmd_name], previous_resource_hashes or {},
+                    resource_hashes,
+                    overwrite_modified=overwrite_modified,
+                )
 
             for alias in aliases:
                 alias_output_name = self._compute_output_name(
@@ -954,6 +1004,7 @@ class CommandRegistrar:
                             extension_id=extension_id,
                             author=author,
                             version=version,
+                            rewrite_paths=not copy_mode,
                         )
                     elif agent_config["format"] == "markdown":
                         alias_output = self.render_markdown_command(
@@ -989,6 +1040,7 @@ class CommandRegistrar:
                             extension_id=extension_id,
                             author=author,
                             version=version,
+                            rewrite_paths=not copy_mode,
                         )
 
                 alias_file = (
@@ -998,7 +1050,7 @@ class CommandRegistrar:
                 if agent_name == "generic" and (alias_file.exists() or alias_file.is_symlink()):
                     if not self._generic_owned_output(alias_file, source_id, project_root):
                         continue
-                alias_file.parent.mkdir(parents=True, exist_ok=True)
+                make_directories(alias_file.parent)
                 self._write_registered_output(
                     alias_file,
                     alias_output,
@@ -1012,6 +1064,14 @@ class CommandRegistrar:
                 if agent_name == "copilot":
                     self.write_copilot_prompt(project_root, alias)
                 registered.append(alias)
+                if copy_mode:
+                    assert resource_hashes is not None
+                    deliver_skill_resources(
+                        project_root, extension_id, commands_dir, alias_output_name, source_dir,
+                        resolved_resources[cmd_name], previous_resource_hashes or {},
+                        resource_hashes,
+                        overwrite_modified=overwrite_modified,
+                    )
 
         return registered
 
@@ -1027,7 +1087,7 @@ class CommandRegistrar:
         agent_config: dict[str, Any] | None = None,
     ) -> None:
         """Write a rendered agent artifact, optionally as a dev-mode symlink."""
-        from .integrations._file_changes import after_file_change, before_file_change
+        from .integrations._file_changes import after_file_change, before_file_change, make_directories
 
         if dest_file.is_symlink():
             before_file_change(dest_file, removal=True)
@@ -1048,7 +1108,7 @@ class CommandRegistrar:
 
         try:
             before_file_change(cache_file)
-            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            make_directories(cache_file.parent)
             cache_file.write_text(content, encoding="utf-8")
             after_file_change(cache_file)
             if dest_file.exists() or dest_file.is_symlink():
@@ -1077,12 +1137,12 @@ class CommandRegistrar:
             raise ValueError(
                 f"Invalid Copilot prompt name {cmd_name!r}: {name_reason}"
             )
+        from .integrations._file_changes import after_file_change, before_file_change, make_directories
+
         prompts_dir = project_root / ".github" / "prompts"
-        prompts_dir.mkdir(parents=True, exist_ok=True)
         prompt_file = prompts_dir / f"{cmd_name}.prompt.md"
         CommandRegistrar._ensure_inside(prompt_file, prompts_dir)
-        prompt_file.parent.mkdir(parents=True, exist_ok=True)
-        from .integrations._file_changes import after_file_change, before_file_change
+        make_directories(prompt_file.parent)
 
         before_file_change(prompt_file)
         prompt_file.write_text(f"---\nagent: {cmd_name}\n---\n", encoding="utf-8")
@@ -1148,6 +1208,9 @@ class CommandRegistrar:
         only_agent: Optional[str] = None,
         author: object = "github-spec-kit",
         version: str | None = None,
+        previous_resource_hashes: Optional[dict] = None,
+        resource_hashes: Optional[dict] = None,
+        overwrite_modified: bool = False,
     ) -> Dict[str, List[str]]:
         """Register commands for all detected agents in the project.
 
@@ -1190,6 +1253,7 @@ class CommandRegistrar:
                 active_skills_dir = self._resolve_agent_dir(
                     active_skills_agent, active_skills_config, project_root,
                 )
+        targets: list[tuple[str, dict[str, Any], Path, bool]] = []
         active_created_skills_dir: Optional[Path] = None
         for agent_name, agent_config in self.AGENT_CONFIGS.items():
             if only_agent is not None and agent_name != only_agent:
@@ -1263,32 +1327,52 @@ class CommandRegistrar:
             ) or register_missing_active_skills_agent
 
             if should_register:
-                try:
-                    registered = self.register_commands(
-                        agent_name,
-                        commands,
-                        source_id,
-                        source_dir,
-                        project_root,
-                        context_note=context_note,
-                        _resolved_dir=agent_dir,
-                        link_outputs=link_outputs,
-                        extension_id=extension_id,
-                        author=author,
-                        version=version,
-                    )
-                    if registered:
-                        results[agent_name] = registered
-                    if register_missing_active_skills_agent:
-                        active_created_skills_dir = (
-                            recovered_active_skills_dir or agent_dir
-                        )
-                except ValueError:
+                targets.append((
+                    agent_name,
+                    agent_config,
+                    agent_dir,
+                    register_missing_active_skills_agent,
+                ))
+
+        resolved_resources: Optional[dict[str, list[str]]] = None
+        if extension_id and any(
+            cfg.get("extension") == "/SKILL.md" for _, cfg, _, _ in targets
+        ):
+            resolved_resources = self._resolve_command_resources(
+                source_dir, commands,
+            )
+            if resolved_resources and resource_hashes is None:
+                raise ValueError(
+                    "resource_hashes is required when registering commands with skill resources"
+                )
+
+        for agent_name, _agent_config, agent_dir, register_missing_active_skills_agent in targets:
+            try:
+                registered = self.register_commands(
+                    agent_name,
+                    commands,
+                    source_id,
+                    source_dir,
+                    project_root,
+                    context_note=context_note,
+                    _resolved_dir=agent_dir,
+                    _resolved_resources=resolved_resources,
+                    link_outputs=link_outputs,
+                    extension_id=extension_id,
+                    author=author,
+                    version=version,
+                    previous_resource_hashes=previous_resource_hashes,
+                    resource_hashes=resource_hashes,
+                    overwrite_modified=overwrite_modified,
+                )
+                if registered:
+                    results[agent_name] = registered
+            except ValueError:
+                continue
+            except OSError:
+                if register_missing_active_skills_agent:
                     continue
-                except OSError:
-                    if register_missing_active_skills_agent:
-                        continue
-                    raise
+                raise
 
         return results
 
@@ -1372,7 +1456,8 @@ class CommandRegistrar:
         return results
 
     def unregister_commands(
-        self, registered_commands: Dict[str, List[str]], project_root: Path
+        self, registered_commands: Dict[str, List[str]], project_root: Path,
+        *, extension_id: Optional[str] = None, resource_hashes: Optional[dict] = None,
     ) -> None:
         """Remove previously registered command files from agent directories.
 
@@ -1386,6 +1471,18 @@ class CommandRegistrar:
             project_root: Path to project root
         """
         self._ensure_configs()
+        if extension_id and resource_hashes is not None:
+            from .extensions._skill_resources import retire_skill_resources
+
+            skill_names = set()
+            for agent_name, cmd_names in registered_commands.items():
+                config = self.AGENT_CONFIGS.get(agent_name, {})
+                if config.get("extension") == "/SKILL.md":
+                    skill_names.update(
+                        self._compute_output_name(agent_name, name, config)
+                        for name in cmd_names if isinstance(name, str)
+                    )
+            retire_skill_resources(project_root, extension_id, resource_hashes, skill_names)
         for agent_name, cmd_names in registered_commands.items():
             if agent_name not in self.AGENT_CONFIGS:
                 continue
