@@ -653,25 +653,34 @@ class CommandRegistrar:
         extension_id: str,
         agent_name: str,
         output_name: str,
+        project_root: Path,
     ) -> bool:
         """Allow a new destination or an output owned by this extension."""
-        if dest_file.parent.is_symlink():
+        from .extensions import ExtensionManager
+        from .extensions._skill_resources import locate_skills_dir
+        from .file_helper import FileHelper, SymlinkDeniedError
+        from .shared_infra import _validate_safe_shared_directory
+
+        located = locate_skills_dir(project_root, dest_file.parent)
+        if located is None:
             return False
+        directory, root = located
         try:
-            if dest_file.is_symlink():
-                cache = source_dir / ".specify-dev"
-                expected = (
-                    cache / "agent-commands" / agent_name / output_name / "SKILL.md",
-                    cache / "extension-skills" / output_name / "SKILL.md",
-                )
-                target = dest_file.resolve()
-                return any(target == path.resolve() for path in expected)
-            if not dest_file.exists():
-                return True
-            if not dest_file.is_file() or dest_file.stat().st_nlink > 1:
-                return False
-            fm, _ = cls.parse_frontmatter(dest_file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, RuntimeError):
+            _validate_safe_shared_directory(root, directory)
+            with FileHelper(root) as files:
+                try:
+                    content = files.read_text(directory / dest_file.name, single_link=True)
+                except FileNotFoundError:
+                    return True
+                except SymlinkDeniedError:
+                    cache = source_dir / ".specify-dev"
+                    expected = (
+                        cache / "agent-commands" / agent_name / output_name / "SKILL.md",
+                        cache / "extension-skills" / output_name / "SKILL.md",
+                    )
+                    return any(ExtensionManager._is_expected_dev_symlink(dest_file, path) for path in expected)
+            fm, _ = cls.parse_frontmatter(content)
+        except (OSError, ValueError, RuntimeError):
             return False
         metadata = fm.get("metadata") if isinstance(fm, dict) else None
         source = metadata.get("source") if isinstance(metadata, dict) else None
@@ -991,7 +1000,7 @@ class CommandRegistrar:
                 and agent_config["extension"] == "/SKILL.md"
                 and extension_id
                 and not self._skill_output_is_overwritable(
-                    dest_file, source_dir, extension_id, agent_name, output_name,
+                    dest_file, source_dir, extension_id, agent_name, output_name, project_root,
                 )
             ):
                 continue
@@ -1099,7 +1108,7 @@ class CommandRegistrar:
                     and agent_config["extension"] == "/SKILL.md"
                     and extension_id
                     and not self._skill_output_is_overwritable(
-                        alias_file, source_dir, extension_id, agent_name, alias_output_name,
+                        alias_file, source_dir, extension_id, agent_name, alias_output_name, project_root,
                     )
                 ):
                     continue
