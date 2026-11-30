@@ -8,6 +8,7 @@
           "community/*.md",
           "community/presets/*.md",
           "community/bundles/*.md",
+          "community/workflows/*.md",
           "bundles/*.md",
           "extensions/*.md",
           "guides/*.md",
