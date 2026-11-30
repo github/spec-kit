@@ -32,8 +32,6 @@
     ],
     "websiteURL": "https://github.github.io/spec-kit/",
     "supportURL": "https://github.com/github/spec-kit/blob/main/SUPPORT.md",
-    "privacyPolicyURL": "https://github.com/github/spec-kit/blob/main/SECURITY.md",
-    "termsOfServiceURL": "https://github.com/github/spec-kit/blob/main/LICENSE",
     "defaultPrompt": [
       "Set up Spec Kit and start Spec-Driven Development.",
       "Assess whether this product idea is worth building.",
