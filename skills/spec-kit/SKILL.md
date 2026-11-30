@@ -120,7 +120,7 @@ and `specify` is on `PATH`).
 Exposed tools are local and read-only (version, artifact list/info, workflow
 list, plus a narrow generic `version` runner). No mutations, installs, or
 workflow execution. Details:
-[MCP Server](https://github.github.io/spec-kit/overview/mcp.md).
+[MCP Server](https://github.github.io/spec-kit/overview/mcp.html).
 
 ## Accuracy rules for agents
 
