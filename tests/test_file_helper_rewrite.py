@@ -419,4 +419,3 @@ def test_rewrite_descriptor_retries_short_writes(tmp_path, monkeypatch):
         monkeypatch.undo()
     assert len(calls) > 1
     assert target.read_bytes() == b"replacement\n"
-
