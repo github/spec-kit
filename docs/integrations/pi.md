@@ -45,6 +45,12 @@ Spec Kit does not add `--approve`; authentication and model availability are
 also prerequisites. Pi event delivery on Windows has not been verified. See
 [additional context](../workflow-steps/types.md#additional-context-for-command-steps).
 
+Spec Kit does not write its extension through a symlinked `.pi/extensions`
+directory, so `init`, `integration install`, and `integration upgrade` fail
+there with events enabled. Use `--integration-options="--events false"` to opt
+out of events, disabling `additional_context` delivery and extension event
+hooks for Pi.
+
 ## Workflow Dispatch and Tooling
 
 Workflow steps use `pi -p <prompt>`, with `--model` when configured and
