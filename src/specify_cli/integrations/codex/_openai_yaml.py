@@ -265,7 +265,8 @@ def dump(data: dict[str, Any]) -> str:
 # whole file, policy included. Text fields must be scalars, which serde_yaml
 # reads as text whatever they resolve to; their length and content are not
 # checked, since Codex drops just that field when they fail. ``products``
-# values are not checked, so a newer Codex value is never rejected here.
+# entries must be text, but their values are not checked, so a newer Codex value
+# is never rejected here.
 _INTERFACE_TEXT = (
     "display_name", "short_description", "icon_small", "icon_large", "brand_color", "default_prompt",
 )
@@ -293,7 +294,7 @@ def schema_errors(data: dict[str, Any]) -> list[str]:
     def expect_text(mapping: dict[Any, Any], fields: tuple[str, ...], prefix: str) -> None:
         for field in fields:
             value = mapping.get(field)
-            if isinstance(value, (dict, list)):
+            if isinstance(value, (dict, list, set, frozenset)):
                 errors.append(f"'{prefix}.{field}' must be text, got {_type_name(value)}")
 
     def expect_port(oauth: dict[Any, Any], prefix: str) -> None:
@@ -328,5 +329,11 @@ def schema_errors(data: dict[str, Any]) -> list[str]:
                         expect_port(oauth, f"{label}.oauth")
     policy = data.get("policy")
     if expect(policy, dict, "policy"):
-        expect(policy.get("products", []), list, "policy.products", optional=False)
+        products = policy.get("products", [])
+        if expect(products, list, "policy.products", optional=False):
+            # Codex reads each entry as a product name, so any string is kept
+            # (a newer Codex value is never rejected), but not null or a list.
+            for index, product in enumerate(products):
+                if not isinstance(product, str):
+                    errors.append(f"'policy.products[{index}]' must be text, got {_type_name(product)}")
     return errors

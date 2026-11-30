@@ -1026,6 +1026,14 @@ class TestCodexNoModelInvocationOwnership:
         [
             (b"interface:\n  display_name: {en: Plan}\n", "'interface.display_name' must be text, got dict"),
             (b"interface:\n  icon_small: [a.png]\n", "'interface.icon_small' must be text, got list"),
+            (b"interface:\n  icon_small: !!set {a.png}\n", "'interface.icon_small' must be text, got set"),
+            (
+                b"dependencies:\n  tools:\n  - type: mcp\n    value: !!set {docs}\n",
+                r"'dependencies.tools\[0\].value' must be text, got set",
+            ),
+            (b"policy:\n  products: [codex, null]\n", r"'policy.products\[1\]' must be text, got null"),
+            (b"policy:\n  products: [[codex]]\n", r"'policy.products\[0\]' must be text, got list"),
+            (b"policy:\n  products: [codex, 5]\n", r"'policy.products\[1\]' must be text, got int"),
             (
                 b"dependencies:\n  tools:\n  - type: mcp\n    value: [docs]\n",
                 r"'dependencies.tools\[0\].value' must be text, got list",
@@ -1055,7 +1063,8 @@ class TestCodexNoModelInvocationOwnership:
                 r"'dependencies.tools\[0\].oauth' must not set both callbackPort and callback_port",
             ),
         ],
-        ids=["display-name-mapping", "icon-list", "tool-value-list", "port-too-high", "port-negative",
+        ids=["display-name-mapping", "icon-list", "icon-set", "tool-value-set", "products-null-entry",
+             "products-nested-list", "products-int-entry", "tool-value-list", "port-too-high", "port-negative",
              "port-string", "port-bool", "port-float", "port-both-spellings"],
     )
     def test_metadata_codex_cannot_read_aborts_without_overwriting(self, tmp_path, content, message):
