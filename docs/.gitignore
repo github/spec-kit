@@ -5,6 +5,7 @@ obj/
 _generated/
 community/presets/
 community/bundles/
+community/workflows/
 
 # Temporary files
 *.tmp
