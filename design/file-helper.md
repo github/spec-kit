@@ -388,6 +388,24 @@ from its selected absolute script location before application/dependency/plugin
 imports. Process launch, framing, groups/jobs, captures, cancellation and workflow
 state remain with their existing owners.
 
+`_file_handles.borrowed_text_writer` owns a text wrapper over a caller-owned
+descriptor using `os.fdopen(..., closefd=False)`. This stdlib-only boundary
+does not reopen a path or create temporary storage. The caller establishes
+its raw-descriptor `finally` before entering the helper, including for partial
+`io.open` construction failures; wrapper exit flushes/closes the wrapper and
+propagates errors without closing the borrowed descriptor.
+
+`RunState._atomic_write_json` retains the existing same-directory `mkstemp`
+name, permissions and replacement protocol. It closes the raw descriptor once,
+before replacement, and preserves indented, readable UTF-8 JSON with
+`backslashreplace` for lone surrogates. A failure attempts to unlink only its
+owned temporary name and propagates, retaining normal exception chaining.
+Raw close errors are not retried against a potentially reused descriptor;
+failed close or unlink syscalls do not guarantee complete cleanup. This remains
+per-file atomic replacement, without a new crash-durability or multi-file
+transaction guarantee. `RunState.save` still controls checkpoint poisoning and
+the controller still acknowledges transitions only after persistence succeeds.
+
 ## Safety limits and migration
 
 POSIX reads, exclusive file creation, and text overwrites share one parent

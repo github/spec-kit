@@ -77,7 +77,11 @@ def validate_execution_config(config):
     if not isinstance(mode, str) or mode not in {"in-process", "subprocess"}:
         return ["'execution.mode' must be literal 'in-process' or 'subprocess'"]
     if mode == "in-process":
-        return [] if set(value) == {"mode"} else ["In-process execution accepts only 'mode'"]
+        return (
+            []
+            if set(value) == {"mode"}
+            else ["In-process execution accepts only 'mode'"]
+        )
     errors = []
     if set(value) - {"mode", "project_root", "timeout"}:
         errors.append("Unknown subprocess execution keys")
@@ -134,14 +138,21 @@ def bind_execution(config, context, source_root):
 
 def check_bound_execution(value, *, paths=False):
     """Validate persisted metadata before it can select a worker or cwd."""
-    if (not isinstance(value, dict)
-            or set(value) != {"mode", "source_root", "project_root", "timeout"}
-            or value["mode"] != "subprocess"
-            or (value["timeout"] is not None and not valid_timeout(value["timeout"]))):
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"mode", "source_root", "project_root", "timeout"}
+        or value["mode"] != "subprocess"
+        or (value["timeout"] is not None and not valid_timeout(value["timeout"]))
+    ):
         raise CallError("Invalid bound execution metadata")
     for name in ("source_root", "project_root"):
         root = value[name]
-        if not isinstance(root, str) or not root.strip() or "\x00" in root or not Path(root).is_absolute():
+        if (
+            not isinstance(root, str)
+            or not root.strip()
+            or "\x00" in root
+            or not Path(root).is_absolute()
+        ):
             raise CallError("Invalid bound execution root")
         if paths:
             try:
@@ -264,3 +275,83 @@ def evaluate_outputs(definition, context: StepContext) -> dict[str, Any]:
         return output
     except (TypeError, ValueError, RecursionError) as exc:
         raise CallError(str(exc)) from exc
+
+
+def mapped_decision_inputs(config, reachable):
+    """Names explicitly carried from resumable caller inputs into this scope."""
+    from .expressions import _collect_leaves
+    from .expressions.template import _find_block_close
+
+    names = set()
+    for name, value in config.get("input", {}).items():
+        if not isinstance(value, str):
+            continue
+        start = value.find("{{")
+        while start >= 0:
+            end = _find_block_close(value, start)
+            if end < 0:
+                break
+            leaves = _collect_leaves(value[start + 2 : end])
+            if any(leaf == f"inputs.{key}" for key in reachable for leaf in leaves):
+                names.add(name)
+                break
+            start = value.find("{{", end + 2)
+    return names
+
+
+def isolated_gate_error(config, declared, reachable, values, inside_fan_out):
+    """An isolated gate cannot ask its DEVNULL stdin for a new decision."""
+    verdict = config.get("verdict_input")
+    if (
+        inside_fan_out
+        or not isinstance(verdict, str)
+        or verdict not in declared
+        or (
+            verdict not in reachable
+            and (
+                values.get(verdict) in (None, "") or config.get("on_reject") == "retry"
+            )
+        )
+    ):
+        return (
+            f"Unsupported isolated gate {config.get('id', '?')!r}: declare a verdict_input and map it "
+            "from a root resume input through every workflow call; gates inside fan-out "
+            "must be moved before or after the batch."
+        )
+    return None
+
+
+def check_isolated_gates(
+    steps, declared, reachable, values, inside_fan_out=False, nodes=None
+):
+    """Check authored decision paths before launch; runtime checks cover expansions."""
+    for index, config in enumerate(steps):
+        node = nodes[index] if nodes is not None else {}
+        if node.get("phase") == "done":
+            continue
+        if config.get("type") == "gate":
+            error = isolated_gate_error(
+                config, declared, reachable, values, inside_fan_out
+            )
+            if error:
+                raise CallError(error)
+        if node.get("children"):
+            # Saved branches are frozen. Runtime traversal checks their gates,
+            # rather than rejecting unselected or already completed branches.
+            continue
+        for key in ("then", "else", "steps", "default"):
+            if isinstance(config.get(key), list):
+                check_isolated_gates(
+                    config[key], declared, reachable, values, inside_fan_out
+                )
+        for branch in (
+            config.get("cases", {}).values()
+            if isinstance(config.get("cases"), dict)
+            else ()
+        ):
+            if isinstance(branch, list):
+                check_isolated_gates(
+                    branch, declared, reachable, values, inside_fan_out
+                )
+        if isinstance(config.get("step"), dict):
+            check_isolated_gates([config["step"]], declared, reachable, values, True)

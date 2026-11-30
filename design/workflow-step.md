@@ -164,14 +164,29 @@ common `Execution.transition` accepts a private synchronous sink; its default
 path remains the in-process writer. A worker uses the same traversal and
 transition checks with transient state, never `WorkflowEngine.execute/resume`
 or a child RunState directory. The authoritative parent resolves structural
-positions only within the bound subtree and persists before ACK. Nested
+positions only within the bound subtree by checked descent, deriving the nearest
+private input owner at the same time. Invocation-local parsed-source caches and
+an incrementally extended worker identity index avoid scanning siblings for each
+transition. New identity entries are published only after ACK. The parent persists
+before ACK. Isolated configuration promotes the execution version before its
+first checkpoint, while default in-process trees keep their compatible version. Nested
 workers proxy those ACKs, preserving replay of acknowledged completions.
 
 The stdlib bootstrap selects the current package and explicit dependency
-directories after isolated Python startup. Before importing plugins it
+directories after isolated Python startup, behind standard-library paths. It
+retains ordinary workload environment settings while removing engine-owned run
+and project selectors. Before importing plugins it
 separates framed control descriptors from native/Python workload streams and
 replaces workload stdin with DEVNULL. Fresh source-project step/function
 registries and execution-project integration trust checks run in the worker.
+Fresh definitions retain strict implementation validation; validated frozen resume
+permits absent implementations to reach the common runner, which replays completed
+occurrences and reports unavailable unfinished implementations without repeating
+completed effects. Available implementations still validate their configuration.
+Isolated gates require an explicit resumable verdict mapping when they can pause;
+DEVNULL is not an interactive decision channel. Live workload bytes flow to
+controller stderr separately from control and JSON, with no implicit retention.
+Capture remains owned by command/prompt steps.
 Execution-scoped supervisors own new groups/jobs; the existing fan-out
 scheduler and capture cancellation semantics remain intact. See the
 [isolated-call reference](../docs/workflow-steps/types.md#isolated-workflow-calls)

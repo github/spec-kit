@@ -3,6 +3,7 @@
 Only the controller's Execution writes durable progress. A worker transition
 blocks until that writer has validated and checkpointed it.
 """
+
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -26,19 +27,35 @@ import uuid
 from specify_cli.integrations import _capture
 
 MAX_FRAME = 16 * 1024 * 1024
-KINDS = frozenset({
-    "start", "ready", "transition", "ack", "finalize", "result", "exception",
-    "interrupt", "system_exit", "cancel",
-})
+KINDS = frozenset(
+    {
+        "start",
+        "ready",
+        "transition",
+        "ack",
+        "finalize",
+        "result",
+        "exception",
+        "interrupt",
+        "system_exit",
+        "cancel",
+    }
+)
 _scope = ContextVar("isolated_workflow_scope", default=None)
 _active_lock = threading.RLock()
 _active = {}
 _cancelling = {}
-_dependency_paths = None  # Set by stdlib bootstrap inside workers, carried into nested workers.
+_dependency_paths = (
+    None  # Set by stdlib bootstrap inside workers, carried into nested workers.
+)
 
 
 class ProtocolError(RuntimeError):
     """The isolated workflow did not obey its controller contract."""
+
+
+class IsolationDeadlineExceeded(Exception):
+    """Only the controller isolation deadline, never a callback timeout."""
 
 
 class RemoteWorkflowError(RuntimeError):
@@ -104,8 +121,11 @@ def _constant(value):
 
 def encode(message):
     from .composition import require_json
+
     require_json(message)
-    data = json.dumps(message, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    data = json.dumps(
+        message, ensure_ascii=True, allow_nan=False, separators=(",", ":")
+    ).encode("utf-8")
     if not 0 < len(data) <= MAX_FRAME:
         raise ProtocolError("Invalid frame length (maximum 16 MiB)")
     return struct.pack("!I", len(data)) + data
@@ -113,52 +133,82 @@ def encode(message):
 
 def decode(data):
     from .composition import require_json
+
     try:
-        value = json.loads(data.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_constant)
+        value = json.loads(
+            data.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_constant
+        )
         require_json(value)
     except (UnicodeError, ValueError, RecursionError) as exc:
         raise ProtocolError(f"Invalid protocol JSON: {exc}") from exc
-    if (not isinstance(value, dict)
-            or set(value) != {"version", "kind", "identity", "revision", "payload"}
-            or type(value["version"]) is not int or value["version"] != 1
-            or not isinstance(value["kind"], str) or value["kind"] not in KINDS
-            or type(value["revision"]) is not int or value["revision"] < 0
-            or not isinstance(value["payload"], dict)):
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"version", "kind", "identity", "revision", "payload"}
+        or type(value["version"]) is not int
+        or value["version"] != 1
+        or not isinstance(value["kind"], str)
+        or value["kind"] not in KINDS
+        or type(value["revision"]) is not int
+        or value["revision"] < 0
+        or not isinstance(value["payload"], dict)
+    ):
         raise ProtocolError("Invalid protocol envelope")
     identity = value["identity"]
-    if (not isinstance(identity, dict) or set(identity) != {"run_id", "position", "nonce"}
-            or not all(isinstance(identity[k], str) and identity[k] for k in ("run_id", "nonce"))
-            or not isinstance(identity["position"], list)
-            or any(type(i) is not int or i < 0 for i in identity["position"])):
+    if (
+        not isinstance(identity, dict)
+        or set(identity) != {"run_id", "position", "nonce"}
+        or not all(
+            isinstance(identity[k], str) and identity[k] for k in ("run_id", "nonce")
+        )
+        or not isinstance(identity["position"], list)
+        or any(type(i) is not int or i < 0 for i in identity["position"])
+    ):
         raise ProtocolError("Invalid invocation identity")
     return value
 
 
 def envelope(kind, identity, revision=0, **payload):
-    return {"version": 1, "kind": kind, "identity": identity, "revision": revision, "payload": payload}
+    return {
+        "version": 1,
+        "kind": kind,
+        "identity": identity,
+        "revision": revision,
+        "payload": payload,
+    }
 
 
 def _available(pipe):
     if os.name != "nt":
         import select
+
         poller = select.poll()
         poller.register(pipe, select.POLLIN)
         return bool(poller.poll(50))
     import ctypes
     import msvcrt
     from ctypes import wintypes
+
     count = wintypes.DWORD()
     peek = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
-    peek.argtypes = (wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
-                     wintypes.LPVOID, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID)
+    peek.argtypes = (
+        wintypes.HANDLE,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.LPVOID,
+    )
     peek.restype = wintypes.BOOL
-    if not peek(msvcrt.get_osfhandle(pipe.fileno()), None, 0, None, ctypes.byref(count), None):
+    if not peek(
+        msvcrt.get_osfhandle(pipe.fileno()), None, 0, None, ctypes.byref(count), None
+    ):
         return True  # Broken pipe: read observes EOF.
     return count.value > 0
 
 
 class Channel:
     """Polled reader and bounded asynchronous writes; no unbounded teardown join."""
+
     def __init__(self, incoming, outgoing, *, on_eof=None):
         self.incoming, self.outgoing = incoming, outgoing
         self.stop = threading.Event()
@@ -176,7 +226,7 @@ class Channel:
             if self.stop.is_set():
                 raise EOFError("Control closed")
             if not _available(self.incoming):
-                self.stop.wait(.05)
+                self.stop.wait(0.05)
                 continue
             chunk = os.read(self.incoming.fileno(), min(size - len(result), 65536))
             if not chunk:
@@ -189,7 +239,7 @@ class Channel:
     def _put(self, value):
         while not self.stop.is_set():
             try:
-                self.messages.put(value, timeout=.05)
+                self.messages.put(value, timeout=0.05)
                 return
             except queue.Full:
                 pass
@@ -197,7 +247,7 @@ class Channel:
     def _read(self):
         try:
             while not self.stop.is_set():
-                length, = struct.unpack("!I", self._exact(4, header=True))
+                (length,) = struct.unpack("!I", self._exact(4, header=True))
                 if not 0 < length <= MAX_FRAME:
                     raise ProtocolError("Invalid frame length (maximum 16 MiB)")
                 self._put(decode(self._exact(length)))
@@ -209,7 +259,7 @@ class Channel:
     def _write(self):
         while not self.stop.is_set():
             try:
-                data, done, outcome = self.writes.get(timeout=.05)
+                data, done, outcome = self.writes.get(timeout=0.05)
             except queue.Empty:
                 continue
             try:
@@ -230,11 +280,11 @@ class Channel:
             if self.stop.is_set():
                 raise EOFError("Control closed")
             try:
-                self.writes.put((data, done, outcome), timeout=.05)
+                self.writes.put((data, done, outcome), timeout=0.05)
                 break
             except queue.Full:
                 pass
-        while not done.wait(.05):
+        while not done.wait(0.05):
             check()
             if self.stop.is_set():
                 raise EOFError("Control closed")
@@ -245,7 +295,7 @@ class Channel:
         while True:
             check()
             try:
-                value = self.messages.get(timeout=.05)
+                value = self.messages.get(timeout=0.05)
             except queue.Empty:
                 if self.stop.is_set():
                     raise EOFError("Control closed")
@@ -260,7 +310,10 @@ class Channel:
         for reader in (self.read_thread, self.write_thread):
             reader.join(max(0, deadline - time.monotonic()))
         # Never close a file object whose reader holds a buffered I/O lock.
-        for pipe, thread in ((self.incoming, self.read_thread), (self.outgoing, self.write_thread)):
+        for pipe, thread in (
+            (self.incoming, self.read_thread),
+            (self.outgoing, self.write_thread),
+        ):
             if not thread.is_alive():
                 pipe.close()
         return not self.read_thread.is_alive() and not self.write_thread.is_alive()
@@ -268,13 +321,15 @@ class Channel:
 
 class Supervisor:
     """Own one new group/job, including cancellation concurrent with launch."""
+
     def __init__(self, scope):
         self.scope, self.proc, self.job, self.channel = scope, None, None, None
         self.closed = False
         self.cancelled = threading.Event()
         self.lock = threading.RLock()
-        self.diagnostics = bytearray()
-        self.truncated = False
+        self.sink = sys.stderr
+        self.relay_error = None
+        self.drained = False
         self.reader_stop = threading.Event()
         self.reader = None
         with _active_lock:
@@ -287,11 +342,24 @@ class Supervisor:
             with self.lock:
                 if self.cancelled.is_set():
                     raise KeyboardInterrupt
-                options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | _capture._CREATE_SUSPENDED}
-                           if os.name == "nt" else {"start_new_session": True})
-                self.proc = subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.PIPE,
-                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                             bufsize=0, **options)
+                options = (
+                    {
+                        "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
+                        | _capture._CREATE_SUSPENDED
+                    }
+                    if os.name == "nt"
+                    else {"start_new_session": True}
+                )
+                self.proc = subprocess.Popen(
+                    args,
+                    cwd=root,
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    bufsize=0,
+                    **options,
+                )
                 if os.name == "nt":
                     try:
                         self.job = _capture._start_in_job(self.proc)
@@ -308,20 +376,45 @@ class Supervisor:
             self.cancel()
             raise KeyboardInterrupt
 
+    def _relay_text(self, text):
+        while text:
+            count = self.sink.write(text)
+            if count is None or count <= 0:
+                raise OSError("Workload relay made no progress")
+            text = text[count:]
+        self.sink.flush()
+
     def _drain(self):
         try:
             while not self.reader_stop.is_set():
                 if not _available(self.proc.stderr):
-                    self.reader_stop.wait(.05)
+                    self.reader_stop.wait(0.05)
                     continue
                 chunk = os.read(self.proc.stderr.fileno(), 65536)
                 if not chunk:
+                    if hasattr(self, "decoder"):
+                        self._relay_text(self.decoder.decode(b"", final=True))
+                    self.drained = True
                     return
-                room = 65536 - len(self.diagnostics)
-                self.diagnostics.extend(chunk[:room])
-                self.truncated |= len(chunk) > room
-        except (OSError, ValueError):
-            return
+                binary = getattr(self.sink, "buffer", None)
+                if binary is not None:
+                    pending = memoryview(chunk)
+                    while pending:
+                        count = binary.write(pending)
+                        if count is None or count <= 0:
+                            raise OSError("Workload relay made no progress")
+                        pending = pending[count:]
+                    binary.flush()
+                else:
+                    # Incremental decoding preserves codepoints split across reads.
+                    if not hasattr(self, "decoder"):
+                        import codecs
+
+                        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+                    self._relay_text(self.decoder.decode(chunk))
+            # Stopping before EOF is an incomplete drain, never a successful result.
+        except BaseException as exc:
+            self.relay_error = exc
 
     def cancel(self):
         self.cancelled.set()
@@ -371,10 +464,12 @@ class Supervisor:
             if self.channel is not None:
                 complete &= self.channel.close(deadline=drain_deadline)
             if self.reader is not None:
-                self.reader.join(timeout=max(0, drain_deadline - time.monotonic() - .1))
+                self.reader.join(
+                    timeout=max(0, drain_deadline - time.monotonic() - 0.1)
+                )
                 self.reader_stop.set()
                 self.reader.join(timeout=max(0, drain_deadline - time.monotonic()))
-                complete &= not self.reader.is_alive()
+                complete &= not self.reader.is_alive() and (cancel or self.drained)
                 if not self.reader.is_alive():
                     self.proc.stderr.close()
             if self.job is not None:
@@ -391,65 +486,151 @@ class Supervisor:
         return complete
 
 
+class StructuralLookup:
+    """Invocation-local source cache and checked position descent.
+
+    Reporting identity and private input ownership are derived together. Sources
+    are frozen strings; bindings may replace inputs but never those sources.
+    """
+
+    def __init__(self, boundary):
+        self.boundary = boundary
+        self.sources = {}
+
+    def parsed(self, source):
+        if source not in self.sources:
+            import yaml
+
+            self.sources[source] = yaml.safe_load(source)
+        return self.sources[source]
+
+    def steps(self, local, item):
+        from ._execution import LOOP_TYPES
+
+        node, kind = local.node, local.config.get("type")
+        if kind == "workflow":
+            return self.parsed(node["binding"]["definition"])["steps"]
+        if kind == "fan-out":
+            return [{"id": "item", **self.parsed(node["template"])}]
+        child = node["children"][0 if kind in LOOP_TYPES else item]
+        return self.parsed(child["source"])
+
+    def child(self, local, item, index):
+        from ._execution import Occurrence, loop_alias_for, qualified_id
+        from .base import StepContext
+
+        kind, node = local.config.get("type"), local.node
+        children = node.get("children", [])
+        if item >= len(children) or index >= len(children[item]["nodes"]):
+            raise ProtocolError("Position outside child subtree")
+        steps = self.steps(local, item)
+        if index >= len(steps):
+            raise ProtocolError("Position outside frozen source")
+        config = {"id": f"step-{index}", **steps[index]}
+        ancestry = (
+            (*local.ancestry, node["binding"]["workflow"])
+            if kind == "workflow"
+            else local.ancestry
+        )
+        report = (
+            (*local.path, "workflow")
+            if kind == "workflow"
+            else (*local.path, "item", item)
+            if kind == "fan-out"
+            else (*local.path, item)
+        )
+        alias = (
+            (local.qualified, item)
+            if kind == "fan-out"
+            else loop_alias_for(kind, local.qualified, item)
+        )
+        return Occurrence(
+            config,
+            children[item]["nodes"][index],
+            StepContext(),
+            ancestry,
+            (*report, index),
+            False,
+            qualified_id(config["id"], alias),
+        )
+
+    def resolve(self, position):
+        if len(position) % 2 or any(type(i) is not int or i < 0 for i in position):
+            raise ProtocolError("Invalid structural position")
+        local, owner = self.boundary, None
+        for offset in range(0, len(position), 2):
+            item, index = position[offset : offset + 2]
+            if local.config.get("type") == "workflow":
+                if item != 0 or "binding" not in local.node:
+                    raise ProtocolError("Position outside bound workflow")
+                owner = local.node["binding"]
+            local = self.child(local, item, index)
+        return local, owner
+
+    def descendants(self, local=None, position=(), start=0):
+        local = self.boundary if local is None else local
+        for item in range(start, len(local.node.get("children", []))):
+            for index in range(len(local.node["children"][item]["nodes"])):
+                child = self.child(local, item, index)
+                here = (*position, item, index)
+                yield here, child
+                yield from self.descendants(child, here)
+
+
 def structural_occurrences(boundary):
-    """Derive all transport/reporting identities from the local frozen tree."""
-    from ._execution import Occurrence, child_steps, loop_alias_for, qualified_id
-    from .base import StepContext
+    """Enumerate once when building a worker's identity index, never per RPC."""
     yield (), boundary
-
-    def walk(seq, steps, position, path, ancestry, loop_alias=None):
-        for index, (raw, node) in enumerate(zip(steps, seq["nodes"])):
-            config = {"id": f"step-{index}", **raw}
-            name = config["id"]
-            qualified = qualified_id(name, loop_alias)
-            here = (*position, index)
-            occurrence = Occurrence(config, node, StepContext(), ancestry, (*path, index), False, qualified)
-            yield here, occurrence
-            kind = config.get("type")
-            for item, child in enumerate(node.get("children", [])):
-                child_ancestry = (*ancestry, node["binding"]["workflow"]) if kind == "workflow" else ancestry
-                child_report = ((*occurrence.path, "workflow") if kind == "workflow"
-                                else (*occurrence.path, "item", item) if kind == "fan-out"
-                                else (*occurrence.path, item))
-                alias = (qualified, item) if kind == "fan-out" else loop_alias_for(kind, qualified, item)
-                yield from walk(child, child_steps(config, node, item), (*here, item),
-                                child_report, child_ancestry, alias)
-
-    binding = boundary.node["binding"]
-    yield from walk(boundary.node["children"][0], child_steps(boundary.config, boundary.node, 0),
-                    (0,), (*boundary.path, "workflow"), (*boundary.ancestry, binding["workflow"]))
+    yield from StructuralLookup(boundary).descendants()
 
 
 def startup_args():
     import specify_cli
     from specify_cli._file_handles import installation_directory_exists
     from ._subprocess_bootstrap import verify_packages
+
     filename = getattr(specify_cli, "__file__", None)
     if not isinstance(filename, str) or not Path(filename).is_absolute():
         raise ProtocolError("Startup requires absolute Specify package metadata")
     package = Path(filename).parent
     verify_packages(package)
-    if not installation_directory_exists(package) or not Path(sys.executable).is_absolute():
-        raise ProtocolError("Startup requires a directory-backed Specify and absolute interpreter")
-    dependencies = (list(_dependency_paths) if _dependency_paths is not None else
-                    list(dict.fromkeys(sysconfig.get_path(key) for key in ("purelib", "platlib"))))
+    if (
+        not installation_directory_exists(package)
+        or not Path(sys.executable).is_absolute()
+    ):
+        raise ProtocolError(
+            "Startup requires a directory-backed Specify and absolute interpreter"
+        )
+    dependencies = (
+        list(_dependency_paths)
+        if _dependency_paths is not None
+        else list(
+            dict.fromkeys(sysconfig.get_path(key) for key in ("purelib", "platlib"))
+        )
+    )
     if any(not path or not Path(path).is_absolute() for path in dependencies):
-        raise ProtocolError("Startup requires absolute interpreter dependency directories")
-    return [sys.executable, "-I", "-S", "-B", str(package / "workflows/_subprocess_bootstrap.py"),
-            str(package.parent), json.dumps(dependencies)]
+        raise ProtocolError(
+            "Startup requires absolute interpreter dependency directories"
+        )
+    return [
+        sys.executable,
+        "-I",
+        "-S",
+        "-B",
+        str(package / "workflows/_subprocess_bootstrap.py"),
+        str(package.parent),
+        json.dumps(dependencies),
+    ]
 
 
 def input_owner(boundary, position):
     """The enclosing private input mapping, distinct from a call's own inputs."""
-    owners = [(pos, local.node["binding"]) for pos, local in structural_occurrences(boundary)
-              if "binding" in local.node and len(position) > len(pos)
-              and tuple(position[:len(pos) + 1]) == (*pos, 0)]
-    return max(owners, key=lambda item: len(item[0]))[1] if owners else None
+    return StructuralLookup(boundary).resolve(position)[1]
 
 
-def checked_input_update(boundary, position, inputs):
+def checked_input_update(boundary, position, inputs, *, resolved=None):
     from .composition import require_json
-    owner = input_owner(boundary, position)
+
+    owner = input_owner(boundary, position) if resolved is None else resolved[1]
     if owner is None:
         if inputs is not None:
             raise ProtocolError("Input update is outside a child scope")
@@ -463,14 +644,18 @@ def checked_input_update(boundary, position, inputs):
     return owner, inputs
 
 
-def validate_remote_transition(local, operation, changes):
+def validate_remote_transition(local, operation, changes, *, lookup=None):
     """A snapshot in a transition cannot rewrite acknowledged descendants."""
-    from ._execution import check_sequence, child_steps
+    from ._execution import check_sequence
+    from dataclasses import replace
+
+    lookup = StructuralLookup(local) if lookup is None else lookup
     node = local.node
     if operation == "rebind":
         previous, proposed = node.get("binding", {}), changes.get("binding", {})
-        if ({k: v for k, v in previous.items() if k != "inputs"}
-                != {k: v for k, v in proposed.items() if k != "inputs"}):
+        if {k: v for k, v in previous.items() if k != "inputs"} != {
+            k: v for k, v in proposed.items() if k != "inputs"
+        }:
             raise ProtocolError("Rebind changes frozen workflow metadata")
     if "children" not in changes:
         return
@@ -488,13 +673,20 @@ def validate_remote_transition(local, operation, changes):
         raise ProtocolError("Transition rewrites existing children")
     candidate = {**node, **changes}
     for child in fresh:
-        if (not isinstance(child, dict) or not isinstance(child.get("nodes"), list)
-                or any(n != {"phase": "ready"} for n in child["nodes"])):
+        if (
+            not isinstance(child, dict)
+            or not isinstance(child.get("nodes"), list)
+            or any(n != {"phase": "ready"} for n in child["nodes"])
+        ):
             raise ProtocolError("New children already contain progress")
-    for index, child in enumerate(children):
+    for index in range(len(children) - len(fresh), len(children)):
+        child = children[index]
         from ._execution import shares_source
+
         if shares_source(local.config.get("type"), index):
-            check_sequence(child, child_steps(local.config, candidate, index), shared=True)
+            check_sequence(
+                child, lookup.steps(replace(local, node=candidate), index), shared=True
+            )
         else:
             check_sequence(child)
 
@@ -503,13 +695,27 @@ def raise_remote(message):
     kind, payload = message["kind"], message["payload"]
     if kind == "interrupt" and not payload:
         raise KeyboardInterrupt
-    if kind == "system_exit" and set(payload) == {"code"} and type(payload["code"]) in {int, str, type(None)}:
+    if (
+        kind == "system_exit"
+        and set(payload) == {"code"}
+        and type(payload["code"]) in {int, str, type(None)}
+    ):
         raise SystemExit(payload["code"])
-    if (kind == "exception" and set(payload) == {"category", "type", "text"}
-            and isinstance(payload["category"], str) and payload["category"] in {"exception", "base"}
-            and isinstance(payload["type"], str) and len(payload["type"]) <= 256
-            and isinstance(payload["text"], str) and len(payload["text"]) <= 4096):
-        error_class = RemoteWorkflowError if payload["category"] == "exception" else RemoteWorkflowBaseError
+    if (
+        kind == "exception"
+        and set(payload) == {"category", "type", "text"}
+        and isinstance(payload["category"], str)
+        and payload["category"] in {"exception", "base"}
+        and isinstance(payload["type"], str)
+        and len(payload["type"]) <= 256
+        and isinstance(payload["text"], str)
+        and len(payload["text"]) <= 4096
+    ):
+        error_class = (
+            RemoteWorkflowError
+            if payload["category"] == "exception"
+            else RemoteWorkflowBaseError
+        )
         raise error_class(f"{payload['type']}: {payload['text']}")
     raise ProtocolError("Invalid remote exception")
 
@@ -520,7 +726,9 @@ def _home_origin(value, *, windows=None):
     if windows:
         path = PureWindowsPath(value)
         if bool(path.drive) != bool(path.root):
-            raise ProtocolError("Ambiguous drive-relative or root-relative Windows home")
+            raise ProtocolError(
+                "Ambiguous drive-relative or root-relative Windows home"
+            )
     pathmod = ntpath if windows else posixpath
     # Keep lexical parents: normalizing '..' could erase a symlink component
     # that the existing home/trust checks must inspect.
@@ -530,6 +738,7 @@ def _home_origin(value, *, windows=None):
 def isolated_call(execution, occurrence):
     from .base import StepResult, StepStatus
     from .composition import check_bound_execution
+
     binding = occurrence.node["binding"]
     metadata = binding["execution"]
     check_bound_execution(metadata, paths=True)
@@ -537,7 +746,10 @@ def isolated_call(execution, occurrence):
     # Trust, auth and user catalog/config paths use Path.home(). Resolve its
     # platform fallback now; the execution project must not select their origin.
     # USERPROFILE takes precedence over HOMEDRIVE/HOMEPATH on Windows.
-    env["USERPROFILE" if os.name == "nt" else "HOME"] = _home_origin(os.fspath(Path.home()))
+    env["USERPROFILE" if os.name == "nt" else "HOME"] = _home_origin(
+        os.fspath(Path.home())
+    )
+
     # Structural position within the durable root is distinct from reporting aliases.
     def find(seq, target, position=()):
         for i, node in enumerate(seq["nodes"]):
@@ -548,28 +760,42 @@ def isolated_call(execution, occurrence):
                 if found is not None:
                     return found
         return None
+
     position = find(execution.state.execution["sequence"], occurrence.node)
     if position is None:
         # Worker state includes its enclosing call as a one-node sequence too.
         raise ProtocolError("Call is outside the execution tree")
-    identity = {"run_id": execution.state.run_id, "position": list(position), "nonce": uuid.uuid4().hex}
+    identity = {
+        "run_id": execution.state.run_id,
+        "position": list(position),
+        "nonce": uuid.uuid4().hex,
+    }
     supervisor = Supervisor(execution)
     timeout = metadata["timeout"]
     deadline = None if timeout is None else time.monotonic() + timeout
     normal = False
     revision = 0
     finalized = False
+    lookup = StructuralLookup(occurrence)
 
     def check():
         if supervisor.cancelled.is_set():
             raise KeyboardInterrupt
+        if supervisor.relay_error is not None:
+            raise ProtocolError(
+                f"Workload relay failed: {supervisor.relay_error}"
+            ) from supervisor.relay_error
         if deadline is not None and time.monotonic() >= deadline:
-            raise TimeoutError("Isolated workflow timeout")
+            raise IsolationDeadlineExceeded("Isolated workflow timeout")
 
     for key in tuple(env):
-        if key.startswith("PYTHON") or key.startswith("SPECKIT_WORKFLOW_") or key in {"SPECKIT_PROJECT_ROOT", "SPECIFY_INIT_DIR"}:
+        if key.upper() in {
+            "SPECKIT_WORKFLOW_RUN_ID",
+            "SPECKIT_WORKFLOW_DIR",
+            "SPECKIT_PROJECT_ROOT",
+            "SPECIFY_INIT_DIR",
+        }:
             env.pop(key)
-    env["SPECKIT_WORKFLOW_RUN_ID"] = execution.state.run_id
     if sys.dont_write_bytecode:
         # Keep the controller's no-bytecode preference for workload Python
         # subprocesses too; worker import selection remains owned by -I -S.
@@ -581,17 +807,41 @@ def isolated_call(execution, occurrence):
             supervisor.launch(startup_args(), metadata["project_root"], env)
         except OSError as exc:
             error = f"Isolated workflow launch: {exc}"
-            return StepResult(StepStatus.FAILED,
-                              output={"workflow": binding["workflow"], "status": "failed", "error": error}, error=error)
+            return StepResult(
+                StepStatus.FAILED,
+                output={
+                    "workflow": binding["workflow"],
+                    "status": "failed",
+                    "error": error,
+                },
+                error=error,
+            )
         channel = supervisor.channel
-        channel.send(envelope("start", identity, node=deepcopy(occurrence.node),
-                              config=occurrence.config, ancestry=list(occurrence.ancestry),
-                              path=list(occurrence.path), qualified=occurrence.qualified,
-                              is_resume=occurrence.context.is_resume,
-                              inside_fan_out=occurrence.context.inside_fan_out, rebind=execution.rebind), check)
+        channel.send(
+            envelope(
+                "start",
+                identity,
+                node=deepcopy(occurrence.node),
+                config=occurrence.config,
+                ancestry=list(occurrence.ancestry),
+                path=list(occurrence.path),
+                qualified=occurrence.qualified,
+                is_resume=occurrence.context.is_resume,
+                inside_fan_out=occurrence.context.inside_fan_out,
+                rebind=execution.rebind,
+                decision_inputs=sorted(
+                    execution.call_decisions.get(id(occurrence.node), set())
+                ),
+            ),
+            check,
+        )
         message = channel.receive(check)
         if message != envelope("ready", identity):
-            if message["identity"] == identity and message["revision"] == 0 and message["kind"] in {"exception", "interrupt", "system_exit"}:
+            if (
+                message["identity"] == identity
+                and message["revision"] == 0
+                and message["kind"] in {"exception", "interrupt", "system_exit"}
+            ):
                 raise_remote(message)
             raise ProtocolError("Invalid worker startup handshake")
         while True:
@@ -603,46 +853,115 @@ def isolated_call(execution, occurrence):
             if message["revision"] != expected:
                 raise ProtocolError("Stale or invalid transition revision")
             if kind == "transition" and not finalized:
-                if (set(payload) != {"position", "operation", "changes", "publish", "announce", "inputs"}
-                        or not isinstance(payload["position"], list)
-                        or any(type(i) is not int or i < 0 for i in payload["position"])
-                        or not isinstance(payload["changes"], dict)
-                        or type(payload["publish"]) is not bool or type(payload["announce"]) is not bool):
+                if (
+                    set(payload)
+                    != {
+                        "position",
+                        "operation",
+                        "changes",
+                        "publish",
+                        "announce",
+                        "inputs",
+                    }
+                    or not isinstance(payload["position"], list)
+                    or any(type(i) is not int or i < 0 for i in payload["position"])
+                    or not isinstance(payload["changes"], dict)
+                    or type(payload["publish"]) is not bool
+                    or type(payload["announce"]) is not bool
+                ):
                     raise ProtocolError("Invalid transition fields")
                 with execution.state._lock:
-                    local = dict(structural_occurrences(occurrence)).get(tuple(payload["position"]))
-                    if local is None or (not payload["position"] and payload["operation"] not in {"outputs", "leave"}):
+                    resolved = lookup.resolve(payload["position"])
+                    local = resolved[0]
+                    if local is None or (
+                        not payload["position"]
+                        and payload["operation"] not in {"outputs", "leave"}
+                    ):
                         raise ProtocolError("Transition is outside the child subtree")
-                    if not isinstance(payload["operation"], str) or payload["operation"] not in {"begin", "expand", "bind", "rebind", "iterate", "outputs", "finish", "settle", "leave"}:
+                    if not isinstance(payload["operation"], str) or payload[
+                        "operation"
+                    ] not in {
+                        "begin",
+                        "expand",
+                        "bind",
+                        "rebind",
+                        "iterate",
+                        "outputs",
+                        "finish",
+                        "settle",
+                        "leave",
+                    }:
                         raise ProtocolError("Unknown transition operation")
-                    validate_remote_transition(local, payload["operation"], payload["changes"])
-                    input_update = checked_input_update(occurrence, payload["position"], payload["inputs"])
-                    execution.transition(payload["operation"], local, payload["changes"],
-                                         publish=payload["publish"], announce=payload["announce"],
-                                         input_update=input_update)
+                    validate_remote_transition(
+                        local, payload["operation"], payload["changes"], lookup=lookup
+                    )
+                    input_update = checked_input_update(
+                        occurrence,
+                        payload["position"],
+                        payload["inputs"],
+                        resolved=resolved,
+                    )
+                    execution.transition(
+                        payload["operation"],
+                        local,
+                        payload["changes"],
+                        publish=payload["publish"],
+                        announce=payload["announce"],
+                        input_update=input_update,
+                    )
                 revision += 1
                 channel.send(envelope("ack", identity, revision), check)
             elif kind == "finalize" and not finalized and not payload:
                 finalized = True
                 channel.send(envelope("ack", identity, revision), check)
             elif kind == "result" and finalized:
-                if (set(payload) != {"status", "output", "error"}
-                        or not isinstance(payload["status"], str) or payload["status"] not in {"completed", "failed", "paused"}
-                        or not isinstance(payload["output"], dict)
-                        or not isinstance(payload["error"], (str, type(None)))):
+                if (
+                    set(payload) != {"status", "output", "error"}
+                    or not isinstance(payload["status"], str)
+                    or payload["status"] not in {"completed", "failed", "paused"}
+                    or not isinstance(payload["output"], dict)
+                    or not isinstance(payload["error"], (str, type(None)))
+                ):
                     raise ProtocolError("Invalid worker result")
                 output = payload["output"]
                 definition = __import__("yaml").safe_load(binding["definition"])
-                allowed = {"workflow", "status", "error", "aborted", *definition.get("outputs", {})}
-                if (output.keys() - allowed or output.get("workflow") != binding["workflow"]
-                        or not isinstance(output.get("status"), str)
-                        or output["status"] not in {"completed", "failed", "paused", "aborted"}
-                        or payload["status"] != {"aborted": "failed"}.get(output["status"], output["status"])
-                        or output.get("error") != payload["error"]
-                        or ("aborted" in output and (output["status"] != "aborted" or output["aborted"] is not True))
-                        or (output["status"] == "aborted" and output.get("aborted") is not True)
-                        or (payload["status"] == "completed" and set(output) != {"workflow", "status", *definition.get("outputs", {})})
-                        or (payload["status"] == "completed" and occurrence.node["phase"] != "outputs")):
+                allowed = {
+                    "workflow",
+                    "status",
+                    "error",
+                    "aborted",
+                    *definition.get("outputs", {}),
+                }
+                if (
+                    output.keys() - allowed
+                    or output.get("workflow") != binding["workflow"]
+                    or not isinstance(output.get("status"), str)
+                    or output["status"]
+                    not in {"completed", "failed", "paused", "aborted"}
+                    or payload["status"]
+                    != {"aborted": "failed"}.get(output["status"], output["status"])
+                    or output.get("error") != payload["error"]
+                    or (
+                        "aborted" in output
+                        and (
+                            output["status"] != "aborted"
+                            or output["aborted"] is not True
+                        )
+                    )
+                    or (
+                        output["status"] == "aborted"
+                        and output.get("aborted") is not True
+                    )
+                    or (
+                        payload["status"] == "completed"
+                        and set(output)
+                        != {"workflow", "status", *definition.get("outputs", {})}
+                    )
+                    or (
+                        payload["status"] == "completed"
+                        and occurrence.node["phase"] != "outputs"
+                    )
+                ):
                     raise ProtocolError("Invalid workflow result contract")
                 # Require EOF, no additional frame, and successful direct worker exit.
                 try:
@@ -652,34 +971,53 @@ def isolated_call(execution, occurrence):
                 else:
                     raise ProtocolError(f"Trailing worker message: {extra['kind']}")
                 exit_deadline = time.monotonic() + 2
-                while supervisor.proc.poll() is None and time.monotonic() < exit_deadline:
+                while (
+                    supervisor.proc.poll() is None and time.monotonic() < exit_deadline
+                ):
                     check()
-                    time.sleep(.02)
+                    time.sleep(0.02)
                 if supervisor.proc.poll() != 0:
                     raise ProtocolError("Worker exit was not successful")
                 normal = True
-                return StepResult(StepStatus(payload["status"]), output=output, error=payload["error"])
+                return StepResult(
+                    StepStatus(payload["status"]), output=output, error=payload["error"]
+                )
             elif kind in {"exception", "interrupt", "system_exit"} and not finalized:
                 raise_remote(message)
             else:
                 raise ProtocolError("Unexpected worker message")
-    except TimeoutError:
-        return StepResult(StepStatus.FAILED, output={"workflow": binding["workflow"], "status": "failed", "error": "Isolated workflow timeout"},
-                          error="Isolated workflow timeout")
+    except IsolationDeadlineExceeded:
+        return StepResult(
+            StepStatus.FAILED,
+            output={
+                "workflow": binding["workflow"],
+                "status": "failed",
+                "error": "Isolated workflow timeout",
+            },
+            error="Isolated workflow timeout",
+        )
     except EOFError as exc:
-        raise ProtocolError("Worker startup/control EOF before a complete result") from exc
+        raise ProtocolError(
+            "Worker startup/control EOF before a complete result"
+        ) from exc
     finally:
         pending_error = sys.exception()
         complete = supervisor.close(cancel=not normal)
-        # Retained diagnostics are scoped evidence, never part of call outputs.
-        if supervisor.diagnostics and not execution.state._checkpoint_failed:
-            execution.state.append_log({"event": "workflow_worker_diagnostics", "step_id": occurrence.qualified,
-                                        "execution_path": list(occurrence.path),
-                                        "workflow_id": binding["workflow"],
-                                        "diagnostics": supervisor.diagnostics.decode("utf-8", errors="replace"),
-                                        "truncated": supervisor.truncated})
+        if supervisor.relay_error is not None:
+            if pending_error is not None:
+                pending_error.add_note(
+                    f"Workload relay failed: {supervisor.relay_error}"
+                )
+            else:
+                raise ProtocolError(
+                    f"Workload relay failed: {supervisor.relay_error}"
+                ) from supervisor.relay_error
         if not complete:
             if pending_error is not None:
-                pending_error.add_note("Isolated workflow teardown unfinished within bounds")
+                pending_error.add_note(
+                    "Isolated workflow teardown unfinished within bounds"
+                )
             else:
-                raise ProtocolError("Isolated workflow teardown unfinished within bounds")
+                raise ProtocolError(
+                    "Isolated workflow teardown unfinished within bounds"
+                )

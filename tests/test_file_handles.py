@@ -20,14 +20,90 @@ import pytest
 from specify_cli import _file_handles, file_helper
 from specify_cli import _file_handles as handles
 from specify_cli._file_handles import (
-    _WindowsFileIdentity, _windows_file_id, _windows_handle, _windows_stat,
+    _WindowsFileIdentity,
+    _windows_file_id,
+    _windows_handle,
+    _windows_stat,
 )
 from specify_cli.file_helper import FileHelper, UnsupportedPathError
+
+
+@pytest.mark.parametrize("body_failure", [False, True])
+def test_borrowed_text_writer_keeps_raw_descriptor(tmp_path, body_failure):
+    fd = os.open(tmp_path / "borrowed", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        identity = os.fstat(fd)
+        expected = (
+            pytest.raises(RuntimeError, match="body failed")
+            if body_failure
+            else nullcontext()
+        )
+        with expected:
+            with handles.borrowed_text_writer(fd) as stream:
+                stream.write("你好")
+                if body_failure:
+                    raise RuntimeError("body failed")
+        assert stream.closed
+        assert os.path.samestat(os.fstat(fd), identity)
+        os.lseek(fd, 0, os.SEEK_SET)
+        assert os.read(fd, 100) == "你好".encode("utf-8")
+    finally:
+        os.close(fd)
+    sentinel = os.open(tmp_path / "sentinel", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if sentinel != fd:
+            os.dup2(sentinel, fd)
+        identity = os.fstat(fd)
+        del stream
+        gc.collect()
+        assert os.path.samestat(os.fstat(fd), identity)
+    finally:
+        if sentinel != fd:
+            os.close(fd)
+        os.close(sentinel)
+
+
+def test_borrowed_writer_real_partial_io_open_construction(tmp_path):
+    # A fresh child contains the audit hook. The owning control proves this
+    # codec failure occurs after raw construction, not before opening the fd.
+    result = _stdio_child(
+        """
+import gc, io
+events = []
+sys.addaudithook(lambda event, args: events.append(args[0]) if event == 'open' else None)
+for borrowed in (False, True):
+    fd = os.open(sys.argv[2], os.O_CREAT | os.O_RDWR, 0o600)
+    identity = os.fstat(fd)
+    try:
+        if borrowed:
+            with handles.borrowed_text_writer(fd, encoding='spec-kit-missing-codec'):
+                raise AssertionError('construction should fail')
+        else:
+            io.open(fd, 'w', encoding='spec-kit-missing-codec', closefd=True)
+    except LookupError:
+        pass
+    else:
+        raise AssertionError('codec lookup unexpectedly succeeded')
+    assert fd in events, events
+    events.clear()
+    gc.collect()
+    if borrowed:
+        assert os.path.samestat(os.fstat(fd), identity)
+        os.close(fd)
+    else:
+        try: os.fstat(fd)
+        except OSError: pass
+        else: raise AssertionError('owning partial construction did not close')
+""",
+        str(tmp_path / "partial"),
+    )
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
 
 
 @pytest.mark.parametrize("kind", ["same", "alias", "different", "file", "missing"])
 def test_installation_directory_identity_uses_os_objects(tmp_path, kind):
     from tests.workflows.test_subprocess_composition import symlink_or_skip
+
     expected = tmp_path / "expected"
     expected.mkdir()
     actual = expected
@@ -43,22 +119,28 @@ def test_installation_directory_identity_uses_os_objects(tmp_path, kind):
         expected = actual
     elif kind == "missing":
         actual = tmp_path / "missing"
-    assert handles.installation_directory_exists(actual) == (kind not in {"file", "missing"})
+    assert handles.installation_directory_exists(actual) == (
+        kind not in {"file", "missing"}
+    )
     if kind == "missing":
         with pytest.raises(FileNotFoundError):
             handles.same_installation_directory(actual, expected)
     else:
         assert handles.same_installation_directory(actual, expected) == (
-            kind != "file" and os.path.samefile(actual, expected))
+            kind != "file" and os.path.samefile(actual, expected)
+        )
 
 
 def test_installation_directory_errors_remain_native(tmp_path, monkeypatch):
     def denied(*args, **kwargs):
         raise PermissionError("metadata denied")
+
     monkeypatch.setattr(Path, "stat", denied)
     monkeypatch.setattr(Path, "is_dir", denied)
-    for operation in (lambda: handles.installation_directory_exists(tmp_path),
-                      lambda: handles.same_installation_directory(tmp_path, tmp_path)):
+    for operation in (
+        lambda: handles.installation_directory_exists(tmp_path),
+        lambda: handles.same_installation_directory(tmp_path, tmp_path),
+    ):
         with pytest.raises(PermissionError, match="metadata denied"):
             operation()
 
@@ -78,13 +160,18 @@ spec.loader.exec_module(bootstrap)
 handles = bootstrap._load_handles()
 assert 'specify_cli' not in sys.modules
 """
-    return subprocess.run([sys.executable, "-I", "-S", "-B", "-c", load + code, str(bootstrap), *args],
-                          input=input, capture_output=True, timeout=15)
+    return subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", load + code, str(bootstrap), *args],
+        input=input,
+        capture_output=True,
+        timeout=15,
+    )
 
 
 @pytest.mark.parametrize("outcome", ["normal", "error", "cancel", "closed"])
 def test_worker_stdio_owns_only_its_resources_in_real_child(outcome):
-    result = _stdio_child("""
+    result = _stdio_child(
+        """
 import errno, io
 previous = sys.stdin, sys.stdout, sys.stderr
 reused = None
@@ -124,19 +211,42 @@ if reused is not None:
 for fd in (0, 1, 2): os.fstat(fd)
 assert sys.stdin.read() == ''
 print('after-context')
-""", outcome)
+""",
+        outcome,
+    )
     assert result.returncode == 0, result.stderr.decode(errors="replace")
     assert result.stdout == b"CONTROL"
-    for text in (b"python-out", b"python-err", b"native-out", b"native-err", b"after-context"):
+    for text in (
+        b"python-out",
+        b"python-err",
+        b"native-out",
+        b"native-err",
+        b"after-context",
+    ):
         assert text in result.stderr
 
 
-@pytest.mark.parametrize("failure", ["dup-first", "dup-second", "inherit-first", "inherit-second",
-                                     "fdopen-first", "fdopen-second", "null-open", "null-dup",
-                                     "diagnostic-dup", "text-stdin", "text-stdout", "text-stderr",
-                                     "binary"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "dup-first",
+        "dup-second",
+        "inherit-first",
+        "inherit-second",
+        "fdopen-first",
+        "fdopen-second",
+        "null-open",
+        "null-dup",
+        "diagnostic-dup",
+        "text-stdin",
+        "text-stdout",
+        "text-stderr",
+        "binary",
+    ],
+)
 def test_worker_stdio_partial_initialization_closes_owned_descriptors(failure):
-    result = _stdio_child("""
+    result = _stdio_child(
+        """
 import builtins, errno
 from types import SimpleNamespace
 failure = sys.argv[2]
@@ -186,14 +296,17 @@ for fd in owned:
     except OSError as error: assert error.errno == errno.EBADF
     else: raise AssertionError('partial setup leaked descriptor')
 for fd in (0, 1, 2): os.fstat(fd)
-""", failure)
+""",
+        failure,
+    )
     assert result.returncode == 0, result.stderr.decode(errors="replace")
     assert result.stdout == b""
 
 
 @pytest.mark.parametrize("fd", [0, 1, 2])
 def test_worker_stdio_closed_standard_descriptor_fails_before_duplication(fd):
-    result = _stdio_child("""
+    result = _stdio_child(
+        """
 import errno
 os.close(int(sys.argv[2]))
 def forbidden(*args): raise AssertionError('must validate before allocating')
@@ -202,7 +315,9 @@ try:
     with handles.worker_stdio(): raise AssertionError('closed stdio accepted')
 except OSError as error:
     assert error.errno == errno.EBADF
-""", str(fd))
+""",
+        str(fd),
+    )
     assert result.returncode == 0, result.stderr.decode(errors="replace")
 
 
@@ -225,8 +340,20 @@ with handles.worker_stdio() as control:
 
 @pytest.mark.parametrize("directory", [False, True])
 @pytest.mark.parametrize("pin", [False, True])
-@pytest.mark.parametrize("outcome", ["success", "reparse", "wrong-type", "query-failure", "body-failure", "open-failure"])
-def test_windows_handle_flags_validation_and_cleanup(monkeypatch, directory, pin, outcome):
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "success",
+        "reparse",
+        "wrong-type",
+        "query-failure",
+        "body-failure",
+        "open-failure",
+    ],
+)
+def test_windows_handle_flags_validation_and_cleanup(
+    monkeypatch, directory, pin, outcome
+):
     calls = []
 
     def create(*args):
@@ -255,7 +382,10 @@ def test_windows_handle_flags_validation_and_cleanup(monkeypatch, directory, pin
     monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: kernel, raising=False)
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
     monkeypatch.setattr(
-        ctypes, "WinError", lambda code: PermissionError(code, "handle denied"), raising=False
+        ctypes,
+        "WinError",
+        lambda code: PermissionError(code, "handle denied"),
+        raising=False,
     )
 
     def use():
@@ -274,11 +404,18 @@ def test_windows_handle_flags_validation_and_cleanup(monkeypatch, directory, pin
         with pytest.raises(OSError) as exc:
             use()
         if outcome in ("reparse", "wrong-type"):
-            assert exc.value.errno == (errno.ELOOP if outcome == "reparse" else errno.EINVAL)
+            assert exc.value.errno == (
+                errno.ELOOP if outcome == "reparse" else errno.EINVAL
+            )
     args = calls[0][1]
     assert args == (
-        "selected", (0x81 if directory else 0x80000000) if pin else 0x80,
-        0x3 if pin else 0x7, None, 3, 0x00200000 | 0x02000000, None,
+        "selected",
+        (0x81 if directory else 0x80000000) if pin else 0x80,
+        0x3 if pin else 0x7,
+        None,
+        3,
+        0x00200000 | 0x02000000,
+        None,
     )
     assert calls[1:] == ([] if outcome == "open-failure" else [("close", 123)])
 
@@ -292,12 +429,18 @@ def test_windows_file_identity_uses_full_volume_and_file_id(monkeypatch, failure
         return not failure
 
     monkeypatch.setattr(
-        ctypes, "WinDLL",
+        ctypes,
+        "WinDLL",
         lambda *args, **kwargs: SimpleNamespace(GetFileInformationByHandleEx=info),
         raising=False,
     )
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
-    monkeypatch.setattr(ctypes, "WinError", lambda code: PermissionError(code, "identity denied"), raising=False)
+    monkeypatch.setattr(
+        ctypes,
+        "WinError",
+        lambda code: PermissionError(code, "identity denied"),
+        raising=False,
+    )
     if failure:
         with pytest.raises(PermissionError, match="identity denied"):
             _windows_file_id(0x1FFFFFFFF)
@@ -305,15 +448,25 @@ def test_windows_file_identity_uses_full_volume_and_file_id(monkeypatch, failure
         assert _windows_file_id(0x1FFFFFFFF) == _WindowsFileIdentity(
             "fileid128", 0x1FFFFFFFF, bytes(range(16))
         )
-    assert info.argtypes == [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    assert info.argtypes == [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    ]
     assert info.restype is wintypes.BOOL
 
 
 @pytest.fixture
 def identity_kernel(monkeypatch):
     state = SimpleNamespace(
-        extended_error=87, legacy_error=0, last_error=0, filesystem="FAT32",
-        volume=0xABCDEF12, index=0x123456789ABCDEF, zero_extended=False,
+        extended_error=87,
+        legacy_error=0,
+        last_error=0,
+        filesystem="FAT32",
+        volume=0xABCDEF12,
+        index=0x123456789ABCDEF,
+        zero_extended=False,
     )
     calls = []
 
@@ -340,14 +493,24 @@ def identity_kernel(monkeypatch):
         return True
 
     def native_error(code):
-        error = OSError(errno.EACCES if code == 5 else errno.ENOTSUP, f"native error {code}")
+        error = OSError(
+            errno.EACCES if code == 5 else errno.ENOTSUP, f"native error {code}"
+        )
         error.winerror = code
         return error
 
-    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: SimpleNamespace(
-        GetFileInformationByHandleEx=extended, GetFileInformationByHandle=legacy,
-    ), raising=False)
-    monkeypatch.setattr(ctypes, "get_last_error", lambda: state.last_error, raising=False)
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda *args, **kwargs: SimpleNamespace(
+            GetFileInformationByHandleEx=extended,
+            GetFileInformationByHandle=legacy,
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        ctypes, "get_last_error", lambda: state.last_error, raising=False
+    )
     monkeypatch.setattr(ctypes, "WinError", native_error, raising=False)
     monkeypatch.setattr(
         handles, "_windows_filesystem", lambda _: state.filesystem, raising=False
@@ -371,7 +534,9 @@ def test_windows_identity_falls_back_only_for_supported_legacy_filesystems(
 
 
 @pytest.mark.parametrize("error_code", [5, 6, 32])
-def test_windows_identity_does_not_hide_unrelated_native_errors(identity_kernel, error_code):
+def test_windows_identity_does_not_hide_unrelated_native_errors(
+    identity_kernel, error_code
+):
     state, calls = identity_kernel
     state.extended_error = error_code
     with pytest.raises(OSError) as raised:
@@ -390,7 +555,9 @@ def test_windows_identity_rejects_unreliable_legacy_scheme(identity_kernel, file
 
 
 @pytest.mark.parametrize("scheme", ["legacy64", "fileid128"])
-def test_windows_identity_uses_selected_scheme_without_renegotiating(identity_kernel, scheme):
+def test_windows_identity_uses_selected_scheme_without_renegotiating(
+    identity_kernel, scheme
+):
     state, calls = identity_kernel
     state.extended_error = 0
     identity = _windows_file_id(0x1FFFFFFFF, kind=scheme)
@@ -407,7 +574,9 @@ def test_windows_identity_selected_extended_scheme_does_not_downgrade(identity_k
 
 
 @pytest.mark.parametrize("invalid", [False, True])
-def test_windows_filesystem_query_is_handle_relative_and_preserves_abi(monkeypatch, invalid):
+def test_windows_filesystem_query_is_handle_relative_and_preserves_abi(
+    monkeypatch, invalid
+):
     from specify_cli import _windows_abi as abi
 
     def query(handle, status, output, size, kind):
@@ -421,17 +590,26 @@ def test_windows_filesystem_query_is_handle_relative_and_preserves_abi(monkeypat
     def dos_error(status):
         pytest.fail("A successful native query must not query an error")
 
-    monkeypatch.setattr(ctypes, "WinDLL", lambda *args: SimpleNamespace(
-        NtQueryVolumeInformationFile=query, RtlNtStatusToDosError=dos_error,
-    ), raising=False)
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda *args: SimpleNamespace(
+            NtQueryVolumeInformationFile=query,
+            RtlNtStatusToDosError=dos_error,
+        ),
+        raising=False,
+    )
     if invalid:
         with pytest.raises(OSError, match="Invalid filesystem name"):
             handles._windows_filesystem(0x1FFFFFFFF)
     else:
         assert handles._windows_filesystem(0x1FFFFFFFF) == "exFAT"
     assert query.argtypes == [
-        wintypes.HANDLE, abi._IoStatusBlockPointer, wintypes.LPVOID,
-        ctypes.c_uint32, ctypes.c_int,
+        wintypes.HANDLE,
+        abi._IoStatusBlockPointer,
+        wintypes.LPVOID,
+        ctypes.c_uint32,
+        ctypes.c_int,
     ]
     assert query.restype is ctypes.c_int32
 
@@ -450,15 +628,23 @@ def test_windows_filesystem_query_preserves_native_failure(monkeypatch):
         error.winerror = code
         return error
 
-    monkeypatch.setattr(ctypes, "WinDLL", lambda *args: SimpleNamespace(
-        NtQueryVolumeInformationFile=query, RtlNtStatusToDosError=dos_error,
-    ), raising=False)
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda *args: SimpleNamespace(
+            NtQueryVolumeInformationFile=query,
+            RtlNtStatusToDosError=dos_error,
+        ),
+        raising=False,
+    )
     monkeypatch.setattr(ctypes, "WinError", win_error, raising=False)
     with pytest.raises(PermissionError, match="volume query denied"):
         handles._windows_filesystem(123)
 
 
-def test_windows_identity_zero_extended_id_uses_reliable_legacy_identity(identity_kernel):
+def test_windows_identity_zero_extended_id_uses_reliable_legacy_identity(
+    identity_kernel,
+):
     state, calls = identity_kernel
     state.extended_error = 0
     state.zero_extended = True
@@ -484,7 +670,9 @@ def test_windows_identity_legacy_query_error_remains_native(identity_kernel):
 
 
 @pytest.mark.parametrize("failure", [None, "duplicate", "convert", "stat"])
-def test_windows_stat_preserves_borrowed_handle_and_closes_duplicate(tmp_path, monkeypatch, failure):
+def test_windows_stat_preserves_borrowed_handle_and_closes_duplicate(
+    tmp_path, monkeypatch, failure
+):
     expected = tmp_path.stat()
     closed = []
 
@@ -508,24 +696,41 @@ def test_windows_stat_preserves_borrowed_handle_and_closes_duplicate(tmp_path, m
             raise OSError("stat failed")
         return expected
 
-    monkeypatch.setitem(sys.modules, "_winapi", SimpleNamespace(
-        GetCurrentProcess=lambda: 0x1FFFFFFFF,
-        DuplicateHandle=duplicate,
-        DUPLICATE_SAME_ACCESS=2,
-        CloseHandle=lambda handle: closed.append(("handle", handle)),
-    ))
+    monkeypatch.setitem(
+        sys.modules,
+        "_winapi",
+        SimpleNamespace(
+            GetCurrentProcess=lambda: 0x1FFFFFFFF,
+            DuplicateHandle=duplicate,
+            DUPLICATE_SAME_ACCESS=2,
+            CloseHandle=lambda handle: closed.append(("handle", handle)),
+        ),
+    )
     monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(open_osfhandle=convert))
-    monkeypatch.setattr(handles, "os", SimpleNamespace(
-        O_RDONLY=0, O_NOINHERIT=128, fstat=fstat, close=lambda fd: closed.append(("fd", fd)),
-    ))
+    monkeypatch.setattr(
+        handles,
+        "os",
+        SimpleNamespace(
+            O_RDONLY=0,
+            O_NOINHERIT=128,
+            fstat=fstat,
+            close=lambda fd: closed.append(("fd", fd)),
+        ),
+    )
     if failure:
         with pytest.raises(OSError, match=f"{failure} failed"):
             _windows_stat(0x2FFFFFFFF)
     else:
         assert _windows_stat(0x2FFFFFFFF) is expected
-    assert closed == {
-        None: [("fd", 789)], "duplicate": [], "convert": [("handle", 456)], "stat": [("fd", 789)],
-    }[failure]
+    assert (
+        closed
+        == {
+            None: [("fd", 789)],
+            "duplicate": [],
+            "convert": [("handle", 456)],
+            "stat": [("fd", 789)],
+        }[failure]
+    )
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Native Windows directory-handle metadata")
@@ -577,11 +782,16 @@ def test_native_windows_delete_uses_legacy_identity_when_extended_query_is_unsup
     assert not (parent / "victim").exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX startup must not require Windows ctypes support")
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX startup must not require Windows ctypes support"
+)
 @pytest.mark.parametrize("operation", ["help", "files"])
 def test_posix_usage_without_optional_ctypes(tmp_path, operation):
     result = subprocess.run(
-        [sys.executable, "-c", """
+        [
+            sys.executable,
+            "-c",
+            """
 import sys
 
 class NoCtypes:
@@ -615,8 +825,13 @@ else:
         files.delete("nested", recursive=True)
     assert "specify_cli._windows_abi" not in sys.modules
     assert "_ctypes" not in sys.modules
-""", operation, str(tmp_path)],
-        capture_output=True, text=True, check=False,
+""",
+            operation,
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     if operation == "help":
@@ -624,7 +839,9 @@ else:
 
 
 @pytest.mark.parametrize("failure", [None, "duplicate", "convert", "body"])
-def test_windows_read_fd_duplicates_and_closes_only_its_owned_handle(tmp_path, monkeypatch, failure):
+def test_windows_read_fd_duplicates_and_closes_only_its_owned_handle(
+    tmp_path, monkeypatch, failure
+):
     selected = tmp_path / "file"
     selected.write_bytes(b"inside")
     original = os.open(selected, os.O_RDONLY | getattr(os, "O_BINARY", 0))
@@ -633,7 +850,12 @@ def test_windows_read_fd_duplicates_and_closes_only_its_owned_handle(tmp_path, m
 
     def duplicate(source_process, handle, target_process, access, inherit, options):
         assert (source_process, handle, target_process, access, inherit, options) == (
-            7, original, 7, 0, False, 2,
+            7,
+            original,
+            7,
+            0,
+            False,
+            2,
         )
         if failure == "duplicate":
             raise OSError("injected duplicate failure")
@@ -652,14 +874,26 @@ def test_windows_read_fd_duplicates_and_closes_only_its_owned_handle(tmp_path, m
         closed_handles.append(handle)
         os.close(handle)
 
-    monkeypatch.setitem(sys.modules, "_winapi", SimpleNamespace(
-        GetCurrentProcess=lambda: 7, DuplicateHandle=duplicate,
-        DUPLICATE_SAME_ACCESS=2, CloseHandle=close,
-    ))
+    monkeypatch.setitem(
+        sys.modules,
+        "_winapi",
+        SimpleNamespace(
+            GetCurrentProcess=lambda: 7,
+            DuplicateHandle=duplicate,
+            DUPLICATE_SAME_ACCESS=2,
+            CloseHandle=close,
+        ),
+    )
     monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(open_osfhandle=convert))
-    monkeypatch.setattr(_file_handles, "os", SimpleNamespace(
-        O_RDONLY=0, O_BINARY=0x8000, close=os.close,
-    ))
+    monkeypatch.setattr(
+        _file_handles,
+        "os",
+        SimpleNamespace(
+            O_RDONLY=0,
+            O_BINARY=0x8000,
+            close=os.close,
+        ),
+    )
     try:
         if failure:
             with pytest.raises(OSError, match="injected"):
@@ -679,7 +913,11 @@ def test_windows_read_fd_duplicates_and_closes_only_its_owned_handle(tmp_path, m
 
 
 def _set_windows_symlink_reparse(
-    path: Path, target: Path, *, junction: bool = False, access: int = 0x40000000,
+    path: Path,
+    target: Path,
+    *,
+    junction: bool = False,
+    access: int = 0x40000000,
 ) -> None:
     import ctypes
     from ctypes import wintypes
@@ -688,8 +926,14 @@ def _set_windows_symlink_reparse(
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     control = kernel.DeviceIoControl
     control.argtypes = [
-        wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
-        wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.LPVOID,
     ]
     control.restype = wintypes.BOOL
     template = target.with_name("reparse-template")
@@ -702,13 +946,31 @@ def _set_windows_symlink_reparse(
         returned = wintypes.DWORD()
         source = _winapi.CreateFile(str(template), 0, 0x7, 0, 3, 0x02200000, 0)
         try:
-            if not control(source, 0x900A8, None, 0, buffer, len(buffer), ctypes.byref(returned), None):
+            if not control(
+                source,
+                0x900A8,
+                None,
+                0,
+                buffer,
+                len(buffer),
+                ctypes.byref(returned),
+                None,
+            ):
                 raise ctypes.WinError(ctypes.get_last_error())
         finally:
             _winapi.CloseHandle(source)
         handle = _winapi.CreateFile(str(path), access, 0x7, 0, 3, 0x02200000, 0)
         try:
-            if not control(handle, 0x900A4, buffer, returned.value, None, 0, ctypes.byref(returned), None):
+            if not control(
+                handle,
+                0x900A4,
+                buffer,
+                returned.value,
+                None,
+                0,
+                ctypes.byref(returned),
+                None,
+            ):
                 raise ctypes.WinError(ctypes.get_last_error())
         finally:
             _winapi.CloseHandle(handle)
@@ -721,7 +983,9 @@ def _set_windows_symlink_reparse(
 
 @pytest.mark.parametrize("failure", [None, "get", "set"])
 @pytest.mark.parametrize("junction", [False, True])
-def test_reparse_fixture_copies_native_buffer_and_cleans_up(tmp_path, monkeypatch, failure, junction):
+def test_reparse_fixture_copies_native_buffer_and_cleans_up(
+    tmp_path, monkeypatch, failure, junction
+):
     import ctypes
     from ctypes import wintypes
 
@@ -739,13 +1003,29 @@ def test_reparse_fixture_copies_native_buffer_and_cleans_up(tmp_path, monkeypatc
     payload = b"OS-generated reparse buffer"
 
     def create(path, access, sharing, security, disposition, flags, template):
-        assert (sharing, security, disposition, flags, template) == (7, 0, 3, 0x02200000, 0)
+        assert (sharing, security, disposition, flags, template) == (
+            7,
+            0,
+            3,
+            0x02200000,
+            0,
+        )
         assert access == (0 if not opened else 0x100 if junction else 0x40000000)
         opened.append(len(opened) + 1)
         return opened[-1]
 
     class Control:
-        def __call__(self, handle, code, source, source_size, destination, size, returned, overlapped):
+        def __call__(
+            self,
+            handle,
+            code,
+            source,
+            source_size,
+            destination,
+            size,
+            returned,
+            overlapped,
+        ):
             if code == 0x900A8:
                 assert handle == 1 and source is None and source_size == 0
                 if failure == "get":
@@ -759,21 +1039,42 @@ def test_reparse_fixture_copies_native_buffer_and_cleans_up(tmp_path, monkeypatc
                     return False
             return True
 
-    monkeypatch.setitem(sys.modules, "_winapi", SimpleNamespace(
-        CreateFile=create, CloseHandle=closed.append,
-        CreateJunction=lambda target, path: Path(path).mkdir(),
-    ))
-    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: SimpleNamespace(DeviceIoControl=Control()), raising=False)
+    monkeypatch.setitem(
+        sys.modules,
+        "_winapi",
+        SimpleNamespace(
+            CreateFile=create,
+            CloseHandle=closed.append,
+            CreateJunction=lambda target, path: Path(path).mkdir(),
+        ),
+    )
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda *args, **kwargs: SimpleNamespace(DeviceIoControl=Control()),
+        raising=False,
+    )
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
-    monkeypatch.setattr(ctypes, "WinError", lambda code: OSError("injected native failure"), raising=False)
+    monkeypatch.setattr(
+        ctypes,
+        "WinError",
+        lambda code: OSError("injected native failure"),
+        raising=False,
+    )
     if failure:
         with pytest.raises(OSError, match="injected native failure"):
             _set_windows_symlink_reparse(
-                tmp_path / "file", target, junction=junction, access=0x100 if junction else 0x40000000,
+                tmp_path / "file",
+                target,
+                junction=junction,
+                access=0x100 if junction else 0x40000000,
             )
     else:
         _set_windows_symlink_reparse(
-            tmp_path / "file", target, junction=junction, access=0x100 if junction else 0x40000000,
+            tmp_path / "file",
+            target,
+            junction=junction,
+            access=0x100 if junction else 0x40000000,
         )
     assert closed == opened
     assert not (tmp_path / "reparse-template").is_symlink()
@@ -782,7 +1083,9 @@ def test_reparse_fixture_copies_native_buffer_and_cleans_up(tmp_path, monkeypatc
 
 @pytest.mark.skipif(os.name != "nt", reason="Native Windows reparse changes required")
 @pytest.mark.parametrize("allow", [False, True])
-def test_windows_read_never_reopens_leaf_after_in_place_reparse_change(tmp_path, monkeypatch, allow):
+def test_windows_read_never_reopens_leaf_after_in_place_reparse_change(
+    tmp_path, monkeypatch, allow
+):
     root = tmp_path / "project"
     root.mkdir()
     selected = root / "file"
@@ -856,8 +1159,10 @@ def runtime_probe(monkeypatch):
             events.append("unpin")
 
     monkeypatch.setattr(
-        _file_handles, "tempfile",
-        SimpleNamespace(TemporaryDirectory=temporary_directory), raising=False,
+        _file_handles,
+        "tempfile",
+        SimpleNamespace(TemporaryDirectory=temporary_directory),
+        raising=False,
     )
     monkeypatch.setattr(_file_handles, "_windows_handle", pin)
     return root, events
@@ -887,9 +1192,13 @@ def kernel(monkeypatch):
         CloseHandle=closed.append,
     )
     monkeypatch.setattr(_file_handles, "_windows_api", lambda: api)
-    monkeypatch.setattr(_file_handles, "os", SimpleNamespace(**{**vars(os), "umask": umask}))
+    monkeypatch.setattr(
+        _file_handles, "os", SimpleNamespace(**{**vars(os), "umask": umask})
+    )
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
-    monkeypatch.setattr(ctypes, "WinError", lambda code: OSError(code, "native error"), raising=False)
+    monkeypatch.setattr(
+        ctypes, "WinError", lambda code: OSError(code, "native error"), raising=False
+    )
     return state, calls, closed
 
 
@@ -909,24 +1218,35 @@ def test_read_handle_retains_existing_access_and_sharing(kernel, directory):
 @pytest.mark.parametrize("options", [{"overwrite": True}, {"create_attributes": 0}])
 def test_relative_read_handles_reject_mutating_modes(options):
     with pytest.raises(ValueError, match="Relative Windows handle opens"):
-        _file_handles._open_windows_handle(Path("file"), directory=False, parent=51, **options)
+        _file_handles._open_windows_handle(
+            Path("file"), directory=False, parent=51, **options
+        )
 
 
 @pytest.mark.parametrize("mask", [0, 0o200, 0o400, 0o600])
 @pytest.mark.parametrize("query_ok", [False, True])
-def test_existing_windows_overwrite_does_not_query_creation_mask(kernel, monkeypatch, mask, query_ok):
+def test_existing_windows_overwrite_does_not_query_creation_mask(
+    kernel, monkeypatch, mask, query_ok
+):
     state, calls, closed = kernel
     state.query_ok = query_ok
+
     def umask(value):
-        raise AssertionError(f"Existing-file open must not query or change mask {mask:o}")
+        raise AssertionError(
+            f"Existing-file open must not query or change mask {mask:o}"
+        )
 
     monkeypatch.setattr(_file_handles, "os", SimpleNamespace(umask=umask))
     if query_ok:
-        handle = _file_handles._open_windows_handle(Path("path"), directory=False, overwrite=True)
+        handle = _file_handles._open_windows_handle(
+            Path("path"), directory=False, overwrite=True
+        )
         assert handle == 123
     else:
         with pytest.raises(OSError):
-            _file_handles._open_windows_handle(Path("path"), directory=False, overwrite=True)
+            _file_handles._open_windows_handle(
+                Path("path"), directory=False, overwrite=True
+            )
     assert calls == [("path", 0x40000080, 0x3, None, 3, 0x02200000, None)]
     assert closed == ([] if query_ok else [123])
 
@@ -943,7 +1263,9 @@ def test_windows_overwrite_handle_checks_before_transfer(kernel, failure):
     else:
         state.handle = wintypes.HANDLE(-1).value
     with pytest.raises(OSError):
-        _file_handles._open_windows_handle(Path("path"), directory=False, overwrite=True)
+        _file_handles._open_windows_handle(
+            Path("path"), directory=False, overwrite=True
+        )
     assert calls == [("path", 0x40000080, 0x3, None, 3, 0x02200000, None)]
     assert closed == ([] if failure == "open" else [123])
 
@@ -961,14 +1283,18 @@ def test_overwrite_descriptor_ownership_and_binary_mode(kernel, monkeypatch, fai
         return 42
 
     def unexpected_probe():
-        raise AssertionError("Existing-file overwrites must not probe creation attributes")
+        raise AssertionError(
+            "Existing-file overwrites must not probe creation attributes"
+        )
 
     monkeypatch.setattr(_file_handles, "_windows_creation_attributes", unexpected_probe)
     monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(open_osfhandle=convert))
     monkeypatch.setattr(
-        _file_handles, "os",
+        _file_handles,
+        "os",
         SimpleNamespace(
-            O_WRONLY=os.O_WRONLY, O_BINARY=0x8000,
+            O_WRONLY=os.O_WRONLY,
+            O_BINARY=0x8000,
             close=closed_fds.append,
         ),
     )
@@ -1014,12 +1340,25 @@ def test_windows_creation_probe_uses_crt_mask_without_changing_it(
             raise OSError("query failed")
         return SimpleNamespace(st_mode=0o666 & ~mask)
 
-    monkeypatch.setattr(_file_handles, "os", SimpleNamespace(**{
-        **vars(os), "O_BINARY": 0x8000, "open": create,
-        "close": closed_fds.append, "umask": umask, "fstat": inspect,
-        "chmod": lambda path, mode: chmods.append((path, mode)), "unlink": removed.append,
-    }))
-    monkeypatch.setattr(_file_handles.secrets, "token_hex", lambda size: "a" * (size * 2))
+    monkeypatch.setattr(
+        _file_handles,
+        "os",
+        SimpleNamespace(
+            **{
+                **vars(os),
+                "O_BINARY": 0x8000,
+                "open": create,
+                "close": closed_fds.append,
+                "umask": umask,
+                "fstat": inspect,
+                "chmod": lambda path, mode: chmods.append((path, mode)),
+                "unlink": removed.append,
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        _file_handles.secrets, "token_hex", lambda size: "a" * (size * 2)
+    )
     probe = runtime / f".specify-mode-{'a' * 32}.tmp"
     if body_failure:
         with pytest.raises(OSError, match="query failed"):
@@ -1076,7 +1415,9 @@ def test_missing_windows_leaf_uses_native_no_follow_creation(
 
 
 @pytest.mark.parametrize("error", [FileExistsError, PermissionError, FileNotFoundError])
-def test_windows_native_creation_errors_propagate_without_retry(kernel, monkeypatch, error):
+def test_windows_native_creation_errors_propagate_without_retry(
+    kernel, monkeypatch, error
+):
     _, _, closed_handles = kernel
     attempted = []
 
@@ -1141,11 +1482,21 @@ def test_missing_windows_leaf_does_not_require_project_delete_rights(
             raise PermissionError("Project grants creation but not deletion")
         deleted.append(path)
 
-    monkeypatch.setattr(_file_handles, "os", SimpleNamespace(**{
-        **vars(os), "O_BINARY": 0x8000, "open": create,
-        "fstat": lambda fd: SimpleNamespace(st_mode=0o666),
-        "chmod": lambda path, mode: None, "unlink": unlink, "close": closed.append,
-    }))
+    monkeypatch.setattr(
+        _file_handles,
+        "os",
+        SimpleNamespace(
+            **{
+                **vars(os),
+                "O_BINARY": 0x8000,
+                "open": create,
+                "fstat": lambda fd: SimpleNamespace(st_mode=0o666),
+                "chmod": lambda path, mode: None,
+                "unlink": unlink,
+                "close": closed.append,
+            }
+        ),
+    )
     monkeypatch.setitem(
         sys.modules, "msvcrt", SimpleNamespace(open_osfhandle=lambda handle, flags: 42)
     )
@@ -1159,8 +1510,12 @@ def test_missing_windows_leaf_does_not_require_project_delete_rights(
     assert calls[1][4] == 1
 
 
-@pytest.mark.parametrize("directory,traverse", [(False, False), (True, False), (True, True)])
-def test_windows_handle_declares_complete_createfile_prototype(tmp_path, monkeypatch, directory, traverse):
+@pytest.mark.parametrize(
+    "directory,traverse", [(False, False), (True, False), (True, True)]
+)
+def test_windows_handle_declares_complete_createfile_prototype(
+    tmp_path, monkeypatch, directory, traverse
+):
     closed = []
 
     def create(*args):
@@ -1210,26 +1565,55 @@ def test_windows_handle_declares_complete_createfile_prototype(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("directory", [False, True])
-@pytest.mark.parametrize("failure", [None, "status", "reparse", "type", "info", "empty"])
-@pytest.mark.parametrize("child_name", ["caf\u00e9", "face \U0001f600", "surrogate\ud800"])
-def test_windows_child_open_is_relative_and_closes_handles(monkeypatch, directory, failure, child_name):
+@pytest.mark.parametrize(
+    "failure", [None, "status", "reparse", "type", "info", "empty"]
+)
+@pytest.mark.parametrize(
+    "child_name", ["caf\u00e9", "face \U0001f600", "surrogate\ud800"]
+)
+def test_windows_child_open_is_relative_and_closes_handles(
+    monkeypatch, directory, failure, child_name
+):
     closed = []
-    abi_types = {role: set() for role in (
-        "name", "attributes", "status_value", "status",
-        "name_pointer", "attributes_pointer", "status_pointer",
-    )}
+    abi_types = {
+        role: set()
+        for role in (
+            "name",
+            "attributes",
+            "status_value",
+            "status",
+            "name_pointer",
+            "attributes_pointer",
+            "status_pointer",
+        )
+    }
 
     def create_path(*args):
         pytest.fail("A child must not be opened by absolute pathname")
 
-    def create_child(output, access, attributes, status, allocation, file_attributes,
-                     sharing, disposition, options, ea, ea_length):
+    def create_child(
+        output,
+        access,
+        attributes,
+        status,
+        allocation,
+        file_attributes,
+        sharing,
+        disposition,
+        options,
+        ea,
+        ea_length,
+    ):
         assert create_child.restype is ctypes.c_int32
         attributes = attributes._obj
         declarations = (
-            type(attributes.ObjectName.contents), type(attributes), type(status._obj.Value),
-            type(status._obj), type(attributes.ObjectName),
-            create_child.argtypes[2], create_child.argtypes[3],
+            type(attributes.ObjectName.contents),
+            type(attributes),
+            type(status._obj.Value),
+            type(status._obj),
+            type(attributes.ObjectName),
+            create_child.argtypes[2],
+            create_child.argtypes[3],
         )
         for role, declaration in zip(abi_types, declarations):
             abi_types[role].add(weakref.ref(declaration))
@@ -1240,11 +1624,20 @@ def test_windows_child_open_is_relative_and_closes_handles(monkeypatch, director
         assert attributes.SecurityQualityOfService is None
         name = attributes.ObjectName.contents
         length = len(child_name.encode("utf-16-le", errors="surrogatepass"))
-        assert (name.Buffer, name.Length, name.MaximumLength) == (child_name, length, length + 2)
+        assert (name.Buffer, name.Length, name.MaximumLength) == (
+            child_name,
+            length,
+            length + 2,
+        )
         assert access == (0x1000A0 if directory else 0x80100000)
         assert sharing == 3 and disposition == 1
         assert options == (0x200021 if directory else 0x200060)
-        assert allocation is None and file_attributes == 0 and ea is None and ea_length == 0
+        assert (
+            allocation is None
+            and file_attributes == 0
+            and ea is None
+            and ea_length == 0
+        )
         assert ctypes.sizeof(status._obj) == 2 * ctypes.sizeof(ctypes.c_void_p)
         if failure == "status":
             return -1073741790
@@ -1272,31 +1665,48 @@ def test_windows_child_open_is_relative_and_closes_handles(monkeypatch, director
 
     def load(name, **kwargs):
         if name == "ntdll":
-            return SimpleNamespace(NtCreateFile=create_child, RtlNtStatusToDosError=error)
+            return SimpleNamespace(
+                NtCreateFile=create_child, RtlNtStatusToDosError=error
+            )
         assert name == "kernel32" and kwargs == {"use_last_error": True}
         return SimpleNamespace(
-            CreateFileW=create_path, GetFileInformationByHandleEx=info, CloseHandle=close,
+            CreateFileW=create_path,
+            GetFileInformationByHandleEx=info,
+            CloseHandle=close,
         )
 
     monkeypatch.setattr(ctypes, "WinDLL", load, raising=False)
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
-    monkeypatch.setattr(ctypes, "WinError", lambda code: PermissionError(errno.EACCES, "native denied"), raising=False)
+    monkeypatch.setattr(
+        ctypes,
+        "WinError",
+        lambda code: PermissionError(errno.EACCES, "native denied"),
+        raising=False,
+    )
     for iteration in range(32):
         if failure:
             with pytest.raises(OSError):
-                with _windows_handle(Path(child_name), directory=directory, traverse=directory, parent=51):
+                with _windows_handle(
+                    Path(child_name), directory=directory, traverse=directory, parent=51
+                ):
                     pytest.fail("A failing native open must not yield a handle")
         else:
-            with _windows_handle(Path(child_name), directory=directory, traverse=directory, parent=51) as handle:
+            with _windows_handle(
+                Path(child_name), directory=directory, traverse=directory, parent=51
+            ) as handle:
                 assert handle == 77 and len(closed) == iteration
     assert closed == ([] if failure in ("status", "empty") else [77] * 32)
     gc.collect()
-    assert {role: len(declarations) for role, declarations in abi_types.items()} == dict.fromkeys(abi_types, 1)
+    assert {
+        role: len(declarations) for role, declarations in abi_types.items()
+    } == dict.fromkeys(abi_types, 1)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Native Windows synchronous directory I/O")
 @pytest.mark.parametrize("traverse", [False, True])
-def test_native_windows_relative_directory_handle_has_synchronous_mode(tmp_path, traverse):
+def test_native_windows_relative_directory_handle_has_synchronous_mode(
+    tmp_path, traverse
+):
     from specify_cli import _windows_abi as abi
 
     directory = tmp_path / "directory"
@@ -1305,15 +1715,21 @@ def test_native_windows_relative_directory_handle_has_synchronous_mode(tmp_path,
     native = ctypes.WinDLL("ntdll")
     query = native.NtQueryInformationFile
     query.argtypes = [
-        wintypes.HANDLE, abi._IoStatusBlockPointer, wintypes.LPVOID,
-        ctypes.c_uint32, ctypes.c_int,
+        wintypes.HANDLE,
+        abi._IoStatusBlockPointer,
+        wintypes.LPVOID,
+        ctypes.c_uint32,
+        ctypes.c_int,
     ]
     query.restype = ctypes.c_int32
     status = abi._IoStatusBlock()
     mode = ctypes.c_uint32()
     with _windows_handle(tmp_path, directory=True) as parent:
         with _windows_handle(
-            Path("directory"), directory=True, parent=parent, traverse=traverse,
+            Path("directory"),
+            directory=True,
+            parent=parent,
+            traverse=traverse,
         ) as child:
             result = query(child, ctypes.byref(status), ctypes.byref(mode), 4, 16)
             assert result == 0
@@ -1322,7 +1738,9 @@ def test_native_windows_relative_directory_handle_has_synchronous_mode(tmp_path,
                 assert handles._windows_directory_names(child) == ["file"]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Native Windows repeated-read lifetime regression")
+@pytest.mark.skipif(
+    os.name != "nt", reason="Native Windows repeated-read lifetime regression"
+)
 @pytest.mark.parametrize("allow", [False, True])
 def test_repeated_windows_reads_do_not_accumulate_abi_types(tmp_path, allow):
     root = tmp_path / "project"
@@ -1334,7 +1752,8 @@ def test_repeated_windows_reads_do_not_accumulate_abi_types(tmp_path, allow):
 
     def live_abi_types():
         return {
-            weakref.ref(obj) for obj in gc.get_objects()
+            weakref.ref(obj)
+            for obj in gc.get_objects()
             if isinstance(obj, type) and getattr(obj, "__module__", None) in abi_modules
         }
 
@@ -1349,15 +1768,32 @@ def test_repeated_windows_reads_do_not_accumulate_abi_types(tmp_path, allow):
     assert live_abi_types() == baseline
 
 
-@pytest.mark.parametrize("name", ["", ".", "..", "../file", "dir/file", "dir\\file", "C:outside", "C:\\outside", "\0"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        ".",
+        "..",
+        "../file",
+        "dir/file",
+        "dir\\file",
+        "C:outside",
+        "C:\\outside",
+        "\0",
+    ],
+)
 def test_windows_child_open_rejects_non_component_names(name):
     with pytest.raises(ValueError, match="single relative"):
-        _file_handles._open_windows_child(51, name, directory=False, access=0, sharing=3)
+        _file_handles._open_windows_child(
+            51, name, directory=False, access=0, sharing=3
+        )
 
 
 def test_windows_child_open_rejects_oversized_unicode_name():
     with pytest.raises(OSError) as error:
-        _file_handles._open_windows_child(51, "a" * 32767, directory=False, access=0, sharing=3)
+        _file_handles._open_windows_child(
+            51, "a" * 32767, directory=False, access=0, sharing=3
+        )
     assert error.value.errno == errno.ENAMETOOLONG
 
 
@@ -1368,8 +1804,19 @@ def test_windows_entry_open_uses_native_parent_and_closes_its_handle(
 ):
     closed = []
 
-    def create(output, access, attributes, status, allocation, file_attributes,
-               sharing, disposition, options, ea, ea_length):
+    def create(
+        output,
+        access,
+        attributes,
+        status,
+        allocation,
+        file_attributes,
+        sharing,
+        disposition,
+        options,
+        ea,
+        ea_length,
+    ):
         assert access == 0x100080 | (0x10000 if deleting else 0)
         assert attributes._obj.RootDirectory == 51
         assert attributes._obj.Attributes == 0x40
@@ -1381,11 +1828,23 @@ def test_windows_entry_open_uses_native_parent_and_closes_its_handle(
     def dos_error(status):
         pytest.fail("A successful native open must not query an error")
 
-    monkeypatch.setattr(ctypes, "WinDLL", lambda *args: SimpleNamespace(
-        NtCreateFile=create, RtlNtStatusToDosError=dos_error,
-    ), raising=False)
-    monkeypatch.setattr(handles, "_windows_api", lambda: SimpleNamespace(CloseHandle=closed.append))
-    expected = pytest.raises(RuntimeError, match="body failed") if body_failure else nullcontext()
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda *args: SimpleNamespace(
+            NtCreateFile=create,
+            RtlNtStatusToDosError=dos_error,
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        handles, "_windows_api", lambda: SimpleNamespace(CloseHandle=closed.append)
+    )
+    expected = (
+        pytest.raises(RuntimeError, match="body failed")
+        if body_failure
+        else nullcontext()
+    )
     with expected:
         with handles._windows_entry(51, "entry", deleting=deleting) as handle:
             assert handle == 77 and not closed
@@ -1405,9 +1864,13 @@ def test_windows_mode_queries_the_opened_object(monkeypatch, attributes, tag, mo
         output._obj.tag = tag
         return True
 
-    monkeypatch.setattr(handles, "_windows_api", lambda: SimpleNamespace(
-        GetFileInformationByHandleEx=query,
-    ))
+    monkeypatch.setattr(
+        handles,
+        "_windows_api",
+        lambda: SimpleNamespace(
+            GetFileInformationByHandleEx=query,
+        ),
+    )
     assert handles._windows_mode(51) == mode
 
 
@@ -1417,29 +1880,55 @@ def test_windows_mode_rejects_non_symlink_reparse_points(monkeypatch):
         output._obj.tag = 0xA0000003
         return True
 
-    monkeypatch.setattr(handles, "_windows_api", lambda: SimpleNamespace(
-        GetFileInformationByHandleEx=query,
-    ))
+    monkeypatch.setattr(
+        handles,
+        "_windows_api",
+        lambda: SimpleNamespace(
+            GetFileInformationByHandleEx=query,
+        ),
+    )
     with pytest.raises(OSError, match="Unsupported Windows reparse"):
         handles._windows_mode(51)
 
 
-@pytest.mark.parametrize("target", ["directory/../caf\u00e9", "name\ud800", "\\??\\C:\\target"])
+@pytest.mark.parametrize(
+    "target", ["directory/../caf\u00e9", "name\ud800", "\\??\\C:\\target"]
+)
 def test_windows_readlink_reads_the_opened_reparse_buffer(monkeypatch, target):
     encoded = target.encode("utf-16-le", errors="surrogatepass")
     relative = not target.startswith("\\??\\")
-    data = struct.pack("<IHHHHHHI", 0xA000000C, 12 + len(encoded), 0, 0, len(encoded), 0, 0, int(relative)) + encoded
+    data = (
+        struct.pack(
+            "<IHHHHHHI",
+            0xA000000C,
+            12 + len(encoded),
+            0,
+            0,
+            len(encoded),
+            0,
+            0,
+            int(relative),
+        )
+        + encoded
+    )
 
-    def control(handle, code, source, source_size, destination, size, returned, overlapped):
+    def control(
+        handle, code, source, source_size, destination, size, returned, overlapped
+    ):
         assert handle == 51 and code == 0x900A8
         assert source is None and source_size == 0 and size == 16384
         ctypes.memmove(destination, data, len(data))
         returned._obj.value = len(data)
         return True
 
-    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: SimpleNamespace(
-        DeviceIoControl=control,
-    ), raising=False)
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda *args, **kwargs: SimpleNamespace(
+            DeviceIoControl=control,
+        ),
+        raising=False,
+    )
     expected = target if relative else "\\\\?\\" + target[4:]
     assert handles._windows_readlink(51) == expected
 
@@ -1447,22 +1936,38 @@ def test_windows_readlink_reads_the_opened_reparse_buffer(monkeypatch, target):
 @pytest.mark.parametrize("failure", ["short", "offset", "size", "tag", "flags", "nul"])
 def test_windows_readlink_rejects_invalid_native_data(monkeypatch, failure):
     encoded = ("bad\0target" if failure == "nul" else "target").encode("utf-16-le")
-    data = struct.pack(
-        "<IHHHHHHI", 0 if failure == "tag" else 0xA000000C,
-        12 + len(encoded), 0, 999 if failure == "offset" else 0,
-        999 if failure == "size" else len(encoded), 0, 0, 2 if failure == "flags" else 1,
-    ) + encoded
+    data = (
+        struct.pack(
+            "<IHHHHHHI",
+            0 if failure == "tag" else 0xA000000C,
+            12 + len(encoded),
+            0,
+            999 if failure == "offset" else 0,
+            999 if failure == "size" else len(encoded),
+            0,
+            0,
+            2 if failure == "flags" else 1,
+        )
+        + encoded
+    )
     if failure == "short":
         data = data[:5]
 
-    def control(handle, code, source, source_size, destination, size, returned, overlapped):
+    def control(
+        handle, code, source, source_size, destination, size, returned, overlapped
+    ):
         ctypes.memmove(destination, data, len(data))
         returned._obj.value = len(data)
         return True
 
-    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: SimpleNamespace(
-        DeviceIoControl=control,
-    ), raising=False)
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda *args, **kwargs: SimpleNamespace(
+            DeviceIoControl=control,
+        ),
+        raising=False,
+    )
     with pytest.raises(OSError):
         handles._windows_readlink(51)
 
@@ -1475,13 +1980,18 @@ def _directory_buffer(names):
         record = bytearray(length)
         struct.pack_into("<I", record, 0, length if index + 1 < len(names) else 0)
         struct.pack_into("<I", record, 60, len(encoded))
-        record[68:68 + len(encoded)] = encoded
+        record[68 : 68 + len(encoded)] = encoded
         result.extend(record)
     return bytes(result)
 
 
-def test_windows_directory_names_enumerates_handle_pages_and_preserves_unicode(monkeypatch):
-    pages = [_directory_buffer([".", "..", "caf\u00e9"]), _directory_buffer(["name\ud800"])]
+def test_windows_directory_names_enumerates_handle_pages_and_preserves_unicode(
+    monkeypatch,
+):
+    pages = [
+        _directory_buffer([".", "..", "caf\u00e9"]),
+        _directory_buffer(["name\ud800"]),
+    ]
     calls = []
 
     def query(handle, kind, buffer, size):
@@ -1493,7 +2003,11 @@ def test_windows_directory_names_enumerates_handle_pages_and_preserves_unicode(m
         ctypes.memmove(buffer, page, len(page))
         return True
 
-    monkeypatch.setattr(handles, "_windows_api", lambda: SimpleNamespace(GetFileInformationByHandleEx=query))
+    monkeypatch.setattr(
+        handles,
+        "_windows_api",
+        lambda: SimpleNamespace(GetFileInformationByHandleEx=query),
+    )
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 18, raising=False)
     assert handles._windows_directory_names(51) == ["caf\u00e9", "name\ud800"]
     assert calls == [15, 14, 14]
@@ -1511,13 +2025,19 @@ def test_windows_directory_names_rejects_invalid_native_data(monkeypatch, failur
         ctypes.memmove(buffer, bytes(data), len(data))
         return True
 
-    monkeypatch.setattr(handles, "_windows_api", lambda: SimpleNamespace(GetFileInformationByHandleEx=query))
+    monkeypatch.setattr(
+        handles,
+        "_windows_api",
+        lambda: SimpleNamespace(GetFileInformationByHandleEx=query),
+    )
     with pytest.raises(OSError):
         handles._windows_directory_names(51)
 
 
 @pytest.mark.parametrize("operation", ["mode", "readlink", "directory_names"])
-def test_windows_native_metadata_failures_are_not_success_shaped(monkeypatch, operation):
+def test_windows_native_metadata_failures_are_not_success_shaped(
+    monkeypatch, operation
+):
     def failed(*args):
         return False
 
@@ -1527,12 +2047,21 @@ def test_windows_native_metadata_failures_are_not_success_shaped(monkeypatch, op
         error.winerror = code
         return error
 
-    monkeypatch.setattr(handles, "_windows_api", lambda: SimpleNamespace(
-        GetFileInformationByHandleEx=failed,
-    ))
-    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: SimpleNamespace(
-        DeviceIoControl=failed,
-    ), raising=False)
+    monkeypatch.setattr(
+        handles,
+        "_windows_api",
+        lambda: SimpleNamespace(
+            GetFileInformationByHandleEx=failed,
+        ),
+    )
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda *args, **kwargs: SimpleNamespace(
+            DeviceIoControl=failed,
+        ),
+        raising=False,
+    )
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
     monkeypatch.setattr(ctypes, "WinError", win_error, raising=False)
     with pytest.raises(PermissionError, match="native metadata denied"):
@@ -1545,23 +2074,39 @@ def test_windows_delete_marks_the_opened_handle_without_a_path(monkeypatch, fail
         assert handle == 51 and kind == 4 and size == 4 and buffer._obj.value == 1
         return not failure
 
-    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: SimpleNamespace(
-        SetFileInformationByHandle=dispose,
-    ), raising=False)
+    monkeypatch.setattr(
+        ctypes,
+        "WinDLL",
+        lambda *args, **kwargs: SimpleNamespace(
+            SetFileInformationByHandle=dispose,
+        ),
+        raising=False,
+    )
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
-    monkeypatch.setattr(ctypes, "WinError", lambda code: PermissionError("delete denied"), raising=False)
+    monkeypatch.setattr(
+        ctypes, "WinError", lambda code: PermissionError("delete denied"), raising=False
+    )
     if failure:
         with pytest.raises(PermissionError, match="delete denied"):
             handles._windows_delete(51)
     else:
         handles._windows_delete(51)
-    assert dispose.argtypes == [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    assert dispose.argtypes == [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    ]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Native Windows attribute-only junction changes required")
+@pytest.mark.skipif(
+    os.name != "nt", reason="Native Windows attribute-only junction changes required"
+)
 @pytest.mark.parametrize("allow", [False, True])
 @pytest.mark.parametrize("level", ["root", "parent"])
-def test_windows_read_anchors_children_after_attribute_only_junction_change(tmp_path, monkeypatch, allow, level):
+def test_windows_read_anchors_children_after_attribute_only_junction_change(
+    tmp_path, monkeypatch, allow, level
+):
     root = tmp_path / "project"
     root.mkdir()
     root = root.resolve()
@@ -1584,10 +2129,14 @@ def test_windows_read_anchors_children_after_attribute_only_junction_change(tmp_
         with _file_handles._windows_handle(path, **kwargs) as handle:
             locations[handle] = actual
             try:
-                if kwargs["directory"] and actual == (root if level == "root" else directory):
+                if kwargs["directory"] and actual == (
+                    root if level == "root" else directory
+                ):
                     displaced = directory if level == "root" else selected
                     displaced.rename(tmp_path / "retained")
-                    _set_windows_symlink_reparse(actual, outside, junction=True, access=0x100)
+                    _set_windows_symlink_reparse(
+                        actual, outside, junction=True, access=0x100
+                    )
                     changed = True
                     # The former full-path open follows this same converted parent.
                     with _windows_handle(selected, directory=False) as old_handle:
@@ -1607,7 +2156,9 @@ def test_windows_read_anchors_children_after_attribute_only_junction_change(tmp_
     assert changed
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Native Windows attribute-only junction changes required")
+@pytest.mark.skipif(
+    os.name != "nt", reason="Native Windows attribute-only junction changes required"
+)
 @pytest.mark.parametrize("allow", [False, True])
 @pytest.mark.parametrize(
     ("level", "recursive", "boundary"),
@@ -1662,7 +2213,12 @@ def test_windows_delete_anchors_operations_after_attribute_only_junction_change(
         with _file_handles._windows_entry(parent, name, deleting=deleting) as handle:
             locations[handle] = actual
             try:
-                if boundary == "removal" and deleting and actual == target and not changed:
+                if (
+                    boundary == "removal"
+                    and deleting
+                    and actual == target
+                    and not changed
+                ):
                     convert()
                 yield handle
             finally:
@@ -1707,7 +2263,9 @@ def test_windows_reads_do_not_require_folder_listing(tmp_path, restricted, allow
     selected.write_bytes(payload)
     limited = root if restricted == "root" else directory
     subprocess.run(
-        ["icacls", str(limited), "/deny", "*S-1-1-0:(RD)"], check=True, capture_output=True,
+        ["icacls", str(limited), "/deny", "*S-1-1-0:(RD)"],
+        check=True,
+        capture_output=True,
     )
     try:
         assert selected.read_bytes() == payload
@@ -1720,5 +2278,7 @@ def test_windows_reads_do_not_require_folder_listing(tmp_path, restricted, allow
         assert read_project_options(root)["allow_symlinks"] is False
     finally:
         subprocess.run(
-            ["icacls", str(limited), "/remove:d", "*S-1-1-0"], check=True, capture_output=True,
+            ["icacls", str(limited), "/remove:d", "*S-1-1-0"],
+            check=True,
+            capture_output=True,
         )

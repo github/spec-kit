@@ -22,11 +22,21 @@ class _WindowsFileIdentity(NamedTuple):
 
 
 def _open_windows_child(
-    parent: int, name: str, *, directory: bool | None, access: int,
-    sharing: int, allow_reparse: bool = False,
+    parent: int,
+    name: str,
+    *,
+    directory: bool | None,
+    access: int,
+    sharing: int,
+    allow_reparse: bool = False,
 ) -> int:
     """Open one component relative to an already validated directory handle."""
-    if PureWindowsPath(name).parts != (name,) or PureWindowsPath(name).anchor or name == ".." or "\0" in name:
+    if (
+        PureWindowsPath(name).parts != (name,)
+        or PureWindowsPath(name).anchor
+        or name == ".."
+        or "\0" in name
+    ):
         raise ValueError(f"Expected a single relative Windows path component: {name!r}")
     encoded_length = len(name.encode("utf-16-le", errors="surrogatepass"))
     if encoded_length > 65532:
@@ -39,10 +49,17 @@ def _open_windows_child(
     native = ctypes.WinDLL("ntdll")
     create = native.NtCreateFile
     create.argtypes = [
-        ctypes.POINTER(wintypes.HANDLE), ctypes.c_uint32,
-        abi._ObjectAttributesPointer, abi._IoStatusBlockPointer,
-        wintypes.LPVOID, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
-        ctypes.c_uint32, wintypes.LPVOID, ctypes.c_uint32,
+        ctypes.POINTER(wintypes.HANDLE),
+        ctypes.c_uint32,
+        abi._ObjectAttributesPointer,
+        abi._IoStatusBlockPointer,
+        wintypes.LPVOID,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        wintypes.LPVOID,
+        ctypes.c_uint32,
     ]
     create.restype = ctypes.c_int32
     dos_error = native.RtlNtStatusToDosError
@@ -54,18 +71,32 @@ def _open_windows_child(
     )
     # OBJ_DONT_REPARSE and FILE_OPEN_REPARSE_POINT keep resolution on this handle.
     attributes = abi._ObjectAttributes(
-        ctypes.sizeof(abi._ObjectAttributes), parent, ctypes.pointer(unicode_name),
-        0x40 | (0 if allow_reparse else 0x1000), None, None,
+        ctypes.sizeof(abi._ObjectAttributes),
+        parent,
+        ctypes.pointer(unicode_name),
+        0x40 | (0 if allow_reparse else 0x1000),
+        None,
+        None,
     )
     handle = wintypes.HANDLE()
     status = abi._IoStatusBlock()
-    options = 0x00200000 | 0x20  # FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT.
+    options = (
+        0x00200000 | 0x20
+    )  # FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT.
     if directory is not None:
         options |= 0x1 if directory else 0x40
     result = create(
-        ctypes.byref(handle), access | 0x100000,  # SYNCHRONIZE is required for synchronous I/O.
-        ctypes.byref(attributes), ctypes.byref(status), None, 0,
-        sharing, 1, options, None, 0,
+        ctypes.byref(handle),
+        access | 0x100000,  # SYNCHRONIZE is required for synchronous I/O.
+        ctypes.byref(attributes),
+        ctypes.byref(status),
+        None,
+        0,
+        sharing,
+        1,
+        options,
+        None,
+        0,
     )
     if result < 0:
         raise ctypes.WinError(dos_error(result))
@@ -78,8 +109,12 @@ def _open_windows_child(
 def _windows_entry(parent: int, name: str, *, deleting: bool = False) -> Iterator[int]:
     """Open the leaf itself relative to its directory, including allowed links."""
     handle = _open_windows_child(
-        parent, name, directory=None, access=0x80 | (0x10000 if deleting else 0),
-        sharing=0x7, allow_reparse=True,
+        parent,
+        name,
+        directory=None,
+        access=0x80 | (0x10000 if deleting else 0),
+        sharing=0x7,
+        allow_reparse=True,
     )
     try:
         yield handle
@@ -112,8 +147,14 @@ def _windows_readlink(handle: int) -> str:
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     control = kernel.DeviceIoControl
     control.argtypes = [
-        wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
-        wintypes.LPVOID, wintypes.DWORD, wintypes.LPDWORD, wintypes.LPVOID,
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.LPDWORD,
+        wintypes.LPVOID,
     ]
     control.restype = wintypes.BOOL
     buffer = ctypes.create_string_buffer(16384)
@@ -122,17 +163,22 @@ def _windows_readlink(handle: int) -> str:
         handle, 0x900A8, None, 0, buffer, len(buffer), ctypes.byref(length), None
     ):
         raise ctypes.WinError(ctypes.get_last_error())
-    data = buffer.raw[:length.value]
+    data = buffer.raw[: length.value]
     if len(data) < 20:
         raise OSError(errno.EIO, "Incomplete Windows symlink data")
     tag, size, _, offset, count, _, _, flags = struct.unpack_from("<IHHHHHHI", data)
     end = 20 + offset + count
     if (
-        tag != 0xA000000C or offset % 2 or not count or count % 2 or flags & ~1
-        or 8 + size > len(data) or end > 8 + size
+        tag != 0xA000000C
+        or offset % 2
+        or not count
+        or count % 2
+        or flags & ~1
+        or 8 + size > len(data)
+        or end > 8 + size
     ):
         raise OSError(errno.EIO, "Invalid Windows symlink data")
-    target = data[20 + offset:end].decode("utf-16-le", errors="surrogatepass")
+    target = data[20 + offset : end].decode("utf-16-le", errors="surrogatepass")
     if "\0" in target:
         raise OSError(errno.EIO, "Invalid Windows symlink target")
     if not flags & 1 and target.startswith("\\??\\"):
@@ -147,7 +193,9 @@ def _windows_directory_names(handle: int) -> list[str]:
     names = []
     kind = 15  # FileFullDirectoryRestartInfo, then FileFullDirectoryInfo.
     while True:
-        if not _windows_api().GetFileInformationByHandleEx(handle, kind, buffer, len(buffer)):
+        if not _windows_api().GetFileInformationByHandleEx(
+            handle, kind, buffer, len(buffer)
+        ):
             error = ctypes.get_last_error()
             if error == 18:  # ERROR_NO_MORE_FILES.
                 return names
@@ -163,9 +211,13 @@ def _windows_directory_names(handle: int) -> list[str]:
             end = offset + 68 + size
             if not size or size % 2 or end > len(data):
                 raise OSError(errno.EIO, "Invalid Windows directory entry")
-            name = data[offset + 68:end].decode("utf-16-le", errors="surrogatepass")
+            name = data[offset + 68 : end].decode("utf-16-le", errors="surrogatepass")
             if name not in (".", ".."):
-                if PureWindowsPath(name).parts != (name,) or PureWindowsPath(name).anchor or "\0" in name:
+                if (
+                    PureWindowsPath(name).parts != (name,)
+                    or PureWindowsPath(name).anchor
+                    or "\0" in name
+                ):
                     raise OSError(errno.EIO, "Invalid Windows directory component")
                 names.append(name)
             if not next_entry:
@@ -205,7 +257,10 @@ def _windows_api():
     ]
     kernel.CreateFileW.restype = wintypes.HANDLE
     kernel.GetFileInformationByHandleEx.argtypes = [
-        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
     ]
     kernel.GetFileInformationByHandleEx.restype = wintypes.BOOL
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -214,12 +269,19 @@ def _windows_api():
 
 
 def _open_windows_handle(
-    path: Path, *, directory: bool, overwrite: bool = False,
-    create_attributes: int | None = None, parent: int | None = None, traverse: bool = False,
+    path: Path,
+    *,
+    directory: bool,
+    overwrite: bool = False,
+    create_attributes: int | None = None,
+    parent: int | None = None,
+    traverse: bool = False,
     pin: bool = True,
 ) -> int:
     if parent is not None and (overwrite or create_attributes is not None):
-        raise ValueError("Relative Windows handle opens do not support creation or overwrite")
+        raise ValueError(
+            "Relative Windows handle opens do not support creation or overwrite"
+        )
     import ctypes
     from ctypes import wintypes
 
@@ -236,9 +298,13 @@ def _open_windows_handle(
     if parent is None:
         # FILE_TRAVERSE participates in sharing checks without requiring enumeration.
         handle = kernel.CreateFileW(
-            str(path), access, sharing, None,
+            str(path),
+            access,
+            sharing,
+            None,
             3 if create_attributes is None else 1,  # OPEN_EXISTING or CREATE_NEW.
-            0x00200000 | 0x02000000 | (create_attributes or 0), None,
+            0x00200000 | 0x02000000 | (create_attributes or 0),
+            None,
         )
         if handle == wintypes.HANDLE(-1).value:
             raise ctypes.WinError(ctypes.get_last_error())
@@ -253,7 +319,9 @@ def _open_windows_handle(
         ):
             raise ctypes.WinError(ctypes.get_last_error())
         if attributes.attributes & 0x400:
-            raise OSError(errno.ELOOP, "Refusing a reparse-point filesystem path", str(path))
+            raise OSError(
+                errno.ELOOP, "Refusing a reparse-point filesystem path", str(path)
+            )
         if bool(attributes.attributes & 0x10) != directory:
             raise OSError(errno.EINVAL, "Unexpected filesystem object type", str(path))
         return handle
@@ -264,7 +332,11 @@ def _open_windows_handle(
 
 @contextmanager
 def _windows_handle(
-    path: Path, *, directory: bool, parent: int | None = None, traverse: bool = False,
+    path: Path,
+    *,
+    directory: bool,
+    parent: int | None = None,
+    traverse: bool = False,
     pin: bool = True,
 ) -> Iterator[int]:
     """Open a non-reparse object, optionally relative to a retained parent."""
@@ -275,7 +347,9 @@ def _windows_handle(
     elif parent is None and not traverse:
         handle = _open_windows_handle(path, directory=directory)
     else:
-        handle = _open_windows_handle(path, directory=directory, parent=parent, traverse=traverse)
+        handle = _open_windows_handle(
+            path, directory=directory, parent=parent, traverse=traverse
+        )
     try:
         yield handle
     finally:
@@ -299,8 +373,11 @@ def _windows_filesystem(handle: int) -> str:
     native = ctypes.WinDLL("ntdll")
     query = native.NtQueryVolumeInformationFile
     query.argtypes = [
-        wintypes.HANDLE, abi._IoStatusBlockPointer, wintypes.LPVOID,
-        ctypes.c_uint32, ctypes.c_int,
+        wintypes.HANDLE,
+        abi._IoStatusBlockPointer,
+        wintypes.LPVOID,
+        ctypes.c_uint32,
+        ctypes.c_int,
     ]
     query.restype = ctypes.c_int32
     dos_error = native.RtlNtStatusToDosError
@@ -309,8 +386,11 @@ def _windows_filesystem(handle: int) -> str:
     attributes = FilesystemAttributes()
     status = abi._IoStatusBlock()
     result = query(
-        handle, ctypes.byref(status), ctypes.byref(attributes),
-        ctypes.sizeof(attributes), 5,  # FileFsAttributeInformation.
+        handle,
+        ctypes.byref(status),
+        ctypes.byref(attributes),
+        ctypes.sizeof(attributes),
+        5,  # FileFsAttributeInformation.
     )
     if result != 0:
         raise ctypes.WinError(dos_error(result))
@@ -328,7 +408,9 @@ def _windows_legacy_file_id(handle: int) -> _WindowsFileIdentity:
     filesystem = _windows_filesystem(handle).upper()
     # ReFS needs 128 bits; unknown drivers may report non-identifying indexes.
     if filesystem not in {"FAT", "FAT32", "EXFAT", "NTFS"}:
-        raise OSError(errno.ENOTSUP, f"No reliable legacy file identity for {filesystem}")
+        raise OSError(
+            errno.ENOTSUP, f"No reliable legacy file identity for {filesystem}"
+        )
 
     class FileInformation(ctypes.Structure):
         _fields_ = [
@@ -352,7 +434,9 @@ def _windows_legacy_file_id(handle: int) -> _WindowsFileIdentity:
     index = (information.index_high << 32) | information.index_low
     if not index:
         raise OSError(errno.ENOTSUP, "No usable legacy file identity")
-    return _WindowsFileIdentity("legacy64", information.volume, index.to_bytes(8, "little"))
+    return _WindowsFileIdentity(
+        "legacy64", information.volume, index.to_bytes(8, "little")
+    )
 
 
 def _windows_file_id(
@@ -458,7 +542,9 @@ def _windows_creation_attributes() -> int:
         parent = Path(directory)
         with _windows_handle(parent, directory=True):
             probe = parent / f".specify-mode-{secrets.token_hex(16)}.tmp"
-            fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_BINARY, 0o666)
+            fd = os.open(
+                probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_BINARY, 0o666
+            )
             try:
                 readonly = not os.fstat(fd).st_mode & stat.S_IWRITE
             finally:
@@ -470,6 +556,20 @@ def _windows_creation_attributes() -> int:
     return 0x1 if readonly else 0
 
 
+@contextmanager
+def borrowed_text_writer(
+    fd: int, *, encoding: str = "utf-8", errors: str = "strict"
+) -> Iterator[TextIO]:
+    """Own a text wrapper while leaving its descriptor with the caller.
+
+    The caller must establish its raw-descriptor cleanup before entering this
+    context, including when wrapper construction fails. Closing a partially
+    constructed or completed wrapper cannot close the borrowed descriptor.
+    """
+    with os.fdopen(fd, "w", encoding=encoding, errors=errors, closefd=False) as stream:
+        yield stream
+
+
 # Trusted installation metadata and standalone worker stdio.
 def installation_directory_exists(path: Path) -> bool:
     """Probe trusted installation metadata, following its ordinary OS aliases."""
@@ -479,8 +579,11 @@ def installation_directory_exists(path: Path) -> bool:
 def same_installation_directory(path: Path, expected: Path) -> bool:
     """Compare directory objects with OS samefile identity, not path spelling."""
     actual_stat, expected_stat = path.stat(), expected.stat()
-    return (stat.S_ISDIR(actual_stat.st_mode) and stat.S_ISDIR(expected_stat.st_mode)
-            and os.path.samestat(actual_stat, expected_stat))
+    return (
+        stat.S_ISDIR(actual_stat.st_mode)
+        and stat.S_ISDIR(expected_stat.st_mode)
+        and os.path.samestat(actual_stat, expected_stat)
+    )
 
 
 class WorkerStdio(NamedTuple):
@@ -500,6 +603,7 @@ def _stdio_control(fd: int, mode: str) -> Iterator[BinaryIO]:
         os.set_inheritable(duplicate, False)
         if os.name == "nt":
             import msvcrt
+
             msvcrt.setmode(duplicate, os.O_BINARY)
         stream = os.fdopen(duplicate, mode, buffering=0)
     except BaseException:

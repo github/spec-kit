@@ -798,10 +798,27 @@ process state. This permits a fan-out to call a bootstrap workflow for each
 precreated project directory; the bootstrap can run the ordinary `init` step
 before its downstream steps. `init` and fan-out scheduling retain their existing
 behavior. Same-process calls retain their existing process-global constraints.
-Worker stdin and workload subprocess stdin receive EOF, so an undecided gate
-pauses for root-run resume.
+Worker stdin and workload subprocess stdin receive EOF. An undecided isolated
+`gate` must declare `verdict_input` and explicitly map that input from a root
+resume input through every enclosing workflow call. An empty mapped verdict
+pauses; resume with a new root verdict to continue. Retry consumes the private
+verdict and pauses again, without repeating completed effects. A fixed nonempty
+verdict can decide a gate immediately, but cannot supply a later retry decision.
+Unmapped or fixed-empty decision paths and gates inside inherited fan-out scopes
+fail with an actionable configuration error. Move batch gates before or after
+fan-out. Completed gates replay without asking for another decision.
 
-Only the parent run is persisted. The worker waits for the parent to checkpoint
+Isolation itself persists only the parent run. An independent workflow explicitly
+started by a workload receives its own run identity; the parent identity is
+control data and is not exported as `SPECKIT_WORKFLOW_RUN_ID`.
+New checkpoints containing isolated-call configuration use execution version 3,
+including unbound calls and frozen or dynamically expanded definitions. Ordinary
+in-process runs retain version 2. Legacy isolated version-2 checkpoints load and
+promote in memory; the next normal checkpoint persists the promotion. Reading
+status does not rewrite them. Older clients cannot safely read historical
+isolated version-2 files until a newer client has checkpointed that promotion.
+
+The worker waits for the parent to checkpoint
 each transition before advancing. Resume starts a fresh worker and replays
 completed occurrences without their implementations. Bound targets,
 definitions, execution roots and timeouts stay frozen; explicit resume inputs
@@ -821,12 +838,19 @@ Workers use the current absolute Python interpreter and selected Specify tree,
 with isolated startup and explicit interpreter dependency directories. Directory
 installations and editable source trees are supported; user-site-only and
 `.pth`-dependent dependencies are not carried into workers. Startup hooks and
-Python startup overrides do not run. The JSON control protocol accepts frames
-up to 16 MiB and fails rather than truncating workflow values. Python and native
-stdout/stderr are drained separately from control; at most 65,536 raw diagnostic
-bytes (64 KiB) per invocation are retained before UTF-8 replacement decoding for
-scoped parent log evidence. Decoding and JSON escaping can make the serialized
-log larger. Diagnostics never enter successful declared outputs.
+Python startup overrides do not run in the worker. Standard-library paths precede
+the selected source, which precedes explicit dependencies. Ordinary workload
+configuration, including `PYTHONPATH` and catalog settings, remains inherited;
+workload subprocesses can deliberately use their own Python startup settings. The JSON control protocol accepts frames
+up to 16 MiB and fails rather than truncating workflow values. Python and native stdout/stderr, including nested worker output, stream live
+through a separate workload channel to controller stderr. CLI JSON stdout and
+framed control remain separate. Uncaptured workload output is not retained in
+run logs or call outputs. `capture: true` keeps the command/prompt's existing
+retention limits and result logging. Normal completion drains all workload
+output; a broken sink or unfinished drain fails explicitly. Buffering is bounded
+and can apply backpressure without blocking control progress. A blocked external
+sink is outside the controller's control; teardown reports an unfinished relay
+within its bounds and never closes or reconfigures the borrowed sink.
 
 Cancellation closes control to let nested workers and captures stop, allows up
 to two seconds of cooperation, then kills the owned POSIX process group or
