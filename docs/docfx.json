@@ -7,6 +7,7 @@
           "toc.yml",
           "community/*.md",
           "community/presets/*.md",
+          "community/bundles/*.md",
           "bundles/*.md",
           "extensions/*.md",
           "guides/*.md",
