@@ -1074,7 +1074,10 @@ class TestTomlUnreadableConfig:
 
         # User bytes preserved and the skipped file is not tracked (S5).
         assert config_path.read_bytes() == user_bytes
-        manifest.record_existing.assert_not_called()
+        assert all(
+            call.args[0] != ".codex/config.toml"
+            for call in manifest.record_existing.call_args_list
+        )
 
     def test_teardown_skips_unreadable_config_and_preserves_bytes(self, tmp_path):
         from specify_cli.integrations.codex import CodexIntegration
@@ -2404,7 +2407,7 @@ class TestNativeIntegrationDelegation:
         assert {"build_dispatcher_command", "native_timeout", "ensure_safe_destination"} == set(
             merge.call_args.kwargs
         )
-        manifest.record_existing.assert_called_once_with(".vibe/hooks.toml")
+        manifest.record_existing.assert_any_call(".vibe/hooks.toml")
 
     def test_vibe_cleanup_is_delegated_and_manifest_claim_is_removed(
         self, tmp_path, monkeypatch
@@ -2438,8 +2441,8 @@ class TestMergeIdempotency:
         config_path.parent.mkdir(parents=True, exist_ok=True)
 
         events = {"pre_tool_use": [{"command": "speckit.tdd.validate"}]}
+        manifest = IntegrationManifest(integration.key, tmp_path)
         for _ in range(2):
-            manifest = _claude_manifest(tmp_path)
             install_integration_events(integration, tmp_path, manifest, events)
 
         data = json.loads(config_path.read_text())
@@ -2457,12 +2460,13 @@ class TestMergeIdempotency:
         config_path = tmp_path / ".claude/settings.json"
         config_path.parent.mkdir(parents=True, exist_ok=True)
 
+        manifest = IntegrationManifest(integration.key, tmp_path)
         install_integration_events(
-            integration, tmp_path, _claude_manifest(tmp_path),
+            integration, tmp_path, manifest,
             {"pre_tool_use": [{"command": "speckit.tdd.validate"}]},
         )
         install_integration_events(
-            integration, tmp_path, _claude_manifest(tmp_path),
+            integration, tmp_path, manifest,
             {"stop": [{"command": "speckit.end"}]},
         )
 
@@ -2695,35 +2699,25 @@ class TestSharedDispatcherRefcount:
         codex = CodexIntegration()
 
         # Install claude's events (writes dispatcher + claude config).
-        claude_manifest = _claude_manifest(tmp_path)
+        claude_manifest = IntegrationManifest(claude.key, tmp_path)
         install_integration_events(
             claude, tmp_path, claude_manifest,
             {"pre_tool_use": [{"command": "speckit.tdd.validate"}]},
         )
+        claude_manifest.save()
+        state_path = tmp_path / ".specify/integration.json"
+        state_path.write_text(json.dumps({
+            "default_integration": "claude",
+            "installed_integrations": ["claude", "codex"],
+        }), encoding="utf-8")
+
         # Install codex's events (re-writes shared dispatcher + codex config).
-        codex_manifest = MagicMock(spec=IntegrationManifest)
-        codex_manifest.files = {}
-        codex_manifest.record_file = MagicMock()
-        codex_manifest.record_existing = MagicMock()
-        codex_manifest.remove = MagicMock()
+        codex_manifest = IntegrationManifest(codex.key, tmp_path)
         install_integration_events(
             codex, tmp_path, codex_manifest,
             {"pre_tool_use": [{"command": "speckit.codex.check"}]},
         )
-
-        # Persist a codex manifest on disk so the refcount check finds it.
-        codex_disk = IntegrationManifest(codex.key, tmp_path, version="test")
-        codex_disk._files = {EVENTS_DISPATCHER_REL: "x"}
-        codex_disk.save()
-
-        # Write the integration-state JSON so installed_integration_keys sees codex.
-        import json as _json
-        state_path = tmp_path / ".specify" / "integration.json"
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        state_path.write_text(_json.dumps({
-            "default_integration": "claude",
-            "installed_integrations": ["claude", "codex"],
-        }))
+        codex_manifest.save()
 
         dispatcher_path = tmp_path / EVENTS_DISPATCHER_REL
         assert dispatcher_path.exists()
@@ -2980,6 +2974,42 @@ class TestRefreshIntegrationEvents:
 
         data = json.loads(config_path.read_text())
         assert "SessionStart" in data["hooks"]
+
+    @pytest.mark.parametrize("managed", [True, False], ids=["modified", "unowned"])
+    def test_refresh_preserves_conflicting_dispatcher(self, tmp_path, managed, caplog):
+        from specify_cli.events import refresh_integration_events
+
+        integration = ClaudeIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        dispatcher = tmp_path / EVENTS_DISPATCHER_REL
+        config = tmp_path / ".claude/settings.json"
+        if managed:
+            install_integration_events(
+                integration, tmp_path, manifest,
+                {"session_start": [{"command": "speckit.old.start"}]},
+            )
+        original_config = config.read_bytes() if config.exists() else None
+        dispatcher.parent.mkdir(parents=True, exist_ok=True)
+        custom_content = b"# User-customized event dispatcher\n"
+        dispatcher.write_bytes(custom_content)
+        manifest.save()
+        (tmp_path / ".specify/integration.json").write_text(json.dumps({
+            "default_integration": integration.key,
+            "installed_integrations": [integration.key],
+        }), encoding="utf-8")
+        extension = tmp_path / ".specify/extensions/new"
+        extension.mkdir(parents=True)
+        (extension / "extension.yml").write_text(
+            "events:\n  session_start:\n    command: speckit.new.start\n", encoding="utf-8",
+        )
+
+        refresh_integration_events(tmp_path)
+
+        assert dispatcher.read_bytes() == custom_content
+        assert (config.read_bytes() if config.exists() else None) == original_config
+        assert IntegrationManifest.load(integration.key, tmp_path).files == manifest.files
+        assert "Preserving modified or unowned dispatcher" in caplog.text
+        assert "--force" in caplog.text
 
     def test_refresh_honors_stored_events_false(self, tmp_path):
         """S7: a stored --events false must be honored across extension
@@ -3284,6 +3314,12 @@ class TestDispatcherManifestClaimDroppedOnRetain:
         )
         claude_manifest.save()
 
+        state_path = tmp_path / ".specify/integration.json"
+        state_path.write_text(json.dumps({
+            "default_integration": "codex",
+            "installed_integrations": ["claude", "codex"],
+        }), encoding="utf-8")
+
         # Install codex's events (re-writes shared dispatcher + codex config).
         codex_manifest = IntegrationManifest(codex.key, tmp_path, version="test")
         install_integration_events(
@@ -3291,14 +3327,6 @@ class TestDispatcherManifestClaimDroppedOnRetain:
             {"pre_tool_use": [{"command": "speckit.codex.check"}]},
         )
         codex_manifest.save()
-
-        # integration.json: both installed, codex is default.
-        state_path = tmp_path / ".specify" / "integration.json"
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        state_path.write_text(json.dumps({
-            "default_integration": "codex",
-            "installed_integrations": ["claude", "codex"],
-        }))
 
         dispatcher_path = tmp_path / EVENTS_DISPATCHER_REL
         assert dispatcher_path.exists()
@@ -3326,15 +3354,14 @@ class TestDispatcherManifestClaimDroppedOnRetain:
         cm = IntegrationManifest(claude.key, tmp_path, version="test")
         install_integration_events(claude, tmp_path, cm, {"pre_tool_use": [{"command": "speckit.x"}]})
         cm.save()
-        xm = IntegrationManifest(codex.key, tmp_path, version="test")
-        install_integration_events(codex, tmp_path, xm, {"pre_tool_use": [{"command": "speckit.y"}]})
-        xm.save()
-        state_path = tmp_path / ".specify" / "integration.json"
-        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path = tmp_path / ".specify/integration.json"
         state_path.write_text(json.dumps({
             "default_integration": "codex",
             "installed_integrations": ["claude", "codex"],
-        }))
+        }), encoding="utf-8")
+        xm = IntegrationManifest(codex.key, tmp_path, version="test")
+        install_integration_events(codex, tmp_path, xm, {"pre_tool_use": [{"command": "speckit.y"}]})
+        xm.save()
         dispatcher_path = tmp_path / EVENTS_DISPATCHER_REL
         assert dispatcher_path.exists()
 
@@ -3409,6 +3436,12 @@ class TestDispatcherManifestClaimDroppedOnRetain:
                 {"pre_tool_use": [{"command": "speckit.x"}]},
             )
         claude_manifest.save()
+        state_path = tmp_path / ".specify/integration.json"
+        state_path.write_text(json.dumps({
+            "default_integration": "codex",
+            "installed_integrations": ["claude", "codex"],
+        }), encoding="utf-8")
+
         codex_manifest = IntegrationManifest(codex.key, tmp_path)
         install_integration_events(
             codex, tmp_path, codex_manifest,
@@ -3419,12 +3452,6 @@ class TestDispatcherManifestClaimDroppedOnRetain:
         codex_manifest.record_existing(EVENTS_DISPATCHER_REL)
         codex_manifest.save()
         assert claude_manifest.files[EVENTS_DISPATCHER_REL] != codex_manifest.files[EVENTS_DISPATCHER_REL]
-        state_path = tmp_path / ".specify/integration.json"
-        state_path.write_text(json.dumps({
-            "default_integration": "codex",
-            "installed_integrations": ["claude", "codex"],
-        }), encoding="utf-8")
-
         codex.teardown(tmp_path, codex_manifest)
         assert dispatcher.exists()
         state_path.write_text(json.dumps({

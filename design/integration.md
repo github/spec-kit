@@ -481,6 +481,11 @@ partial and shared files are preserved by manifest-only uninstall.
 `teardown()` preserves modified tracked files by default; `--force` can remove
 them. Keep agent-specific settings and events consistent with that lifecycle.
 
+Event setup and refresh replace an existing dispatcher only when an installed
+integration can account for its contents or `--force` is set. If the dispatcher
+is modified or unowned, an unforced refresh reports the conflict before updating
+native hooks, so the existing hooks and dispatcher stay compatible.
+
 `integration install`, `switch` and `upgrade` call
 `preflight_setup(project_root, parsed_options, *, script_type)` before they
 write shared templates, scripts or integration files. Override it to reject a
