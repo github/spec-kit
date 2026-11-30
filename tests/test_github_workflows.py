@@ -71,7 +71,7 @@ COMMUNITY_SUBMISSION_WORKFLOWS = (
         "workflow-step",
         "workflow-step-submission",
         "workflows/step-catalog.community.json",
-        "docs/community/workflow-steps.md",
+        None,
         "Edit only `workflows/step-catalog.community.json`",
     ),
 )

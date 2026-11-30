@@ -10,6 +10,7 @@ on:
       - 'presets/catalog.community.json'
       - 'bundles/catalog.community.json'
       - 'workflows/catalog.community.json'
+      - 'workflows/step-catalog.community.json'
       - '.github/workflows/docs.yml'
 
   # Allows you to run this workflow manually from the Actions tab
@@ -61,6 +62,11 @@ jobs:
 
       - name: Generate community workflow documentation
         run: python3 docs/generate_workflows.py --fetch-stars
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Generate community workflow step documentation
+        run: python3 docs/generate_workflow_steps.py --fetch-stars
         env:
           GH_TOKEN: ${{ github.token }}
 
