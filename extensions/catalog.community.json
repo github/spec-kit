@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-11-25T00:00:00Z",
+  "updated_at": "2026-11-30T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/extensions/catalog.community.json",
   "extensions": {
     "ado": {
@@ -6585,6 +6585,52 @@
       "stars": 0,
       "created_at": "2026-04-10T16:00:00Z",
       "updated_at": "2026-04-10T16:00:00Z"
+    },
+    "specview": {
+      "name": "specview — browser review for Spec Kit features",
+      "id": "specview",
+      "description": "Review Spec Kit features in the browser: linked spec, plan and tasks, inline comments, agent findings to decide on — notes go back to your agent.",
+      "author": "Artem Kuznetsov (@artemsky)",
+      "version": "1.0.0",
+      "download_url": "https://github.com/artemsky/speckit-specview/archive/refs/tags/v1.0.0.zip",
+      "sha256": "bafed2267d2b3216d335101476125572ee5e5a7b8d9a32b1b7179b105878c393",
+      "repository": "https://github.com/artemsky/speckit-specview",
+      "homepage": "https://github.com/artemsky/speckit-specview",
+      "documentation": "https://github.com/artemsky/speckit-specview/blob/v1.0.0/README.md",
+      "changelog": "https://github.com/artemsky/speckit-specview/blob/v1.0.0/CHANGELOG.md",
+      "license": "MIT",
+      "category": "visibility",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.0.0",
+        "tools": [
+          {
+            "name": "node",
+            "version": ">=20",
+            "required": true
+          },
+          {
+            "name": "git",
+            "required": false
+          }
+        ]
+      },
+      "provides": {
+        "commands": 2,
+        "hooks": 7
+      },
+      "tags": [
+        "review",
+        "human-in-the-loop",
+        "html",
+        "visibility",
+        "annotation"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-11-30T00:00:00Z",
+      "updated_at": "2026-11-30T00:00:00Z"
     },
     "squad": {
       "name": "Squad Bridge",
