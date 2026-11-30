@@ -168,8 +168,14 @@ def star_badge(entry: dict, count: int | None) -> str:
 
 def directory(bundles: list[dict], stars: dict[str, int | None]) -> str:
     escape = escape_metadata
-    tags = sorted({tag for entry in bundles for tag in entry["tags"]}, key=str.casefold)
-    roles = sorted({entry["role"] for entry in bundles}, key=str.casefold)
+    tags = sorted(
+        {tag for entry in bundles for tag in entry["tags"]},
+        key=lambda tag: (tag.casefold(), tag),
+    )
+    roles = sorted(
+        {entry["role"] for entry in bundles},
+        key=lambda role: (role.casefold(), role),
+    )
     options = "".join(f'<option value="{escape(tag)}">{escape(tag)}</option>' for tag in tags)
     role_options = "".join(f'<option value="{escape(role)}">{escape(role)}</option>' for role in roles)
     rows = []

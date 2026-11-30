@@ -4,6 +4,7 @@ import copy
 import importlib.util
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -101,6 +102,26 @@ def test_generation_is_deterministic_and_removes_deleted_pages(catalog):
     generator.generate(path, docs)
     assert not (docs / "community/bundles/other.md").exists()
     assert (docs / "community/bundles/sample.md").is_file()
+
+
+def test_casefold_tied_filters_are_deterministic_across_processes(catalog):
+    data, path, docs = catalog
+    data["bundles"]["sample"].update(role="Developer", tags=["Context"])
+    other = copy.deepcopy(data["bundles"]["sample"])
+    other.update(id="other", name="Another Bundle", role="developer", tags=["context"])
+    data["bundles"]["other"] = other
+    path.write_text(json.dumps(data), encoding="utf-8")
+    listings = []
+    for seed in ("1", "2", "3", "4"):
+        output = docs / seed
+        result = subprocess.run(
+            [sys.executable, str(GENERATOR), "--catalog", str(path), "--docs", str(output)],
+            env={**os.environ, "PYTHONHASHSEED": seed},
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        listings.append((output / "_generated/bundle-directory.md").read_bytes())
+    assert len(set(listings)) == 1
 
 
 def test_untrusted_metadata_is_text_not_markup_or_markdown(catalog):
