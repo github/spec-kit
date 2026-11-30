@@ -26,6 +26,7 @@ from specify_cli.integrations.manifest import IntegrationManifest
 from specify_cli.integrations.claude import ClaudeIntegration
 from specify_cli.integrations.cursor_agent import CursorAgentIntegration
 from specify_cli.integrations.opencode import OpencodeIntegration
+from specify_cli.integrations.pi import PiIntegration
 from specify_cli.integrations.copilot import CopilotIntegration
 
 
@@ -2899,6 +2900,115 @@ class TestSafeWriteDestination:
             install_integration_events(integration, tmp_path, manifest, {})
         assert config.is_symlink()
         assert not config.exists()
+
+    @pytest.mark.parametrize("integration_class", [OpencodeIntegration, PiIntegration], ids=["opencode", "pi"])
+    @pytest.mark.parametrize("operation", ["remove", "uninstall", "disable", "fresh-disable"])
+    @pytest.mark.parametrize("file_state", ["absent", "dangling", "present"])
+    def test_owned_ts_cleanup_with_symlinked_parent(self, tmp_path, integration_class, operation, file_state):
+        project = tmp_path / "project"
+        outside = tmp_path / "outside"
+        integration = integration_class()
+        rel = (
+            ".opencode/plugin/speckit-events.ts"
+            if integration.key == "opencode" else ".pi/extensions/speckit-events.ts"
+        )
+        path = project / rel
+        manifest = IntegrationManifest(integration.key, project)
+        manifest.record_file(rel, "// owned")
+        path.unlink()
+        path.parent.rmdir()
+        outside.mkdir()
+        try:
+            path.parent.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("Directory links are unavailable")
+        external = outside / path.name
+        if file_state == "present":
+            external.write_text("// external", encoding="utf-8")
+        elif file_state == "dangling":
+            try:
+                external.symlink_to(outside / "missing.ts")
+            except (OSError, NotImplementedError):
+                pytest.skip("File links are unavailable")
+        if operation == "fresh-disable":
+            manifest.save()
+            manifest = IntegrationManifest(integration.key, project)
+
+        def cleanup():
+            if operation == "remove":
+                remove_integration_events(integration, project, manifest)
+            elif operation == "uninstall":
+                integration.teardown(project, manifest)
+            else:
+                events = resolve_events(integration.key, integration.config, project, {"events": "false"})
+                assert events == {}
+                install_integration_events(integration, project, manifest, events)
+
+        if file_state == "present":
+            with pytest.raises(ValueError, match="(?i)symlink|escapes|outside"):
+                cleanup()
+            assert external.read_text(encoding="utf-8") == "// external"
+        else:
+            cleanup()
+            assert not external.exists()
+            assert external.is_symlink() is (file_state == "dangling")
+        assert path.parent.is_symlink()
+
+    @pytest.mark.parametrize("integration_class", [OpencodeIntegration, PiIntegration], ids=["opencode", "pi"])
+    @pytest.mark.parametrize("operation", ["remove", "uninstall", "disable"])
+    def test_owned_ts_cleanup_with_dangling_leaf(self, tmp_path, integration_class, operation):
+        integration = integration_class()
+        rel = (
+            ".opencode/plugin/speckit-events.ts"
+            if integration.key == "opencode" else ".pi/extensions/speckit-events.ts"
+        )
+        path = tmp_path / rel
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        manifest.record_file(rel, "// owned")
+        path.unlink()
+        try:
+            path.symlink_to(tmp_path / "missing.ts")
+        except (OSError, NotImplementedError):
+            pytest.skip("File links are unavailable")
+        if operation == "remove":
+            remove_integration_events(integration, tmp_path, manifest)
+        elif operation == "uninstall":
+            integration.teardown(tmp_path, manifest)
+        else:
+            install_integration_events(integration, tmp_path, manifest, {})
+        assert path.is_symlink()
+        assert not path.exists()
+
+    @pytest.mark.parametrize("operation", ["remove", "disable"])
+    def test_opencode_cleanup_with_missing_native_config(self, tmp_path, operation):
+        integration = OpencodeIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        plugin = tmp_path / ".opencode/plugin/speckit-events.ts"
+        manifest.record_file(plugin.relative_to(tmp_path), "// owned")
+        if operation == "remove":
+            remove_integration_events(integration, tmp_path, manifest)
+        else:
+            install_integration_events(integration, tmp_path, manifest, {})
+        assert not plugin.exists()
+
+    @pytest.mark.parametrize("operation", ["remove", "disable"])
+    def test_opencode_cleanup_with_missing_plugin(self, tmp_path, operation):
+        integration = OpencodeIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        install_integration_events(
+            integration, tmp_path, manifest, {"session_start": [{"command": "speckit.boot"}]}
+        )
+        plugin = tmp_path / ".opencode/plugin/speckit-events.ts"
+        plugin.unlink()
+        config = tmp_path / "opencode.json"
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["user-setting"] = True
+        config.write_text(json.dumps(data), encoding="utf-8")
+        if operation == "remove":
+            remove_integration_events(integration, tmp_path, manifest)
+        else:
+            install_integration_events(integration, tmp_path, manifest, {})
+        assert json.loads(config.read_text(encoding="utf-8")) == {"user-setting": True}
 
     def test_toml_teardown_rejects_symlinked_config(self, tmp_path):
         """R3: TOML teardown validates the destination before read/write, so a

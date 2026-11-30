@@ -16,6 +16,7 @@ from specify_cli.events import (
 )
 from specify_cli.integrations.base import supports_context_delivery
 from specify_cli.integrations.manifest import IntegrationManifest
+from specify_cli.integrations.opencode import OpencodeIntegration
 from specify_cli.integrations.pi import PiIntegration
 from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
 
@@ -163,6 +164,56 @@ def test_pi_cli_lifecycle(tmp_path, operation):
     assert not extension.exists()
     assert user.read_text() == '// user'
     assert not (project / '.specify/events.py').exists()
+
+
+@pytest.mark.parametrize('integration_class', [OpencodeIntegration, PiIntegration], ids=['opencode', 'pi'])
+@pytest.mark.parametrize('operation', ['uninstall', 'disable'])
+@pytest.mark.parametrize('file_state', ['absent', 'dangling', 'present'])
+def test_owned_ts_cli_cleanup_with_symlinked_parent(tmp_path, integration_class, operation, file_state):
+    integration = integration_class()
+    project = _init_project(tmp_path, integration.key)
+    manifest = IntegrationManifest.load(integration.key, project)
+    install_integration_events(
+        integration, project, manifest, {'session_start': [{'command': 'speckit.boot'}]}
+    )
+    manifest.save()
+    rel = (
+        '.opencode/plugin/speckit-events.ts'
+        if integration.key == 'opencode' else '.pi/extensions/speckit-events.ts'
+    )
+    path = project / rel
+    path.unlink()
+    path.parent.rmdir()
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    try:
+        path.parent.symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip('directory symlinks are unavailable')
+    external = outside / path.name
+    if file_state == 'present':
+        external.write_text('// external', encoding='utf-8')
+    elif file_state == 'dangling':
+        try:
+            external.symlink_to(outside / 'missing.ts')
+        except (OSError, NotImplementedError):
+            pytest.skip('file symlinks are unavailable')
+    if operation == 'uninstall':
+        args = ['integration', 'uninstall', integration.key]
+    else:
+        args = ['integration', 'upgrade', integration.key, '--integration-options', '--events false']
+        if file_state != 'absent':
+            # Upgrade's existing modified-file preflight rejects a replaced leaf.
+            args.append('--force')
+    result = _run_in_project(project, args)
+    if file_state == 'present':
+        assert result.exit_code != 0, result.output
+        assert external.read_text(encoding='utf-8') == '// external'
+    else:
+        assert result.exit_code == 0, result.output
+        assert not external.exists()
+        assert external.is_symlink() is (file_state == 'dangling')
+    assert path.parent.is_symlink()
 
 
 def test_pi_extension_rejects_symlinked_destination(tmp_path):

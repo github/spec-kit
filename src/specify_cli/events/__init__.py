@@ -2102,8 +2102,8 @@ def _remove_owned_ts_event_file(
     if rel not in owner.files or owner.is_recovered(rel) or owner.ownership_modes.get(rel) == "partial":
         return
     event_path = project_root / rel
-    _ensure_safe_destination(event_path, project_root)
     if event_path.exists():
+        _ensure_safe_destination(event_path, project_root)
         _unlink_file(event_path, missing_ok=True)
         _prune_empty_parents(project_root, event_path.parent, {project_root})
     manifest.remove(rel)
