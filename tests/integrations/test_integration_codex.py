@@ -251,20 +251,13 @@ class TestCodexHookInvocationPrefix:
         skill = tmp_path / f".agents/skills/speckit-{extension}-{command}/SKILL.md"
         self._assert_dollar_hook_lines(skill.read_text(encoding="utf-8"))
 
-    def test_preset_override_and_restore_use_dollar_prefix(self, tmp_path):
-        from specify_cli import save_init_options
-        from specify_cli.presets import PresetManager
-
-        project = tmp_path / "project"
-        integration = get_integration("codex")
-        integration.setup(project, IntegrationManifest("codex", project), script_type="sh")
-        (project / ".specify").mkdir(exist_ok=True)
-        save_init_options(project, {"ai": "codex", "ai_skills": True, "script": "sh"})
-
+    @staticmethod
+    def _make_hook_preset(tmp_path, command):
+        """Preset that overrides ``command`` with a body holding a hook line."""
         preset = tmp_path / "preset"
         (preset / "commands").mkdir(parents=True)
-        (preset / "commands/speckit.specify.md").write_text(
-            "---\ndescription: Preset specify\n---\n\n"
+        (preset / f"commands/{command}.md").write_text(
+            "---\ndescription: Preset command\n---\n\n"
             "Preset body.\nTo execute: `/{command}`\n",
             encoding="utf-8",
         )
@@ -275,10 +268,23 @@ class TestCodexHookInvocationPrefix:
             "requires: {speckit_version: '>=0.1.0'}\n"
             "provides:\n"
             "  templates:\n"
-            "    - {type: command, name: speckit.specify,"
-            " file: commands/speckit.specify.md}\n",
+            f"    - {{type: command, name: {command},"
+            f" file: commands/{command}.md}}\n",
             encoding="utf-8",
         )
+        return preset
+
+    def test_preset_override_and_restore_use_dollar_prefix(self, tmp_path):
+        from specify_cli import save_init_options
+        from specify_cli.presets import PresetManager
+
+        project = tmp_path / "project"
+        integration = get_integration("codex")
+        integration.setup(project, IntegrationManifest("codex", project), script_type="sh")
+        (project / ".specify").mkdir(exist_ok=True)
+        save_init_options(project, {"ai": "codex", "ai_skills": True, "script": "sh"})
+
+        preset = self._make_hook_preset(tmp_path, "speckit.specify")
         skill = project / ".agents/skills/speckit-specify/SKILL.md"
         manager = PresetManager(project)
 
@@ -287,6 +293,57 @@ class TestCodexHookInvocationPrefix:
         assert "Preset body." in overridden
         assert "To execute: `${command}`" in overridden
         assert "`/{command}`" not in overridden
+
+        manager.remove("hook-preset")
+        restored = skill.read_text(encoding="utf-8")
+        assert "Preset body." not in restored
+        self._assert_dollar_hook_lines(restored)
+
+    def test_project_override_over_preset_uses_dollar_prefix(self, tmp_path):
+        from specify_cli import save_init_options
+        from specify_cli.presets import PresetManager
+
+        project = tmp_path / "project"
+        integration = get_integration("codex")
+        integration.setup(project, IntegrationManifest("codex", project), script_type="sh")
+        (project / ".specify").mkdir(exist_ok=True)
+        save_init_options(project, {"ai": "codex", "ai_skills": True, "script": "sh"})
+        overrides = project / ".specify/templates/overrides"
+        overrides.mkdir(parents=True)
+        (overrides / "speckit.specify.md").write_text(
+            "---\ndescription: Project override\n---\n\n"
+            "Override body.\nTo execute: `/{command}`\n",
+            encoding="utf-8",
+        )
+
+        PresetManager(project).install_from_directory(
+            self._make_hook_preset(tmp_path, "speckit.specify"), "999.0.0"
+        )
+
+        content = (project / ".agents/skills/speckit-specify/SKILL.md").read_text(
+            encoding="utf-8"
+        )
+        assert "Override body." in content
+        assert "To execute: `${command}`" in content
+        assert "`/{command}`" not in content
+
+    def test_extension_skill_restore_after_preset_uses_dollar_prefix(self, tmp_path):
+        from specify_cli import save_init_options
+        from specify_cli.extensions import ExtensionManager
+        from specify_cli.presets import PresetManager
+
+        project = tmp_path / "project"
+        (project / ".specify").mkdir(parents=True)
+        save_init_options(project, {"ai": "codex", "ai_skills": True, "script": "sh"})
+        bug = Path(__file__).resolve().parents[2] / "extensions" / "bug"
+        ExtensionManager(project).install_from_directory(bug, "999.0.0")
+        skill = project / ".agents/skills/speckit-bug-fix/SKILL.md"
+        manager = PresetManager(project)
+
+        manager.install_from_directory(
+            self._make_hook_preset(tmp_path, "speckit.bug.fix"), "999.0.0"
+        )
+        assert "Preset body." in skill.read_text(encoding="utf-8")
 
         manager.remove("hook-preset")
         restored = skill.read_text(encoding="utf-8")
