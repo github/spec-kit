@@ -64,6 +64,65 @@ def probe(monkeypatch):
     return counts
 
 
+@pytest.mark.parametrize("continue_on_error", [False, True])
+@pytest.mark.parametrize(
+    ("payload", "succeeds"),
+    [("not-json", False), ('{"value": 1}', True)],
+)
+def test_expression_failure_is_a_step_result(
+    tmp_path, probe, continue_on_error, payload, succeeds
+):
+    state = WorkflowEngine(tmp_path).execute(
+        definition(
+            "expression-errors",
+            [
+                {
+                    "id": "parse",
+                    "type": "probe",
+                    "value": "{{ inputs.payload | from_json }}",
+                    "continue_on_error": continue_on_error,
+                },
+                {"id": "after", "type": "probe", "value": "continued"},
+            ],
+            inputs={"payload": {"type": "string"}},
+        ),
+        inputs={"payload": payload},
+    )
+    assert state.step_results["parse"]["status"] == (
+        "completed" if succeeds else "failed"
+    )
+    assert state.status == (
+        RunStatus.COMPLETED if succeeds or continue_on_error else RunStatus.FAILED
+    )
+    assert probe["after"] == int(succeeds or continue_on_error)
+    if succeeds:
+        assert state.step_results["parse"]["output"]["value"] == {"value": 1}
+    else:
+        assert state.step_results["parse"]["error"] == (
+            "Step execution failed: check the configuration and expression inputs."
+        )
+        assert "workflow_failed" not in _logged_events(state)
+
+
+def test_step_value_error_does_not_persist_exception_contents(tmp_path, monkeypatch):
+    secret = "private-value-in-error-message"
+
+    class InvalidStep(StepBase):
+        type_key = "invalid"
+
+        def execute(self, config, context):
+            raise ValueError(secret)
+
+    monkeypatch.setitem(STEP_REGISTRY, "invalid", InvalidStep())
+    state = WorkflowEngine(tmp_path).execute(
+        definition("private-errors", [{"id": "invalid", "type": "invalid"}])
+    )
+    assert state.status == RunStatus.FAILED
+    assert state.step_results["invalid"]["status"] == "failed"
+    for name in ("state.json", "log.jsonl"):
+        assert secret not in (state.runs_dir / name).read_text(encoding="utf-8")
+
+
 def test_declared_output_and_scope_isolation(tmp_path, probe):
     child = definition(
         "child",

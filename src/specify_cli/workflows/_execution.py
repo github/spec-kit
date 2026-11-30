@@ -711,7 +711,14 @@ class Execution:
                 # The node keeps its result so resume can retry after reinstalling.
                 error = unknown_step_error(kind)
                 return MissingImplementation(error)
-            result = impl.execute(config, context)
+            try:
+                result = impl.execute(config, context)
+            except ValueError:
+                # Expression errors can include evaluated input values.
+                return StepResult(
+                    StepStatus.FAILED,
+                    error="Step execution failed: check the configuration and expression inputs.",
+                )
             expansion = {}
             if kind == "fan-out":
                 # Definitions belong to the tree, never to JSON result records.
