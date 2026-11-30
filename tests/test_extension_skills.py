@@ -3274,8 +3274,9 @@ class TestFailedInstallRollsBackNativeOutputs:
         assert config.read_text(encoding="utf-8") == "setting: custom\n"
         assert retry.registry.is_installed("test-ext")
 
+    @pytest.mark.parametrize("relative_root", [False, True])
     def test_force_reinstall_can_clean_a_linked_directory_in_the_old_package(
-        self, project_dir, temp_dir
+        self, project_dir, temp_dir, monkeypatch, relative_root
     ):
         if not _can_create_symlink(temp_dir):
             pytest.skip("symlinks unavailable")
@@ -3283,7 +3284,11 @@ class TestFailedInstallRollsBackNativeOutputs:
         skills_dir = project_dir / ".claude/skills"
         skills_dir.mkdir(parents=True)
         source = _create_extension_dir(temp_dir)
-        manager = ExtensionManager(project_dir)
+        root = project_dir
+        if relative_root:
+            monkeypatch.chdir(project_dir.parent)
+            root = Path(project_dir.name)
+        manager = ExtensionManager(root)
         manager.install_from_directory(source, "1.0.0")
 
         installed_dir = manager.extensions_dir / "test-ext"
@@ -3331,8 +3336,9 @@ class TestFailedInstallRollsBackNativeOutputs:
         assert list(shared.iterdir()) == []
 
     @pytest.mark.parametrize("suffix", ["-config.yml", "-config.local.yml"])
+    @pytest.mark.parametrize("relative_root", [False, True])
     def test_force_reinstall_preflights_config_before_removing_old_install(
-        self, project_dir, temp_dir, suffix
+        self, project_dir, temp_dir, monkeypatch, suffix, relative_root
     ):
         from specify_cli.extensions import HookExecutor, ValidationError
 
@@ -3341,7 +3347,11 @@ class TestFailedInstallRollsBackNativeOutputs:
         _create_init_options(project_dir, ai="claude", ai_skills=False)
         (project_dir / ".claude/skills").mkdir(parents=True)
         source = _create_extension_dir(temp_dir)
-        manager = ExtensionManager(project_dir)
+        root = project_dir
+        if relative_root:
+            monkeypatch.chdir(project_dir.parent)
+            root = Path(project_dir.name)
+        manager = ExtensionManager(root)
         manager.install_from_directory(source, "1.0.0")
 
         config = manager.extensions_dir / "test-ext" / f"test-ext{suffix}"

@@ -1903,11 +1903,16 @@ class TestExtensionManager:
         assert new_config.exists()
         assert new_config.read_text() == "test: config"
 
+    @pytest.mark.parametrize("relative_root", [False, True])
     def test_reinstall_after_keep_config_preserves_config(
-        self, extension_dir, project_dir
+        self, extension_dir, project_dir, monkeypatch, relative_root
     ):
         """Reinstalling after `remove --keep-config` must not overwrite preserved config."""
-        manager = ExtensionManager(project_dir)
+        root = project_dir
+        if relative_root:
+            monkeypatch.chdir(project_dir.parent)
+            root = Path(project_dir.name)
+        manager = ExtensionManager(root)
 
         # Add a packaged default config so the reinstall has a file to overwrite.
         # Without the fix, the packaged default would silently win on reinstall.

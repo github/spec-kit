@@ -2674,7 +2674,7 @@ class ExtensionManager:
                 try:
                     with FileHelper(self.project_root) as files:
                         files.iterdir(
-                            dest_dir,
+                            dest_dir.relative_to(self.project_root),
                             select=lambda name: name.endswith(("-config.yml", "-config.local.yml")),
                         )
                 except FileNotFoundError:
@@ -3740,7 +3740,7 @@ class ExtensionManager:
                         continue
                     # Delete a link itself and leave its target intact.
                     with FileHelper(self.project_root, allow_symlinks=True) as files:
-                        files.delete(child, recursive=True)
+                        files.delete(child.relative_to(self.project_root), recursive=True)
                 # Write a provenance marker so install_from_directory can
                 # distinguish this --keep-config leftover from a directory left
                 # by a partially-failed install (which must not have its
