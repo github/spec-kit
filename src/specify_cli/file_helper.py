@@ -508,10 +508,15 @@ class FileHelper:
         if os.access not in os.supports_dir_fd:
             raise OSError(errno.ENOTSUP, unsupported)
         if destination == self._canonical_root:
-            # Query the root through a no-follow descriptor, so a missing root raises
-            # and a root since replaced by a link is refused rather than followed.
-            with self._posix_directory(destination, unsupported_message=unsupported) as root:
-                return os.access(".", mode, dir_fd=root)
+            # Check the entry itself, not ``.`` under a descriptor, which would also
+            # need search permission. A missing root raises; one replaced by a link
+            # or another directory is refused rather than followed.
+            current = os.stat(destination, follow_symlinks=False)
+            if stat.S_ISLNK(current.st_mode):
+                raise OSError(errno.ELOOP, "The root was replaced by a link", str(destination))
+            if not os.path.samestat(self._root_stat, current):
+                raise FileHelperError(f"Established root changed: {destination}")
+            return os.access(destination, mode)
         with self._posix_directory(destination.parent, unsupported_message=unsupported) as directory:
             # No ``follow_symlinks=False``: the walk already handled a leaf link,
             # and without ``faccessat2`` libc emulates that flag from mode bits.

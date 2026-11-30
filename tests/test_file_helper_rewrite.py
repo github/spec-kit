@@ -779,6 +779,22 @@ def test_access_of_the_root(tmp_path):
         assert files.access(".", os.R_OK)
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permission bits and an unprivileged user",
+)
+def test_access_of_a_readable_root_without_search_permission(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    with FileHelper(root) as files:
+        root.chmod(0o444)
+        try:
+            assert files.access(".", os.R_OK) is os.access(root, os.R_OK)
+            assert files.access(".", os.R_OK)
+        finally:
+            root.chmod(0o755)
+
+
 def test_stat_of_the_root(tmp_path):
     with FileHelper(tmp_path) as files:
         assert files.stat(tmp_path).st_ino == tmp_path.stat().st_ino
