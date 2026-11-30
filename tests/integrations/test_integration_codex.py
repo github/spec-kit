@@ -350,6 +350,41 @@ class TestCodexHookInvocationPrefix:
         assert "Preset body." not in restored
         self._assert_dollar_hook_lines(restored)
 
+    def test_upgrade_repairs_skills_installed_with_slash_prefix(
+        self, tmp_path, monkeypatch
+    ):
+        from typer.testing import CliRunner
+
+        from specify_cli import app
+        from specify_cli.integrations.base import SkillsIntegration
+        from specify_cli.integrations.codex import CodexIntegration
+
+        project = tmp_path / "project"
+        project.mkdir()
+        monkeypatch.chdir(project)
+        runner = CliRunner()
+        skill = project / ".agents/skills/speckit-specify/SKILL.md"
+
+        # Install the way Codex rendered skills before this fix.
+        with monkeypatch.context() as before_fix:
+            before_fix.setattr(
+                CodexIntegration,
+                "post_process_skill_content",
+                SkillsIntegration.post_process_skill_content,
+            )
+            result = runner.invoke(
+                app,
+                ["init", "--here", "--integration", "codex", "--script", "sh",
+                 "--ignore-agent-tools"],
+            )
+            assert result.exit_code == 0, result.output
+        assert "To execute: `/{command}`" in skill.read_text(encoding="utf-8")
+
+        result = runner.invoke(app, ["integration", "upgrade", "codex"])
+
+        assert result.exit_code == 0, result.output
+        self._assert_dollar_hook_lines(skill.read_text(encoding="utf-8"))
+
     @pytest.mark.parametrize(
         "content",
         [
