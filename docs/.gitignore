@@ -6,6 +6,7 @@ _generated/
 community/presets/
 community/bundles/
 community/workflows/
+community/workflow-steps/
 
 # Temporary files
 *.tmp
