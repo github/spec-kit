@@ -96,8 +96,10 @@ automatic rollback is attempted.
 ### Listing, running, and removing
 
 Installed custom steps appear in `specify workflow step list` and are loaded
-automatically by `workflow add`, `workflow run`, and `workflow resume`. Remove
-one with:
+automatically by `workflow add`, `workflow update`, `workflow run`, and
+`workflow resume`. Loading executes import-time Python with your privileges,
+even before checking for workflow updates or executing a particular custom
+step. Remove one with:
 
 ```bash
 specify workflow step remove my-step

@@ -99,6 +99,25 @@ def test_real_catalog_remains_unchanged_and_every_package_has_a_static_detail(tm
     assert path.read_bytes() == original
 
 
+def test_import_warning_covers_workflow_update_before_any_update_check(catalog):
+    _, path, docs = catalog
+    generator.generate(path, docs)
+    page = detail(docs)
+    assert (
+        "Later <code>specify workflow add</code>, <code>update</code>, "
+        "<code>run</code>, and <code>resume</code>"
+    ) in page
+    assert "before checking for workflow updates" in page
+    for relative in (
+        "community/workflow-steps.md",
+        "workflow-steps/publishing.md",
+        "workflow-steps/developing.md",
+        "workflow-steps/cli.md",
+    ):
+        source = (ROOT / "docs" / relative).read_text(encoding="utf-8")
+        assert "`update`" in source or "`workflow update`" in source
+
+
 def test_deterministic_case_insensitive_sort_with_original_label_and_id_ties(catalog):
     data, path, docs = catalog
     entry = data["steps"]["sample"]

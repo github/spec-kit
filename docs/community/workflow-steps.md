@@ -9,8 +9,9 @@ Spec Kit's built-in workflow step types. They are distinct from
 > review, audit, endorse, or support submitted Python code. You must vet the
 > exact release, dependencies, and side effects before installation and use.
 > Installation copies and validates files without importing Python, but later
-> `specify workflow add`, `run`, and `resume` load installed step packages and
-> execute import-time code with your privileges.
+> `specify workflow add`, `update`, `run`, and `resume` load installed step
+> packages and execute import-time code with your privileges, even before
+> checking for workflow updates or executing a particular custom step.
 
 ## Available Step Types
 

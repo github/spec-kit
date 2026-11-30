@@ -210,9 +210,9 @@ A digest establishes integrity, not code safety.</p>
 <h2>Catalog package files</h2>
 <ul>{files}</ul>
 <p>Installation validates and copies the package without importing its Python.
-Later <code>specify workflow add</code>, <code>run</code>, and <code>resume</code>
+Later <code>specify workflow add</code>, <code>update</code>, <code>run</code>, and <code>resume</code>
 load installed step packages and execute import-time Python with your privileges,
-even before a particular custom step executes. This is not a sandbox.
+even before checking for workflow updates or executing a particular custom step. This is not a sandbox.
 Test unfamiliar packages in a disposable project and remove packages you no longer trust.</p>
 <h2>See also</h2>
 <ul><li><a href="../../workflow-steps/cli.md#step-management">Step installation options</a></li>
