@@ -251,6 +251,48 @@ class TestCodexHookInvocationPrefix:
         skill = tmp_path / f".agents/skills/speckit-{extension}-{command}/SKILL.md"
         self._assert_dollar_hook_lines(skill.read_text(encoding="utf-8"))
 
+    def test_preset_override_and_restore_use_dollar_prefix(self, tmp_path):
+        from specify_cli import save_init_options
+        from specify_cli.presets import PresetManager
+
+        project = tmp_path / "project"
+        integration = get_integration("codex")
+        integration.setup(project, IntegrationManifest("codex", project), script_type="sh")
+        (project / ".specify").mkdir(exist_ok=True)
+        save_init_options(project, {"ai": "codex", "ai_skills": True, "script": "sh"})
+
+        preset = tmp_path / "preset"
+        (preset / "commands").mkdir(parents=True)
+        (preset / "commands/speckit.specify.md").write_text(
+            "---\ndescription: Preset specify\n---\n\n"
+            "Preset body.\nTo execute: `/{command}`\n",
+            encoding="utf-8",
+        )
+        (preset / "preset.yml").write_text(
+            "schema_version: '1.0'\n"
+            "preset: {id: hook-preset, name: Hook Preset, version: 1.0.0,"
+            " description: Test}\n"
+            "requires: {speckit_version: '>=0.1.0'}\n"
+            "provides:\n"
+            "  templates:\n"
+            "    - {type: command, name: speckit.specify,"
+            " file: commands/speckit.specify.md}\n",
+            encoding="utf-8",
+        )
+        skill = project / ".agents/skills/speckit-specify/SKILL.md"
+        manager = PresetManager(project)
+
+        manager.install_from_directory(preset, "999.0.0")
+        overridden = skill.read_text(encoding="utf-8")
+        assert "Preset body." in overridden
+        assert "To execute: `${command}`" in overridden
+        assert "`/{command}`" not in overridden
+
+        manager.remove("hook-preset")
+        restored = skill.read_text(encoding="utf-8")
+        assert "Preset body." not in restored
+        self._assert_dollar_hook_lines(restored)
+
     @pytest.mark.parametrize(
         "content",
         [
