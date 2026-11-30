@@ -178,6 +178,29 @@ def test_optional_metadata_and_component_counts_are_present(catalog):
     assert "No SHA-256 digest is listed" in detail
 
 
+@pytest.mark.parametrize("has_digest", [True, False])
+def test_archive_installation_guidance_requires_matching_catalog_digest(catalog, has_digest):
+    data, path, docs = catalog
+    digest = "a" * 64
+    if has_digest:
+        data["bundles"]["sample"]["sha256"] = digest
+    path.write_text(json.dumps(data), encoding="utf-8")
+    generator.generate(path, docs)
+    detail = (docs / "community/bundles/sample.md").read_text(encoding="utf-8")
+    instruction = "compute the downloaded archive's SHA-256"
+    if has_digest:
+        assert instruction in detail
+        assert "compare it with the catalog SHA-256 below" in detail
+        assert "If they do not match, stop and do not install the archive." in detail
+        assert detail.index(instruction) < detail.index("artifact installation instructions")
+        assert f"<code>{digest}</code>" in detail
+        assert "No SHA-256 digest is listed" not in detail
+    else:
+        assert instruction not in detail
+        assert "No SHA-256 digest is listed" in detail
+        assert "Catalog SHA-256: <code>" not in detail
+
+
 def test_optional_author_documentation_and_integration_follow_bundle_schema(catalog):
     data, path, docs = catalog
     entry = data["bundles"]["sample"]

@@ -233,6 +233,9 @@ def detail(entry: dict, stars: int | None) -> str:
         f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd>" for label, value in metadata.items()
     )
     checksum = (
+        "<p>Before installation, compute the downloaded archive's SHA-256 and "
+        "compare it with the catalog SHA-256 below. If they do not match, "
+        "stop and do not install the archive.</p>"
         f'<p>Catalog SHA-256: <code>{escape(entry["sha256"])}</code></p>'
         if entry.get("sha256") else "<p>No SHA-256 digest is listed in this catalog entry.</p>"
     )
@@ -261,10 +264,11 @@ adding a vetted, install-allowed bundle catalog. Bundle installation does not
 register or trust companion component catalogs; inspect the author's README
 for required catalogs and setup instructions.</p>
 <p>After vetting, download the <a href="{escape(entry["download_url"])}">catalog-listed
-release archive for version {escape(entry["version"])}</a> and follow the
-<a href="../../bundles/publishing.md#test-the-distribution-path">artifact installation instructions</a>.</p>
+release archive for version {escape(entry["version"])}</a>.</p>
 {checksum}
 <p>A digest checks archive integrity; it is not evidence of code review or safety.</p>
+<p>For local-ZIP installation steps, follow the
+<a href="../../bundles/publishing.md#test-the-distribution-path">artifact installation instructions</a>.</p>
 <h2>See also</h2>
 <ul><li><a href="../../bundles/catalogs.md">Bundle catalogs and component-source vetting</a></li>
 <li><a href="../../bundles/cli.md">Installing and inspecting bundles</a></li>
