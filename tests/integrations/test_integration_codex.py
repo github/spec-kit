@@ -232,17 +232,23 @@ class TestCodexHookInvocationPrefix:
         skill = tmp_path / f".agents/skills/speckit-{command}/SKILL.md"
         self._assert_dollar_hook_lines(skill.read_text(encoding="utf-8"))
 
-    @pytest.mark.parametrize("command", ["assess", "fix", "test"])
-    def test_bundled_extension_skill_hook_lines_use_dollar_prefix(self, tmp_path, command):
+    @pytest.mark.parametrize(
+        ("extension", "command"),
+        [("bug", "assess"), ("bug", "fix"), ("bug", "test"),
+         ("github", "taskstoissues")],
+    )
+    def test_bundled_extension_skill_hook_lines_use_dollar_prefix(
+        self, tmp_path, extension, command
+    ):
         from specify_cli import save_init_options
         from specify_cli.extensions import ExtensionManager
 
         (tmp_path / ".specify").mkdir()
         save_init_options(tmp_path, {"ai": "codex", "ai_skills": True, "script": "sh"})
-        bug_extension = Path(__file__).resolve().parents[2] / "extensions" / "bug"
-        ExtensionManager(tmp_path).install_from_directory(bug_extension, "999.0.0")
+        ext_dir = Path(__file__).resolve().parents[2] / "extensions" / extension
+        ExtensionManager(tmp_path).install_from_directory(ext_dir, "999.0.0")
 
-        skill = tmp_path / f".agents/skills/speckit-bug-{command}/SKILL.md"
+        skill = tmp_path / f".agents/skills/speckit-{extension}-{command}/SKILL.md"
         self._assert_dollar_hook_lines(skill.read_text(encoding="utf-8"))
 
     @pytest.mark.parametrize(
