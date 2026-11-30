@@ -12,10 +12,11 @@ To build the documentation locally:
    dotnet tool install -g docfx
    ```
 
-2. Generate the community preset directory from the local catalog:
+2. Generate the community preset and bundle directories from the local catalogs:
 
    ```bash
    python3 docs/generate_presets.py --fetch-stars
+   python3 docs/generate_bundles.py --fetch-stars
    ```
 
 3. Build the documentation:
@@ -27,18 +28,19 @@ To build the documentation locally:
 
 4. Open your browser to `http://localhost:8080` to view the documentation.
 
-Run the generator again after editing `presets/catalog.community.json`.
-It creates the ignored `_generated/preset-directory.md` include and
-`community/presets/*.md` detail pages, removing pages for deleted entries.
+Run the corresponding generator again after editing `presets/catalog.community.json`
+or `bundles/catalog.community.json`. They create the ignored
+`_generated/preset-directory.md` and `_generated/bundle-directory.md` includes and
+`community/presets/*.md` and `community/bundles/*.md` detail pages, removing pages for deleted entries.
 Do not edit these generated files. The directory uses only catalog metadata:
-building it does not fetch or execute third-party preset content. With
+building it does not fetch or execute third-party preset or bundle content. With
 `--fetch-stars`, it reads star counts from the GitHub API once per repository.
 Set `GH_TOKEN` or `GITHUB_TOKEN` for authenticated API limits; the deployment
 workflow uses its repository token. Counts reflect the last build,
 and shared repositories have the same count. Failed lookups produce warnings
 and show "Stars unavailable", never an invented zero. Omit `--fetch-stars`
-for an offline build with unavailable counts. Its search, tag,
-and sort controls enhance a complete static listing, which remains readable
+for an offline build with unavailable counts. Search, tag, role/team (bundles),
+and sort controls enhance complete static listings, which remain readable
 without JavaScript.
 
 ## Structure
@@ -126,9 +128,11 @@ the site homepage. Process command references and authentication remain under
 
 ## Deployment
 
-Documentation, community preset catalog, and docs workflow changes on the
+Documentation, community preset or bundle catalog, and docs workflow changes on the
 upstream `main` branch trigger the normal GitHub Pages deployment. Each build
-generates the preset directory and detail pages and refreshes repository star
-counts before running DocFX. Manual runs use the same path; there is no separate
-weekly schedule. The workflow is defined in `.github/workflows/docs.yml` and
+generates the preset and bundle directories and detail pages and refreshes repository star
+counts before running DocFX. A weekly run on Mondays at 04:17 UTC refreshes
+the site and its build-time star counts, using the same path as manual runs.
+It does not write star counts back to the catalogs.
+The workflow is defined in `.github/workflows/docs.yml` and
 runs only in the upstream repository.

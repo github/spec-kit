@@ -4,6 +4,7 @@ obj/
 .docfx/
 _generated/
 community/presets/
+community/bundles/
 
 # Temporary files
 *.tmp

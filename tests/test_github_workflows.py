@@ -47,7 +47,7 @@ ARCHIVE_SUBMISSION_WORKFLOWS = (
         "bundle",
         "bundle-submission",
         "bundles/catalog.community.json",
-        "docs/community/bundles.md",
+        None,
         "Modify only `bundles/catalog.community.json`",
     ),
     (
