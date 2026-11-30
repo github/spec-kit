@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "specify": {
+      "command": "specify",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

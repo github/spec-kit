@@ -1,0 +1,22 @@
+{
+  "name": "spec-kit",
+  "version": "0.1.0",
+  "description": "Skills for using Spec Kit (Specify CLI, Spec-Driven Development, extensions) and contributing to the github/spec-kit repository accurately.",
+  "author": {
+    "name": "Spec Kit",
+    "url": "https://github.com/github/spec-kit"
+  },
+  "homepage": "https://github.github.io/spec-kit/",
+  "repository": "https://github.com/github/spec-kit",
+  "license": "MIT",
+  "keywords": [
+    "spec-kit",
+    "specify",
+    "spec-driven-development",
+    "sdd",
+    "coding-agents",
+    "extensions",
+    "workflows",
+    "agent-skills"
+  ]
+}

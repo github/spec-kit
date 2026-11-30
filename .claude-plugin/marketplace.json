@@ -1,0 +1,24 @@
+{
+  "name": "spec-kit",
+  "description": "Agent skills marketplace for Spec Kit",
+  "owner": {
+    "name": "Spec Kit",
+    "url": "https://github.com/github/spec-kit"
+  },
+  "plugins": [
+    {
+      "name": "spec-kit",
+      "source": "./",
+      "description": "Skills for using Spec Kit and contributing to github/spec-kit accurately.",
+      "category": "development",
+      "keywords": [
+        "spec-kit",
+        "specify",
+        "spec-driven-development",
+        "sdd",
+        "coding-agents",
+        "agent-skills"
+      ]
+    }
+  ]
+}

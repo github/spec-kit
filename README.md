@@ -232,6 +232,17 @@ the whole process.
 - [Project history](https://github.github.io/spec-kit/overview/history.html)
 - [How Spec Kit uses Spec Kit](./CONTRIBUTING.md#does-spec-kit-use-spec-kit)
 
+## Agent skills marketplace
+
+This repository ships an agent-skills marketplace so coding agents can install
+guidance for using Spec Kit and contributing to this codebase. The primary
+catalog is [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json).
+Skills live under [`skills/`](skills/) (`spec-kit`, `contribute-spec-kit`).
+Compatible agent manifests (for example Claude Code and Codex) are included for
+those tools; add this repository as a marketplace, then install `spec-kit@spec-kit`.
+The plugin also bundles the experimental local [`specify mcp`](https://github.github.io/spec-kit/overview/mcp.md)
+stdio server when `specify` is on `PATH`.
+
 ## In the news
 
 - [Open Source Friday: Spec Kit Part 2](https://www.youtube.com/watch?v=8hHCpNVLhmI) (October 16, 2026) — Manfred Riem and Nicole Haugen discuss Spec Kit 1.0 and the expanded toolkit.

@@ -1,0 +1,46 @@
+{
+  "name": "spec-kit",
+  "version": "0.1.0",
+  "description": "Skills for using Spec Kit (Specify CLI, Spec-Driven Development, extensions) and contributing to the github/spec-kit repository accurately.",
+  "author": {
+    "name": "Spec Kit",
+    "url": "https://github.com/github/spec-kit"
+  },
+  "homepage": "https://github.github.io/spec-kit/",
+  "repository": "https://github.com/github/spec-kit",
+  "license": "MIT",
+  "keywords": [
+    "spec-kit",
+    "specify",
+    "spec-driven-development",
+    "sdd",
+    "coding-agents",
+    "extensions",
+    "workflows",
+    "agent-skills"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Spec Kit",
+    "shortDescription": "Spec-driven agent workflows",
+    "longDescription": "Agent skills for GitHub Spec Kit: install and run the Specify CLI, choose Spec-Driven Development / bug fixing / idea assessment, discover extensions presets workflows and bundles, and use the experimental local specify mcp stdio server. A second skill teaches accurate contribution to this repository: read AGENTS.md and the design docs before changing CLI MCP integrations or workflow steps, use this checkout's .venv for tests, follow branch naming and the evidence gate, and disclose AI assistance per CONTRIBUTING.md.",
+    "developerName": "Spec Kit",
+    "category": "Coding",
+    "capabilities": [
+      "Read"
+    ],
+    "websiteURL": "https://github.github.io/spec-kit/",
+    "supportURL": "https://github.com/github/spec-kit/blob/main/SUPPORT.md",
+    "privacyPolicyURL": "https://github.com/github/spec-kit/blob/main/SECURITY.md",
+    "termsOfServiceURL": "https://github.com/github/spec-kit/blob/main/LICENSE",
+    "defaultPrompt": [
+      "Set up Spec Kit and start Spec-Driven Development.",
+      "Assess whether this product idea is worth building.",
+      "Help me contribute a focused Spec Kit CLI fix correctly."
+    ],
+    "brandColor": "#1A7F37",
+    "composerIcon": "./assets/logo.png",
+    "logo": "./assets/logo.png"
+  }
+}
