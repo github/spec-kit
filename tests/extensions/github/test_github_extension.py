@@ -1072,27 +1072,31 @@ class TestResolveTasksBash:
         assert result.returncode == 1
         assert "tasks.md not found" in result.stderr
 
+    @pytest.mark.parametrize("ensure_ascii", [False, True], ids=["raw-utf8", "ascii-escaped"])
     @pytest.mark.parametrize(
         ("code_page", "name"),
         [("cp1252", "001-café"), ("gbk", "001-功能")],
         ids=["cp1252-latin", "gbk-cjk"],
     )
     def test_feature_json_survives_a_legacy_stdout(
-        self, tmp_path: Path, code_page: str, name: str
+        self, tmp_path: Path, code_page: str, name: str, ensure_ascii: bool
     ):
         """Regression: the python3 feature.json parser printed in the code page.
 
         Without jq, ``read_feature_json_feature_directory`` parses feature.json
         with python3, whose piped stdout uses the ANSI code page on Windows
         (cp1252, or GBK on Simplified Chinese systems), so the directory
-        reached bash in that encoding instead of UTF-8.
+        reached bash in that encoding instead of UTF-8. A raw UTF-8
+        feature.json also checks that the parser reads the file as UTF-8:
+        without ``encoding='utf-8'``, Windows decodes it in the code page too.
         """
         project = tmp_path / "project"
         feature = project / "specs" / name
         feature.mkdir(parents=True)
         (project / ".specify").mkdir()
         (project / ".specify" / "feature.json").write_text(
-            json.dumps({"feature_directory": f"specs/{name}"}), encoding="utf-8"
+            json.dumps({"feature_directory": f"specs/{name}"}, ensure_ascii=ensure_ascii),
+            encoding="utf-8",
         )
         (feature / "plan.md").write_text("# Plan\n", encoding="utf-8")
         (feature / "tasks.md").write_text("- [ ] T001 Task\n", encoding="utf-8")
