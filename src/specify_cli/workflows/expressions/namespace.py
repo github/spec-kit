@@ -30,9 +30,10 @@ def _resolve_dot_path(obj: Any, path: str) -> Any:
     ``task_list[-1]``, ``matrix[0][1]``).
 
     For chained indexing (two or more bracketed indices on one segment),
-    invalid access raises ``IndexError`` for out-of-range list indices and
-    ``TypeError`` when the target is not a list, rather than silently
-    returning ``None``.
+    invalid access, an out-of-range list index or a target that is not a
+    list, raises ``ValueError`` rather than silently returning ``None``.
+    ``ValueError`` is the evaluator's error type, so every step that reports
+    an expression error as a failed result handles this one too.
     """
     parts = path.split(".")
     current = obj
@@ -56,7 +57,7 @@ def _resolve_dot_path(obj: Any, path: str) -> Any:
                 idx = int(raw_idx)
                 if not isinstance(current, list):
                     if chained:
-                        raise TypeError(
+                        raise ValueError(
                             f"cannot index {type(current).__name__} in '{path}': "
                             "chained indexing requires a list"
                         )
@@ -65,7 +66,7 @@ def _resolve_dot_path(obj: Any, path: str) -> Any:
                 if -len(current) <= idx < len(current):
                     current = current[idx]
                 elif chained:
-                    raise IndexError(
+                    raise ValueError(
                         f"list index {idx} out of range in '{path}' "
                         f"(length {len(current)})"
                     )

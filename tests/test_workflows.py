@@ -1885,8 +1885,8 @@ class TestExpressions:
 
     def test_chained_list_indexing_and_expected_errors(self):
         """Chained list indices resolve across nested lists (including negative
-        indices) and dot segments; invalid chained access raises IndexError or
-        TypeError instead of returning None, and invalid syntax raises ValueError."""
+        indices) and dot segments; invalid chained access and invalid syntax
+        raise ValueError instead of returning None."""
         import pytest
         from specify_cli.workflows.base import StepContext
         from specify_cli.workflows.expressions import (
@@ -1940,7 +1940,7 @@ class TestExpressions:
         assert evaluate_condition("{{ false and steps.plan.output.matrix[0][9] }}", ctx) is False
         assert evaluate_condition("{{ true or steps.plan.output.matrix[0][9] }}", ctx) is True
 
-        # Out-of-range chained indices raise IndexError instead of returning None.
+        # Out-of-range chained indices raise ValueError instead of returning None.
         for bad_index in (
             "steps.plan.output.matrix[0][9]",
             "steps.plan.output.matrix[0][-9]",
@@ -1950,12 +1950,12 @@ class TestExpressions:
             "item[0][9]",
             "item[-9][0]",
         ):
-            with pytest.raises(IndexError, match="out of range"):
+            with pytest.raises(ValueError, match="out of range"):
                 evaluate_expression("{{ " + bad_index + " }}", ctx)
         # Conditions and workflow branches surface the error instead of picking the wrong branch.
-        with pytest.raises(IndexError, match="out of range"):
+        with pytest.raises(ValueError, match="out of range"):
             evaluate_condition("{{ steps.plan.output.matrix[0][9] != 'b' }}", ctx)
-        with pytest.raises(IndexError, match="out of range"):
+        with pytest.raises(ValueError, match="out of range"):
             IfThenStep().execute(
                 {
                     "id": "branch",
@@ -1965,10 +1965,10 @@ class TestExpressions:
                 },
                 ctx,
             )
-        with pytest.raises(IndexError, match="out of range"):
+        with pytest.raises(ValueError, match="out of range"):
             evaluate_expression("cell={{ steps.plan.output.matrix[0][9] }}", ctx)
 
-        # Chained indexing into non-list values raises TypeError instead of returning None.
+        # Chained indexing into non-list values raises ValueError instead of returning None.
         for bad_target in (
             "steps.plan.output.matrix[0][1][0]",
             "steps.plan.output.null_cell[0][0][0]",
@@ -1979,9 +1979,9 @@ class TestExpressions:
             "inputs.rows[1][0]",
             "inputs[0][1]",
         ):
-            with pytest.raises(TypeError, match="chained indexing requires a list"):
+            with pytest.raises(ValueError, match="chained indexing requires a list"):
                 evaluate_expression("{{ " + bad_target + " }}", ctx)
-        with pytest.raises(TypeError, match="chained indexing requires a list"):
+        with pytest.raises(ValueError, match="chained indexing requires a list"):
             evaluate_expression("{{ item[0][1] }}", StepContext())
 
         # Malformed index syntax and digit-/keyword-led indexing raise ValueError.

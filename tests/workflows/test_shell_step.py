@@ -301,6 +301,27 @@ def test_environment_expression_error_fails_before_execution(monkeypatch):
     assert "upper" in result.error
 
 
+@pytest.mark.parametrize(
+    ("template", "message"),
+    [
+        ("{{ inputs.matrix[0][9] }}", "out of range"),
+        ("{{ inputs.matrix[0][0][0] }}", "chained indexing requires a list"),
+    ],
+)
+def test_invalid_chained_index_in_environment_fails_the_step(monkeypatch, template, message):
+    def unexpected_run(*args, **kwargs):
+        pytest.fail("An invalid chained index must never reach the shell")
+
+    monkeypatch.setattr("subprocess.run", unexpected_run)
+    result = ShellStep().execute({
+        "id": "invalid-index", "run": "echo hello",
+        "env": {"VALUE": template},
+    }, StepContext(inputs={"matrix": [["a", "b"]]}))
+    assert result.status == StepStatus.FAILED
+    assert "VALUE" in result.error
+    assert message in result.error
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process environment encoding")
 @pytest.mark.parametrize("value", ["\ud800", "\udc00"])
 @pytest.mark.parametrize("template", ["literal", "{{ inputs.value }}", "value={{ inputs.value }}"])

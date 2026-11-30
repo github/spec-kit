@@ -861,7 +861,7 @@ def test_literal_handling_comes_from_the_evaluator(condition, resolvable):
     [
         # `_build_namespace` hands back mappings, so an indexed mapping root
         # never resolves to a list (single indexing yields None; chained
-        # indexing raises TypeError).
+        # indexing raises ValueError).
         "inputs[0]",
         "inputs[0][1]",
         "steps[1]",
@@ -995,10 +995,10 @@ def test_indexing_an_always_mapping_root_still_loses_the_correction(condition):
     "condition", ["inputs[0][1]", "steps[1][0]", "fan_in[0][0]", "context[0][0]"]
 )
 def test_chained_indexing_an_always_mapping_root_loses_correction_and_raises(condition):
-    """Chained indexing on an always-mapping root withholds correction and raises TypeError."""
+    """Chained indexing on an always-mapping root withholds correction and raises ValueError."""
     ctx = StepContext(inputs={"a": 1}, item=[["x", "y"]])
     assert CORRECTION_OFFERED not in format_condition_remediation(condition)
-    with pytest.raises(TypeError, match="chained indexing requires a list"):
+    with pytest.raises(ValueError, match="chained indexing requires a list"):
         evaluate_condition("{{ " + condition + " }}", ctx)
 
 
