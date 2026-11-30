@@ -3313,13 +3313,18 @@ class TestFailedInstallRollsBackNativeOutputs:
         ("agent", "output_dir"),
         [("gemini", ".gemini/commands"), ("claude", ".claude/skills")],
     )
+    @pytest.mark.parametrize("outer_journal", [False, True])
     def test_blocked_native_destination_cannot_commit_registration(
-        self, project_dir, temp_dir, agent, output_dir
+        self, project_dir, temp_dir, agent, output_dir, outer_journal
     ):
+        from contextlib import nullcontext
+
         from specify_cli.extensions import ExtensionError
+        from specify_cli.integrations._lifecycle import _journalled
 
         if not _can_create_symlink(temp_dir):
             pytest.skip("symlinks unavailable")
+        project_dir = project_dir.resolve()
         _create_init_options(project_dir, ai=agent, ai_skills=False)
         shared = project_dir / "shared-commands"
         shared.mkdir()
@@ -3329,11 +3334,30 @@ class TestFailedInstallRollsBackNativeOutputs:
 
         manager = ExtensionManager(project_dir)
         source = _create_extension_dir(temp_dir)
-        with pytest.raises(ExtensionError, match="Cannot register extension output"):
+        journal = (
+            _journalled(project_dir, [], [], {"retained": False}, initial={})
+            if outer_journal else nullcontext()
+        )
+        with pytest.raises(ExtensionError, match="Cannot register extension output"), journal:
             manager.install_from_directory(source, "1.0.0")
 
         assert not manager.registry.is_installed("test-ext")
         assert list(shared.iterdir()) == []
+
+    def test_native_registration_can_commit_with_an_outer_journal(self, project_dir, temp_dir):
+        from specify_cli.integrations._lifecycle import _journalled
+
+        project_dir = project_dir.resolve()
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        skills_dir = project_dir / ".claude/skills"
+        skills_dir.mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+
+        with _journalled(project_dir, [], [], {"retained": False}, initial={}):
+            manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+
+        assert manager.registry.is_installed("test-ext")
+        assert (skills_dir / "speckit-test-ext-hello/SKILL.md").is_file()
 
     @pytest.mark.parametrize("suffix", ["-config.yml", "-config.local.yml"])
     @pytest.mark.parametrize("relative_root", [False, True])
