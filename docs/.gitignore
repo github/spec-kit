@@ -4,6 +4,7 @@ obj/
 .docfx/
 _generated/
 community/presets/
+community/extensions/
 community/bundles/
 community/workflows/
 community/workflow-steps/

@@ -12,9 +12,10 @@ To build the documentation locally:
    dotnet tool install -g docfx
    ```
 
-2. Generate the community preset, bundle, workflow, and workflow step directories from the local catalogs:
+2. Generate the community extension, preset, bundle, workflow, and workflow step directories from the local catalogs:
 
    ```bash
+   python3 docs/generate_extensions.py --fetch-stars
    python3 docs/generate_presets.py --fetch-stars
    python3 docs/generate_bundles.py --fetch-stars
    python3 docs/generate_workflows.py --fetch-stars
@@ -30,17 +31,17 @@ To build the documentation locally:
 
 4. Open your browser to `http://localhost:8080` to view the documentation.
 
-Run the corresponding generator again after editing `presets/catalog.community.json`,
+Run the corresponding generator again after editing `extensions/catalog.community.json`, `presets/catalog.community.json`,
 `bundles/catalog.community.json`, `workflows/catalog.community.json`, or
 `workflows/step-catalog.community.json`. They create
-the ignored `_generated/preset-directory.md`, `_generated/bundle-directory.md`,
+the ignored `_generated/extension-directory.md`, `_generated/preset-directory.md`, `_generated/bundle-directory.md`,
 `_generated/workflow-directory.md`, and `_generated/workflow-step-directory.md`
-includes and `community/presets/*.md`, `community/bundles/*.md`,
+includes and `community/extensions/*.md`, `community/presets/*.md`, `community/bundles/*.md`,
 `community/workflows/*.md`, and `community/workflow-steps/*.md` detail pages,
 removing pages for deleted entries.
 Do not edit these generated files. The directory uses only catalog metadata:
-building it does not fetch or execute third-party preset, bundle, workflow, or
-executable step-package content. Step pages reuse the workflow directory's
+building it does not fetch or execute third-party extension, preset, bundle, workflow, or
+executable step-package content. Extension and step pages reuse the workflow directory's
 stylesheet and build-time star lookup; only workflows have integration filters. With
 `--fetch-stars`, it reads star counts from the GitHub API once per repository.
 Set `GH_TOKEN` or `GITHUB_TOKEN` for authenticated API limits; the deployment
@@ -48,7 +49,7 @@ workflow uses its repository token. Counts reflect the last build,
 and shared repositories have the same count. Failed lookups produce warnings
 and show "Stars unavailable", never an invented zero. Omit `--fetch-stars`
 for an offline build with unavailable counts. Search, tag, role/team (bundles),
-declared integration (workflows), and sort controls enhance complete static listings, which remain readable
+category/effect (extensions), declared integration (workflows), and sort controls enhance complete static listings, which remain readable
 without JavaScript.
 
 ## Structure
@@ -121,7 +122,7 @@ the site homepage. Process command references and authentication remain under
 - `bundles/api.md` - Manifest, reference expansion, and installed-record contracts
 - `bundles/catalogs.md` - Bundle catalogs, policies, and release history
 - `bundles/publishing.md` - Bundle publishing and catalog submission guide
-- `community/extensions.md` - Community extension listing
+- `community/extensions.md` - Catalog-generated community extension directory
 - `community/integrations.md` - Community integration discovery and contribution
 - `community/workflows.md` - Community workflow listing and contribution
 - `community/workflow-steps.md` - Catalog-generated community step directory

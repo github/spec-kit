@@ -54,7 +54,7 @@ ARCHIVE_SUBMISSION_WORKFLOWS = (
         "extension",
         "extension-submission",
         "extensions/catalog.community.json",
-        "docs/community/extensions.md",
+        None,
         "Do not modify any other files",
     ),
     (
