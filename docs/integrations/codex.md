@@ -26,6 +26,12 @@ Other integrations also target `.agents/skills/`; review
 [shared multi-install rules](cli.md#can-i-install-multiple-integrations-in-the-same-project)
 before installing another agent that shares this directory.
 
+In the hook blocks of generated skills, the `Command:`, `To execute:`, and
+`Executing:` lines use the same dollar prefix. `EXECUTE_COMMAND:` keeps the
+dotted command ID. To update skills in a project set up with an earlier version
+that shows a slash on those lines, run `specify integration upgrade codex`.
+See [integration management](cli.md) for how upgrades treat modified files.
+
 ## Options and Workflow Dispatch
 
 `--integration-options="--skills"` explicitly selects the skills layout, which
