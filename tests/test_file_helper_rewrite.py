@@ -89,6 +89,17 @@ def test_access_grants_an_accessible_entry(tmp_path):
         assert files.access(tmp_path, os.W_OK)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the retained root handle withholds delete sharing")
+def test_access_refuses_a_root_replaced_by_another_directory(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    with FileHelper(root) as files:
+        root.rename(tmp_path / "moved")
+        root.mkdir()
+        with pytest.raises(FileHelperError):
+            files.access(".", os.R_OK)
+
+
 @pytest.mark.skipif(
     os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
     reason="needs POSIX permissions enforced for the current user",

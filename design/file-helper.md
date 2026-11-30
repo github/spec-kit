@@ -264,9 +264,13 @@ descriptor-relative or change their documented concurrency limitations.
   POSIX checks relative to the anchored parent descriptor with a plain
   `faccessat` (no `AT_SYMLINK_NOFOLLOW`, which libc emulates from mode bits
   where `faccessat2` is missing); Windows pins the parent hierarchy first. The
-  root is queried through a no-follow descriptor (POSIX) or a non-reparse
-  handle (Windows), so a missing root raises and a root replaced by a link is
-  refused. On POSIX it uses the real user and group ids, so it also reports a
+  root is checked against the one established on construction: on POSIX by
+  path, after a no-follow `lstat` shows it is still that directory, and on
+  Windows through a non-reparse handle. A missing root raises and a root
+  replaced by a link or another directory is refused. The POSIX root check is
+  not atomic, since querying `.` under a descriptor would also need search
+  permission: a root swapped for a link after the check can be answered for its
+  target. On POSIX it uses the real user and group ids, so it also reports a
   read-only filesystem or a file owned by someone else, which mode bits miss.
   On Windows, `os.access` checks only existence and the read-only attribute,
   not the DACL, so `W_OK` can be granted where the DACL denies writing. It is

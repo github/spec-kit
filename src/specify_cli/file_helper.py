@@ -488,7 +488,9 @@ class FileHelper:
         after that walk is followed. Like ``os.access``, the answer uses the
         real user and group ids on POSIX; on Windows it reflects only existence
         and the read-only attribute, not the DACL. It is advisory: act through a
-        descriptor and handle its errors.
+        descriptor and handle its errors. On POSIX the root is checked by path
+        after confirming it is still the established root, so a root swapped for
+        a link in between can be answered for its target.
         """
         destination = self._path(path)
         if os.name == "nt":
