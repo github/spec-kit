@@ -8,10 +8,16 @@ on:
     paths:
       - 'docs/**'
       - 'presets/catalog.community.json'
+      - 'bundles/catalog.community.json'
+      - 'workflows/catalog.community.json'
+      - 'workflows/step-catalog.community.json'
       - '.github/workflows/docs.yml'
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
+
+  schedule:
+    - cron: "17 4 * * 1"
 
 # Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
 permissions:
@@ -46,6 +52,21 @@ jobs:
 
       - name: Generate community preset documentation
         run: python3 docs/generate_presets.py --fetch-stars
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Generate community bundle documentation
+        run: python3 docs/generate_bundles.py --fetch-stars
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Generate community workflow documentation
+        run: python3 docs/generate_workflows.py --fetch-stars
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Generate community workflow step documentation
+        run: python3 docs/generate_workflow_steps.py --fetch-stars
         env:
           GH_TOKEN: ${{ github.token }}
 
