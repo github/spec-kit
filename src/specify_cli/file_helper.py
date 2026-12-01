@@ -634,6 +634,25 @@ class FileHelper:
                 if not published:
                     self._unlink_atomic_stage(stage, parent_fd)
 
+    def check_atomic_write(self, path: Path | str) -> None:
+        """Check that ``write_bytes`` could replace *path*, writing nothing to it.
+
+        The destination gets the same validation, and a staging file is opened
+        and removed through the same primitives, so the check never needs
+        more access than the write it predicts.
+        """
+        destination = self._path(path, allow_missing=True)
+        if destination.exists():
+            self._require_file(destination)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        with ExitStack() as staging:
+            fd, stage, parent_fd = self._open_atomic_stage(destination, flags, 0o600, staging)
+            try:
+                os.close(fd)
+            finally:
+                self._unlink_atomic_stage(stage, parent_fd)
+
     def _open_atomic_stage(
         self, destination: Path, flags: int, mode: int, staging: ExitStack,
     ) -> tuple[int, Path, int | None]:

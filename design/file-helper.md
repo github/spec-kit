@@ -293,6 +293,11 @@ descriptor-relative or change their documented concurrency limitations.
   hard-link identity are not preserved. Atomic means same-filesystem
   replacement with `os.replace`, not crash durability or protection from
   concurrent path changes.
+- `check_atomic_write(path)` validates a `write_bytes` destination and opens
+  and removes a staging file with the same staging and cleanup primitives,
+  writing nothing to the destination. Callers use it to refuse an operation
+  before destructive work when the later atomic write would fail; it never
+  requires more access than `write_bytes`.
 - `overwrite_text(path, content, encoding="utf-8")` is a **non-atomic** text
   upsert with existing parents, used for configuration compatibility. It uses
   the same accessed-path/link/containment checks as other operations, follows
