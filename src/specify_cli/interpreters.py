@@ -31,7 +31,7 @@ def select_interpreter(
 def interpreter_diagnostic(context: str, script_type: str, executable: str) -> str:
     """Explain a failure of the actual selection, not hypothetical candidates."""
     return (
-        f"Cannot launch interpreter {executable!r} for {context}. "
+        f'Cannot launch interpreter "{executable}" for {context}. '
         f"Install or repair it, or set {INTERPRETER_VARIABLES[script_type]} "
         "to one working executable name or path; then retry."
     )

@@ -452,10 +452,12 @@ class TestVibeTomlMerging:
             "speckit-pre_tool-validate",
         ]
 
-    def test_commands_carry_structured_output_envelope(self, tmp_path):
+    @pytest.mark.parametrize("target", ["posix", "cmd"])
+    def test_commands_carry_structured_output_envelope(self, tmp_path, monkeypatch, target):
         """Vibe parses non-empty hook stdout as JSON (HookStructuredResponse);
         plain text is reported as a hook failure. Every generated hook command
         must therefore pass the hook_specific_output envelope to the dispatcher."""
+        monkeypatch.setattr(VibeIntegration, "_hook_target_os", staticmethod(lambda: target))
         self._install(tmp_path, {
             "pre_tool_use": [{"command": "speckit.tdd.validate"}],
             "stop": [{"command": "speckit.session.finish"}],
@@ -463,7 +465,7 @@ class TestVibeTomlMerging:
         for hook in self._parse(tmp_path)["hooks"]:
             command = self._script(hook["command"])
             if hook["command"] != command:
-                assert " hook_specific_output');" in command, hook["name"]
+                assert " hook_specific_output';" in command, hook["name"]
             else:
                 assert command.endswith(" hook_specific_output"), hook["name"]
 

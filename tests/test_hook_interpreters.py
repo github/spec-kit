@@ -65,6 +65,15 @@ def test_python_api_honors_one_override_without_lookup(monkeypatch, selection):
     assert IntegrationBase.resolve_python_interpreter() == selection
 
 
+def test_launch_error_preserves_copyable_windows_path():
+    from specify_cli.interpreters import interpreter_diagnostic
+
+    executable = r"C:\tools with spaces\python.exe"
+    message = interpreter_diagnostic("event command speckit.demo", "py", executable)
+    assert executable in message
+    assert "speckit.demo" in message and VARIABLES["py"] in message
+
+
 @pytest.mark.parametrize("kind", VARIABLES)
 @pytest.mark.parametrize("windows", [False, True])
 @pytest.mark.parametrize("override", [None, "", "chosen-executable"])

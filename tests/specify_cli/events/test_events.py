@@ -2091,6 +2091,7 @@ class TestCommandRunner:
         env["PYTHONPATH"] = str(fake_dir)
 
         payload = '{"key": "café"}'  # non-ASCII exercises the utf-8 round trip
+        env["PYTHONIOENCODING"] = "cp1252"
         result = _sp.run(
             [_sys.executable, str(dispatcher), "speckit.caf\u00e9", "session_start", "60"],
             input=payload,

@@ -99,6 +99,9 @@ from pathlib import Path
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     if len(sys.argv) < 3:
         sys.exit(0)
     command_name = sys.argv[1]
