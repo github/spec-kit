@@ -82,7 +82,9 @@ also configure [Authentication](../reference/authentication.md).
 
 ## Git Credential Manager on Linux
 
-If you're having issues with Git authentication on Linux, you can install Git Credential Manager:
+If you're having issues with Git authentication on Linux, you can install Git Credential Manager.
+
+### Debian/Ubuntu
 
 ```bash
 #!/usr/bin/env bash
@@ -95,4 +97,23 @@ echo "Configuring Git to use GCM..."
 git config --global credential.helper manager
 echo "Cleaning up..."
 rm gcm-linux_amd64.2.6.1.deb
+```
+
+### openSUSE
+
+Git Credential Manager has no RPM package, so use the tarball:
+
+```bash
+#!/usr/bin/env bash
+set -e
+echo "Installing Git Credential Manager dependencies..."
+sudo zypper install libicu
+echo "Downloading Git Credential Manager v2.6.1..."
+wget https://github.com/git-ecosystem/git-credential-manager/releases/download/v2.6.1/gcm-linux_amd64.2.6.1.tar.gz
+echo "Installing Git Credential Manager..."
+sudo tar -xvf gcm-linux_amd64.2.6.1.tar.gz -C /usr/local/bin
+echo "Configuring Git to use GCM..."
+git config --global credential.helper manager
+echo "Cleaning up..."
+rm gcm-linux_amd64.2.6.1.tar.gz
 ```
