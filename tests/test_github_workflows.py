@@ -47,7 +47,7 @@ ARCHIVE_SUBMISSION_WORKFLOWS = (
         "bundle",
         "bundle-submission",
         "bundles/catalog.community.json",
-        "docs/community/bundles.md",
+        None,
         "Modify only `bundles/catalog.community.json`",
     ),
     (
@@ -71,7 +71,7 @@ COMMUNITY_SUBMISSION_WORKFLOWS = (
         "workflow-step",
         "workflow-step-submission",
         "workflows/step-catalog.community.json",
-        "docs/community/workflow-steps.md",
+        None,
         "Edit only `workflows/step-catalog.community.json`",
     ),
 )

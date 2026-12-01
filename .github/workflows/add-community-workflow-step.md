@@ -58,7 +58,6 @@ safe-outputs:
     max: 1
     allowed-files:
       - workflows/step-catalog.community.json
-      - docs/community/workflow-steps.md
     protected-files:
       policy: blocked
       exclude:
@@ -410,10 +409,9 @@ update and draft PR. Do not add `validation-passed` before PR publication;
 the conclusion job applies it and removes stale failure/info labels only after
 successful safe-output processing and creation of a PR.
 
-## 4. Update catalog and documentation
+## 4. Update the catalog
 
-Edit only `workflows/step-catalog.community.json` and
-`docs/community/workflow-steps.md`.
+Edit only `workflows/step-catalog.community.json`.
 
 Use validated metadata and computed per-file digests. Preserve history as
 described above. Set `verified: false`, set entry and top-level `updated_at`
@@ -423,23 +421,13 @@ Validate the complete JSON using repository-owned Python, without importing
 the submitted step. Use the verifier's `expected_catalog` snapshot to perform
 the catalog update; do not recreate history or timestamps from memory.
 
-Add or update one row in the Available Step Types table, sorted by Step Type Name.
-Like other community submission tables, this table does not conflate package
-authors with maintainers or collect a separate Maintainer field. Retain Author
-in the catalog and manifest correspondence checks only:
-
-```text
-| [<Name>](<repository>) (`<step-id>`) | <version> | <Description> |
-```
-
-Collapse newlines and remove control characters from user display values.
-Escape backslashes, pipes, backticks, Markdown formatting, brackets, and angle
-brackets; only the validated repository URL is used as a link destination.
-Do not replace surrounding guide content.
-Preserve the existing Decision listing and its compatibility/dependency notes
-and maintainer attribution in prose when processing unrelated submissions.
-Never replace maintainer attribution with the package Author. For an update to a listed step with
-version-specific notes, update those notes from validated release documentation.
+The documentation build generates the alphabetical community directory and
+detail pages from the catalog. Do not edit `docs/community/workflow-steps.md`,
+generated documentation, or a second Markdown table. Retain Author in the
+catalog and manifest correspondence checks; it is not maintainer attribution.
+Package and submission guidance is canonical in `docs/workflow-steps/publishing.md`;
+version-specific notes in `docs/workflow-steps/decision.md` remain historical
+guidance, not a current release listing. Do not modify those notes.
 
 Before emitting a PR safe output, verify the generated catalog:
 
@@ -457,7 +445,7 @@ report success while this check is incomplete or failing.
 
 This repository-owned gh-aw maintenance workflow does not perform the contributor
 open-PR count check or request confirmation. After successful validation and
-allowed catalog/docs file updates, emit the configured draft `create_pull_request`
+allowed catalog updates, emit the configured draft `create_pull_request`
 safe output regardless of the submitter's or filing account's open PR count.
 
 Use branch `community/${{ github.event.issue.number }}-add-<step-id>-step` or

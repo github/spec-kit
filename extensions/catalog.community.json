@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-11-25T00:00:00Z",
+  "updated_at": "2026-12-01T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/extensions/catalog.community.json",
   "extensions": {
     "ado": {
@@ -3010,6 +3010,56 @@
       "stars": 0,
       "created_at": "2026-04-12T15:30:00Z",
       "updated_at": "2026-04-13T14:39:00Z"
+    },
+    "gitlab": {
+      "name": "GitLab Integration",
+      "id": "gitlab",
+      "description": "Turns spec-kit features, user stories and tasks into GitLab issues via the glab CLI, keeps their status in sync, and closes completed tasks after implementation. Works with gitlab.com and self-hosted GitLab instances.",
+      "author": "Kai Ole Hartwig",
+      "version": "1.3.1",
+      "download_url": "https://github.com/ohartwig/spec-kit-gitlab/releases/download/v1.3.1/spec-kit-gitlab.zip",
+      "sha256": "d9ef8ef11e6c084c5fd3f2f74084a014072346990815327d003a430164b6e326",
+      "repository": "https://github.com/ohartwig/spec-kit-gitlab",
+      "homepage": "https://github.com/ohartwig/spec-kit-gitlab",
+      "documentation": "https://github.com/ohartwig/spec-kit-gitlab/blob/v1.3.1/README.md",
+      "changelog": "https://github.com/ohartwig/spec-kit-gitlab/blob/v1.3.1/CHANGELOG.md",
+      "license": "MIT",
+      "category": "integration",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=0.12.17",
+        "tools": [
+          {
+            "name": "glab",
+            "version": ">=1.50.0",
+            "required": true
+          },
+          {
+            "name": "jq",
+            "required": true
+          },
+          {
+            "name": "bash",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 8,
+        "hooks": 2
+      },
+      "tags": [
+        "gitlab",
+        "issues",
+        "issue-tracking",
+        "sync",
+        "self-hosted"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-01T00:00:00Z",
+      "updated_at": "2026-12-01T00:00:00Z"
     },
     "golden-demo": {
       "name": "Golden Demo",
@@ -6585,6 +6635,93 @@
       "stars": 0,
       "created_at": "2026-04-10T16:00:00Z",
       "updated_at": "2026-04-10T16:00:00Z"
+    },
+    "specview": {
+      "name": "specview — browser review for Spec Kit features",
+      "id": "specview",
+      "description": "Review Spec Kit features in the browser: linked spec, plan and tasks, inline comments, agent findings to decide on — notes go back to your agent.",
+      "author": "Artem Kuznetsov (@artemsky)",
+      "version": "1.0.0",
+      "download_url": "https://github.com/artemsky/speckit-specview/archive/refs/tags/v1.0.0.zip",
+      "sha256": "bafed2267d2b3216d335101476125572ee5e5a7b8d9a32b1b7179b105878c393",
+      "repository": "https://github.com/artemsky/speckit-specview",
+      "homepage": "https://github.com/artemsky/speckit-specview",
+      "documentation": "https://github.com/artemsky/speckit-specview/blob/v1.0.0/README.md",
+      "changelog": "https://github.com/artemsky/speckit-specview/blob/v1.0.0/CHANGELOG.md",
+      "license": "MIT",
+      "category": "visibility",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.0.0",
+        "tools": [
+          {
+            "name": "node",
+            "version": ">=20",
+            "required": true
+          },
+          {
+            "name": "git",
+            "required": false
+          }
+        ]
+      },
+      "provides": {
+        "commands": 2,
+        "hooks": 7
+      },
+      "tags": [
+        "review",
+        "human-in-the-loop",
+        "html",
+        "visibility",
+        "annotation"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-11-30T00:00:00Z",
+      "updated_at": "2026-11-30T00:00:00Z"
+    },
+    "spekkr": {
+      "name": "Spekkr Codec",
+      "id": "spekkr",
+      "description": "Move work between a Spekkr spec folder and a Spec Kit feature folder with no loss, in both directions. One standard-library Python script.",
+      "author": "dwrtz",
+      "version": "0.1.0",
+      "download_url": "https://github.com/dwrtz/spec-kit-codec/archive/refs/tags/v0.1.0.zip",
+      "sha256": "b243fc475b064eb85e76ad3000d8bb4a5ddacfbf8d74161d2016e68c29a975ec",
+      "repository": "https://github.com/dwrtz/spec-kit-codec",
+      "homepage": "https://github.com/dwrtz/spec-kit-codec",
+      "documentation": "https://github.com/dwrtz/spec-kit-codec/blob/v0.1.0/README.md",
+      "changelog": "https://github.com/dwrtz/spec-kit-codec/blob/v0.1.0/CHANGELOG.md",
+      "license": "MIT",
+      "category": "integration",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.4.2",
+        "tools": [
+          {
+            "name": "python3",
+            "version": ">=3.11",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 2,
+        "hooks": 0
+      },
+      "tags": [
+        "spekkr",
+        "interop",
+        "converter",
+        "portability"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-01T00:00:00Z",
+      "updated_at": "2026-12-01T00:00:00Z"
     },
     "squad": {
       "name": "Squad Bridge",
