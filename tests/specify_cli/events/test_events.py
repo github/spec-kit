@@ -449,6 +449,7 @@ class TestValidateEvents:
 )
 def test_native_event_formats_install_update_and_remove_owned_handlers(
     tmp_path,
+    monkeypatch,
     integration_key,
     event_name,
     handler_artifact,
@@ -456,9 +457,23 @@ def test_native_event_formats_install_update_and_remove_owned_handlers(
 ):
     """Every native format replaces stale handlers and removes owned output."""
     integration = type(get_integration(integration_key))()
+    if integration_key == "vibe":
+        monkeypatch.setattr(type(integration), "_hook_target_os", staticmethod(lambda: "cmd"))
     manifest = IntegrationManifest(integration_key, tmp_path)
     handler_path = tmp_path / handler_artifact
     removal_path = tmp_path / removal_artifact
+
+    def handler_text():
+        content = handler_path.read_text(encoding="utf-8")
+        if integration_key == "vibe":
+            import base64
+            import tomllib
+
+            for hook in tomllib.loads(content)["hooks"]:
+                command = hook["command"]
+                if command.startswith("powershell.exe -NoProfile -NonInteractive -EncodedCommand "):
+                    content += base64.b64decode(command.rsplit(" ", 1)[1]).decode("utf-16-le")
+        return content
 
     install_integration_events(
         integration,
@@ -466,7 +481,7 @@ def test_native_event_formats_install_update_and_remove_owned_handlers(
         manifest,
         {event_name: [{"command": "speckit.characterize.first"}]},
     )
-    assert "speckit.characterize.first" in handler_path.read_text(encoding="utf-8")
+    assert "speckit.characterize.first" in handler_text()
     assert removal_path.is_file()
 
     install_integration_events(
@@ -475,7 +490,7 @@ def test_native_event_formats_install_update_and_remove_owned_handlers(
         manifest,
         {event_name: [{"command": "speckit.characterize.second"}]},
     )
-    updated = handler_path.read_text(encoding="utf-8")
+    updated = handler_text()
     assert "speckit.characterize.first" not in updated
     assert "speckit.characterize.second" in updated
 
