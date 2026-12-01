@@ -5893,10 +5893,10 @@ class TestFanOutConcurrency:
     def test_first_exception_cancels_and_reraises(self, tmp_path, monkeypatch):
         def on_item(item):
             if item == 0:
-                raise ValueError("boom")
+                raise RuntimeError("boom")
             return None
 
-        with pytest.raises(ValueError, match="boom"):
+        with pytest.raises(RuntimeError, match="boom"):
             self._run(tmp_path, monkeypatch, list(range(4)), 2, on_item)
 
 
