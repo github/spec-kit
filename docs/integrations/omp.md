@@ -33,7 +33,7 @@ There are no integration-specific setup options; see Runtime Options below.
 ## Runtime Options
 
 Command steps can pass per-step runtime configuration to `omp --print` (see
-[Per-Step Integration Configuration](../reference/workflows.md#per-step-integration-configuration)):
+[Per-Step Integration Configuration](../workflow-steps/types.md#per-step-integration-configuration)):
 
 | `integration_options` key | OMP flag     | Value                                                                    |
 | ------------------------- | ------------ | ------------------------------------------------------------------------ |
