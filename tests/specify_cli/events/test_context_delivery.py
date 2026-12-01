@@ -305,9 +305,36 @@ def test_distinct_capability_reasons(tmp_path, installed):
 
 
 def test_unreadable_state_has_repair_hint(tmp_path, installed):
-    (tmp_path / ".specify/integration.json").write_text("{", encoding="utf-8")
+    state_path = tmp_path / ".specify/integration.json"
+    state_path.write_text("{", encoding="utf-8")
     error = context_delivery_error(installed, tmp_path)
+    assert "invalid JSON" in error
     assert "Fix or delete .specify/integration.json, then retry." in error
+
+    state_path.write_text("[]", encoding="utf-8")
+    not_obj = context_delivery_error(installed, tmp_path)
+    assert "JSON object" in not_obj
+    assert "Fix or delete .specify/integration.json, then retry." in not_obj
+
+    state_path.unlink()
+    state_path.mkdir()
+    os_error = context_delivery_error(installed, tmp_path)
+    assert "cannot be read" in os_error
+    assert "permissions" in os_error.lower()
+    assert "delete" not in os_error.lower()
+
+
+def test_newer_schema_state_recommends_upgrading_speckit(tmp_path, installed):
+    (tmp_path / ".specify/integration.json").write_text(
+        json.dumps({"integration_state_schema": 99, "default_integration": "fake-context"}),
+        encoding="utf-8",
+    )
+    error = context_delivery_error(installed, tmp_path)
+    assert "unsupported schema 99" in error
+    assert "supported schema: 1" in error
+    assert "upgrade Spec Kit" in error
+    assert "delete" not in error.lower()
+    assert "fix or delete" not in error.lower()
 
 
 def test_modified_dispatcher_cannot_pass_by_containing_handler(tmp_path, installed):
@@ -460,3 +487,150 @@ def test_parse_dispatcher_with_project_venv_interpreter(tmp_path):
     command = _dispatcher_command(integration, tmp_path, "handler", "session_start")
     assert command.startswith(".venv/bin/python ")
     assert _parse_dispatcher_command(command, integration, tmp_path) == ("handler", "session_start", "additionalContext")
+
+
+def test_override_restrictive_matcher_is_rejected(tmp_path, installed):
+    override = tmp_path / ".specify/integration-events.yml"
+    override.write_text(
+        "integrations:\n"
+        "  fake-context:\n"
+        "    events:\n"
+        "      session_start:\n"
+        f"        command: {ADDITIONAL_CONTEXT_HANDLER}\n"
+        "        matcher: resume\n",
+        encoding="utf-8",
+    )
+    error = context_delivery_error(installed, tmp_path)
+    assert "matcher" in error and "override" in error
+    assert "Check event configuration." in error
+    assert "upgrade" not in error
+
+    override.write_text(
+        "integrations:\n"
+        "  fake-context:\n"
+        "    events:\n"
+        "      session_start:\n"
+        "        - command: speckit.other\n"
+        f"        - command: {ADDITIONAL_CONTEXT_HANDLER}\n"
+        "          matcher: resume\n",
+        encoding="utf-8",
+    )
+    mixed_restricted = context_delivery_error(installed, tmp_path)
+    assert "matcher" in mixed_restricted and "override" in mixed_restricted
+    assert "Check event configuration." in mixed_restricted
+    assert "upgrade" not in mixed_restricted
+
+
+@pytest.mark.parametrize("matcher_line", ["", '        matcher: ""\n', '        matcher: "*"\n'])
+def test_override_unfiltered_matcher_is_accepted(tmp_path, installed, matcher_line):
+    (tmp_path / ".specify/integration-events.yml").write_text(
+        "integrations:\n"
+        "  fake-context:\n"
+        "    events:\n"
+        "      session_start:\n"
+        f"        command: {ADDITIONAL_CONTEXT_HANDLER}\n"
+        f"{matcher_line}",
+        encoding="utf-8",
+    )
+    assert context_delivery_error(installed, tmp_path) is None
+
+
+def test_override_list_with_filtered_and_unfiltered_handlers_is_accepted(tmp_path, installed):
+    override = tmp_path / ".specify/integration-events.yml"
+    override.write_text(
+        "integrations:\n"
+        "  fake-context:\n"
+        "    events:\n"
+        "      session_start:\n"
+        "        - command: speckit.on-resume\n"
+        "          matcher: resume\n"
+        f"        - command: {ADDITIONAL_CONTEXT_HANDLER}\n",
+        encoding="utf-8",
+    )
+    assert context_delivery_error(installed, tmp_path) is None
+
+    override.write_text(
+        "integrations:\n"
+        "  fake-context:\n"
+        "    events:\n"
+        "      session_start:\n"
+        f"        - command: {ADDITIONAL_CONTEXT_HANDLER}\n"
+        "          matcher: resume\n"
+        f"        - command: {ADDITIONAL_CONTEXT_HANDLER}\n"
+        '          matcher: "*"\n',
+        encoding="utf-8",
+    )
+    assert context_delivery_error(installed, tmp_path) is None
+
+
+def test_json_nested_native_matcher_filter_contract(tmp_path, monkeypatch):
+    class FakeNestedContextIntegration(FakeContextIntegration):
+        key = "fake-nested"
+        CANONICAL_TO_NATIVE = {"session_start": "SessionStart"}
+        events_config_file = ".fake-nested/settings.json"
+        events_format = "json-nested"
+        events_context_envelope = {"session_start": "hookSpecificOutput"}
+
+        def installed_event_handlers(self, project_root):
+            try:
+                native = json.loads((project_root / self.events_config_file).read_text(encoding="utf-8"))
+                groups = native["hooks"]["SessionStart"]
+                if not isinstance(groups, list):
+                    return {}
+                handlers = []
+                for group in groups:
+                    if not isinstance(group, dict) or group.get("matcher") not in (None, "", "*"):
+                        continue
+                    inner = group.get("hooks")
+                    if not isinstance(inner, list):
+                        continue
+                    for entry in inner:
+                        if not isinstance(entry, dict) or entry.get("__speckit_event__") is not True:
+                            continue
+                        command = entry.get("command")
+                        if not isinstance(command, str):
+                            continue
+                        parsed = _parse_dispatcher_command(command, self, project_root)
+                        if parsed and parsed[1:] == ("session_start", "hookSpecificOutput"):
+                            handlers.append(parsed[0])
+                return {"session_start": handlers}
+            except (OSError, UnicodeError, ValueError, KeyError, TypeError):
+                return {}
+
+    nested = FakeNestedContextIntegration()
+    monkeypatch.setitem(INTEGRATION_REGISTRY, nested.key, nested)
+    root = tmp_path / ".specify"
+    root.mkdir()
+    (root / "integration.json").write_text(
+        json.dumps({"default_integration": nested.key, "installed_integrations": [nested.key]}),
+        encoding="utf-8",
+    )
+    manifest = IntegrationManifest(nested.key, tmp_path, version="test")
+    install_integration_events(
+        nested,
+        tmp_path,
+        manifest,
+        resolve_events(nested.key, nested.config, tmp_path, None),
+    )
+
+    config_path = tmp_path / nested.events_config_file
+    native = json.loads(config_path.read_text(encoding="utf-8"))
+    assert native["hooks"]["SessionStart"][0]["matcher"] == "*"
+    assert nested.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
+    assert context_delivery_error(nested, tmp_path) is None
+
+    native["hooks"]["SessionStart"][0]["matcher"] = "resume"
+    config_path.write_text(json.dumps(native), encoding="utf-8")
+    assert nested.installed_event_handlers(tmp_path) == {"session_start": []}
+    error = context_delivery_error(nested, tmp_path)
+    assert "outdated" in error and f"specify integration upgrade {nested.key}" in error
+
+    native["hooks"]["SessionStart"][0]["matcher"] = ""
+    config_path.write_text(json.dumps(native), encoding="utf-8")
+    assert nested.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
+    assert context_delivery_error(nested, tmp_path) is None
+
+    native["hooks"]["SessionStart"][0].pop("matcher")
+    config_path.write_text(json.dumps(native), encoding="utf-8")
+    assert nested.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
+    assert context_delivery_error(nested, tmp_path) is None

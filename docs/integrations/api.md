@@ -375,5 +375,9 @@ mapped to a native event with a non-suppressing envelope, and
 authentication, or feature-flag preconditions and provide live evidence. Implement
 `installed_event_handlers(project_root)` when the event format has no shared
 reader; return canonical event names mapped to lists of installed handler names,
-or `None` if the installation cannot be inspected. See
+or `None` if the installation cannot be inspected. For formats with native event
+filters, exclude handlers on filterable events such as `session_start` whose
+filter restricts normal fresh-session dispatch (for example, a `resume`-only
+matcher), reporting only unfiltered or wildcard handlers (absent, `""`, or
+`"*"`). See
 [the integration contract](https://github.com/github/spec-kit/blob/main/design/integration.md#context-delivery-for-command-steps).

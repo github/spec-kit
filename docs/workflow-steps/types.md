@@ -57,7 +57,8 @@ per `session_start`; if the agent fires that event again (for example after
 compaction), it is delivered again. The prompt and `$ARGUMENTS` are unchanged.
 The integration must have events enabled and its current hooks installed; run
 `specify integration upgrade <key>` after upgrading Spec Kit. An override in
-`.specify/integration-events.yml` must retain the built-in handler, for example:
+`.specify/integration-events.yml` must retain the built-in handler without a
+restrictive `matcher` (omit `matcher`, or set `""` or `"*"`), for example:
 
 ```yaml
 integrations:

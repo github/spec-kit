@@ -1455,7 +1455,13 @@ class IntegrationBase(ABC):
         remove_integration_events(self, project_root, manifest, force=force)
 
     def installed_event_handlers(self, project_root: Path) -> dict[str, list[str]] | None:
-        """Report installed canonical handlers, or None if the format cannot be read."""
+        """Report installed canonical handlers, or None if the format cannot be read.
+
+        For context-delivery events (such as ``session_start``), format readers
+        and overrides for formats with native event filters must report a
+        handler only when its native filter permits normal fresh-session
+        dispatch (unfiltered or wildcard, e.g. absent, ``""``, or ``"*"``).
+        """
         from ..events import _EVENT_HANDLER_READERS
 
         reader = _EVENT_HANDLER_READERS.get(getattr(self, "events_format", None))

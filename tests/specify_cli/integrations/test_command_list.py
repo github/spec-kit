@@ -105,7 +105,9 @@ class TestIntegrationList:
         assert result.exit_code != 0
         normalized = " ".join(result.output.split())
         assert "schema 99" in normalized
-        assert "only supports schema 1" in normalized
+        assert "supported schema: 1" in normalized
+        assert "upgrade Spec Kit" in normalized
+        assert "delete" not in normalized.lower()
 
 
 class TestIntegrationListCatalog(IntegrationListCatalogTestBase):

@@ -50,7 +50,6 @@ from .._utils import dump_frontmatter, relative_extension_path_violation, versio
 from ..catalogs import CatalogEntry as BaseCatalogEntry
 from ..catalogs import CatalogStackBase
 from ..integration_state import (
-    INTEGRATION_STATE_SCHEMA,
     default_integration_key,
     integration_setting,
     try_read_integration_json,
@@ -2538,15 +2537,9 @@ class ExtensionManager:
         if register_commands and manifest.commands:
             state, state_error = try_read_integration_json(self.project_root)
             if state_error is not None and generic_active:
-                detail = (
-                    f"integration state schema {state_error.schema} is newer than supported "
-                    f"schema {INTEGRATION_STATE_SCHEMA}; upgrade Spec Kit"
-                    if state_error.kind == "schema_too_new"
-                    else state_error.detail or state_error.kind
-                )
                 raise ExtensionError(
                     "Cannot register extension commands: cannot read integration settings: "
-                    f"{detail}"
+                    f"{state_error.summary()}"
                 )
             generic_default = default_integration_key(state) == "generic" if state else False
             if state is not None and (generic_default or generic_active):

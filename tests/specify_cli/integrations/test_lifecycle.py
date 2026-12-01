@@ -229,3 +229,36 @@ def test_builtin_journal_removes_a_new_directory_whose_pending_write_never_lande
             raise OSError("disk full")
 
     assert sorted(path.name for path in project.iterdir()) == ["README.md"]
+
+
+def test_transaction_reports_schema_upgrade_error_for_newer_integration_state(tmp_path):
+    """_lifecycle._transaction must report a non-empty schema upgrade error on schema_too_new."""
+    from specify_cli.integrations import _lifecycle, installer
+
+    project = tmp_path / "project"
+    specify_dir = project / ".specify"
+    specify_dir.mkdir(parents=True)
+    state_path = specify_dir / "integration.json"
+    state_path.write_text(
+        json.dumps({"integration_state_schema": 99, "integration": "claude"}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(installer.IntegrationInstallError) as exc_info:
+        with _lifecycle._transaction(project, "claude", None, {}):
+            pass
+
+    message = str(exc_info.value)
+    assert "unsupported schema 99" in message
+    assert "supported schema: 1" in message
+    assert "upgrade Spec Kit" in message
+    assert "delete" not in message.lower()
+
+    state_path.write_text("{", encoding="utf-8")
+    with pytest.raises(installer.IntegrationInstallError) as decode_exc:
+        with _lifecycle._transaction(project, "claude", None, {}):
+            pass
+
+    decode_message = str(decode_exc.value)
+    assert "invalid JSON" in decode_message
+    assert "Fix or delete .specify/integration.json, then retry." in decode_message

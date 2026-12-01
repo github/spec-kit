@@ -11,8 +11,6 @@ from typing import Any
 from .file_helper import _strip_extended_length_prefix
 from .integration_state import (
     INTEGRATION_JSON,
-    INTEGRATION_STATE_SCHEMA,
-    IntegrationReadError,
     default_integration_key,
     installed_integration_keys,
     try_read_integration_json_with_raw,
@@ -62,30 +60,6 @@ def _status(findings: list[dict[str, str]]) -> str:
     if findings:
         return "warning"
     return "ok"
-
-
-def _with_error_detail(message: str, error: IntegrationReadError) -> str:
-    if error.detail:
-        return f"{message} Detail: {error.detail}"
-    return message
-
-
-def _integration_state_error_message(error: IntegrationReadError) -> str:
-    if error.kind == "decode":
-        return _with_error_detail(
-            f"{INTEGRATION_JSON} contains invalid JSON or is not valid UTF-8.",
-            error,
-        )
-    if error.kind == "os":
-        return _with_error_detail(f"Could not read {INTEGRATION_JSON}.", error)
-    if error.kind == "not_object":
-        return f"{INTEGRATION_JSON} must contain a JSON object, got {error.detail}."
-    if error.kind == "schema_too_new":
-        return (
-            f"{INTEGRATION_JSON} uses integration state schema {error.schema}, "
-            f"which is newer than this CLI supports; supported schema: {INTEGRATION_STATE_SCHEMA}."
-        )
-    return f"Could not inspect {INTEGRATION_JSON}."
 
 
 def _sha256_file(path: Path) -> str:
@@ -364,9 +338,9 @@ def build_integration_status_report(project_root: Path) -> dict[str, Any]:
             _finding(
                 "error",
                 "integration-state-unreadable",
-                _integration_state_error_message(error),
+                error.message(include_detail=True),
                 path=INTEGRATION_JSON,
-                suggestion=f"Fix or delete {INTEGRATION_JSON}, then retry.",
+                suggestion=error.remedy(),
             )
         )
         return _build_report(None, [], findings, {}, None)

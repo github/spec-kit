@@ -1106,8 +1106,8 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
         state, state_error = try_read_integration_json(project_root)
         state = state or {}
         if state_error is not None:
-            reason = "the integration state cannot be read"
-            remedy = "Fix or delete .specify/integration.json, then retry."
+            reason = state_error.reason()
+            remedy = state_error.remedy()
         elif integration.key not in installed_integration_keys(state):
             reason = "the integration is not installed"
             remedy = f"Run 'specify integration install {integration.key}'."
@@ -1116,27 +1116,33 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
             if options and str(options.get("events", "true")).lower() in ("false", "0", "no", "off"):
                 reason = "events are disabled (--events false)"
                 remedy = "Check event configuration."
-            elif not any(
-                handler.get("command") == ADDITIONAL_CONTEXT_HANDLER
-                for handler in resolve_events(integration.key, integration.config, project_root, options).get(event, [])
-            ):
-                reason = "the session_start handler was removed by an override"
-                remedy = "Check event configuration."
             else:
-                handlers = integration.installed_event_handlers(project_root)
-                if handlers is None:
-                    reason = "the integration cannot report installed handlers"
+                context_handlers = [
+                    handler
+                    for handler in resolve_events(integration.key, integration.config, project_root, options).get(event, [])
+                    if handler.get("command") == ADDITIONAL_CONTEXT_HANDLER
+                ]
+                if not context_handlers:
+                    reason = "the session_start handler was removed by an override"
+                    remedy = "Check event configuration."
+                elif not any(handler.get("matcher") in (None, "", "*") for handler in context_handlers):
+                    reason = "the session_start handler is restricted by a matcher in an override"
+                    remedy = "Check event configuration."
                 else:
-                    try:
-                        current = _dispatcher_matches_template((project_root / EVENTS_DISPATCHER_REL).read_bytes())
-                    except OSError:
-                        current = False
-                    installed = handlers.get(event) if isinstance(handlers, dict) else None
-                    if not isinstance(installed, list) or ADDITIONAL_CONTEXT_HANDLER not in installed:
-                        current = False
-                    if not current:
-                        reason = "the event dispatcher or native events config is missing or outdated"
-                        remedy = f"Run 'specify integration upgrade {integration.key}'."
+                    handlers = integration.installed_event_handlers(project_root)
+                    if handlers is None:
+                        reason = "the integration cannot report installed handlers"
+                    else:
+                        try:
+                            current = _dispatcher_matches_template((project_root / EVENTS_DISPATCHER_REL).read_bytes())
+                        except OSError:
+                            current = False
+                        installed = handlers.get(event) if isinstance(handlers, dict) else None
+                        if not isinstance(installed, list) or ADDITIONAL_CONTEXT_HANDLER not in installed:
+                            current = False
+                        if not current:
+                            reason = "the event dispatcher or native events config is missing or outdated"
+                            remedy = f"Run 'specify integration upgrade {integration.key}'."
     if reason is None:
         return None
     registry = dispatch_registry.get()
@@ -2024,18 +2030,13 @@ def _refresh_loaded_integration_events(project_root: Path) -> None:
     from ..integrations import get_integration
     from ..integrations._helpers import _read_integration_json, _resolve_integration_options
     from ..integrations.manifest import IntegrationManifest
-    from ..integration_state import installed_integration_keys, try_read_integration_json
+    from ..integration_state import INTEGRATION_JSON, installed_integration_keys, try_read_integration_json
     from .._init_options import load_init_options
 
     if load_init_options(project_root).get("ai") == "generic":
         state, error = try_read_integration_json(project_root)
         if error is not None:
-            detail = (
-                f"unsupported schema {error.schema}"
-                if error.kind == "schema_too_new"
-                else f"{error.kind}: {error.detail}"
-            )
-            raise EventRefreshError([(".specify/integration.json", detail)])
+            raise EventRefreshError([(INTEGRATION_JSON, f"{error.kind}: {error.summary()}")])
         state = state or {}
     else:
         state = _read_integration_json(project_root)

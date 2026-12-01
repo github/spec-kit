@@ -364,7 +364,7 @@ def _transaction(
     manifest_leaves: set[str] = set()
     state, error = try_read_integration_json(root)
     if error:
-        raise installer.IntegrationInstallError(f"Cannot read integration state: {error.detail}")
+        raise installer.IntegrationInstallError(f"Cannot read integration state: {error.summary()}")
     for key in installed_integration_keys(state or {}):
         integration = INTEGRATION_REGISTRY.get(key)
         folder = (integration.config or {}).get("folder") if integration else None
@@ -604,7 +604,7 @@ def external_lifecycle(operation: str):
                 records = installer.read_records(root)
                 state, error = try_read_integration_json(root)
                 if error:
-                    raise installer.IntegrationInstallError(f"Cannot read integration state: {error.detail}")
+                    raise installer.IntegrationInstallError(f"Cannot read integration state: {error.summary()}")
                 key = key or default_integration_key(state or {})
                 try:
                     installer.load_installed_integrations(root)
@@ -697,14 +697,14 @@ def external_lifecycle(operation: str):
                             if candidate:
                                 exited_state, exited_error = try_read_integration_json(root)
                                 if exited_error:
-                                    raise installer.IntegrationInstallError(exited_error.detail) from exc
+                                    raise installer.IntegrationInstallError(exited_error.summary()) from exc
                                 if key not in installed_integration_keys(exited_state or {}):
                                     raise
                             result = None
                         new_state, new_error = try_read_integration_json(root)
                         if new_error:
                             raise installer.IntegrationInstallError(
-                                f"Cannot read integration state after {operation}: {new_error.detail}"
+                                f"Cannot read integration state after {operation}: {new_error.summary()}"
                             )
                         remaining = installed_integration_keys(new_state or {})
                         if candidate:
