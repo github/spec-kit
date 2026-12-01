@@ -160,6 +160,14 @@ class PromptStep(StepBase):
                     "Prompt", config, exc, dispatch.sources
                 ),
             )
+        except ValueError as exc:
+            output["exit_code"] = 1
+            output["dispatched"] = False
+            return StepResult(
+                status=StepStatus.FAILED,
+                output=output,
+                error=f"Prompt step {config.get('id', '?')!r}: {exc}",
+            )
 
         if dispatch_result is not None:
             output["exit_code"] = dispatch_result["exit_code"]

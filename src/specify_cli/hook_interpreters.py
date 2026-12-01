@@ -34,9 +34,18 @@ def interpreter_candidates(
     return candidates
 
 
+def resolution_timeout_budget() -> int:
+    """Reserve probes for launch, full-resolver delegation, and Python handlers."""
+    return 3 * PROBE_TIMEOUT * len(interpreter_candidates(windows=True))
+
+
 def resolve_hook_interpreter(project_root: Path) -> tuple[str, ...] | None:
     """Probe from the project root without consuming the hook's input."""
     for candidate in interpreter_candidates():
+        if "/" in candidate[0] or "\\" in candidate[0]:
+            candidate = (
+                os.path.abspath(project_root / candidate[0]), *candidate[1:]
+            )
         try:
             result = subprocess.run(
                 [*candidate, *PROBE_ARGS],
@@ -89,10 +98,17 @@ def render_hook_command(
     if target_os in {"windows", "cmd"}:
 
         def quote(value: str) -> str:
+            if any(char in value for char in "\u2018\u2019\u201c\u201d"):
+                encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
+                return (
+                    "([Text.Encoding]::UTF8.GetString("
+                    f"[Convert]::FromBase64String('{encoded}')))"
+                )
             return "'" + value.replace("'", "''") + "'"
 
         entries = ",".join(
-            "(, @(" + ",".join(quote(part) for part in candidate) + "))"
+            "@{Exe=" + quote(candidate[0])
+            + ";Prefix=" + quote(subprocess.list2cmdline(candidate[1:])) + "}"
             for candidate in candidates
         )
         # ProcessStartInfo.Arguments is available on .NET Framework / PS 5.1;
@@ -113,10 +129,10 @@ def render_hook_command(
             )
             + f"$candidates = @({entries}); "
             "foreach ($candidate in $candidates) { "
-            "$exe = $candidate[0]; "
+            "$exe = $candidate.Exe; "
             "if ($exe.Contains('/') -or $exe.Contains('\\')) { "
             "$exe = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($exe) }; "
-            "$prefix = @($candidate | Select-Object -Skip 1); "
+            "$prefix = $candidate.Prefix; "
             "$process = New-Object System.Diagnostics.Process; "
             "$process.StartInfo.FileName = $exe; "
             "$process.StartInfo.WorkingDirectory = (Get-Location).Path; "
@@ -125,7 +141,7 @@ def render_hook_command(
             "$process.StartInfo.RedirectStandardInput = $true; "
             "$process.StartInfo.RedirectStandardOutput = $true; "
             "$process.StartInfo.RedirectStandardError = $true; "
-            f"$process.StartInfo.Arguments = (($prefix -join ' ') + ' ' + {quote(probe)}); "
+            f"$process.StartInfo.Arguments = ($prefix + ' ' + {quote(probe)}); "
             "$usable = $false; "
             "try { "
             "$null = $process.Start(); $process.StandardInput.Close(); "
@@ -140,7 +156,7 @@ def render_hook_command(
             "$hook.StartInfo.FileName = $exe; "
             "$hook.StartInfo.WorkingDirectory = (Get-Location).Path; "
             "$hook.StartInfo.UseShellExecute = $false; "
-            f"$hook.StartInfo.Arguments = (($prefix -join ' ') + ' ' + {quote(subprocess.list2cmdline(arguments))}); "
+            f"$hook.StartInfo.Arguments = ($prefix + ' ' + {quote(subprocess.list2cmdline(arguments))}); "
             "try { $null = $hook.Start(); $hook.WaitForExit(); "
             "$code = $hook.ExitCode } finally { $hook.Dispose() }; exit $code } "
             "}; "
@@ -163,8 +179,8 @@ def render_hook_command(
         "speckit_probe() { "
         f'"$@" {shlex.join(PROBE_ARGS)} </dev/null >/dev/null 2>&1 & _p=$!; '
         '(trap \'kill "$_s" 2>/dev/null; wait "$_s" 2>/dev/null; exit\' TERM; '
-        f'/bin/sleep {PROBE_TIMEOUT} & _s=$!; wait "$_s"; '
-        'kill -KILL "$_p" 2>/dev/null) & _t=$!; '
+        f'"$_speckit_sleep" {PROBE_TIMEOUT} & _s=$!; '
+        'if wait "$_s"; then kill -KILL "$_p" 2>/dev/null; fi) & _t=$!; '
         'wait "$_p" 2>/dev/null; _r=$?; '
         'kill "$_t" 2>/dev/null; wait "$_t" 2>/dev/null; return "$_r"; }; '
     )
@@ -184,6 +200,11 @@ def render_hook_command(
             if project_root == "."
             else ""
         )
+        + "_speckit_sleep=/bin/sleep; "
+        'if [ ! -x "$_speckit_sleep" ]; then '
+        '_speckit_sleep=$(command -v sleep) || { '
+        "printf '%s\\n' 'Cannot bound hook interpreter probes: "
+        "install sleep on PATH and retry.' >&2; return 127; }; fi; "
         + f"{probe}{attempts} "
         f"printf '%s\\n' {quote(diagnostic)} >&2; return 127; }}; "
         "speckit_python " + " ".join(quote(arg) for arg in arguments)

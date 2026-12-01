@@ -31,6 +31,11 @@ import yaml
 import typer
 
 from ..integrations._file_changes import unlink as _unlink_file, write_text as _write_text
+from ..hook_interpreters import (
+    PROBE_TIMEOUT,
+    interpreter_candidates,
+    resolution_timeout_budget,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -71,8 +76,8 @@ _SPECKIT_MARKER = "__speckit_event__"
 # fires after the dispatcher's inner subprocess timeout, letting the inner
 # kill its child cleanly instead of being killed mid-flight (which orphans
 # the grandchild script process). The dispatcher receives the raw seconds
-# (no buffer); the native config field gets seconds + buffer (R2).
-EVENT_TIMEOUT_BUFFER = 5
+# (no buffer); resolution stages have separate reserved time.
+EVENT_TIMEOUT_BUFFER = 5 + resolution_timeout_budget()
 
 # Canonical event names (snake_case)
 CANONICAL_EVENTS = frozenset({
@@ -375,6 +380,52 @@ def _emit(output, envelope, native_event=""):
     sys.stdout.write(output)
 
 
+def _delegate_full_resolver(project_root, payload, timeout):
+    """Prefer a compatible full resolver before using the limited inline parser."""
+    candidates = __HOOK_CANDIDATES__
+    if os.name != "nt":
+        candidates = [candidate for candidate in candidates if candidate[0] != "py"]
+    running = (__HOOK_RUNNING__,)
+    if os.name == __HOOK_HOST__ and running[0] and running not in candidates:
+        candidates.append(running)
+    probe = (
+        "import sys; sys.path[0] = " + repr(str(Path(__file__).absolute().parent)) + "; "
+        "from specify_cli.events import EVENT_SCRIPT_PATH_CONFINEMENT as ok; "
+        "sys.exit(ok is not True or sys.version_info < (3, 11))"
+    )
+    for candidate in candidates:
+        executable = candidate[0]
+        if "/" in executable or "\\\\" in executable:
+            executable = os.path.abspath(project_root / executable)
+        if os.path.abspath(executable) == os.path.abspath(sys.executable):
+            continue
+        argv = [executable, *candidate[1:]]
+        try:
+            checked = subprocess.run(
+                [*argv, "-c", probe], cwd=project_root,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=__HOOK_PROBE_TIMEOUT__,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if checked.returncode != 0:
+            continue
+        try:
+            return subprocess.run(
+                [*argv, str(Path(__file__).absolute()), *sys.argv[1:]],
+                cwd=project_root, input=payload, text=True, encoding="utf-8",
+                timeout=timeout + __HOOK_CHILD_BUFFER__, check=False,
+            ).returncode
+        except subprocess.TimeoutExpired:
+            print("Hook resolver timed out; check the interpreter and retry.", file=sys.stderr)
+            return 124
+        except OSError as exc:
+            print(f"Cannot launch hook resolver: {exc}; repair the interpreter and retry.", file=sys.stderr)
+            return 2
+    return None
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(0)
@@ -429,13 +480,17 @@ def main():
         )
         if _confine_ok is not True:
             raise ImportError("specify_cli.events lacks script path confinement")
+    except (ImportError, TypeError):
+        pass
+    else:
         sys.exit(
             resolve_and_run_event_command(
                 command_name, _event_name, payload, project_root, timeout=timeout, envelope=envelope, native_event=native_event
             )
         )
-    except (ImportError, TypeError):
-        pass
+    delegated = _delegate_full_resolver(project_root, payload, timeout)
+    if delegated is not None:
+        sys.exit(delegated)
 
     # Fallback: self-contained stdlib resolver (one-time/temporary installs).
     sys.exit(_run_inline(command_name, payload, project_root, timeout, envelope, native_event))
@@ -443,14 +498,19 @@ def main():
 
 if __name__ == "__main__":
     main()
-'''
+'''.replace(
+    "__HOOK_CANDIDATES__", repr(interpreter_candidates(windows=True, running=""))
+).replace("__HOOK_RUNNING__", repr(sys.executable)
+).replace("__HOOK_HOST__", repr(os.name)
+).replace("__HOOK_PROBE_TIMEOUT__", str(PROBE_TIMEOUT)
+).replace("__HOOK_CHILD_BUFFER__", str(5 + resolution_timeout_budget() // 3))
 
 # -- TS plugin template (opencode) ----------------------------------------
 
 _TS_PLUGIN_TEMPLATE = '''import {{ execFileSync }} from 'child_process';
 import * as path from 'path';
 
-// The dispatcher + interpreter are resolved per-project at plugin load from
+// The dispatcher is located per-project at plugin load from
 // the `directory` OpenCode passes to the plugin factory (C8), not
 // process.cwd() — OpenCode may be launched from a parent directory or host
 // another workspace, in which case process.cwd() points at the wrong project.
@@ -489,12 +549,13 @@ function resolveDispatcher(directory: string): void {{
       return;
     }}
   }}
-  throw new Error({diagnostic});
 }}
 
 function runEvent(command: string, event: string, input: any, output: any, timeoutSec: number): string {{
   if (!DISPATCHER) return '';
   try {{
+    resolveDispatcher(path.dirname(path.dirname(DISPATCHER)));
+    if (!INTERPRETER.length) throw new Error({diagnostic});
     // execFileSync with an argv array invokes the interpreter directly — no
     // shell — so command/event strings with metacharacters can't break out
     // of the dispatcher argument (C9). The dispatcher arg is seconds; the
@@ -526,7 +587,7 @@ const sessionStartCache = new Map<string, string>();
 {event_entries}
 
 export default (async ({{ client, project, directory, $ }}) => {{
-  resolveDispatcher(directory);
+  DISPATCHER = path.join(directory, '.specify', 'events.py');
   return {{
 {plugin_returns}
   }};
@@ -1314,7 +1375,9 @@ def _context_envelope_for(integration: IntegrationBase, canonical_event: str) ->
     return mapping.get("*")
 
 
-def installed_hook_integrations(project_root: Path) -> set[str]:
+def installed_hook_integrations(
+    project_root: Path, integration_keys: set[str] | None = None
+) -> set[str]:
     """Return integration keys whose manifests own generated native hooks."""
     from ..integrations.installer import safe_project_path
     from ..integrations.manifest import IntegrationManifest
@@ -1323,8 +1386,10 @@ def installed_hook_integrations(project_root: Path) -> set[str]:
     directory = safe_project_path(root, ".specify/integrations")
     keys: set[str] = set()
     for path in directory.glob("*.manifest.json"):
-        safe_project_path(root, path.relative_to(root).as_posix())
         key = path.name.removesuffix(".manifest.json")
+        if integration_keys is not None and key not in integration_keys:
+            continue
+        safe_project_path(root, path.relative_to(root).as_posix())
         if EVENTS_DISPATCHER_REL in IntegrationManifest.load(key, root).files:
             keys.add(key)
     return keys
@@ -1333,7 +1398,7 @@ def installed_hook_integrations(project_root: Path) -> set[str]:
 def preflight_integration_hooks(project_root: Path, integration_key: str) -> None:
     """Reject missing interpreters only for integrations owning native hooks."""
     from ..hook_interpreters import interpreter_diagnostic, resolve_hook_interpreter
-    if integration_key not in installed_hook_integrations(project_root):
+    if integration_key not in installed_hook_integrations(project_root, {integration_key}):
         return
     if resolve_hook_interpreter(project_root) is None:
         raise ValueError(interpreter_diagnostic(f"{integration_key} workflow hooks"))

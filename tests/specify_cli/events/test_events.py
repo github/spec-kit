@@ -681,12 +681,13 @@ class TestCopilotJsonWriting:
         assert entry["bash"].startswith("speckit_python()")
         assert entry["powershell"].startswith("& {")
         assert "speckit_probe python3" in entry["bash"]
-        assert "'py','-3'" in entry["powershell"]
+        assert "Exe='py';Prefix='-3'" in entry["powershell"]
         assert "$hook.StartInfo.Arguments =" in entry["powershell"]
         assert "speckit.agent-context.update" in entry["bash"]
-        # R2: native timeout gets the buffer (60 + 5 = 65) so the agent's
-        # outer cap fires after the dispatcher's inner subprocess timeout.
-        assert entry["timeoutSec"] == 65
+        # Preserve handler time after all bounded interpreter-resolution stages.
+        from specify_cli.events import EVENT_TIMEOUT_BUFFER
+
+        assert entry["timeoutSec"] == 60 + EVENT_TIMEOUT_BUFFER
         prompt = data["hooks"]["userPromptSubmitted"][0]
         for config, envelope in ((entry, "additionalContext"), (prompt, "suppress")):
             assert shlex.split(config["bash"])[-2:] == ["60", envelope]

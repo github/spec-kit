@@ -468,3 +468,184 @@ def test_bound_workflow_preflight_matches_resume_input_rebinding(
         engine._preflight_hook_interpreters(
             [call], context, execution=execution, rebind=rebind
         )
+
+
+@pytest.mark.parametrize("shell_only", [True, False])
+def test_unrelated_corrupt_manifest_does_not_block(
+    tmp_path, monkeypatch, shell_only
+):
+    from specify_cli import hook_interpreters
+
+    install_hook_claim(tmp_path)
+    (tmp_path / ".specify/integrations/claude.manifest.json").write_text(
+            "{invalid JSON", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+            hook_interpreters, "resolve_hook_interpreter", lambda root: ("python",)
+    )
+    workflow = definition()
+    if shell_only:
+            workflow.data["steps"] = [workflow.steps[0]]
+    engine = WorkflowEngine(tmp_path)
+    engine._execute_steps = Mock()
+    engine.execute(WorkflowDefinition(workflow.data))
+    engine._execute_steps.assert_called_once()
+
+
+def test_relevant_corrupt_manifest_remains_an_error(tmp_path):
+    from specify_cli.events import preflight_integration_hooks
+
+    install_hook_claim(tmp_path)
+    (tmp_path / ".specify/integrations/copilot.manifest.json").write_text(
+            "{invalid JSON", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="invalid JSON"):
+            preflight_integration_hooks(tmp_path, "copilot")
+
+
+@pytest.mark.parametrize("phase", ["ready", "blocked", "done"])
+def test_resume_preflight_uses_only_settled_producer_results(
+    tmp_path, monkeypatch, phase
+):
+    from specify_cli import hook_interpreters
+    from specify_cli.workflows._execution import new_execution
+    from specify_cli.workflows.base import StepContext
+
+    install_hook_claim(tmp_path)
+    monkeypatch.setattr(
+            hook_interpreters, "resolve_hook_interpreter", lambda root: None
+    )
+    steps = [
+            {"id": "producer", "type": "produce"},
+            {
+                "id": "agent", "type": "command",
+                "integration": "{{ steps.producer.output.agent }}",
+            },
+    ]
+    result = {"output": {"agent": "copilot"}, "status": "completed"}
+    execution = new_execution(steps, 0, {})
+    execution["sequence"]["nodes"][0].update(phase=phase, result=result)
+    context = StepContext(project_root=str(tmp_path), steps={"producer": result})
+    engine = WorkflowEngine(tmp_path)
+    if phase == "done":
+            with pytest.raises(ValueError, match="hook interpreter"):
+                engine._preflight_hook_interpreters(steps, context, execution=execution)
+    else:
+            engine._preflight_hook_interpreters(steps, context, execution=execution)
+    assert context.steps == {"producer": result}
+
+
+def test_unbound_child_preflight_uses_execution_private_scope(tmp_path, monkeypatch):
+    from specify_cli import hook_interpreters
+    from specify_cli.workflows import _execution, composition
+    from specify_cli.workflows.base import StepContext
+
+    install_hook_claim(tmp_path)
+    monkeypatch.setattr(
+            hook_interpreters, "resolve_hook_interpreter", lambda root: None
+    )
+    child = WorkflowDefinition(
+            {
+                "workflow": {"id": "child", "integration": "copilot"},
+                "steps": [{
+                    "id": "branch", "type": "if", "condition": "{{ item }}",
+                    "then": [{"id": "agent", "type": "command"}],
+                }],
+            },
+            source_path=tmp_path / "child/workflow.yml",
+    )
+    monkeypatch.setattr(composition, "resolve_target", lambda *args: child)
+    helper = Mock(wraps=_execution.child_context_for_call)
+    monkeypatch.setattr(_execution, "child_context_for_call", helper)
+    context = StepContext(
+            project_root=str(tmp_path), item={"caller": True}, inside_fan_out=True,
+            fan_in={"caller": "result"}, workflow_dir=str(tmp_path / "parent"),
+    )
+    WorkflowEngine(tmp_path)._preflight_hook_interpreters(
+            [{"id": "call", "type": "workflow", "workflow": "child"}], context
+    )
+    helper.assert_called_once()
+    assert helper.call_args.args[1]["workflow_dir"] == str(tmp_path / "child")
+
+
+@pytest.mark.parametrize("continued", [True, False])
+@pytest.mark.parametrize(
+    "failure", ["missing", "disabled", "invalid-input", "missing-input", "undeclared-input"]
+)
+def test_child_call_boundary_errors_remain_step_failures(
+    tmp_path, monkeypatch, continued, failure
+):
+    from specify_cli import hook_interpreters
+    from specify_cli.workflows import STEP_REGISTRY, composition
+    from specify_cli.workflows.base import StepResult
+
+    install_hook_claim(tmp_path)
+    monkeypatch.setattr(
+            hook_interpreters, "resolve_hook_interpreter", lambda root: None
+    )
+    child = definition()
+    child.data["inputs"] = {"count": {"type": "number", "required": True}}
+    if failure.endswith("input"):
+            target = Mock(return_value=WorkflowDefinition(child.data))
+    else:
+            target = Mock(side_effect=composition.CallError(f"Child {failure}"))
+    monkeypatch.setattr(composition, "resolve_target", target)
+    marker = Mock()
+    marker.execute.return_value = StepResult()
+    monkeypatch.setitem(STEP_REGISTRY, "marker", marker)
+    workflow = definition()
+    workflow.data["steps"] = [
+            {
+                "id": "call", "type": "workflow", "workflow": "child",
+                "input": (
+                    {} if failure == "missing-input"
+                    else {"count": 1, "extra": 2} if failure == "undeclared-input"
+                    else {"count": "invalid"}
+                ),
+                "continue_on_error": continued,
+            },
+            {"id": "after", "type": "marker"},
+    ]
+    state = WorkflowEngine(tmp_path).execute(WorkflowDefinition(workflow.data))
+    assert state.status.value == ("completed" if continued else "failed")
+    assert state.step_results["call"]["status"] == "failed"
+    assert marker.execute.call_count == int(continued)
+
+
+@pytest.mark.parametrize("continued", [True, False])
+def test_dynamic_prompt_prerequisite_failure_is_recorded(
+    tmp_path, monkeypatch, continued
+):
+    from specify_cli import hook_interpreters
+    from specify_cli.integrations.copilot import CopilotIntegration
+    from specify_cli.workflows import STEP_REGISTRY
+    from specify_cli.workflows.base import StepResult
+
+    install_hook_claim(tmp_path)
+    monkeypatch.setattr(
+            hook_interpreters, "resolve_hook_interpreter", lambda root: None
+    )
+    dispatch = Mock(side_effect=AssertionError("must not dispatch"))
+    monkeypatch.setattr(CopilotIntegration, "build_exec_args", dispatch)
+    producer = Mock()
+    producer.execute.return_value = StepResult(output={"agent": "copilot"})
+    marker = Mock()
+    marker.execute.return_value = StepResult()
+    monkeypatch.setitem(STEP_REGISTRY, "produce", producer)
+    monkeypatch.setitem(STEP_REGISTRY, "marker", marker)
+    workflow = definition()
+    workflow.data["steps"] = [
+            {"id": "producer", "type": "produce"},
+            {
+                "id": "agent", "type": "prompt", "prompt": "hello",
+                "integration": "{{ steps.producer.output.agent }}",
+                "continue_on_error": continued,
+            },
+            {"id": "after", "type": "marker"},
+    ]
+    state = WorkflowEngine(tmp_path).execute(WorkflowDefinition(workflow.data))
+    assert state.status.value == ("completed" if continued else "failed")
+    assert state.step_results["agent"]["output"]["dispatched"] is False
+    assert state.step_results["agent"]["status"] == "failed"
+    assert marker.execute.call_count == int(continued)
+    dispatch.assert_not_called()

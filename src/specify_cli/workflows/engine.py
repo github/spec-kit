@@ -1143,22 +1143,26 @@ class WorkflowEngine:
         rebind: bool = False,
     ) -> None:
         from dataclasses import replace
+        from copy import deepcopy
 
-        from ..events import installed_hook_integrations, preflight_integration_hooks
+        from ..events import preflight_integration_hooks
         from ._execution import (
             child_context_for_call,
             child_steps,
             result_view,
             steps_of,
         )
-        from .composition import resolve_target
+        from .composition import CallError, resolve_target, validate_runtime_call
         from .expressions import evaluate_condition, evaluate_expression
 
-        if not installed_hook_integrations(self.project_root):
-            return
         checked: set[str] = set()
         unknown = object()
-        context = replace(context, steps=dict(context.steps))
+        context = replace(
+            context,
+            steps=deepcopy(
+                execution.get("initial", {}) if execution is not None else context.steps
+            ),
+        )
 
         def known(value: Any, ctx: StepContext) -> Any:
             # Future results and user-defined filters belong to execution.
@@ -1188,6 +1192,7 @@ class WorkflowEngine:
             ctx: StepContext,
             previous: dict[str, Any] | None = None,
         ) -> dict[str, Any]:
+            validate_runtime_call(step)
             values = {
                 **(previous or {}),
                 **{
@@ -1195,12 +1200,15 @@ class WorkflowEngine:
                     for key, value in step.get("input", {}).items()
                 },
             }
+            undeclared = values.keys() - definition.inputs.keys()
+            if undeclared:
+                raise CallError(f"Undeclared inputs: {sorted(undeclared)}")
             resolvable = {
                 key: schema
                 for key, schema in definition.inputs.items()
                 if isinstance(schema, dict)
                 and values.get(key) is not unknown
-                and (key in values or "default" in schema)
+                and (key in values or "default" in schema or schema.get("required"))
             }
             values.update(
                 self._resolve_inputs(
@@ -1249,15 +1257,15 @@ class WorkflowEngine:
                             yaml.safe_load(binding["definition"])
                         )
                         if rebind:
-                            binding = {
-                                **binding,
-                                "inputs": call_inputs(
-                                    definition,
-                                    step,
-                                    ctx,
-                                    binding["inputs"],
-                                ),
-                            }
+                            try:
+                                binding = {
+                                    **binding,
+                                    "inputs": call_inputs(
+                                        definition, step, ctx, binding["inputs"],
+                                    ),
+                                }
+                            except ValueError:
+                                continue
                         child = child_context_for_call(ctx, binding, definition)
                         visit(
                             definition.steps,
@@ -1268,15 +1276,19 @@ class WorkflowEngine:
                     else:
                         target = known(step.get("workflow"), ctx)
                         if isinstance(target, str) and target:
-                            definition = resolve_target(
-                                self.project_root, target, parents
-                            )
-                            child = replace(
-                                ctx,
-                                inputs=call_inputs(definition, step, ctx),
-                                steps={},
-                                default_integration=definition.default_integration,
-                            )
+                            try:
+                                definition = resolve_target(
+                                    self.project_root, target, parents
+                                )
+                                binding = {
+                                    "inputs": call_inputs(definition, step, ctx),
+                                    "workflow_dir": workflow_dir_for(definition),
+                                }
+                            except ValueError:
+                                # Call-boundary failures belong to the step's
+                                # existing continue_on_error handling.
+                                continue
+                            child = child_context_for_call(ctx, binding, definition)
                             visit(definition.steps, child, (*parents, target))
                 elif node.get("children"):
                     for child_index, child in enumerate(node["children"]):

@@ -489,6 +489,11 @@ An executable that exists but cannot run is skipped. Hook failures after launch
 are reported normally and do not cause the hook to run again under a fallback.
 Launchers locate the project from the invocation directory or its ancestors, so
 project-local interpreters still work after relocation or from a subdirectory.
+If the selected interpreter cannot import Specify, the dispatcher checks the
+same candidates for a compatible installed resolver before using its limited
+self-contained fallback. A handler is still executed only once. Each probe has
+a five-second limit; native hook deadlines reserve resolution time separately
+from the configured handler timeout.
 
 Installing or refreshing native hooks warns if no candidate works on the current
 machine; otherwise valid setup still completes. This does not verify other
@@ -499,6 +504,8 @@ starting steps. Any enabled applicable native handler counts, including an
 optional handler. Hook-disabled integrations, unrelated integrations, and
 shell-only workflows do not gain this prerequisite. Integration choices that
 depend on earlier step results are also checked immediately before dispatch.
+Dynamic dispatch failures are recorded through the normal workflow step error
+policy. Unrelated integration manifests are not loaded by these checks.
 
 If a warning or error reports a missing hook interpreter, install Python 3.11+
 and expose `python3` or `python` on PATH (or `py -3` on Windows), or repair the
