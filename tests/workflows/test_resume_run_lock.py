@@ -23,11 +23,11 @@ from specify_cli.workflows.base import (
     StepResult,
     StepStatus,
 )
+from specify_cli.file_helper import is_directory_junction as _is_directory_junction
 from specify_cli.workflows.engine import (
     RunState,
     WorkflowDefinition,
     WorkflowEngine,
-    _is_directory_junction,
     _resume_lock_file,
     _resume_run_lock,
     _resume_sentinel_write_error,
@@ -1017,6 +1017,38 @@ def test_junction_fallback_distinguishes_reparse_points(tmp_path: Path, monkeypa
     assert _is_directory_junction(junction) is True
 
 
+def test_junction_fallback_refuses_the_run_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse a junction through the lock when ``Path.is_junction`` is absent.
+
+    Hiding the method forces the reparse-attribute fallback. That is not a
+    Python 3.11 runtime run.
+    """
+    if os.name != "nt":
+        pytest.skip("the junction fallback is Windows-only")
+    project = tmp_path / "project"
+    outside = tmp_path / "outside-run"
+    outside.mkdir()
+    runs = project / ".specify" / "workflows" / "runs"
+    runs.mkdir(parents=True)
+    link = runs / "fallback-run"
+    completed = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        pytest.skip(f"cannot create a junction: {completed.stderr}")
+    _hide_is_junction(monkeypatch, link)
+    with pytest.raises(ValueError, match="Refusing to use junction workflow run path"):
+        with _resume_run_lock(project, "fallback-run"):
+            pass
+    assert not (outside / ".resume.lock").exists()
+    assert list(outside.iterdir()) == []
+    assert not list(project.rglob(".resume.lock"))
+
+
 def test_sentinel_write_codes_keep_access_failures() -> None:
     contention = _resume_sentinel_write_error(33)
     sharing = _resume_sentinel_write_error(32)
@@ -1108,7 +1140,7 @@ def test_root_escape_creates_no_run_artifacts(
         _symlink_or_skip(junction, outside, target_is_directory=True)
     before = _snapshot(outside)
     monkeypatch.setattr(
-        "specify_cli.workflows.engine._is_directory_junction", lambda path: False
+        "specify_cli.file_helper.is_directory_junction", lambda path: False
     )
     monkeypatch.setattr(Path, "is_symlink", lambda self: False)
     with pytest.raises(ValueError, match="escapes project root"):

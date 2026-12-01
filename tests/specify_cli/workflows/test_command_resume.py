@@ -10,6 +10,34 @@ from pathlib import Path
 import pytest
 
 
+def _track_release(monkeypatch, events: list[str]) -> None:
+    from contextlib import contextmanager
+
+    from specify_cli.workflows import engine as engine_module
+
+    real_lock = engine_module._resume_run_lock
+
+    @contextmanager
+    def tracking(project_root, run_id):
+        with real_lock(project_root, run_id):
+            yield
+        events.append("released")
+
+    monkeypatch.setattr(engine_module, "_resume_run_lock", tracking)
+
+
+def _track_emit(monkeypatch, events: list[str]) -> None:
+    from specify_cli.workflows import _commands as commands
+
+    real_emit = commands._emit_workflow_json
+
+    def emit(payload, *, max_nodes=None):
+        events.append("render")
+        return real_emit(payload, max_nodes=max_nodes)
+
+    monkeypatch.setattr(commands, "_emit_workflow_json", emit)
+
+
 def _json_documents(text: str) -> list[object]:
     decoder = json.JSONDecoder()
     documents: list[object] = []
@@ -253,6 +281,72 @@ steps:
         assert documents[0]["status"] == "failed"
         assert documents[0]["error"].startswith("from_json: invalid JSON")
         assert events == ["unlock", "emit"]
+
+    def test_resume_success_renders_after_release(self, project_dir, monkeypatch):
+        events: list[str] = []
+        _track_release(monkeypatch, events)
+        _track_emit(monkeypatch, events)
+        wf = self._write_wf(project_dir, self._WF, "gated-release")
+        rid = json.loads(
+            self._invoke(project_dir, ["workflow", "run", str(wf), "--json"]).stdout
+        )["run_id"]
+        events.clear()
+        result = self._invoke(project_dir, ["workflow", "resume", rid, "--json"])
+        documents = _json_documents(result.stdout)
+        assert documents[0]["status"] == "paused"
+        assert len(documents) == 1
+        assert events == ["released", "render"]
+
+    def test_resume_execution_error_renders_after_release(
+        self, project_dir, monkeypatch
+    ):
+        from specify_cli.workflows.engine import WorkflowEngine
+
+        events: list[str] = []
+        _track_release(monkeypatch, events)
+        _track_emit(monkeypatch, events)
+
+        def owned(self, run_id, inputs):
+            raise OSError(13, "disk failed")
+
+        monkeypatch.setattr(WorkflowEngine, "_resume_owned", owned)
+        wf = self._write_wf(project_dir, self._WF, "gated-release-exec")
+        rid = json.loads(
+            self._invoke(project_dir, ["workflow", "run", str(wf), "--json"]).stdout
+        )["run_id"]
+        events.clear()
+        result = self._invoke(project_dir, ["workflow", "resume", rid, "--json"])
+        documents = _json_documents(result.stdout)
+        assert result.exit_code == 1
+        assert len(documents) == 1
+        assert documents[0]["status"] == "failed"
+        assert "disk failed" in documents[0]["error"]
+        assert events == ["released", "render"]
+
+    def test_resume_recorded_error_renders_after_release(
+        self, project_dir, monkeypatch
+    ):
+        events: list[str] = []
+        _track_release(monkeypatch, events)
+        _track_emit(monkeypatch, events)
+        wf = self._write_wf(project_dir, self._WF_RAISE, "raise-release")
+        rid = json.loads(
+            self._invoke(project_dir, ["workflow", "run", str(wf), "--json"]).stdout
+        )["run_id"]
+        events.clear()
+        result = self._invoke(
+            project_dir,
+            [
+                "workflow", "resume", rid, "--json",
+                "--input", "verdict=approve", "--input", "payload=not json",
+            ],
+        )
+        documents = _json_documents(result.stdout)
+        assert result.exit_code == 1
+        assert len(documents) == 1
+        assert documents[0]["status"] == "failed"
+        assert documents[0]["error"].startswith("from_json: invalid JSON")
+        assert events == ["released", "render"]
 
     def test_resume_json_step_exception_reports_failed_run(self, project_dir):
         wf = self._write_wf(project_dir, self._WF_RAISE, "raise")
@@ -676,6 +770,136 @@ steps:
         result = runner.invoke(app, ["workflow", "resume", run_id, "--json"])
         assert result.exit_code != 0
         assert "disabled" in result.output
+        assert result.stdout.strip() == ""
+        assert "disabled" in result.stderr
+        preserved = json.loads(state_path.read_text(encoding="utf-8"))
+        assert "installed_workflow_id" not in preserved
+        assert "installed_registry_root" not in preserved
+
+    def test_resume_registry_refusal_is_rendered_after_release(
+        self, project_dir, monkeypatch
+    ):
+        from contextlib import contextmanager
+
+        from typer.testing import CliRunner
+        from specify_cli import app
+        from specify_cli.workflows import _commands as commands
+        from specify_cli.workflows import engine as engine_module
+
+        events: list[str] = []
+        real_lock = engine_module._resume_run_lock
+        real_print = commands.console.print
+
+        @contextmanager
+        def tracking(project_root, run_id):
+            with real_lock(project_root, run_id):
+                yield
+            events.append("released")
+
+        def printed(*args, **kwargs):
+            events.append("diagnostic")
+            return real_print(*args, **kwargs)
+
+        monkeypatch.setattr(engine_module, "_resume_run_lock", tracking)
+        monkeypatch.setattr(commands.console, "print", printed)
+        monkeypatch.chdir(project_dir)
+        runner = CliRunner()
+        run_id = self._install_and_run_gated(runner, app, project_dir)
+        result = runner.invoke(app, ["workflow", "disable", "gated-wf"])
+        assert result.exit_code == 0, result.output
+        events.clear()
+        result = runner.invoke(app, ["workflow", "resume", run_id])
+        assert result.exit_code != 0
+        assert "disabled" in result.output
+        assert events == ["released", "diagnostic"]
+
+    def test_resume_legacy_corrupted_registry_does_not_save(
+        self, project_dir, monkeypatch
+    ):
+        from typer.testing import CliRunner
+        from specify_cli import app
+        from specify_cli.workflows.catalog import WorkflowRegistry
+
+        monkeypatch.chdir(project_dir)
+        runner = CliRunner()
+        run_id = self._install_and_run_gated(runner, app, project_dir)
+        state_path = (
+            project_dir / ".specify" / "workflows" / "runs" / run_id / "state.json"
+        )
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        data.pop("installed_workflow_id", None)
+        data.pop("installed_registry_root", None)
+        state_path.write_text(json.dumps(data), encoding="utf-8")
+        before = state_path.read_bytes()
+        registry = WorkflowRegistry(project_dir)
+        registry.data["workflows"]["gated-wf"] = "corrupted"
+        registry.save()
+
+        result = runner.invoke(app, ["workflow", "resume", run_id])
+
+        assert result.exit_code != 0
+        assert "corrupted" in result.output
+        assert state_path.read_bytes() == before
+
+    def test_resume_legacy_unreadable_registry_does_not_save(
+        self, project_dir, monkeypatch
+    ):
+        from typer.testing import CliRunner
+        from specify_cli import app
+
+        monkeypatch.chdir(project_dir)
+        runner = CliRunner()
+        run_id = self._install_and_run_gated(runner, app, project_dir)
+        state_path = (
+            project_dir / ".specify" / "workflows" / "runs" / run_id / "state.json"
+        )
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        data.pop("installed_workflow_id", None)
+        data.pop("installed_registry_root", None)
+        state_path.write_text(json.dumps(data), encoding="utf-8")
+        before = state_path.read_bytes()
+        registry_path = (
+            project_dir / ".specify" / "workflows" / "workflow-registry.json"
+        )
+        registry_path.unlink()
+        registry_path.mkdir()
+
+        result = runner.invoke(app, ["workflow", "resume", run_id])
+
+        assert result.exit_code != 0
+        assert "Failed to read workflow registry" in result.output
+        assert state_path.read_bytes() == before
+
+    def test_resume_registry_refusal_with_unlock_failure_has_one_outcome(
+        self, project_dir, monkeypatch
+    ):
+        if os.name != "nt":
+            pytest.skip("Windows unlock is the propagating release path")
+        import msvcrt
+
+        from typer.testing import CliRunner
+        from specify_cli import app
+
+        monkeypatch.chdir(project_dir)
+        runner = CliRunner()
+        run_id = self._install_and_run_gated(runner, app, project_dir)
+        result = runner.invoke(app, ["workflow", "disable", "gated-wf"])
+        assert result.exit_code == 0, result.output
+        real_lock = msvcrt.locking
+
+        def locking(fd, mode, length):
+            if mode == msvcrt.LK_UNLCK:
+                raise OSError(13, "unlock failed")
+            return real_lock(fd, mode, length)
+
+        monkeypatch.setattr(msvcrt, "locking", locking)
+        result = runner.invoke(app, ["workflow", "resume", run_id])
+        assert result.exit_code == 1
+        assert result.stdout.count("Resume failed") == 1
+        assert "unlock failed" in result.stdout
+        assert "disabled" not in result.stdout
+        assert "disabled" not in result.stderr
+        assert result.stderr.strip() == ""
 
     def test_resume_migrates_legacy_installed_origin_metadata(
         self, project_dir, monkeypatch

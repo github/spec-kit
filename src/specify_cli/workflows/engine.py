@@ -24,6 +24,9 @@ from typing import Any
 
 import yaml
 
+from .._file_handles import open_nofollow
+from .._file_policy import escapes_trusted_root, trusted_root
+from ..file_helper import deny_entry_kind
 from ..integration_state import (
     default_integration_key,
     try_read_integration_json,
@@ -1054,30 +1057,6 @@ class RunState:
 
 
 _RESUME_LOCK_NAME = ".resume.lock"
-# FILE_ATTRIBUTE_REPARSE_POINT. Used only when Path.is_junction is absent.
-_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
-
-
-def _is_directory_junction(path: Path) -> bool:
-    """Whether ``path`` is a Windows directory junction.
-
-    Symlinks are reported separately by ``Path.is_symlink``. Python 3.12 and
-    later expose ``Path.is_junction``; earlier versions treat a non-symlink
-    reparse point as a junction.
-    """
-    checker = getattr(path, "is_junction", None)
-    if checker is not None:
-        try:
-            return bool(checker())
-        except OSError:
-            return False
-    if os.name != "nt":
-        return False
-    try:
-        attributes = getattr(path.lstat(), "st_file_attributes", 0)
-    except OSError:
-        return False
-    return bool(attributes & _FILE_ATTRIBUTE_REPARSE_POINT) and not path.is_symlink()
 
 
 def _resume_run_directory(project_root: Path, run_id: str) -> Path:
@@ -1100,27 +1079,26 @@ def _resume_run_directory(project_root: Path, run_id: str) -> Path:
     project_root = Path(project_root)
     run_dir = project_root / ".specify" / "workflows" / "runs" / run_id
     relative = _shared_relative_path(project_root, run_dir)
-    root = project_root.resolve()
+    root = trusted_root(project_root)
     current = project_root
     for part in relative.parts:
         current = current / part
         label = _shared_destination_label(project_root, current)
-        if current.is_symlink() or _is_directory_junction(current):
-            kind = "junction" if _is_directory_junction(current) else "symlinked"
+        kind = deny_entry_kind(current)
+        if kind in {"symlink", "junction"}:
+            word = "junction" if kind == "junction" else "symlinked"
             raise SymlinkedSharedPathError(
-                f"Refusing to use {kind} workflow run path: {label}"
+                f"Refusing to use {word} workflow run path: {label}"
             )
-        if not current.exists():
+        if kind == "missing":
             state_path = run_dir / "state.json"
             raise FileNotFoundError(f"Run state not found: {state_path}")
-        if not current.is_dir():
+        if kind != "directory":
             raise ValueError(f"Workflow run path is not a directory: {label}")
-        try:
-            current.resolve().relative_to(root)
-        except (OSError, ValueError):
+        if escapes_trusted_root(root, current):
             raise ValueError(
                 f"Workflow run path escapes project root: {label}"
-            ) from None
+            )
     return current
 
 
@@ -1225,17 +1203,14 @@ def _resume_run_lock(project_root: Path, run_id: str):
     """
     run_dir = _resume_run_directory(project_root, run_id)
     lock_path = _resume_lock_file(run_dir)
-    if lock_path.is_symlink() or _is_directory_junction(lock_path):
+    if deny_entry_kind(lock_path) in {"symlink", "junction"}:
         raise OSError(f"Refusing to use symlinked workflow run lock: {lock_path}")
 
-    flags = os.O_RDWR | os.O_CREAT
-    flags |= getattr(os, "O_NOFOLLOW", 0)
-    flags |= getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(lock_path, flags, 0o600)
+    fd = open_nofollow(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     owner_pid = os.getpid()
     locked = False
     try:
-        if lock_path.is_symlink() or _is_directory_junction(lock_path):
+        if deny_entry_kind(lock_path) in {"symlink", "junction"}:
             raise OSError(f"Refusing to use symlinked workflow run lock: {lock_path}")
         if os.name == "nt":
             import errno

@@ -2,20 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from . import _command_resume_state as resume_state
 from . import _commands as cli
-
-
-class _ResumeTerminal(Exception):
-    """A resume outcome held until the lock context has been left."""
-
-    def __init__(self, render) -> None:
-        super().__init__()
-        self.render = render
-
-
-def _defer_resume(render) -> None:
-    raise _ResumeTerminal(render)
 
 
 @cli.workflow_app.command("resume")
@@ -62,7 +52,7 @@ def workflow_resume(
     inputs = cli._parse_input_values(input_values, json_output=json_output)
     err = cli._error_console(json_output)
 
-    def _resume_under_lock() -> None:
+    def _resume_under_lock() -> Callable[[], None]:
         # Pre-load the persisted run state so a run started from an installed
         # workflow that has since been disabled cannot resume unchecked --
         # engine.resume() replays the run directly from disk with no registry
@@ -70,25 +60,28 @@ def workflow_resume(
         # guard `workflow run` enforces. Runs without installed_workflow_id
         # (a direct/non-installed source, or a run persisted before this field
         # existed) are unaffected and resume exactly as before.
-        # Terminal output is deferred until the lock context exits. Checkpoint
-        # writes and resume execution stay inside this ownership.
+        # The returned callable is the only terminal outcome. It runs after
+        # the lock has been released. Checkpoint writes and resume execution
+        # stay inside this ownership. A registry refusal does not save.
+        def render_message(text: str) -> Callable[[], None]:
+            def render() -> None:
+                err.print(text)
+                raise cli.typer.Exit(1)
+
+            return render
+
         try:
             pre_state = RunState.load(run_id, project_root)
         except FileNotFoundError:
-            def render_missing() -> None:
-                err.print(f"[red]Error:[/red] Run not found: {run_id}")
-                raise cli.typer.Exit(1)
-            _defer_resume(render_missing)
+            return render_message(f"[red]Error:[/red] Run not found: {run_id}")
         except ValueError as exc:
-            def render_invalid(exc: ValueError = exc) -> None:
-                err.print(f"[red]Error:[/red] {cli._escape_markup(str(exc))}")
-                raise cli.typer.Exit(1)
-            _defer_resume(render_invalid)
+            return render_message(
+                f"[red]Error:[/red] {cli._escape_markup(str(exc))}"
+            )
         except OSError as exc:
-            def render_load(exc: OSError = exc) -> None:
-                err.print(f"[red]Resume failed:[/red] {cli._escape_markup(str(exc))}")
-                raise cli.typer.Exit(1)
-            _defer_resume(render_load)
+            return render_message(
+                f"[red]Resume failed:[/red] {cli._escape_markup(str(exc))}"
+            )
 
         if pre_state.installed_workflow_id is not None:
             try:
@@ -96,28 +89,36 @@ def workflow_resume(
                     pre_state.installed_registry_root, project_root
                 )
             except ValueError as exc:
-                def render_owner(exc: ValueError = exc) -> None:
-                    err.print(f"[red]Error:[/red] {cli._escape_markup(str(exc))}")
-                    raise cli.typer.Exit(1)
-                _defer_resume(render_owner)
-            cli._require_enabled_workflow(owner_root, pre_state.installed_workflow_id, err)
+                return render_message(
+                    f"[red]Error:[/red] {cli._escape_markup(str(exc))}"
+                )
+            _, refusal = cli._workflow_registry_status(
+                owner_root, pre_state.installed_workflow_id
+            )
+            if refusal is not None:
+                return render_message(refusal)
         elif not pre_state.installed_origin_tracked:
-            if cli._require_enabled_workflow(project_root, pre_state.workflow_id, err):
+            installed, refusal = cli._workflow_registry_status(
+                project_root, pre_state.workflow_id
+            )
+            if refusal is not None:
+                return render_message(refusal)
+            if installed:
                 pre_state.installed_workflow_id = pre_state.workflow_id
             pre_state.installed_origin_tracked = True
             try:
                 pre_state.save()
             except (OSError, CheckpointError) as exc:
-                def render_save(exc: Exception = exc) -> None:
-                    err.print(f"[red]Resume failed:[/red] {cli._escape_markup(str(exc))}")
-                    raise cli.typer.Exit(1)
-                _defer_resume(render_save)
+                return render_message(
+                    f"[red]Resume failed:[/red] {cli._escape_markup(str(exc))}"
+                )
 
         try:
             with cli._stdout_to_stderr_when(json_output):
                 state = engine._resume_owned(run_id, inputs or None)
         except FileNotFoundError as exc:
             execution_state = engine._execution_state.get()
+
             def render_missing_run(
                 exc: FileNotFoundError = exc,
                 execution_state: RunState | None = execution_state,
@@ -131,9 +132,11 @@ def workflow_resume(
                     json_output=json_output,
                     run_id=run_id,
                 )
-            _defer_resume(render_missing_run)
+
+            return render_missing_run
         except IntegrationInstallError as exc:
             execution_state = engine._execution_state.get()
+
             def render_integration(
                 exc: IntegrationInstallError = exc,
                 execution_state: RunState | None = execution_state,
@@ -143,9 +146,11 @@ def workflow_resume(
                 cli._fail_workflow_execution(
                     exc, json_output=json_output, state=execution_state, resume=True,
                 )
-            _defer_resume(render_integration)
+
+            return render_integration
         except OSError as exc:
             execution_state = engine._execution_state.get()
+
             def render_execution(
                 exc: OSError = exc,
                 execution_state: RunState | None = execution_state,
@@ -153,9 +158,11 @@ def workflow_resume(
                 cli._fail_workflow_execution(
                     exc, json_output=json_output, state=execution_state, resume=True,
                 )
-            _defer_resume(render_execution)
+
+            return render_execution
         except ValueError as exc:
             execution_state = engine._execution_state.get()
+
             def render_recorded_value(
                 exc: ValueError = exc,
                 execution_state: RunState | None = execution_state,
@@ -165,9 +172,11 @@ def workflow_resume(
                 )
                 err.print(f"[red]Error:[/red] {cli._escape_markup(str(exc))}")
                 raise cli.typer.Exit(1)
-            _defer_resume(render_recorded_value)
+
+            return render_recorded_value
         except Exception as exc:
             execution_state = engine._execution_state.get()
+
             def render_recorded(
                 exc: Exception = exc,
                 execution_state: RunState | None = execution_state,
@@ -177,7 +186,8 @@ def workflow_resume(
                 )
                 err.print(f"[red]Resume failed:[/red] {cli._escape_markup(str(exc))}")
                 raise cli.typer.Exit(1)
-            _defer_resume(render_recorded)
+
+            return render_recorded
 
         def render_success(state: RunState = state) -> None:
             if json_output:
@@ -199,13 +209,11 @@ def workflow_resume(
 
             raise cli.typer.Exit(cli._run_outcome_exit_code(state.status.value))
 
-        _defer_resume(render_success)
+        return render_success
 
     try:
         with _resume_run_lock(project_root, run_id):
-            _resume_under_lock()
-    except _ResumeTerminal as pending:
-        pending.render()
+            render = _resume_under_lock()
     except FileNotFoundError:
         err.print(f"[red]Error:[/red] Run not found: {run_id}")
         raise cli.typer.Exit(1)
@@ -217,3 +225,5 @@ def workflow_resume(
             cli._fail_integration_load(exc, json_output=True, run_id=run_id)
         err.print(f"[red]Resume failed:[/red] {cli._escape_markup(str(exc))}")
         raise cli.typer.Exit(1)
+    else:
+        render()

@@ -484,6 +484,18 @@ def _windows_overwrite_fd(path: Path) -> Iterator[int]:
         os.close(fd)
 
 
+def open_nofollow(path: Path, flags: int, mode: int = 0o777) -> int:
+    """Open ``path`` without following a final symlink.
+
+    ``O_NOFOLLOW`` and ``O_CLOEXEC`` are applied where the platform defines
+    them. The caller chooses the remaining access and creation flags, owns
+    the returned descriptor, and closes it.
+    """
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_CLOEXEC", 0)
+    return os.open(path, flags, mode)
+
+
 def _windows_creation_attributes() -> int:
     """Capture CRT-masked permissions in independent runtime-owned storage."""
     with tempfile.TemporaryDirectory(prefix="specify-mode-") as directory:
