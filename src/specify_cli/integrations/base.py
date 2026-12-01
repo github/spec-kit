@@ -214,14 +214,14 @@ def _accepts_keyword(function: Any, name: str) -> bool:
 
 def supports_context_delivery(integration: IntegrationBase, event: str) -> bool:
     """Whether the integration promises context delivery on this event."""
-    from ..events import context_envelope_for
+    from ..events import CONTEXT_DELIVERY_ENVELOPES, context_envelope_for
 
     declared = integration.context_delivery_events
     return (
         isinstance(declared, (set, frozenset))
         and event in declared
         and event in getattr(integration, "CANONICAL_TO_NATIVE", {})
-        and context_envelope_for(integration, event) != "suppress"
+        and context_envelope_for(integration, event) in CONTEXT_DELIVERY_ENVELOPES
         and _accepts_keyword(integration.dispatch_command, "additional_context")
     )
 

@@ -282,11 +282,15 @@ def test_distinct_capability_reasons(tmp_path, installed):
     class Suppressed(FakeContextIntegration):
         events_context_envelope = {"session_start": "suppress"}
 
+    class UnknownEnvelope(FakeContextIntegration):
+        events_context_envelope = {"session_start": "additionalcontext"}
+
     class Legacy(FakeContextIntegration):
         def dispatch_command(self, command_name):
             pass
 
-    for integration in (BadMapping(), Suppressed()):
+    for integration in (BadMapping(), Suppressed(), UnknownEnvelope()):
+        assert not supports_context_delivery(integration, "session_start")
         error = context_delivery_error(integration, tmp_path)
         assert "contradicts" in error and "upgrade" not in error
     legacy_error = context_delivery_error(Legacy(), tmp_path)
@@ -317,19 +321,74 @@ def test_parse_dispatcher_command_round_trip(tmp_path, monkeypatch, target, hand
     monkeypatch.setattr("specify_cli.events._resolve_interpreter", lambda root: ".venv dir/bin/python")
     integration = FakeContextIntegration()
     command = _dispatcher_command(integration, tmp_path, handler, "session_start", target_os=target)
-    assert _parse_dispatcher_command(command, target_os=target) == (handler, "session_start", "additionalContext")
-    assert _parse_dispatcher_command(command + " ; echo bad", target_os=target) is None
+    assert _parse_dispatcher_command(command, integration, tmp_path, target_os=target) == (
+        handler,
+        "session_start",
+        "additionalContext",
+    )
+    assert _parse_dispatcher_command(command + " ; echo bad", integration, tmp_path, target_os=target) is None
 
 
 def test_parse_dispatcher_plain_and_claude(tmp_path):
     integration = get_integration("claude")
     command = _dispatcher_command(integration, tmp_path, "handler name", "session_start")
-    assert _parse_dispatcher_command(command) == ("handler name", "session_start", None)
-    assert _parse_dispatcher_command("not a dispatcher") is None
-    assert _parse_dispatcher_command("& 'broken", target_os="windows") is None
+    assert _parse_dispatcher_command(command, integration, tmp_path) == ("handler name", "session_start", None)
+    assert _parse_dispatcher_command("not a dispatcher", integration, tmp_path) is None
+    assert _parse_dispatcher_command("& 'broken", integration, tmp_path, target_os="windows") is None
 
 
-@pytest.mark.parametrize("damage", ["wrong_event", "wrong_command", "wrong_envelope", "malformed", "unowned"])
+def test_parse_dispatcher_rejects_wrong_interpreter_and_native_event(tmp_path):
+    integration = FakeContextIntegration()
+    posix_cmd = _dispatcher_command(integration, tmp_path, ADDITIONAL_CONTEXT_HANDLER, "session_start", target_os="posix")
+    assert _parse_dispatcher_command(
+        posix_cmd.replace("python3", "echo", 1), integration, tmp_path, target_os="posix"
+    ) is None
+    ps_cmd = _dispatcher_command(integration, tmp_path, ADDITIONAL_CONTEXT_HANDLER, "session_start", target_os="windows")
+    assert _parse_dispatcher_command(
+        ps_cmd.replace("'python'", "'echo'", 1), integration, tmp_path, target_os="windows"
+    ) is None
+
+    gemini = get_integration("gemini")
+    gemini_cmd = _dispatcher_command(gemini, tmp_path, ADDITIONAL_CONTEXT_HANDLER, "session_start")
+    assert _parse_dispatcher_command(gemini_cmd, gemini, tmp_path) == (
+        ADDITIONAL_CONTEXT_HANDLER,
+        "session_start",
+        "hookSpecificOutput",
+    )
+    assert _parse_dispatcher_command(
+        gemini_cmd.replace("SessionStart", "SessionEnd"), gemini, tmp_path
+    ) is None
+    assert _parse_dispatcher_command(
+        gemini_cmd.removesuffix(" SessionStart"), gemini, tmp_path
+    ) is None
+    assert _parse_dispatcher_command(
+        posix_cmd + " extra", integration, tmp_path, target_os="posix"
+    ) is None
+    assert _parse_dispatcher_command(
+        posix_cmd.replace("python3", "python3", 1),
+        gemini,
+        tmp_path,
+        target_os="posix",
+    ) is None
+
+
+@pytest.mark.parametrize("timeout", ["²", "9" * 5000])
+def test_parse_dispatcher_rejects_invalid_timeout_without_raising(tmp_path, timeout):
+    integration = FakeContextIntegration()
+    command = _dispatcher_command(integration, tmp_path, "handler", "session_start", target_os="posix")
+    command = command.replace(" 60 ", f" {timeout} ")
+    assert _parse_dispatcher_command(command, integration, tmp_path, target_os="posix") is None
+
+
+@pytest.mark.parametrize("envelope", [None, "plain", "hookSpecificOutput", "additionalContext", "additional_context", "hook_specific_output"])
+def test_supports_context_delivery_accepts_supported_envelopes(envelope):
+    class SupportedEnvelope(FakeContextIntegration):
+        events_context_envelope = {} if envelope is None else {"session_start": envelope}
+
+    assert supports_context_delivery(SupportedEnvelope(), "session_start")
+
+
+@pytest.mark.parametrize("damage", ["wrong_event", "wrong_command", "wrong_envelope", "wrong_interpreter", "malformed", "unowned"])
 def test_invalid_installed_native_handler_is_rejected(tmp_path, installed, damage):
     path = tmp_path / installed.events_config_file
     native = json.loads(path.read_text(encoding="utf-8"))
@@ -343,6 +402,9 @@ def test_invalid_installed_native_handler_is_rejected(tmp_path, installed, damag
     elif damage == "wrong_envelope":
         for field in ("bash", "powershell"):
             entry[field] = entry[field].replace("additionalContext", "plain")
+    elif damage == "wrong_interpreter":
+        entry["bash"] = entry["bash"].replace("python3", "echo", 1)
+        entry["powershell"] = entry["powershell"].replace("'python'", "'echo'", 1)
     elif damage == "unowned":
         entry.pop("__speckit_event__")
     path.write_text("{" if damage == "malformed" else json.dumps(native), encoding="utf-8")
@@ -394,6 +456,7 @@ def test_parse_dispatcher_with_project_venv_interpreter(tmp_path):
     interpreter = tmp_path / ".venv/bin/python"
     interpreter.parent.mkdir(parents=True)
     interpreter.write_text("", encoding="utf-8")
-    command = _dispatcher_command(FakeContextIntegration(), tmp_path, "handler", "session_start")
+    integration = FakeContextIntegration()
+    command = _dispatcher_command(integration, tmp_path, "handler", "session_start")
     assert command.startswith(".venv/bin/python ")
-    assert _parse_dispatcher_command(command) == ("handler", "session_start", "additionalContext")
+    assert _parse_dispatcher_command(command, integration, tmp_path) == ("handler", "session_start", "additionalContext")

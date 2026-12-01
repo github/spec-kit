@@ -35,7 +35,12 @@ class FakeContextIntegration(MarkdownIntegration):
                 command = entry.get("powershell" if os.name == "nt" else "bash")
                 if not isinstance(command, str):
                     continue
-                parsed = _parse_dispatcher_command(command, target_os="windows" if os.name == "nt" else "posix")
+                parsed = _parse_dispatcher_command(
+                    command,
+                    self,
+                    project_root,
+                    target_os="windows" if os.name == "nt" else "posix",
+                )
                 if parsed and parsed[1:] == ("session_start", "additionalContext"):
                     handlers.append(parsed[0])
             return {"session_start": handlers}

@@ -79,6 +79,18 @@ _SPECKIT_MARKER = "__speckit_event__"
 # (no buffer); the native config field gets seconds + buffer (R2).
 EVENT_TIMEOUT_BUFFER = 5
 
+# Context-injection envelopes supported by the generated dispatcher when
+# delivering model context (i.e. excluding "suppress"). ``None`` means no
+# envelope is declared and the dispatcher passes plain stdout through.
+CONTEXT_DELIVERY_ENVELOPES: frozenset[str | None] = frozenset({
+    None,
+    "plain",
+    "hookSpecificOutput",
+    "additionalContext",
+    "additional_context",
+    "hook_specific_output",
+})
+
 # Canonical event names (snake_case)
 CANONICAL_EVENTS = frozenset({
     "session_start",
@@ -1081,7 +1093,10 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
     remedy = ""
     if not isinstance(declared, (set, frozenset)) or event not in declared:
         reason = "context delivery is not declared"
-    elif event not in getattr(integration, "CANONICAL_TO_NATIVE", {}) or context_envelope_for(integration, event) == "suppress":
+    elif (
+        event not in getattr(integration, "CANONICAL_TO_NATIVE", {})
+        or context_envelope_for(integration, event) not in CONTEXT_DELIVERY_ENVELOPES
+    ):
         reason = "the event mapping or envelope contradicts the declaration"
     elif not _accepts_keyword(integration.dispatch_command, "additional_context"):
         reason = "dispatch_command does not accept additional_context"
@@ -1428,11 +1443,19 @@ def _dispatcher_command(
     return base
 
 
-def _parse_dispatcher_command(command: str, *, target_os: str = "host") -> tuple[str, str, str | None] | None:
+def _parse_dispatcher_command(
+    command: str,
+    integration: IntegrationBase,
+    project_root: Path,
+    *,
+    target_os: str = "host",
+) -> tuple[str, str, str | None] | None:
     """Recover handler, canonical event and envelope from a generated command.
 
-    This parses the POSIX and PowerShell forms emitted by `_dispatcher_command`;
-    it does not execute the command or accept arbitrary shell syntax.
+    Validates the complete command — including the resolved interpreter,
+    dispatcher path, envelope, and ``hookSpecificOutput`` native event —
+    against ``_dispatcher_command`` for *integration*, *project_root*, and
+    *target_os*. Does not execute the command or accept arbitrary shell syntax.
     """
     if target_os == "windows":
         if not command.startswith("& "):
@@ -1452,22 +1475,24 @@ def _parse_dispatcher_command(command: str, *, target_os: str = "host") -> tuple
             return None
     else:
         return None
-    if not 5 <= len(tokens) <= 7 or not tokens[0] or not tokens[4].isdigit():
+    if not 5 <= len(tokens) <= 7 or not tokens[4].isdigit():
         return None
-    if tokens[1] not in (EVENTS_DISPATCHER_REL, "${CLAUDE_PROJECT_DIR}/" + EVENTS_DISPATCHER_REL):
+    handler, event = tokens[2], tokens[3]
+    try:
+        timeout = int(tokens[4])
+    except ValueError:
         return None
-    dispatcher = (
-        '"${CLAUDE_PROJECT_DIR}/' + EVENTS_DISPATCHER_REL + '"'
-        if tokens[1].startswith("${CLAUDE_PROJECT_DIR}/")
-        else _shell_quote(tokens[1], target_os)
+    expected = _dispatcher_command(
+        integration,
+        project_root,
+        handler,
+        event,
+        target_os=target_os,
+        timeout_seconds=timeout,
     )
-    rendered = " ".join([_shell_quote(tokens[0], target_os), dispatcher,
-                         *(_shell_quote(token, target_os) for token in tokens[2:])])
-    if target_os == "windows":
-        rendered = "& " + rendered
-    if rendered != command:
+    if expected != command:
         return None
-    return tokens[2], tokens[3], tokens[5] if len(tokens) >= 6 else None
+    return handler, event, tokens[5] if len(tokens) >= 6 else None
 
 
 def context_envelope_for(integration: IntegrationBase, canonical_event: str) -> str | None:

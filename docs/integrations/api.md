@@ -376,4 +376,4 @@ authentication, or feature-flag preconditions and provide live evidence. Impleme
 `installed_event_handlers(project_root)` when the event format has no shared
 reader; return canonical event names mapped to lists of installed handler names,
 or `None` if the installation cannot be inspected. See
-[the integration contract](../../design/integration.md#context-delivery-for-command-steps).
+[the integration contract](https://github.com/github/spec-kit/blob/main/design/integration.md#context-delivery-for-command-steps).

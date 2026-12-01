@@ -317,3 +317,29 @@ def test_additional_context_expression_error_continues_without_disclosure(projec
     assert state.step_results["after"]["status"] == "completed"
     assert "NaN" not in state.step_results["ask"]["error"]
     assert "NaN" not in (state.runs_dir / "log.jsonl").read_text(encoding="utf-8")
+
+
+def test_additional_context_deeply_nested_json_continues_without_disclosure(
+    project_dir, monkeypatch
+):
+    secret = "secret-nested-marker"
+
+    def raise_recursion(*args, **kwargs):
+        raise RecursionError(secret)
+
+    monkeypatch.setattr("specify_cli.workflows._json.json.loads", raise_recursion)
+    definition = WorkflowDefinition.from_string(yaml.safe_dump({
+        "schema_version": "1.0",
+        "workflow": {"id": "context-nested", "name": "Context Nested", "version": "1.0.0"},
+        "inputs": {"ctx": {"type": "string", "default": "[[[]]]"}},
+        "steps": [
+            {**config("{{ inputs.ctx | from_json }}"), "continue_on_error": True},
+            {"id": "after", "type": "shell", "run": "echo after"},
+        ],
+    }))
+    state = WorkflowEngine(project_dir).execute(definition)
+    assert state.step_results["ask"]["status"] == "failed"
+    assert state.step_results["ask"]["error"] == "Command step 'ask': additional_context: expression could not be evaluated."
+    assert state.step_results["after"]["status"] == "completed"
+    assert secret not in state.step_results["ask"]["error"]
+    assert secret not in (state.runs_dir / "log.jsonl").read_text(encoding="utf-8")
