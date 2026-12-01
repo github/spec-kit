@@ -2,6 +2,106 @@
 
 <!-- insert new changelog below this comment -->
 
+## [1.4.6] - 2026-12-01
+
+### Changed
+
+- fix(presets): keep the next heading on its own line after replace-section (#5586)
+- fix: escape catalog names in catalog remove output (#5582)
+- Update Security Governance preset to v0.7.5 (#5656)
+- Add Spekkr Codec extension to community catalog (#5655)
+- Add GitLab Integration extension to community catalog (#5654)
+- feat(docs): generate community workflow step directory (#5648)
+- feat(docs): generate community workflow directory (#5645)
+- feat(docs): host searchable community bundle directory (#5644)
+- fix: substitute [DATE] in create-new-feature and setup-plan scripts (#5608)
+- chore(deps): bump DavidAnson/markdownlint-cli2-action (#5597)
+- chore(deps): bump the codeql-action group with 2 updates (#5595)
+- Update Project Statistics Governance preset to v0.1.5 (#5640)
+- Add Spec Kit lifecycle for Jira bundle to community catalog (#5540)
+- Add specview — browser review for Spec Kit features extension to community catalog (#5636)
+- fix(artifacts): read artifact descriptions after a UTF-8 BOM (#5577)
+- Update Spec Status extension to v0.4.1 (#5576)
+- fix(presets): split replace-section lines only at Markdown line endings (#5572)
+- fix(init): keep other installed integrations on re-init (#5536)
+- fix(presets): detect command frontmatter after a UTF-8 BOM (#5568)
+- chore: release 1.4.5, begin 1.4.6.dev0 development (#5573)
+
+## [1.4.5] - 2026-11-25
+
+### Changed
+
+- fix(extensions): keep TOML command prompts identical to the body (#5570)
+- fix(scripts): reconfigure setup_plan.py streams as UTF-8 (#5569)
+- Update SpecKit Grill Me extension to v1.0.3 (#5565)
+- fix(extensions): parse command frontmatter after a UTF-8 BOM (#5562)
+- fix(extensions): fall back to in-memory archive when the unlinked download file can't be written (#5561)
+- fix(presets): report preset layers hidden by project overrides (#5560)
+- fix: accept UTF-8 BOM in bundler JSON readers (#5557)
+- fix(extensions): keep edited skill resources on an unforced integration switch (#5495)
+- fix(integrations): decode captured dispatch_command output as UTF-8 (#5535)
+- chore: migrate shared infrastructure writes to FileHelper (#5543)
+- fix(presets): resolve script artifacts through the CLI (#5415)
+- fix(scripts): reconfigure stdout and stderr as UTF-8 in setup_tasks.py (#5555)
+- docs: add spec-visualizer to community friends (#5549)
+- [Copilot Dreaming] Avoid rejecting valid extension IDs with digits (#5548)
+- fix(copilot): suppress discarded prompt hook output (#5547)
+- fix(scripts): emit raw UTF-8 bytes without newline mangling in resolve_template.py (#5539)
+- fix(auth): decode az and gh CLI credentials as UTF-8 in caller thread (#5500)
+- fix: allow more time for loopback TLS in integration tests (#5513)
+- Add Task Consolidation extension to community catalog (#5530)
+- chore: release 1.4.4, begin 1.4.5.dev0 development (#5537)
+
+## [1.4.4] - 2026-11-23
+
+### Changed
+
+- Update T-Shirt Sizing Gate to v0.2.1 (#5529)
+- Exit non-zero from integration upgrade when no integration is installed (#5526)
+- fix: prevent integration catalog removal under environment override (#5525)
+- Update Parallel Autonomous Run Governance preset to v0.2.13 (#5519)
+- fix(extensions): clarify the remove prompt when keeping config (#5518)
+- fix: close HTTP error responses in open_url (#5516) (#5517)
+- fix(presets): escape preset names in add status lines (#5511)
+- fix(extensions): fall back to the ID when add sees no name (#5510)
+- fix(powershell): preserve non-ASCII preset paths and manifest diagnostics in Resolve-TemplateContent (#5502)
+- fix(git): handle UTF-8 git output and narrow stderr pipes in remaining Python helpers (#5506)
+- fix(self): decode installer registry and verification subprocess output as UTF-8 (#5504)
+- fix: preserve FileHelper atomic writes for long names and strict modes (#5498)
+- Add ghp-lifecycle to community catalog (#5443)
+- fix(extensions): describe extension list options accurately (#5496)
+- Add Deliberate extension to community catalog (#5497)
+- refactor: use FileHelper for project root discovery (#5494)
+- chore: add FileHelper migration primitives and guard (#5484)
+- [bug-fix] Fix resume-stuck-running: persist resume state before log writes (#5492)
+- Add Spec Review Layout preset to community catalog (#5490)
+- chore: release 1.4.3, begin 1.4.4.dev0 development (#5491)
+
+## [1.4.3] - 2026-11-19
+
+### Changed
+
+- fix(extensions): report missing command files on install (#5479)
+- test(integrations): make unknown integration checks independent of network (#5486)
+- fix(git): handle non-ASCII branches over legacy pipes in create_new_feature_branch.py (#5475)
+- feat(extensions): copy declared resources into extension skills (#5383)
+- fix(integrations): keep shared scripts executable when the default integration changes (#5425)
+- fix(workflows): decode gh api output as UTF-8 in github step (#5477)
+- docs: sync Korean README with the current English README (#5473)
+- fix: preserve option-like feature descriptions (#5096) (#5124)
+- Update DocGuard — CDD Enforcement to v0.49.0 (#5472)
+- [extension] Add Spec Kit for GitHub Projects - human-gated lifecycle extension to community catalog (#5463)
+- fix(extensions): write -Json output of extension PowerShell helpers as ASCII (#5466)
+- fix(extensions): read git extension inputs as UTF-8 on Windows PowerShell 5.1 (#5390)
+- fix(integrations): roll back a built-in upgrade or init that fails before its manifest commit (#5402)
+- fix(agents): apply argument-hint and skill post-processing in render_skill_command (#5449)
+- feat(presets): add bounded Markdown section replacement (#5462)
+- [Copilot Dreaming] Prevent metadata-only download checks and unwarranted test demands (#5455)
+- feat(docs): host searchable community preset directory (#5461)
+- Add jira-lifecycle to community workflow catalog (#5434)
+- fix(workflows): preserve run artifacts on invalid startup inputs (#5435)
+- chore: release 1.4.2, begin 1.4.3.dev0 development (#5464)
+
 ## [1.4.2] - 2026-11-17
 
 ### Changed
