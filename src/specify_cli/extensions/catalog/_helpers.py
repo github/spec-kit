@@ -35,3 +35,27 @@ def load_catalog_command_config(project_root: Path, config_path: Path) -> dict:
         )
         raise typer.Exit(1)
     return config
+
+
+def displayed_catalog_names(catalogs: list) -> list[str]:
+    """Return the effective display name for each catalog entry.
+
+    Mirrors ``BaseCatalog._load_catalog_config`` so ``catalog add`` and
+    ``catalog remove`` match legacy whitespace-padded or blank entries by the
+    same name ``catalog list`` displays (including ``catalog-{n}`` fallbacks).
+    """
+    valid_count = 0
+    names: list[str] = []
+    for entry in catalogs:
+        if not isinstance(entry, dict):
+            names.append("")
+            continue
+        url = str(entry.get("url", "")).strip()
+        raw_name = entry.get("name")
+        stripped = str(raw_name).strip() if raw_name is not None else ""
+        if url:
+            valid_count += 1
+            names.append(stripped or f"catalog-{valid_count}")
+        else:
+            names.append(stripped)
+    return names

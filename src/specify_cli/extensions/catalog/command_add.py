@@ -10,7 +10,7 @@ from rich.markup import escape as _escape_markup
 
 from .. import _commands
 from . import catalog_app
-from ._helpers import load_catalog_command_config
+from ._helpers import displayed_catalog_names, load_catalog_command_config
 
 
 @catalog_app.command("add")
@@ -74,9 +74,10 @@ def catalog_add(
     }
 
     # Check for duplicate name
-    for existing in catalogs:
-        existing_name = existing.get("name") if isinstance(existing, dict) else None
-        if existing_name is not None and str(existing_name).strip() == name:
+    for existing, existing_display_name in zip(
+        catalogs, displayed_catalog_names(catalogs)
+    ):
+        if isinstance(existing, dict) and existing_display_name == name:
             if all(
                 existing.get(field) == entry[field]
                 for field in (

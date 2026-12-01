@@ -81,6 +81,40 @@ class TestExtensionCatalogAddCLI:
         assert duplicate.exit_code == 1, duplicate.output
         assert config_path.read_bytes() == original
 
+    def test_catalog_add_detects_legacy_blank_name_by_display_fallback(self, tmp_path):
+        (tmp_path / ".specify").mkdir()
+        config_path = tmp_path / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        {
+                            "name": "   ",
+                            "url": "https://example.com/a.json",
+                            "priority": 10,
+                            "install_allowed": False,
+                            "description": "",
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        original = config_path.read_bytes()
+        runner = CliRunner()
+        command = ["extension", "catalog", "add"]
+        with patch.object(Path, "cwd", return_value=tmp_path):
+            identical = runner.invoke(
+                app, [*command, "https://example.com/a.json", "--name", "catalog-1"]
+            )
+            conflict = runner.invoke(
+                app, [*command, "https://example.com/b.json", "--name", "catalog-1"]
+            )
+
+        assert identical.exit_code == 0, identical.output
+        assert conflict.exit_code == 1, conflict.output
+        assert config_path.read_bytes() == original
+
     def test_catalog_add_escapes_url_markup(self, tmp_path):
         """Catalog add should render user-supplied URLs literally."""
         from specify_cli import app
