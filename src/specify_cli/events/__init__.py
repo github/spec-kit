@@ -455,35 +455,41 @@ import * as path from 'path';
 // process.cwd() — OpenCode may be launched from a parent directory or host
 // another workspace, in which case process.cwd() points at the wrong project.
 let DISPATCHER = '';
-let INTERPRETER = '';
+let INTERPRETER: string[] = [];
 
-function canImportSpecifyCli(py: string): boolean {{
-  // R2: a project-local venv commonly lacks Spec Kit (installed globally or
-  // via uv tool). Probe the interpreter can import specify_cli before
-  // selecting it, so an unrelated venv doesn't shadow the PATH fallback.
+function interpreterRuns(candidate: string[], directory: string): boolean {{
   try {{
-    execFileSync(py, ['-c', 'import specify_cli'], {{
+    execFileSync(candidate[0], [...candidate.slice(1), ...{probe_args}], {{
+      cwd: directory,
       stdio: ['ignore', 'ignore', 'ignore'],
-      timeout: 10000,
+      timeout: {probe_timeout},
     }});
     return true;
   }} catch (e) {{
+    const failure = e as NodeJS.ErrnoException & {{ status?: number }};
+    if (!failure.code && typeof failure.status !== 'number') throw e;
     return false;
   }}
 }}
 
 function resolveDispatcher(directory: string): void {{
   DISPATCHER = path.join(directory, '.specify', 'events.py');
-  // Prefer a project-local venv interpreter that can import specify_cli (R2),
-  // then fall back to a platform-appropriate PATH interpreter (S2: python on
-  // Windows, where python3 is commonly absent; python3 on POSIX).
-  const venvPy = path.join(directory, '.venv', 'bin', 'python');
-  const venvWin = path.join(directory, '.venv', 'Scripts', 'python.exe');
-  INTERPRETER = (
-    (require('fs').existsSync(venvPy) && canImportSpecifyCli(venvPy) && venvPy) ||
-    (require('fs').existsSync(venvWin) && canImportSpecifyCli(venvWin) && venvWin) ||
-    (process.platform === 'win32' ? 'python' : 'python3')
-  ) as string;
+  const candidates: string[][] = {candidates};
+  if (process.platform === 'win32') candidates.push(['py', '-3']);
+  const running = process.platform === {host_platform} ? {running} : '';
+  if (running) candidates.push([running]);
+  INTERPRETER = [];
+  for (const candidate of candidates) {{
+    const resolved = [...candidate];
+    if (resolved[0].includes('/') || resolved[0].includes('\\\\')) {{
+      resolved[0] = path.resolve(directory, resolved[0]);
+    }}
+    if (interpreterRuns(resolved, directory)) {{
+      INTERPRETER = resolved;
+      return;
+    }}
+  }}
+  throw new Error({diagnostic});
 }}
 
 function runEvent(command: string, event: string, input: any, output: any, timeoutSec: number): string {{
@@ -497,7 +503,8 @@ function runEvent(command: string, event: string, input: any, output: any, timeo
     // returned so context-injection hooks (experimental.chat.system.transform,
     // chat.message) can push it into their outputs; stderr stays inherited so
     // dispatcher errors remain visible (C11).
-    return execFileSync(INTERPRETER, [DISPATCHER, command, event, String(timeoutSec)], {{
+    return execFileSync(INTERPRETER[0], [...INTERPRETER.slice(1), DISPATCHER, command, event, String(timeoutSec)], {{
+      cwd: path.dirname(path.dirname(DISPATCHER)),
       input: JSON.stringify({{ input, output }}),
       stdio: ['pipe', 'pipe', 'inherit'],
       encoding: 'utf-8',
@@ -708,8 +715,12 @@ def _resolve_event_command_argv(
         # .py files aren't directly executable on Windows; prefix the resolved
         # interpreter. argv is passed to subprocess.run(shell=False), so no
         # shell quoting is needed.
-        interpreter = IntegrationBase.resolve_python_interpreter(project_root)
-        return [interpreter, str(script_abs), *rest_args]
+        from ..hook_interpreters import interpreter_diagnostic, resolve_hook_interpreter
+
+        interpreter = resolve_hook_interpreter(project_root)
+        if interpreter is None:
+            raise ValueError(interpreter_diagnostic(f"event script {script_abs.name}"))
+        return [*interpreter, str(script_abs), *rest_args]
 
     if variant == "ps":
         # PowerShell scripts cannot be executed directly by
@@ -793,11 +804,11 @@ def resolve_and_run_event_command(
     if not template_path:
         logger.warning("Event command '%s' not found", command_name)
         return 0
-    argv = _resolve_event_command_argv(template_path, project_root, ext_id)
-    if not argv:
-        logger.warning("No script found for event command '%s'", command_name)
-        return 0
     try:
+        argv = _resolve_event_command_argv(template_path, project_root, ext_id)
+        if not argv:
+            logger.warning("No script found for event command '%s'", command_name)
+            return 0
         # ``payload`` reaches here already decoded from stdin's binary buffer
         # with an explicit ``utf-8`` (see event_run/dispatcher main()). Without
         # ``encoding=`` here, ``text=True`` re-encodes it for the child's
@@ -1163,36 +1174,6 @@ def collect_extension_events(project_root: Path) -> ResolvedEvents:
 
 # -- Writing/Merging Config (Integration domain) ---------------------------
 
-def _resolve_interpreter(project_root: Path) -> str:
-    """Resolve a portable Python interpreter for native hook commands (#16).
-
-    Delegates to ``IntegrationBase.resolve_python_interpreter`` so generated
-    commands honor the project venv and never hard-code ``python3`` (which is
-    commonly absent on Windows even when ``py.exe``/``python.exe`` exist).
-    """
-    from ..integrations.base import IntegrationBase
-    return IntegrationBase.resolve_python_interpreter(project_root)
-
-
-def _resolve_interpreter_for_target(target_os: str) -> str:
-    """Resolve a Python interpreter for a target OS, independent of the host (#S4).
-
-    Copilot's native config carries both a ``bash`` (POSIX) and a
-    ``powershell`` (Windows) variant in the same checked-in file. Resolving
-    both with the *host* interpreter writes a Linux venv path into the
-    PowerShell hook (or vice-versa), so the config fails on the other OS.
-    Each variant instead gets a portable interpreter for its target shell;
-    the dispatcher script's own ``_find_specify()`` does per-OS venv
-    resolution at runtime.
-    """
-    if target_os == "windows":
-        # Windows: ``python`` is the most portable on PATH; the py launcher
-        # (``py -3``) is the recommended fallback when ``python`` is absent.
-        return "python"
-    # POSIX (bash): ``python3`` is universally available.
-    return "python3"
-
-
 def _native_timeout(integration: IntegrationBase, timeout_seconds: Any) -> int:
     """Return the timeout in the unit the integration's native config expects.
 
@@ -1256,25 +1237,20 @@ def _dispatcher_command(
     Claude/Gemini/Qwen/Devin/Tabnine accept one ``command`` string (not a
     ``command``+``args`` split), so each adapter renders a complete invocation:
     ``<interpreter> <dispatcher> <command> <event> [<timeout>]``. The
-    interpreter is resolved portably (#16); Claude's dispatcher path is
-    prefixed with ``${CLAUDE_PROJECT_DIR}/`` (Claude expands it before shell
-    execution).
+    interpreter is resolved at execution time. Claude first enters
+    ``${CLAUDE_PROJECT_DIR}``, preserving its project-directory contract.
 
     ``target_os`` selects an OS-appropriate interpreter for adapters that emit
     both POSIX and Windows variants into one checked-in file (Copilot): ``host``
-    uses the host-resolved interpreter (venv-aware), while ``posix``/``windows``
-    emit portable interpreters so the config works on either OS (#S4).
-    ``cmd`` also uses the host-resolved interpreter but quotes for cmd.exe —
-    for agents that launch hooks through the native Windows shell (Vibe).
+    uses a POSIX-shell resolver with host-appropriate candidates, while
+    ``posix``/``windows`` render independent target-shell resolvers.
+    ``cmd`` wraps the PowerShell 5.1 resolver for native Windows shells.
 
     Each component is shell-quoted for the target shell (R2) so an interpreter
     path with spaces or a command/event containing shell metacharacters is
     passed as a single argument rather than reinterpreted by the native shell.
-    The Claude dispatcher is double-quoted (``"${CLAUDE_PROJECT_DIR}/..."``) so
-    the variable still expands but a project path with spaces doesn't
-    word-split (C2). For the explicit ``windows`` target (Copilot's
-    powershell field) the quoted interpreter is prefixed with PowerShell's
-    call operator ``&`` so the quoted command is actually invoked (C1).
+    Project paths and hook arguments stay quoted; PowerShell uses
+    ProcessStartInfo.Arguments to preserve native arguments on version 5.1.
 
     When *timeout_seconds* is given, the resolved timeout (in the
     integration's native unit) is appended as a 4th argument so the dispatcher
@@ -1291,27 +1267,9 @@ def _dispatcher_command(
     shape the agent's hook protocol requires. Plain-passthrough agents
     (Claude/Codex) declare no envelope and get no extra argument.
     """
-    if target_os in ("host", "cmd"):
-        # "cmd" is host-resolved too (venv-aware): it is selected only when
-        # generating on a Windows host for an agent that runs hooks through
-        # cmd.exe (Vibe), and differs from "host" purely in quoting style.
-        interpreter = _resolve_interpreter(project_root)
-    else:
-        interpreter = _resolve_interpreter_for_target(target_os)
-    q_interp = _shell_quote(interpreter, target_os)
-    q_command = _shell_quote(command_name, target_os)
-    q_event = _shell_quote(event_name, target_os)
-    if integration.key == "claude":
-        # C2: double-quote so ${CLAUDE_PROJECT_DIR} still expands (double
-        # quotes allow variable expansion in POSIX shells) but a project path
-        # containing spaces doesn't word-split.
-        dispatcher = '"${CLAUDE_PROJECT_DIR}/' + EVENTS_DISPATCHER_REL + '"'
-    else:
-        dispatcher = _shell_quote(EVENTS_DISPATCHER_REL, target_os)
-    # C1: PowerShell won't invoke a single-quoted command without the call
-    # operator. Prefix & for the explicit windows target only.
-    prefix = "& " if target_os == "windows" else ""
-    base = f"{prefix}{q_interp} {dispatcher} {q_command} {q_event}"
+    from ..hook_interpreters import render_hook_command
+
+    arguments = [EVENTS_DISPATCHER_REL, command_name, event_name]
     # Always emit the timeout (4th positional arg) so the dispatcher's argv
     # parsing stays aligned when an envelope (5th) or native_event (6th)
     # follows. Without it the envelope would land in the timeout slot and
@@ -1322,10 +1280,10 @@ def _dispatcher_command(
     # Gemini/Qwen/Tabnine and would yield 60000 seconds). The buffer is
     # applied to the native hook timeout field (in the adapter formatters)
     # so the agent's outer cap fires after the inner subprocess timeout.
-    base += f" {_shell_quote(str(resolved_timeout), target_os)}"
+    arguments.append(str(resolved_timeout))
     envelope = _context_envelope_for(integration, event_name)
     if envelope:
-        base += f" {_shell_quote(envelope, target_os)}"
+        arguments.append(envelope)
         # hookSpecificOutput requires the native hookEventName inside the
         # envelope (Qwen's hooks spec marks it mandatory; the Claude Code
         # hooks spec that Gemini/Tabnine/Devin derive from includes it).
@@ -1334,8 +1292,14 @@ def _dispatcher_command(
         if envelope == "hookSpecificOutput":
             native_event = getattr(integration, "CANONICAL_TO_NATIVE", {}).get(event_name, "")
             if native_event:
-                base += f" {_shell_quote(native_event, target_os)}"
-    return base
+                arguments.append(native_event)
+    command = render_hook_command(
+        arguments, target_os=target_os,
+        project_root=".",
+    )
+    if integration.key == "claude" and target_os not in {"windows", "cmd"}:
+        command = 'cd "${CLAUDE_PROJECT_DIR}/" && ' + command
+    return command
 
 
 def _context_envelope_for(integration: IntegrationBase, canonical_event: str) -> str | None:
@@ -1348,6 +1312,31 @@ def _context_envelope_for(integration: IntegrationBase, canonical_event: str) ->
     if canonical_event in mapping:
         return mapping[canonical_event]
     return mapping.get("*")
+
+
+def installed_hook_integrations(project_root: Path) -> set[str]:
+    """Return integration keys whose manifests own generated native hooks."""
+    from ..integrations.installer import safe_project_path
+    from ..integrations.manifest import IntegrationManifest
+
+    root = project_root.resolve()
+    directory = safe_project_path(root, ".specify/integrations")
+    keys: set[str] = set()
+    for path in directory.glob("*.manifest.json"):
+        safe_project_path(root, path.relative_to(root).as_posix())
+        key = path.name.removesuffix(".manifest.json")
+        if EVENTS_DISPATCHER_REL in IntegrationManifest.load(key, root).files:
+            keys.add(key)
+    return keys
+
+
+def preflight_integration_hooks(project_root: Path, integration_key: str) -> None:
+    """Reject missing interpreters only for integrations owning native hooks."""
+    from ..hook_interpreters import interpreter_diagnostic, resolve_hook_interpreter
+    if integration_key not in installed_hook_integrations(project_root):
+        return
+    if resolve_hook_interpreter(project_root) is None:
+        raise ValueError(interpreter_diagnostic(f"{integration_key} workflow hooks"))
 
 
 def install_integration_events(
@@ -1374,7 +1363,8 @@ def install_integration_events(
         if not isinstance(handlers, list):
             continue
         if ev in canonical_to_native:
-            filtered[ev] = handlers
+            if handlers:
+                filtered[ev] = handlers
         else:
             print(
                 f"\u26a0\ufe0f  {integration.key} does not support '{ev}' events; skipping",
@@ -1391,6 +1381,16 @@ def install_integration_events(
         _remove_native_event_hooks(integration, project_root, manifest)
         _cleanup_shared_dispatcher(integration, project_root, manifest, force=force)
         return []
+
+    from ..hook_interpreters import interpreter_diagnostic, resolve_hook_interpreter
+
+    if resolve_hook_interpreter(project_root) is None:
+        print(
+            "Warning: " + interpreter_diagnostic(
+                f"{integration.key} generated hooks ({', '.join(filtered)})"
+            ) + " Only the current environment was checked; other targets are unverified.",
+            file=sys.stderr,
+        )
 
     created: list[Path] = []
 
@@ -2125,8 +2125,21 @@ def _build_opencode_plugin(
             "    },"
         )
 
+    from ..hook_interpreters import (
+        PROBE_ARGS,
+        PROBE_TIMEOUT,
+        interpreter_candidates,
+        interpreter_diagnostic,
+    )
+
     return _TS_PLUGIN_TEMPLATE.format(
         buffer=EVENT_TIMEOUT_BUFFER,
+        candidates=json.dumps(interpreter_candidates(windows=False, running="")),
+        running=json.dumps(sys.executable),
+        host_platform=json.dumps(sys.platform),
+        probe_args=json.dumps(PROBE_ARGS),
+        probe_timeout=PROBE_TIMEOUT * 1000,
+        diagnostic=json.dumps(interpreter_diagnostic("OpenCode generated hooks")),
         event_entries="\n\n".join(event_entries),
         plugin_returns="\n".join(plugin_returns),
     )

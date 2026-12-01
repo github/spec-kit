@@ -286,6 +286,9 @@ class PromptStep(StepBase):
         project_root = (
             Path(context.project_root) if context.project_root else Path.cwd()
         )
+        from specify_cli.events import preflight_integration_hooks
+
+        preflight_integration_hooks(project_root, integration_key)
 
         exec_args = impl.build_exec_args(
             prompt,

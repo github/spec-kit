@@ -478,6 +478,34 @@ Spec Kit hooks rather than merely stopping new hook generation.
 Agent-specific guides identify native event configuration paths and
 limitations. These runtime events are distinct from extension command hooks.
 
+### Hook interpreter prerequisites
+
+Generated hooks select a working Python 3.11+ interpreter when they run, rather
+than assuming the executable available during installation is still usable.
+They try project-local `.venv/bin/python` and `.venv/Scripts/python.exe`, then
+`python3` and `python` on PATH. Windows also tries `py -3` before the generating
+CLI's interpreter, when that interpreter is applicable to the target platform.
+An executable that exists but cannot run is skipped. Hook failures after launch
+are reported normally and do not cause the hook to run again under a fallback.
+Launchers locate the project from the invocation directory or its ancestors, so
+project-local interpreters still work after relocation or from a subdirectory.
+
+Installing or refreshing native hooks warns if no candidate works on the current
+machine; otherwise valid setup still completes. This does not verify other
+operating systems represented in a generated configuration.
+
+Workflow run and resume check integrations with installed native hooks before
+starting steps. Any enabled applicable native handler counts, including an
+optional handler. Hook-disabled integrations, unrelated integrations, and
+shell-only workflows do not gain this prerequisite. Integration choices that
+depend on earlier step results are also checked immediately before dispatch.
+
+If a warning or error reports a missing hook interpreter, install Python 3.11+
+and expose `python3` or `python` on PATH (or `py -3` on Windows), or repair the
+project's `.venv`, then retry. After upgrading Specify, regenerate existing
+native hooks with `specify integration upgrade <key>` to install the fallback
+behavior.
+
 ## Workflow CLI Dispatch
 
 The agent guides distinguish IDE setup from workflow CLI support. Some IDE

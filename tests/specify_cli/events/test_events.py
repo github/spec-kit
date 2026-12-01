@@ -515,11 +515,10 @@ class TestClaudeJsonMerging:
         assert "args" not in inner
         assert "speckit.tdd.validate" in inner["command"]
         assert "pre_tool_use" in inner["command"]
-        # The dispatcher path must be prefixed with ${CLAUDE_PROJECT_DIR}/ for
-        # Claude, and double-quoted so a project path with spaces doesn't
-        # word-split (C2) while the variable still expands.
+        # Enter Claude's project before resolving project-relative candidates.
         assert "${CLAUDE_PROJECT_DIR}/" in inner["command"]
-        assert '"${CLAUDE_PROJECT_DIR}/.specify/events.py"' in inner["command"]
+        assert 'cd "${CLAUDE_PROJECT_DIR}/"' in inner["command"]
+        assert "speckit_python .specify/events.py" in inner["command"]
 
     def test_claude_emits_all_handlers_for_same_event(self, tmp_path):
         """#2: two handlers on the same event both appear in the native config."""
@@ -663,22 +662,20 @@ class TestCopilotJsonWriting:
         # args are shell-quoted for each target shell.
         assert "speckit.agent-context.update" in entry["powershell"]
         assert entry["bash"] != entry["powershell"]
-        # bash uses POSIX interpreter python3 (shlex.quote leaves safe tokens
-        # bare); powershell uses python single-quoted with the & call operator
-        # so the quoted command is actually invoked (C1).
-        assert entry["bash"].startswith("python3 ")
-        assert entry["powershell"].startswith("& 'python' ")
-        # PowerShell always single-quotes; POSIX leaves metacharacter-free
-        # identifiers bare (shlex.quote only quotes when needed).
-        assert "'speckit.agent-context.update'" in entry["powershell"]
+        # Each shell resolves its candidates at runtime, including launcher args.
+        assert entry["bash"].startswith("speckit_python()")
+        assert entry["powershell"].startswith("& {")
+        assert "speckit_probe python3" in entry["bash"]
+        assert "'py','-3'" in entry["powershell"]
+        assert "$hook.StartInfo.Arguments =" in entry["powershell"]
         assert "speckit.agent-context.update" in entry["bash"]
         # R2: native timeout gets the buffer (60 + 5 = 65) so the agent's
         # outer cap fires after the dispatcher's inner subprocess timeout.
         assert entry["timeoutSec"] == 65
         prompt = data["hooks"]["userPromptSubmitted"][0]
-        for shell in ("bash", "powershell"):
-            assert shlex.split(entry[shell])[-2:] == ["60", "additionalContext"]
-            assert shlex.split(prompt[shell])[-2:] == ["60", "suppress"]
+        for config, envelope in ((entry, "additionalContext"), (prompt, "suppress")):
+            assert shlex.split(config["bash"])[-2:] == ["60", envelope]
+            assert f"60 {envelope}');" in config["powershell"]
 
 
 # -- Cursor hooks.json version + matcher grouping (#7, S3) -------------------
@@ -988,11 +985,9 @@ class TestDispatcherCommandQuoting:
             CopilotIntegration(), tmp_path, "speckit.x.y", "session_start",
             target_os="windows",
         )
-        # PowerShell single-quoted literals, and the & call operator so the
-        # quoted interpreter is actually invoked (C1).
         assert cmd.startswith("& ")
-        assert "'speckit.x.y'" in cmd
-        assert "'session_start'" in cmd
+        assert "$hook.StartInfo.Arguments = " in cmd
+        assert ".specify/events.py speckit.x.y session_start" in cmd
 
     def test_host_target_never_emits_powershell_quotes(self, tmp_path):
         """C1: the host target uses POSIX quoting on every platform so a
@@ -1010,7 +1005,8 @@ class TestDispatcherCommandQuoting:
         cmd = _dispatcher_command(
             ClaudeIntegration(), tmp_path, "speckit.x.y", "stop", target_os="host",
         )
-        assert '"${CLAUDE_PROJECT_DIR}/.specify/events.py"' in cmd
+        assert 'cd "${CLAUDE_PROJECT_DIR}/"' in cmd
+        assert "speckit_python .specify/events.py" in cmd
 
 
 class TestTomlMatcherEscaping:
@@ -1395,14 +1391,14 @@ class TestOpencodePluginMerging:
         # execFileSync (argv, no shell) instead of a shell command string (C9).
         assert "execFileSync" in content
         assert "execSync(`" not in content
-        # R2: venv interpreter is probed for specify_cli importability before
-        # selection (an unrelated project venv shouldn't shadow the fallback).
-        assert "canImportSpecifyCli" in content
+        # The dispatcher supports a stdlib-only fallback, so a working project
+        # interpreter need not import the installed Specify package.
+        assert "interpreterRuns" in content
         # S2: the PATH fallback is python on Windows (python3 is commonly
         # absent there), python3 on POSIX.
         assert "process.platform === 'win32'" in content
-        assert "'python'" in content
-        assert "'python3'" in content
+        assert '"python"' in content
+        assert '"python3"' in content
 
     def test_opencode_ts_plugin_emits_all_handlers(self, tmp_path):
         """#2: multiple handlers on the same native event all invoke runEvent."""
