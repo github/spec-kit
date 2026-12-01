@@ -3547,6 +3547,31 @@ class TestExtensionManager:
         assert target.read_bytes() == saved
         assert ExtensionManager(project_dir).registry.is_installed("test-ext")
 
+    @pytest.mark.skipif(
+        os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+        reason="POSIX directory permissions; root bypasses them",
+    )
+    def test_remove_refused_for_read_only_extensions_dir_deletes_nothing(
+        self, extension_dir, project_dir
+    ):
+        """When ``extensions/`` cannot take the registry's staging file, an
+        uninstall fails before removing anything, even with --keep-config
+        and a writable extension directory."""
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        extensions_dir = project_dir / ".specify" / "extensions"
+        before = self._tree(project_dir)
+
+        extensions_dir.chmod(0o555)
+        try:
+            with pytest.raises(ExtensionError, match="Cannot write extension registry"):
+                ExtensionManager(project_dir).remove("test-ext", keep_config=True)
+        finally:
+            extensions_dir.chmod(0o755)
+
+        assert self._tree(project_dir) == before
+        assert ExtensionManager(project_dir).registry.is_installed("test-ext")
+
     def test_install_refused_for_symlinked_registry_writes_nothing(
         self, extension_dir, project_dir, temp_dir
     ):
