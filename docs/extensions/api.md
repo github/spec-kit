@@ -773,22 +773,22 @@ Python API, so they surface hooks in configured YAML order.
 ## Extension Hooks
 
 **Optional Hook**: {extension}
-Command: `/{command}`
+Command: `{invocation}`
 Description: {description}
 
 Prompt: {prompt}
-To execute: `/{command}`
+To execute: `{invocation}`
 ```
 
 Or for mandatory hooks:
 
 ```markdown
 **Automatic Hook**: {extension}
-Executing: `/{command}`
+Executing: `{invocation}`
 EXECUTE_COMMAND: {command}
 ```
 
-Write the invocation in the generic `/{command}` form shown above. For agents whose native invocation prefix is not `/`, Spec Kit rewrites that prefix when it generates the agent's skill files. That rewriting is a temporary compatibility fix rather than a supported extension API, and it may change or be removed without backward compatibility, so do not introduce new dependencies on it.
+`{invocation}` is the hook's `command` written the way the active agent invokes commands (for example `/speckit.git.commit`, `/speckit-git-commit` or `$speckit-git-commit`). Command templates that render hook blocks should not hard-code a `/` prefix; use `__SPECKIT_COMMAND_<NAME>__` to show the agent's invocation form, as described in [Referencing other commands](developing.md#referencing-other-commands).
 
 ---
 

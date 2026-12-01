@@ -25,18 +25,18 @@ You **MUST** consider the user input before proceeding (if not empty).
 - For each remaining hook, do **not** attempt to interpret or evaluate hook `condition` expressions:
   - If the hook has no `condition` field, or it is null/empty, treat the hook as executable
   - If the hook defines a non-empty `condition`, skip the hook and leave condition evaluation to the HookExecutor implementation
-- For each executable hook, output the following based on its `optional` flag:
+- For each executable hook, output the following based on its `optional` flag, where `{invocation}` is the hook's `command` written the way you invoke commands in this agent (for example, `speckit.git.commit` is invoked as `__SPECKIT_COMMAND_GIT_COMMIT__`):
   - **Optional hook** (`optional: true`):
 
     ```text
     ## Extension Hooks
 
     **Optional Pre-Hook**: {extension}
-    Command: `/{command}`
+    Command: `{invocation}`
     Description: {description}
 
     Prompt: {prompt}
-    To execute: `/{command}`
+    To execute: `{invocation}`
     ```
 
   - **Mandatory hook** (`optional: false`):
@@ -45,7 +45,7 @@ You **MUST** consider the user input before proceeding (if not empty).
     ## Extension Hooks
 
     **Automatic Pre-Hook**: {extension}
-    Executing: `/{command}`
+    Executing: `{invocation}`
     EXECUTE_COMMAND: {command}
 
     Wait for the result of the hook command before proceeding to the Goal.
@@ -251,18 +251,18 @@ After producing the result, check if `.specify/extensions.yml` exists in the pro
   - If the hook defines a non-empty `condition`, skip the hook and leave condition evaluation to the HookExecutor implementation
 - Report the convergence outcome (`converged` or `tasks_appended`) in-session before listing
   any hooks, so users can decide whether to run optional follow-up commands.
-- For each executable hook, output the following based on its `optional` flag:
+- For each executable hook, output the following based on its `optional` flag, where `{invocation}` is the hook's `command` written the way you invoke commands in this agent (for example, `speckit.git.commit` is invoked as `__SPECKIT_COMMAND_GIT_COMMIT__`):
   - **Optional hook** (`optional: true`):
 
     ```text
     ## Extension Hooks
 
     **Optional Hook**: {extension}
-    Command: `/{command}`
+    Command: `{invocation}`
     Description: {description}
 
     Prompt: {prompt}
-    To execute: `/{command}`
+    To execute: `{invocation}`
     ```
 
   - **Mandatory hook** (`optional: false`):
@@ -271,7 +271,7 @@ After producing the result, check if `.specify/extensions.yml` exists in the pro
     ## Extension Hooks
 
     **Automatic Hook**: {extension}
-    Executing: `/{command}`
+    Executing: `{invocation}`
     EXECUTE_COMMAND: {command}
     ```
     After emitting the block above you MUST actually invoke the hook and wait for it to finish before continuing. Run it the same way you would run the command yourself in this agent/session (the invocation may differ from the literal `{command}` id shown above, e.g. a skills-mode agent runs it as `/skill:speckit-...` or `$speckit-...`). Emitting the block alone does not run the hook.
