@@ -32,6 +32,7 @@ import typer
 
 from ..integrations._file_changes import unlink as _unlink_file, write_text as _write_text
 from ..hook_interpreters import (
+    HookInterpreterError,
     PROBE_TIMEOUT,
     interpreter_candidates,
     resolution_timeout_budget,
@@ -1401,7 +1402,9 @@ def preflight_integration_hooks(project_root: Path, integration_key: str) -> Non
     if integration_key not in installed_hook_integrations(project_root, {integration_key}):
         return
     if resolve_hook_interpreter(project_root) is None:
-        raise ValueError(interpreter_diagnostic(f"{integration_key} workflow hooks"))
+        raise HookInterpreterError(
+            interpreter_diagnostic(f"{integration_key} workflow hooks")
+        )
 
 
 def install_integration_events(

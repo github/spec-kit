@@ -13,6 +13,10 @@ PROBE_ARGS = ("-I", "-S", "-c", "import sys; sys.exit(sys.version_info < (3, 11)
 PROBE_TIMEOUT = 5
 
 
+class HookInterpreterError(ValueError):
+    """No supported hook interpreter can be executed."""
+
+
 def interpreter_candidates(
     *,
     windows: bool | None = None,

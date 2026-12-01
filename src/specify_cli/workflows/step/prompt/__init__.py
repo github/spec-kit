@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from specify_cli.hook_interpreters import HookInterpreterError
 from specify_cli.integrations._capture import run_captured
 from specify_cli.integrations.base import (
     DispatchSettingsError,
@@ -160,7 +161,7 @@ class PromptStep(StepBase):
                     "Prompt", config, exc, dispatch.sources
                 ),
             )
-        except ValueError as exc:
+        except HookInterpreterError as exc:
             output["exit_code"] = 1
             output["dispatched"] = False
             return StepResult(

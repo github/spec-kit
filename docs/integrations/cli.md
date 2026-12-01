@@ -504,8 +504,8 @@ starting steps. Any enabled applicable native handler counts, including an
 optional handler. Hook-disabled integrations, unrelated integrations, and
 shell-only workflows do not gain this prerequisite. Integration choices that
 depend on earlier step results are also checked immediately before dispatch.
-Dynamic dispatch failures are recorded through the normal workflow step error
-policy. Unrelated integration manifests are not loaded by these checks.
+Missing-interpreter failures during dynamic dispatch follow the normal workflow
+step error policy. Unrelated integration manifests are not loaded by these checks.
 
 If a warning or error reports a missing hook interpreter, install Python 3.11+
 and expose `python3` or `python` on PATH (or `py -3` on Windows), or repair the
