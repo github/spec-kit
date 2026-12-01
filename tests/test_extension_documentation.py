@@ -136,6 +136,22 @@ def test_dependencies_missing_metadata_and_integrity_guidance(catalog, has_diges
     assert "Source repository: Not provided" in detail
 
 
+@pytest.mark.parametrize(("requirement", "label"), [
+    ({}, "git &gt;=2 (optional)"),
+    ({"required": False}, "git &gt;=2 (optional)"),
+    ({"required": True}, "git &gt;=2"),
+])
+def test_tool_requirement_defaults_to_optional_in_generated_details(catalog, requirement, label):
+    data, path, docs = catalog
+    data["extensions"]["sample"]["requires"]["tools"] = [
+        {"name": "git", "version": ">=2", **requirement},
+    ]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    generator.generate(path, docs)
+    detail = (docs / "community/extensions/sample.md").read_text(encoding="utf-8")
+    assert f"<dt>Tool dependencies</dt><dd>{label}</dd>" in detail
+
+
 @pytest.mark.parametrize(("field", "value"), [
     ("id", "../escape"), ("name", None), ("author", ""), ("version", 1),
     ("download_url", "javascript:alert(1)"), ("repository", "https://u:p@example.com/repo"),

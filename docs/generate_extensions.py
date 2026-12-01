@@ -31,7 +31,7 @@ def tools(entry: dict) -> list[str]:
             name += " " + shared.text(tool["version"], "tool version")
         if "required" in tool and not isinstance(tool["required"], bool):
             raise ValueError("tool required must be a boolean")
-        if tool.get("required", True) is False:
+        if tool.get("required", False) is False:
             name += " (optional)"
         result.append(name)
     return result
