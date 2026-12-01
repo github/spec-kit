@@ -2,6 +2,31 @@
 
 <!-- insert new changelog below this comment -->
 
+## [1.4.6] - 2026-12-01
+
+### Changed
+
+- fix(presets): keep the next heading on its own line after replace-section (#5586)
+- fix: escape catalog names in catalog remove output (#5582)
+- Update Security Governance preset to v0.7.5 (#5656)
+- Add Spekkr Codec extension to community catalog (#5655)
+- Add GitLab Integration extension to community catalog (#5654)
+- feat(docs): generate community workflow step directory (#5648)
+- feat(docs): generate community workflow directory (#5645)
+- feat(docs): host searchable community bundle directory (#5644)
+- fix: substitute [DATE] in create-new-feature and setup-plan scripts (#5608)
+- chore(deps): bump DavidAnson/markdownlint-cli2-action (#5597)
+- chore(deps): bump the codeql-action group with 2 updates (#5595)
+- Update Project Statistics Governance preset to v0.1.5 (#5640)
+- Add Spec Kit lifecycle for Jira bundle to community catalog (#5540)
+- Add specview — browser review for Spec Kit features extension to community catalog (#5636)
+- fix(artifacts): read artifact descriptions after a UTF-8 BOM (#5577)
+- Update Spec Status extension to v0.4.1 (#5576)
+- fix(presets): split replace-section lines only at Markdown line endings (#5572)
+- fix(init): keep other installed integrations on re-init (#5536)
+- fix(presets): detect command frontmatter after a UTF-8 BOM (#5568)
+- chore: release 1.4.5, begin 1.4.6.dev0 development (#5573)
+
 ## [1.4.5] - 2026-11-25
 
 ### Changed
