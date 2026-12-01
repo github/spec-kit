@@ -471,8 +471,11 @@ def test_native_event_formats_install_update_and_remove_owned_handlers(
 
             for hook in tomllib.loads(content)["hooks"]:
                 command = hook["command"]
-                if command.startswith("powershell.exe -NoProfile -NonInteractive -EncodedCommand "):
-                    content += base64.b64decode(command.rsplit(" ", 1)[1]).decode("utf-16-le")
+                if "-EncodedCommand " in command:
+                    import re
+
+                    encoded = re.search(r"-EncodedCommand ([A-Za-z0-9+/=]+)", command).group(1)
+                    content += base64.b64decode(encoded).decode("utf-16-le")
         return content
 
     install_integration_events(
@@ -677,21 +680,22 @@ class TestCopilotJsonWriting:
         # args are shell-quoted for each target shell.
         assert "speckit.agent-context.update" in entry["powershell"]
         assert entry["bash"] != entry["powershell"]
-        # Each shell resolves its candidates at runtime, including launcher args.
+        # Both shells read the current environment, not setup-machine paths.
         assert entry["bash"].startswith("speckit_python()")
         assert entry["powershell"].startswith("& {")
-        assert "speckit_probe python3" in entry["bash"]
-        assert "Exe='py';Prefix='-3'" in entry["powershell"]
+        assert "SPEC_KIT_INTERPRETER_PYTHON:-python3" in entry["bash"]
+        assert "$env:SPEC_KIT_INTERPRETER_PYTHON" in entry["powershell"]
+        assert "$exe = 'python'" in entry["powershell"]
         assert "$hook.StartInfo.Arguments =" in entry["powershell"]
         assert "speckit.agent-context.update" in entry["bash"]
-        # Preserve handler time after all bounded interpreter-resolution stages.
+        # Preserve the existing handler-cleanup buffer.
         from specify_cli.events import EVENT_TIMEOUT_BUFFER
 
         assert entry["timeoutSec"] == 60 + EVENT_TIMEOUT_BUFFER
         prompt = data["hooks"]["userPromptSubmitted"][0]
         for config, envelope in ((entry, "additionalContext"), (prompt, "suppress")):
             assert shlex.split(config["bash"])[-2:] == ["60", envelope]
-            assert f"60 {envelope}');" in config["powershell"]
+            assert f"60 {envelope}';" in config["powershell"]
 
 
 # -- Cursor hooks.json version + matcher grouping (#7, S3) -------------------
@@ -1380,18 +1384,15 @@ class TestOpencodePluginMerging:
         assert "output.parts[output.parts.length - 1]?.id" in content
         assert '?? "prt_"' in content
 
-    def test_opencode_ts_plugin_resolves_interpreter_and_directory_at_load(self, tmp_path):
-        """C8/C9: the dispatcher + interpreter are resolved per-project at
-        plugin load from the `directory` OpenCode passes (not process.cwd()),
-        preferring a project venv, and the dispatcher is launched via
-        execFileSync (argv, no shell)."""
+    def test_opencode_ts_plugin_selects_runtime_override_and_project_directory(self, tmp_path):
+        """The plugin uses the supplied project and runtime environment, not a venv scan."""
         integration = OpencodeIntegration()
         manifest = MagicMock(spec=IntegrationManifest)
         manifest.files = {}
         manifest.record_file = MagicMock()
         manifest.record_existing = MagicMock()
 
-        # Create a project venv so the plugin's runtime resolver prefers it.
+        # An existing venv does not change the selection rule.
         venv_bin = tmp_path / ".venv" / "bin" / "python"
         venv_bin.parent.mkdir(parents=True)
         venv_bin.write_text("#!/bin/sh\n")
@@ -1399,22 +1400,18 @@ class TestOpencodePluginMerging:
         events = {"session_start": [{"command": "speckit.boot"}]}
         install_integration_events(integration, tmp_path, manifest, events)
         content = (tmp_path / ".opencode/plugin/speckit-events.ts").read_text()
-        # Runtime venv-interpreter preference is baked into the resolver.
-        assert ".venv" in content and "python" in content
+        assert ".venv" not in content
+        assert "process.env.SPEC_KIT_INTERPRETER_PYTHON" in content
         # Dispatcher is resolved from `directory`, not process.cwd() (C8).
         assert "path.join(process.cwd()" not in content
         assert "directory" in content
         # execFileSync (argv, no shell) instead of a shell command string (C9).
         assert "execFileSync" in content
         assert "execSync(`" not in content
-        # The dispatcher supports a stdlib-only fallback, so a working project
-        # interpreter need not import the installed Specify package.
-        assert "interpreterRuns" in content
-        # S2: the PATH fallback is python on Windows (python3 is commonly
-        # absent there), python3 on POSIX.
+        assert "interpreterRuns" not in content
         assert "process.platform === 'win32'" in content
-        assert '"python"' in content
-        assert '"python3"' in content
+        assert "'python'" in content
+        assert "'python3'" in content
 
     def test_opencode_ts_plugin_emits_all_handlers(self, tmp_path):
         """#2: multiple handlers on the same native event all invoke runEvent."""
@@ -1643,6 +1640,8 @@ class TestCommandRunner:
 
         argv = _resolve_event_command_argv(cmd_dir / "boot.md", tmp_path, None)
         assert argv is not None
+        variant, argv = argv
+        assert variant == "py"
         # Interpreter first, then the .specify-anchored script path. Compare in
         # POSIX form so the assertion holds on Windows (backslash paths) too.
         assert len(argv) >= 2
@@ -1650,15 +1649,7 @@ class TestCommandRunner:
         assert ".specify" in argv[1]
 
     def test_unparseable_script_command_returns_none(self, tmp_path):
-        """A ``scripts:`` value shlex cannot tokenize must resolve to no argv.
-
-        The generated dispatcher's ``_resolve_argv`` twin wraps its
-        ``shlex.split`` in ``except ValueError: return None``, but the
-        CLI-side resolver did not: an unclosed quote in a ``scripts:``
-        frontmatter value raised a raw ``ValueError: No closing quotation``
-        through ``resolve_and_run_event_command`` instead of degrading to
-        "no runnable script" like every other malformed-input case here.
-        """
+        """An unclosed quote declares no runnable script."""
         from specify_cli.events import _resolve_event_command_argv
 
         cmd_dir = tmp_path / ".specify" / "templates" / "commands"
@@ -1723,10 +1714,8 @@ class TestCommandRunner:
         assert argv is None
 
     def test_ps_variant_prefixed_with_powershell_launcher(self, tmp_path, monkeypatch):
-        """S6: the ps variant prefixes argv with pwsh/powershell -File so
-        subprocess.run(shell=False) can execute the .ps1 script."""
+        """The ps variant uses its explicit executable and a separate -File."""
         from specify_cli.events import _resolve_event_command_argv
-        import shutil as _shutil
 
         cmd_dir = tmp_path / ".specify" / "templates" / "commands"
         cmd_dir.mkdir(parents=True)
@@ -1742,32 +1731,18 @@ class TestCommandRunner:
         ps_dir.mkdir(parents=True)
         (ps_dir / "boot.ps1").write_text("exit 0\n", encoding="utf-8")
 
-        # The argv contract under test does not depend on a real PowerShell
-        # install; pin the launcher (mirroring the no-launcher sibling below)
-        # so the test runs on platforms without pwsh/powershell on PATH.
-        monkeypatch.setattr(
-            _shutil, "which", lambda name: "/usr/bin/pwsh" if name == "pwsh" else None
-        )
+        monkeypatch.setenv("SPEC_KIT_INTERPRETER_POWERSHELL", "chosen-powershell")
 
         argv = _resolve_event_command_argv(cmd_dir / "boot.md", tmp_path, None)
         assert argv is not None
-        # Launcher (pwsh or powershell), -File, then the .specify-anchored
-        # script. shutil.which may return a full path with an .EXE suffix on
-        # Windows, so match by stem (case-insensitive).
-        assert PurePath(argv[0]).stem.lower() in ("pwsh", "powershell")
+        variant, argv = argv
+        assert variant == "ps"
+        assert argv[0] == "chosen-powershell"
         assert argv[1] == "-File"
         assert PurePath(argv[2]).as_posix().endswith(".specify/scripts/powershell/boot.ps1")
 
-    def test_ps_variant_returns_none_when_no_launcher_available(self, tmp_path, monkeypatch):
-        """When NEITHER pwsh nor powershell is on PATH, the resolver must
-        degrade to "no argv" like every other failure branch in this
-        function — not fall back to a bare "pwsh" string, which would make
-        subprocess.run() raise FileNotFoundError instead of the caller's
-        clean "No script found for event command" warning.
-
-        The generated dispatcher's documented stdlib mirror, `_resolve_argv`,
-        already does this correctly (`if not launcher: return None`).
-        """
+    def test_ps_variant_does_not_probe_before_execution(self, tmp_path, monkeypatch):
+        """A missing interpreter remains an execution error, not a missing script."""
         from specify_cli.events import _resolve_event_command_argv
         import shutil as _shutil
 
@@ -1786,8 +1761,12 @@ class TestCommandRunner:
         (ps_dir / "boot.ps1").write_text("exit 0\n", encoding="utf-8")
 
         monkeypatch.setattr(_shutil, "which", lambda name: None)
+        monkeypatch.delenv("SPEC_KIT_INTERPRETER_POWERSHELL", raising=False)
         argv = _resolve_event_command_argv(cmd_dir / "boot.md", tmp_path, None)
-        assert argv is None
+        assert argv is not None
+        variant, argv = argv
+        assert variant == "ps"
+        assert argv[0] == ("powershell.exe" if os.name == "nt" else "pwsh")
 
     def test_run_command_executes_with_project_root_cwd(self, tmp_path):
         """R1: the event command runs with cwd set to the project root, not the
@@ -1823,10 +1802,8 @@ class TestCommandRunner:
         recorded = out_file.read_text().strip()
         assert Path(recorded).resolve() == tmp_path.resolve()
 
-    def test_dispatcher_is_self_contained(self, tmp_path):
-        """R1: the generated dispatcher prefers `import specify_cli` (durable
-        install) and falls back to an inline stdlib resolver so it works
-        without a persistent `specify` executable (e.g. one-time uvx)."""
+    def test_dispatcher_requires_specify_without_inline_fallback(self, tmp_path):
+        """Generated hooks import the installed resolver without rediscovering Python."""
         integration = ClaudeIntegration()
         manifest = MagicMock(spec=IntegrationManifest)
         manifest.files = {}
@@ -1841,16 +1818,15 @@ class TestCommandRunner:
         assert "EVENT_SCRIPT_PATH_CONFINEMENT" in content
         assert "from specify_cli.events import" in content
         assert "resolve_and_run_event_command" in content
-        assert "except (ImportError, TypeError):" in content
-        # Inline stdlib fallback resolver for one-time/temporary installs.
-        assert "_run_inline" in content
-        assert "_find_command_template" in content
+        assert "except (ImportError, TypeError, SyntaxError) as exc:" in content
+        assert "_run_inline" not in content
+        assert "_delegate_full_resolver" not in content
+        assert "SPEC_KIT_INTERPRETER_PYTHON" in content
         # No dependency on a persistent `specify` executable.
         assert '["specify"]' not in content
 
-    def test_dispatcher_inline_fallback_runs_script(self, tmp_path):
-        """R1: with specify_cli.events NOT importable, the inline resolver
-        finds the command template and runs its script (stdlib only)."""
+    def test_dispatcher_missing_specify_does_not_run_script(self, tmp_path):
+        """A missing runtime package fails clearly instead of substituting a parser."""
         import subprocess as _sp
         import sys as _sys
 
@@ -1884,10 +1860,7 @@ class TestCommandRunner:
         if platform.system().lower().startswith("win"):
             return  # sh is POSIX
 
-        # Force the inline fallback: shadow `specify_cli` with an empty package
-        # (no `events` submodule) so `from specify_cli.events import ...` raises
-        # ModuleNotFoundError (an ImportError subclass), simulating a one-time
-        # install where the package is unavailable at runtime.
+        # Hide Specify to exercise the runtime dependency failure.
         fake_dir = tmp_path / "_fake"
         (fake_dir / "specify_cli").mkdir(parents=True)
         (fake_dir / "specify_cli" / "__init__.py").write_text("", encoding="utf-8")
@@ -1901,9 +1874,10 @@ class TestCommandRunner:
             env=env,
             cwd=str(tmp_path),
         )
-        # The inline resolver ran the script with the payload.
-        assert out_file.exists(), f"inline fallback did not run script; stderr={result.stderr!r} rc={result.returncode}"
-        assert out_file.read_text() == '{"tool_name":"x"}'
+        assert result.returncode == 2
+        assert not out_file.exists()
+        assert "SPEC_KIT_INTERPRETER_PYTHON" in result.stderr
+        assert "Install or repair" in result.stderr
 
     def test_dispatcher_ignores_stale_specify_cli_without_confinement(self, tmp_path):
         """A generated dispatcher must not delegate to an older specify_cli
@@ -2072,23 +2046,8 @@ class TestCommandRunner:
         assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
         assert out_file.read_bytes() == payload.encode("utf-8")
 
-    def test_dispatcher_inline_fallback_preserves_non_ascii_payload(self, tmp_path):
-        """The self-contained stdlib fallback (``_run_inline`` — used when
-        ``specify_cli`` is not importable, e.g. a one-time ``uvx`` init) must
-        preserve a non-ASCII payload byte-for-byte too, not just the
-        preferred delegated path.
-
-        In a dev environment where ``specify_cli`` IS importable, the
-        dispatcher always delegates to the installed
-        ``resolve_and_run_event_command`` and ``_run_inline`` is never
-        reached, so a bug isolated to ``_run_inline`` alone would not be
-        caught by ``test_dispatcher_underlimit_stdin_still_runs``. This test
-        forces the fallback the same way
-        ``test_dispatcher_ignores_stale_specify_cli_without_confinement``
-        does: a stale shadow package on PYTHONPATH lacking
-        EVENT_SCRIPT_PATH_CONFINEMENT, so the confinement check ImportErrors
-        out of delegation.
-        """
+    def test_dispatcher_dependency_error_preserves_non_ascii_context(self, tmp_path):
+        """An incompatible package fails without executing a Unicode-named event."""
         import subprocess as _sp
         import sys as _sys
 
@@ -2133,7 +2092,7 @@ class TestCommandRunner:
 
         payload = '{"key": "café"}'  # non-ASCII exercises the utf-8 round trip
         result = _sp.run(
-            [_sys.executable, str(dispatcher), "speckit.boot", "session_start", "60"],
+            [_sys.executable, str(dispatcher), "speckit.caf\u00e9", "session_start", "60"],
             input=payload,
             capture_output=True,
             text=True,
@@ -2141,8 +2100,10 @@ class TestCommandRunner:
             env=env,
             cwd=str(tmp_path),
         )
-        assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
-        assert out_file.read_bytes() == payload.encode("utf-8")
+        assert result.returncode == 2
+        assert "speckit.caf\u00e9" in result.stderr
+        assert "SPEC_KIT_INTERPRETER_PYTHON" in result.stderr
+        assert not out_file.exists()
 
     def test_dispatcher_threads_per_handler_timeout(self, tmp_path):
         """S4: the generated dispatcher reads an optional 4th timeout arg and
@@ -2188,9 +2149,8 @@ class TestCommandRunner:
         assert " 60" in cmd
         assert " 60000" not in cmd
 
-    def test_sh_variant_uses_launcher_on_windows(self, tmp_path):
-        """S5: on Windows the sh variant prefixes a bash/sh launcher so
-        subprocess.run(shell=False) can execute the .sh script."""
+    def test_sh_variant_uses_bash_on_all_platforms(self, tmp_path):
+        """The selected Bash executable owns sh execution on every platform."""
         from specify_cli.events import _resolve_event_command_argv
 
         cmd_dir = tmp_path / ".specify" / "templates" / "commands"
@@ -2205,12 +2165,9 @@ class TestCommandRunner:
 
         argv = _resolve_event_command_argv(cmd_dir / "boot.md", tmp_path, None)
         assert argv is not None
-        # On POSIX the script runs directly; on Windows a launcher prefixes it.
-        if platform.system().lower().startswith("win"):
-            assert PurePath(argv[0]).stem.lower() in ("bash", "sh")
-            assert PurePath(argv[1]).as_posix().endswith(".specify/scripts/bash/boot.sh")
-        else:
-            assert PurePath(argv[0]).as_posix().endswith(".specify/scripts/bash/boot.sh")
+        variant, argv = argv
+        assert variant == "sh" and argv[0] == "bash"
+        assert PurePath(argv[1]).as_posix().endswith(".specify/scripts/bash/boot.sh")
 
     def test_absolute_script_token_returns_none(self, tmp_path):
         """An absolute first ``scripts:`` token must not run a host binary."""
@@ -2273,7 +2230,9 @@ class TestCommandRunner:
         argv = _resolve_event_command_argv(cmd_dir / "boot.md", tmp_path, ext_id)
 
         assert argv is not None
-        script_arg = argv[1] if platform.system().lower().startswith("win") else argv[0]
+        variant, argv = argv
+        assert variant == "sh"
+        script_arg = argv[1]
         assert PurePath(script_arg).as_posix().endswith(".specify/scripts/bash/helper.sh")
 
     def test_symlink_escape_returns_none(self, tmp_path):
@@ -2323,14 +2282,14 @@ class TestCommandRunner:
         assert argv is None
 
     def test_dispatcher_template_confines_script_token(self):
-        """The stdlib fallback dispatcher must carry the same confinement."""
+        """The dispatcher requires the full resolver's confinement contract."""
         from specify_cli.events import _EVENTS_DISPATCHER_TEMPLATE
 
-        assert "_script_under_base" in _EVENTS_DISPATCHER_TEMPLATE
-        assert "PureWindowsPath" in _EVENTS_DISPATCHER_TEMPLATE
+        assert "EVENT_SCRIPT_PATH_CONFINEMENT as _confine_ok" in _EVENTS_DISPATCHER_TEMPLATE
+        assert "if _confine_ok is not True:" in _EVENTS_DISPATCHER_TEMPLATE
 
-    def test_dispatcher_inline_rejects_absolute_script(self, tmp_path):
-        """Inline fallback must not execute an absolute first ``scripts:`` token."""
+    def test_dispatcher_rejects_absolute_script(self, tmp_path):
+        """The installed resolver must reject an absolute scripts token."""
         import subprocess as _sp
         import sys as _sys
 
@@ -2363,11 +2322,7 @@ class TestCommandRunner:
             "---\nBody\n",
             encoding="utf-8",
         )
-        fake_dir = tmp_path / "_fake"
-        (fake_dir / "specify_cli").mkdir(parents=True)
-        (fake_dir / "specify_cli" / "__init__.py").write_text("", encoding="utf-8")
         env = dict(os.environ)
-        env["PYTHONPATH"] = str(fake_dir)
         result = _sp.run(
             [_sys.executable, str(dispatcher), "speckit.boot", "session_start", "60"],
             input="{}",

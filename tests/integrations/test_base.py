@@ -1,6 +1,7 @@
 """Tests for IntegrationOption, IntegrationBase, MarkdownIntegration, and primitives."""
 
 import inspect
+import os
 import shlex
 import sys
 from types import SimpleNamespace
@@ -473,64 +474,55 @@ class TestResolveCommandRefs:
 
 
 class TestResolvePythonInterpreter:
-    def test_returns_python_on_path(self, monkeypatch):
-        # Positive: when python3 is on PATH it is preferred over python.
-        # Pin a POSIX platform so the Windows stub probe (tested separately
-        # below) does not reject the fake PATH entries on Windows CI.
-        def fake_which(name):
-            return f"/usr/bin/{name}" if name in ("python3", "python") else None
-
-        monkeypatch.setattr("specify_cli.integrations.base.sys.platform", "linux")
+    def test_explicit_name_does_not_require_path_lookup(self, monkeypatch):
+        monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", "python3")
         monkeypatch.setattr(
-            "specify_cli.integrations.base.shutil.which", fake_which
+            "specify_cli.integrations.base.shutil.which",
+            lambda name: pytest.fail("unexpected interpreter lookup"),
         )
         assert IntegrationBase.resolve_python_interpreter() == "python3"
 
-    def test_falls_back_to_python_when_no_python3(self, monkeypatch):
-        def fake_which(name):
-            return "/usr/bin/python" if name == "python" else None
-
-        monkeypatch.setattr("specify_cli.integrations.base.sys.platform", "linux")
+    def test_missing_default_does_not_choose_another_name(self, monkeypatch):
+        monkeypatch.delenv("SPEC_KIT_INTERPRETER_PYTHON", raising=False)
         monkeypatch.setattr(
-            "specify_cli.integrations.base.shutil.which", fake_which
+            "specify_cli.integrations.base.shutil.which", lambda name: "/other/python"
         )
-        assert IntegrationBase.resolve_python_interpreter() == "python"
+        assert IntegrationBase.resolve_python_interpreter() == ("python" if os.name == "nt" else "python3")
 
-    def test_falls_back_to_sys_executable_when_nothing_found(self, monkeypatch):
-        # Negative: nothing on PATH and no venv -> the running interpreter
-        # (sys.executable) is used so the command works in this environment.
+    def test_running_interpreter_is_not_a_fallback(self, monkeypatch):
+        monkeypatch.delenv("SPEC_KIT_INTERPRETER_PYTHON", raising=False)
         monkeypatch.setattr(
             "specify_cli.integrations.base.shutil.which", lambda name: None
         )
         monkeypatch.setattr(
             "specify_cli.integrations.base.sys.executable", "/opt/py/bin/python"
         )
-        assert IntegrationBase.resolve_python_interpreter() == "/opt/py/bin/python"
+        assert IntegrationBase.resolve_python_interpreter() == ("python" if os.name == "nt" else "python3")
 
-    def test_falls_back_to_python3_when_no_interpreter_at_all(self, monkeypatch):
-        # Negative edge: neither PATH nor sys.executable resolves.
+    def test_selection_does_not_require_an_installed_interpreter(self, monkeypatch):
+        monkeypatch.delenv("SPEC_KIT_INTERPRETER_PYTHON", raising=False)
         monkeypatch.setattr(
             "specify_cli.integrations.base.shutil.which", lambda name: None
         )
         monkeypatch.setattr(
             "specify_cli.integrations.base.sys.executable", ""
         )
-        assert IntegrationBase.resolve_python_interpreter() == "python3"
+        assert IntegrationBase.resolve_python_interpreter() == ("python" if os.name == "nt" else "python3")
 
-    def test_prefers_project_venv_posix(self, monkeypatch, tmp_path):
+    def test_ignores_project_venv_posix(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("SPEC_KIT_INTERPRETER_PYTHON", raising=False)
         venv_python = tmp_path / ".venv" / "bin" / "python"
         venv_python.parent.mkdir(parents=True)
         venv_python.write_text("")
-        # Even if python3 is on PATH, the project venv wins. The returned
-        # path is relative to the project root for portability.
         monkeypatch.setattr(
             "specify_cli.integrations.base.shutil.which",
             lambda name: "/usr/bin/python3",
         )
         result = IntegrationBase.resolve_python_interpreter(tmp_path)
-        assert result == ".venv/bin/python"
+        assert result == ("python" if os.name == "nt" else "python3")
 
-    def test_prefers_project_venv_windows(self, monkeypatch, tmp_path):
+    def test_ignores_project_venv_windows(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("SPEC_KIT_INTERPRETER_PYTHON", raising=False)
         venv_python = tmp_path / ".venv" / "Scripts" / "python.exe"
         venv_python.parent.mkdir(parents=True)
         venv_python.write_text("")
@@ -538,85 +530,43 @@ class TestResolvePythonInterpreter:
             "specify_cli.integrations.base.shutil.which", lambda name: None
         )
         result = IntegrationBase.resolve_python_interpreter(tmp_path)
-        assert result == ".venv/Scripts/python.exe"
+        assert result == ("python" if os.name == "nt" else "python3")
 
     def test_ignores_missing_venv(self, monkeypatch, tmp_path):
-        # Negative: no venv directory -> PATH resolution is used instead.
-        monkeypatch.setattr("specify_cli.integrations.base.sys.platform", "linux")
+        monkeypatch.delenv("SPEC_KIT_INTERPRETER_PYTHON", raising=False)
         monkeypatch.setattr(
             "specify_cli.integrations.base.shutil.which",
             lambda name: "/usr/bin/python3" if name == "python3" else None,
         )
-        assert IntegrationBase.resolve_python_interpreter(tmp_path) == "python3"
+        assert IntegrationBase.resolve_python_interpreter(tmp_path) == ("python" if os.name == "nt" else "python3")
 
-    def test_windows_skips_store_alias_stub(self, monkeypatch):
-        # On Windows, python3 on PATH may be the Microsoft Store App
-        # Execution Alias stub: it exists but only prints an installer
-        # hint and exits non-zero. Existence is not enough; the
-        # interpreter must actually run (mirrors #3304 for the CLI).
-        monkeypatch.setattr("specify_cli.integrations.base.sys.platform", "win32")
-        monkeypatch.setattr(
-            "specify_cli.integrations.base.shutil.which",
-            lambda name: f"C:\\WindowsApps\\{name}.exe"
-            if name in ("python3", "python")
-            else None,
-        )
-        monkeypatch.setattr(
-            IntegrationBase, "_interpreter_runs", staticmethod(lambda path: False)
-        )
-        monkeypatch.setattr(
-            "specify_cli.integrations.base.sys.executable", "C:\\Python\\python.exe"
-        )
-        result = IntegrationBase.resolve_python_interpreter()
-        assert result == "C:\\Python\\python.exe"
+    def test_explicit_launcher_does_not_gain_arguments(self, monkeypatch):
+        monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", "py")
+        assert IntegrationBase.resolve_python_interpreter() == "py"
 
-    def test_windows_keeps_working_interpreter(self, monkeypatch):
-        # Positive: a real python3 on Windows PATH passes the run check.
-        monkeypatch.setattr("specify_cli.integrations.base.sys.platform", "win32")
-        monkeypatch.setattr(
-            "specify_cli.integrations.base.shutil.which",
-            lambda name: f"C:\\Python\\{name}.exe" if name == "python3" else None,
-        )
-        monkeypatch.setattr(
-            IntegrationBase, "_interpreter_runs", staticmethod(lambda path: True)
-        )
-        assert IntegrationBase.resolve_python_interpreter() == "python3"
+    def test_absolute_override_keeps_spaces(self, monkeypatch, tmp_path):
+        selected = str(tmp_path / "Python with spaces" / "python.exe")
+        monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", selected)
+        assert IntegrationBase.resolve_python_interpreter(tmp_path) == selected
 
-    def test_windows_stub_python3_falls_through_to_working_python(self, monkeypatch):
-        # python3 is the stub but python is a real install: pick python.
-        monkeypatch.setattr("specify_cli.integrations.base.sys.platform", "win32")
-        monkeypatch.setattr(
-            "specify_cli.integrations.base.shutil.which",
-            lambda name: f"C:\\somewhere\\{name}.exe"
-            if name in ("python3", "python")
-            else None,
-        )
-        monkeypatch.setattr(
-            IntegrationBase,
-            "_interpreter_runs",
-            staticmethod(lambda path: path.endswith("python.exe")),
-        )
-        assert IntegrationBase.resolve_python_interpreter() == "python"
+    def test_relative_override_uses_project_root(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", "tools/python")
+        assert IntegrationBase.resolve_python_interpreter(tmp_path) == str(tmp_path / "tools/python")
 
-    def test_posix_does_not_spawn_run_check(self, monkeypatch):
-        # Non-Windows platforms have no App Execution Alias; existence
-        # on PATH stays sufficient and no subprocess is spawned.
-        monkeypatch.setattr("specify_cli.integrations.base.sys.platform", "linux")
-        monkeypatch.setattr(
-            "specify_cli.integrations.base.shutil.which",
-            lambda name: "/usr/bin/python3" if name == "python3" else None,
-        )
-
-        def boom(path):
-            raise AssertionError("run check must not execute on POSIX")
+    def test_does_not_spawn_run_check(self, monkeypatch):
+        monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", "chosen-python")
 
         monkeypatch.setattr(
-            IntegrationBase, "_interpreter_runs", staticmethod(boom)
+            "subprocess.run", lambda *a, **k: pytest.fail("unexpected probe")
         )
-        assert IntegrationBase.resolve_python_interpreter() == "python3"
+        assert IntegrationBase.resolve_python_interpreter() == "chosen-python"
 
 
 class TestProcessTemplatePyScriptType:
+    @pytest.fixture(autouse=True)
+    def _python_override(self, monkeypatch):
+        monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", "python3")
+
     CONTENT = (
         "---\n"
         "scripts:\n"
@@ -672,8 +622,8 @@ class TestProcessTemplatePyScriptType:
             "specify_cli.integrations.base.shutil.which", lambda name: None
         )
         monkeypatch.setattr(
-            "specify_cli.integrations.base.sys.executable",
-            interpreter,
+            IntegrationBase, "resolve_python_interpreter",
+            staticmethod(lambda project_root=None: interpreter),
         )
         monkeypatch.setattr(
             "specify_cli.integrations.base.os", SimpleNamespace(name="posix")
@@ -693,14 +643,15 @@ class TestProcessTemplatePyScriptType:
         result = IntegrationBase.process_template(self.CONTENT, "agent", "py")
         assert '"' not in result.split("check-prerequisites.py")[0]
 
-    def test_py_uses_project_venv(self, monkeypatch, tmp_path):
+    def test_py_does_not_discover_project_venv(self, monkeypatch, tmp_path):
         venv_python = tmp_path / ".venv" / "bin" / "python"
         venv_python.parent.mkdir(parents=True)
         venv_python.write_text("")
         result = IntegrationBase.process_template(
             self.CONTENT, "agent", "py", project_root=tmp_path
         )
-        assert ".venv/bin/python .specify/scripts/python/check-prerequisites.py" in result
+        assert "python3 .specify/scripts/python/check-prerequisites.py" in result
+        assert ".venv/bin/python" not in result
 
     def test_setup_py_falls_back_to_platform_shell(
         self, monkeypatch, tmp_path

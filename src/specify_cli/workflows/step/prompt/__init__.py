@@ -7,7 +7,6 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from specify_cli.hook_interpreters import HookInterpreterError
 from specify_cli.integrations._capture import run_captured
 from specify_cli.integrations.base import (
     DispatchSettingsError,
@@ -161,15 +160,6 @@ class PromptStep(StepBase):
                     "Prompt", config, exc, dispatch.sources
                 ),
             )
-        except HookInterpreterError as exc:
-            output["exit_code"] = 1
-            output["dispatched"] = False
-            return StepResult(
-                status=StepStatus.FAILED,
-                output=output,
-                error=f"Prompt step {config.get('id', '?')!r}: {exc}",
-            )
-
         if dispatch_result is not None:
             output["exit_code"] = dispatch_result["exit_code"]
             output["stdout"] = dispatch_result["stdout"]
@@ -295,10 +285,6 @@ class PromptStep(StepBase):
         project_root = (
             Path(context.project_root) if context.project_root else Path.cwd()
         )
-        from specify_cli.events import preflight_integration_hooks
-
-        preflight_integration_hooks(project_root, integration_key)
-
         exec_args = impl.build_exec_args(
             prompt,
             model=model,

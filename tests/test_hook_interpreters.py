@@ -1,791 +1,313 @@
-"""Interpreter resolution and executable generated-hook regressions."""
+"""Explicit interpreter selection and executable native-hook regressions."""
 
 from __future__ import annotations
 
 import json
 import os
-import shlex
+import re
 import shutil
 import subprocess
 import sys
 import venv
+from pathlib import Path
 
 import pytest
 
 from specify_cli.events import _dispatcher_command
+from specify_cli.integrations.base import IntegrationBase
 from specify_cli.integrations.copilot import CopilotIntegration
+from tests.conftest import requires_bash
 
 
-def test_generated_posix_hook_falls_back_to_python(tmp_path):
-    """Regression: a python-only PATH cannot run the old python3 command."""
-    if os.name == "nt":
-        pytest.skip("POSIX executable fixture")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "python").symlink_to(sys.executable)
-    dispatcher = tmp_path / ".specify" / "events.py"
-    dispatcher.parent.mkdir()
-    dispatcher.write_text("print('hook executed')\n", encoding="utf-8")
-    command = _dispatcher_command(
-        CopilotIntegration(), tmp_path, "speckit.demo", "stop", target_os="posix"
-    )
-    result = subprocess.run(
-        ["/bin/sh", "-c", command],
-        cwd=tmp_path,
-        env={**os.environ, "PATH": str(bin_dir)},
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == "hook executed\n"
+VARIABLES = {
+    "sh": "SPEC_KIT_INTERPRETER_BASH",
+    "py": "SPEC_KIT_INTERPRETER_PYTHON",
+    "ps": "SPEC_KIT_INTERPRETER_POWERSHELL",
+}
 
 
-def test_generated_windows_hook_supports_launcher(tmp_path):
-    command = _dispatcher_command(
-        CopilotIntegration(), tmp_path, "speckit.demo", "stop", target_os="windows"
-    )
-    assert "'py'" in command
-    assert "'-3'" in command
+def render(*args, **kwargs):
+    from specify_cli.interpreters import render_hook_command
+
+    return render_hook_command(*args, **kwargs)
 
 
-@pytest.mark.parametrize("location", ["PATH", "relative", "absolute"])
-@pytest.mark.parametrize("working", [True, False])
-def test_resolution_probes_location(tmp_path, monkeypatch, location, working):
-    from specify_cli import hook_interpreters as hooks
-
-    candidate = {
-        "PATH": "python3",
-        "relative": ".venv/bin/python",
-        "absolute": str(tmp_path / "absolute python"),
-    }[location]
-    monkeypatch.setattr(hooks, "interpreter_candidates", lambda **kw: [(candidate,)])
-    calls = []
-
-    def run(argv, **kwargs):
-        calls.append((argv, kwargs))
-        return subprocess.CompletedProcess(argv, 0 if working else 1)
-
-    monkeypatch.setattr(hooks.subprocess, "run", run)
-    expected = str(tmp_path / candidate) if location == "relative" else candidate
-    assert hooks.resolve_hook_interpreter(tmp_path) == (
-        (expected,) if working else None
-    )
-    assert calls[0][0][0] == expected
-    assert calls[0][1]["cwd"] == tmp_path
-    assert calls[0][1]["stdin"] == subprocess.DEVNULL
-    assert calls[0][1]["timeout"] > 0
-
-
-def test_windows_candidate_order_and_launcher_argv():
-    from specify_cli.hook_interpreters import interpreter_candidates
-
-    candidates = interpreter_candidates(windows=True, running="/current/python")
-    assert candidates == [
-        (".venv/bin/python",),
-        (".venv/Scripts/python.exe",),
-        ("python3",),
-        ("python",),
-        ("py", "-3"),
-        ("/current/python",),
-    ]
-
-
-@pytest.mark.parametrize(
-    "failure", [OSError("cannot execute"), subprocess.TimeoutExpired("python", 5)]
-)
-def test_bad_candidate_does_not_hide_working_fallback(tmp_path, monkeypatch, failure):
-    from specify_cli import hook_interpreters as hooks
-
-    monkeypatch.setattr(
-        hooks, "interpreter_candidates", lambda **kw: [("bad",), ("py", "-3")]
-    )
-
-    def run(argv, **kwargs):
-        if argv[0] == "bad":
-            raise failure
-        assert argv[:2] == ["py", "-3"]
-        return subprocess.CompletedProcess(argv, 0)
-
-    monkeypatch.setattr(hooks.subprocess, "run", run)
-    assert hooks.resolve_hook_interpreter(tmp_path) == ("py", "-3")
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX launch")
-@pytest.mark.parametrize("exit_code", [0, 7])
-def test_runtime_preserves_project_root_stdin_args_and_exit(tmp_path, exit_code):
-    from specify_cli.hook_interpreters import render_hook_command
-
-    root = tmp_path / "project with spaces"
-    root.mkdir()
-    interpreter = root / ".venv" / "bin" / "python"
-    interpreter.parent.mkdir(parents=True)
-    interpreter.symlink_to(sys.executable)
-    script = root / "hook.py"
-    script.write_text(
-        "import json,sys\n"
-        "print(json.dumps([sys.argv[1:],sys.stdin.read()]))\n"
-        f"sys.exit({exit_code})\n",
-        encoding="utf-8",
-    )
-    command = render_hook_command(
-        [str(script), "arg with spaces", "x;'$&"],
-        target_os="posix",
-        project_root=str(root),
-        running="",
-    )
-    result = subprocess.run(
-        ["/bin/sh", "-c", command],
-        cwd=tmp_path,
-        env={**os.environ, "PATH": ""},
-        input="payload",
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == exit_code, result.stderr
-    assert json.loads(result.stdout) == [["arg with spaces", "x;'$&"], "payload"]
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX launch")
-def test_exhaustion_is_actionable_and_unsuccessful(tmp_path):
-    from specify_cli.hook_interpreters import render_hook_command
-
-    command = render_hook_command(
-        ["never-run.py", "speckit.demo"],
-        target_os="posix",
-        project_root=str(tmp_path),
-        running="",
-    )
-    result = subprocess.run(
-        ["/bin/sh", "-c", command],
-        env={**os.environ, "PATH": ""},
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode != 0
-    assert "interpreter" in result.stderr
-    assert "python3" in result.stderr
-    assert "PATH" in result.stderr
-    assert "retry" in result.stderr
-    assert not result.stdout
-
-
-def test_powershell_launcher_only_preserves_arguments_and_no_retry(
-    tmp_path, monkeypatch
-):
-    from specify_cli import hook_interpreters as hooks
-
+def shell_command(target, command):
+    if target == "posix":
+        if os.name == "nt":
+            pytest.skip("POSIX shell fixture")
+        return ["/bin/sh", "-c", command]
     powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
     if not powershell:
         pytest.skip("PowerShell unavailable")
-    if os.name == "nt":
-        launcher = shutil.which("py")
-        if not launcher:
-            pytest.skip("Windows Python launcher unavailable")
+    if target == "cmd":
+        if os.name == "nt":
+            return [os.environ["COMSPEC"], "/d", "/c", command]
+        encoded = re.search(r"-EncodedCommand ([A-Za-z0-9+/=]+)", command).group(1)
+        return [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
+    return [powershell, "-NoProfile", "-NonInteractive", "-Command", command]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows PowerShell 5.1 evidence")
+def test_native_windows_hook_host_is_powershell_51():
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+         "$PSVersionTable.PSVersion.ToString()"],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    assert result.stdout.strip().startswith("5.1.")
+
+
+@pytest.mark.parametrize("selection", ["custom-python", "python -I", " "])
+def test_python_api_honors_one_override_without_lookup(monkeypatch, selection):
+    monkeypatch.setenv(VARIABLES["py"], selection)
+    monkeypatch.setattr(shutil, "which", lambda *args: pytest.fail("unexpected PATH probe"))
+    assert IntegrationBase.resolve_python_interpreter() == selection
+
+
+@pytest.mark.parametrize("kind", VARIABLES)
+@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize("override", [None, "", "chosen-executable"])
+def test_selection_defaults_and_overrides(monkeypatch, kind, windows, override):
+    from specify_cli.interpreters import select_interpreter
+
+    if override is None:
+        monkeypatch.delenv(VARIABLES[kind], raising=False)
     else:
-        launcher = tmp_path / "py"
-        launcher.write_text(
-            "#!/bin/sh\n[ \"$1\" = '-3' ] || exit 12\nshift\n"
-            f'exec {shlex.quote(sys.executable)} "$@"\n',
-            encoding="utf-8",
-        )
-        launcher.chmod(0o755)
-    monkeypatch.setattr(
-        hooks, "interpreter_candidates", lambda **kw: [(str(launcher), "-3")]
-    )
-    script = tmp_path / "hook with spaces.py"
-    script.write_text(
-        "import sys\nprint('|'.join(sys.argv[1:])+'|'+sys.stdin.read())\nsys.exit(9)\n",
-        encoding="utf-8",
-    )
-    command = hooks.render_hook_command(
-        [str(script), "a'b", "stop"],
-        target_os="windows",
-        project_root=str(tmp_path),
-        running="",
-    )
-    result = subprocess.run(
-        [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
-        capture_output=True,
-        text=True,
-        input="payload",
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 9, result.stderr
-    assert result.stdout.strip() == "a'b|stop|payload"
+        monkeypatch.setenv(VARIABLES[kind], override)
+    defaults = {"sh": "bash", "py": "python" if windows else "python3",
+                "ps": "powershell.exe" if windows else "pwsh"}
+    assert select_interpreter(kind, windows=windows) == (override or defaults[kind])
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink fixtures")
+@pytest.mark.parametrize("kind", VARIABLES)
 @pytest.mark.parametrize("location", ["PATH", "relative", "absolute"])
-@pytest.mark.parametrize("working", [True, False])
-def test_real_resolution_location(tmp_path, monkeypatch, location, working):
-    from specify_cli import hook_interpreters as hooks
+@pytest.mark.parametrize("exists", [False, True])
+def test_selection_preserves_paths_without_probing(tmp_path, monkeypatch, kind, location, exists):
+    from specify_cli.interpreters import select_interpreter
 
-    binary = tmp_path / "bin" / "python"
-    binary.parent.mkdir()
-    if working:
-        binary.symlink_to(sys.executable)
-    candidate = {
-        "PATH": "python",
-        "relative": "bin/python",
-        "absolute": str(binary),
-    }[location]
-    monkeypatch.setenv("PATH", str(binary.parent))
-    monkeypatch.setattr(hooks, "interpreter_candidates", lambda **kw: [(candidate,)])
-    expected = str(tmp_path / candidate) if location == "relative" else candidate
-    assert hooks.resolve_hook_interpreter(tmp_path) == (
-        (expected,) if working else None
+    binary = tmp_path / "tools with spaces" / "selected"
+    if exists:
+        binary.parent.mkdir()
+        binary.write_text("not an interpreter", encoding="utf-8")
+    value = {"PATH": "selected", "relative": "tools with spaces/selected",
+             "absolute": str(binary)}[location]
+    monkeypatch.setenv(VARIABLES[kind], value)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("unexpected probe"))
+    expected = str(binary) if location == "relative" else value
+    assert select_interpreter(kind, tmp_path) == expected
+
+
+@pytest.mark.parametrize("layout", ["bin/python", "Scripts/python.exe"])
+def test_project_environment_does_not_override_default(tmp_path, monkeypatch, layout):
+    interpreter = tmp_path / ".venv" / layout
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("not executable", encoding="utf-8")
+    monkeypatch.delenv(VARIABLES["py"], raising=False)
+    assert IntegrationBase.resolve_python_interpreter(tmp_path) == (
+        "python" if os.name == "nt" else "python3"
     )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX shell watchdog")
-def test_generated_probe_timeout_falls_back(tmp_path, monkeypatch):
-    from specify_cli import hook_interpreters as hooks
-
-    blocked = tmp_path / "blocked"
-    blocked.write_text("#!/bin/sh\nexec /bin/sleep 30\n", encoding="utf-8")
-    blocked.chmod(0o755)
-    monkeypatch.setattr(hooks, "PROBE_TIMEOUT", 1)
-    monkeypatch.setattr(
-        hooks,
-        "interpreter_candidates",
-        lambda **kw: [(str(blocked),), (sys.executable,)],
+@pytest.mark.parametrize("target", ["posix", "windows", "cmd"])
+@pytest.mark.parametrize("selection", ["default", "absolute", "relative"])
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_native_launch_preserves_selection_arguments_input_and_exit(
+    tmp_path, monkeypatch, target, selection, exit_code
+):
+    root = tmp_path / "project with spaces"
+    root.mkdir()
+    environment = root / "selected environment"
+    venv.EnvBuilder(with_pip=False).create(environment)
+    interpreter = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    script = root / "hook.py"
+    script.write_text(
+        "import json,sys\nfrom pathlib import Path\n"
+        "with Path('runs').open('a') as f: f.write('once\\n')\n"
+        "print(json.dumps([sys.argv[1:],sys.stdin.read(),sys.prefix]))\n"
+        f"sys.exit({exit_code})\n", encoding="utf-8",
     )
-    script = tmp_path / "hook.py"
-    script.write_text("print('fallback')\n", encoding="utf-8")
-    command = hooks.render_hook_command(
-        [str(script)], target_os="posix", project_root=str(tmp_path), running=""
-    )
+    arguments = ["space argument", "percent%PATH%", "ampersand&", "bang!", "quote'\"",
+                 "left\u2018right", "a\u201cb\u201d", "", "trailing\\"]
+    command = render(["hook.py", *arguments], target_os=target, project_root=str(root))
+    if selection == "default":
+        monkeypatch.delenv(VARIABLES["py"], raising=False)
+        monkeypatch.setenv("PATH", str(interpreter.parent) + os.pathsep + os.environ.get("PATH", ""))
+    else:
+        monkeypatch.setenv(VARIABLES["py"], str(interpreter.relative_to(root)) if selection == "relative" else str(interpreter))
     result = subprocess.run(
-        ["/bin/sh", "-c", command],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
+        shell_command(target, command), cwd=tmp_path, env=os.environ.copy(),
+        input="payload \u00e9", capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == exit_code, result.stderr
+    argv, payload, prefix = json.loads(result.stdout)
+    assert argv == arguments
+    assert payload == "payload \u00e9"
+    assert Path(prefix).samefile(environment)
+    assert (root / "runs").read_text().splitlines() == ["once"]
+
+
+@pytest.mark.parametrize("target", ["posix", "windows", "cmd"])
+@pytest.mark.parametrize("selection", ["missing", "python -I", "directory", "not-executable"])
+def test_invalid_override_never_falls_back_and_can_be_repaired(tmp_path, monkeypatch, target, selection):
+    command = render(["-c", "print('repaired')"], target_os=target, project_root=str(tmp_path))
+    if selection in {"directory", "not-executable"}:
+        path = tmp_path / selection
+        if selection == "directory":
+            path.mkdir()
+        else:
+            path.write_text("not executable", encoding="utf-8")
+        selection = str(path)
+    monkeypatch.setenv(VARIABLES["py"], selection)
+    bad = subprocess.run(shell_command(target, command), capture_output=True, text=True, timeout=30, check=False)
+    assert bad.returncode != 0
+    assert not bad.stdout
+    assert selection in bad.stderr and VARIABLES["py"] in bad.stderr
+    assert "retry" in bad.stderr and "interpreter" in bad.stderr.lower()
+    monkeypatch.setenv(VARIABLES["py"], sys.executable)
+    good = subprocess.run(shell_command(target, command), capture_output=True, text=True, timeout=30, check=False)
+    assert good.returncode == 0, good.stderr
+    assert good.stdout.strip() == "repaired"
+
+
+@pytest.mark.parametrize("target", ["posix", "windows", "cmd"])
+def test_missing_default_reports_selection_and_override(tmp_path, target):
+    command = render(["-c", "print('unexpected')"], target_os=target, project_root=str(tmp_path))
+    argv = shell_command(target, command)
+    path = str(Path(shutil.which("powershell.exe")).parent) if os.name == "nt" else ""
+    result = subprocess.run(
+        argv, env={**os.environ, "PATH": path, VARIABLES["py"]: ""},
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode != 0
+    assert not result.stdout
+    assert ("python" if target != "posix" else "python3") in result.stderr
+    assert VARIABLES["py"] in result.stderr and "retry" in result.stderr
+
+
+def test_cmd_host_is_fixed_while_python_selection_remains_runtime(tmp_path, monkeypatch):
+    command = render(["-c", "print('selected')"], target_os="cmd", project_root=str(tmp_path))
+    assert command.startswith("powershell.exe ")
+    monkeypatch.setenv(VARIABLES["ps"], "missing-powershell-script-interpreter")
+    monkeypatch.setenv(VARIABLES["py"], sys.executable)
+    result = subprocess.run(
+        shell_command("cmd", command), capture_output=True, text=True, timeout=30, check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout == "fallback\n"
+    assert result.stdout.strip() == "selected"
+
+
+@pytest.mark.parametrize("target", ["posix", "windows", "cmd"])
+def test_runtime_environment_change_and_project_relocation(tmp_path, monkeypatch, target):
+    root = tmp_path / "original project"
+    dispatcher = root / ".specify/events.py"
+    dispatcher.parent.mkdir(parents=True)
+    dispatcher.write_text("print('relocated')\n", encoding="utf-8")
+    monkeypatch.setenv(VARIABLES["py"], "invalid-generation-value")
+    command = _dispatcher_command(CopilotIntegration(), root, "speckit.demo", "stop", target_os=target)
+    relocated = tmp_path / "relocated project"
+    root.rename(relocated)
+    child = relocated / "nested/subdirectory"
+    child.mkdir(parents=True)
+    monkeypatch.setenv(VARIABLES["py"], sys.executable)
+    result = subprocess.run(shell_command(target, command), cwd=child, capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "relocated"
+
+
+@pytest.mark.parametrize("target", ["posix", "windows", "cmd"])
+def test_missing_project_root_is_actionable(tmp_path, target):
+    command = render([".specify/events.py"], target_os=target, project_root=".")
+    result = subprocess.run(shell_command(target, command), cwd=tmp_path, capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 127
+    assert "project root" in result.stderr and "retry" in result.stderr
 
 
 @pytest.mark.parametrize("working", [True, False])
 @pytest.mark.parametrize("invoke", [True, False])
-def test_opencode_generated_plugin_executes_or_reports_missing_interpreter(
-    tmp_path, working, invoke
-):
+def test_opencode_uses_runtime_selection_only_when_handler_runs(tmp_path, working, invoke):
     from specify_cli.events import _build_opencode_plugin
 
     node = shutil.which("node")
     if not node:
         pytest.skip("Node unavailable")
-    if os.name == "nt":
-        pytest.skip("POSIX fixture with isolated PATH")
     project = tmp_path / "project"
-    dispatcher = project / ".specify" / "events.py"
+    dispatcher = project / ".specify/events.py"
     dispatcher.parent.mkdir(parents=True)
     dispatcher.write_text("print('context-from-hook')\n", encoding="utf-8")
-    interpreter = project / ".venv" / "bin" / "python"
-    interpreter.parent.mkdir(parents=True)
-    if working:
-        interpreter.symlink_to(sys.executable)
     plugin = tmp_path / "plugin.ts"
-    content = _build_opencode_plugin(
+    plugin.write_text(_build_opencode_plugin(
         {"session_start": [{"command": "speckit.demo"}]},
         {"session_start": "experimental.chat.system.transform"},
-    )
-    # Remove only the generation-host fallback to test an exhausted runtime.
-    content = content.replace(json.dumps(sys.executable), "''")
-    plugin.write_text(content, encoding="utf-8")
+    ), encoding="utf-8")
     harness = (
         f"import factory from {json.dumps(plugin.as_uri())};"
         f"const hooks=await factory({{directory:{json.dumps(str(project))}}});"
         "console.log('factory loaded');"
+        f"process.env.SPEC_KIT_INTERPRETER_PYTHON={json.dumps(sys.executable if working else 'missing-runtime-python')};"
         "const output={system:[]};"
         "await hooks['experimental.chat.system.transform']("
-        + ("{sessionID:'demo'}" if invoke else "{}")
-        + ",output);"
+        + ("{sessionID:'demo'}" if invoke else "{}") + ",output);"
         "console.log(JSON.stringify(output));"
     )
-    result = subprocess.run(
-        [node, "--input-type=module", "-e", harness],
-        cwd=tmp_path,
-        env={**os.environ, "PATH": ""},
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+    result = subprocess.run([node, "--input-type=module", "-e", harness], cwd=tmp_path,
+                            capture_output=True, text=True, timeout=30, check=False)
     assert "factory loaded" in result.stdout, result.stderr
-    if not invoke:
-        assert result.returncode == 0, result.stderr
-        assert "context-from-hook" not in result.stdout
-    elif working:
-        assert result.returncode == 0, result.stderr
-        assert "context-from-hook" in result.stdout
-    else:
+    if invoke and not working:
         assert result.returncode != 0
-        assert "hook interpreter" in result.stderr and "retry" in result.stderr
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink fixture")
-@pytest.mark.parametrize("shell", ["posix", "windows"])
-def test_generated_hook_relocates_and_finds_project_from_subdirectory(tmp_path, shell):
-    powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
-    if shell == "windows" and not powershell:
-        pytest.skip("PowerShell unavailable")
-    project = tmp_path / "original project"
-    interpreter = project / ".venv/bin/python"
-    interpreter.parent.mkdir(parents=True)
-    interpreter.symlink_to(sys.executable)
-    dispatcher = project / ".specify/events.py"
-    dispatcher.parent.mkdir()
-    dispatcher.write_text("print('relocated')\n", encoding="utf-8")
-    command = _dispatcher_command(
-        CopilotIntegration(), project, "speckit.demo", "stop", target_os=shell
-    )
-    relocated = tmp_path / "relocated project"
-    project.rename(relocated)
-    subdirectory = relocated / "nested/subdirectory"
-    subdirectory.mkdir(parents=True)
-    argv = (
-        [powershell, "-NoProfile", "-NonInteractive", "-Command", command]
-        if shell == "windows"
-        else ["/bin/sh", "-c", command]
-    )
-    result = subprocess.run(
-        argv,
-        cwd=subdirectory,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "relocated"
-
-
-@pytest.mark.parametrize("working", [True, False])
-def test_powershell_candidate_failure_and_exhaustion(tmp_path, monkeypatch, working):
-    from specify_cli import hook_interpreters as hooks
-
-    powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
-    if not powershell:
-        pytest.skip("PowerShell unavailable")
-    candidates = [(str(tmp_path / "missing-python"),)]
-    if working:
-        candidates.append((sys.executable,))
-    monkeypatch.setattr(hooks, "interpreter_candidates", lambda **kw: candidates)
-    script = tmp_path / "hook.py"
-    script.write_text("print('working fallback')\n", encoding="utf-8")
-    command = hooks.render_hook_command(
-        [str(script)], target_os="windows", project_root=str(tmp_path), running=""
-    )
-    result = subprocess.run(
-        [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    if working:
+        assert VARIABLES["py"] in result.stderr and "retry" in result.stderr
+    else:
         assert result.returncode == 0, result.stderr
-        assert result.stdout.strip() == "working fallback"
-        assert not result.stderr
-    else:
-        assert result.returncode == 127
-        assert not result.stdout
-        assert "hook interpreter" in result.stderr and "retry" in result.stderr
+        assert ("context-from-hook" in result.stdout) == invoke
 
 
-def test_cmd_wrapper_preserves_shell_sensitive_arguments(tmp_path, monkeypatch):
-    from specify_cli import hook_interpreters as hooks
-
-    powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
-    if not powershell:
-        pytest.skip("PowerShell unavailable")
-    monkeypatch.setattr(
-        hooks, "interpreter_candidates", lambda **kw: [(sys.executable,)]
-    )
-    script = tmp_path / "hook.py"
-    script.write_text(
-        "import json,sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8"
-    )
-    arguments = ["percent%PATH%", "ampersand&", "bang!", "quote'\""]
-    command = hooks.render_hook_command(
-        [str(script), *arguments], target_os="cmd", project_root=str(tmp_path)
-    )
-    assert "percent%PATH%" not in command
-    if os.name == "nt":
-        argv = [os.environ["COMSPEC"], "/c", command]
-    else:
-        argv = [
-            powershell,
-            "-NoProfile",
-            "-NonInteractive",
-            "-EncodedCommand",
-            command.split()[-1],
-        ]
-    result = subprocess.run(
-        argv, capture_output=True, text=True, timeout=30, check=False
-    )
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == arguments
-
-
-@pytest.mark.parametrize("target", ["posix", "windows"])
-def test_missing_runtime_project_root_is_actionable(tmp_path, target):
-    from specify_cli.hook_interpreters import render_hook_command
-
-    if target == "posix":
-        if os.name == "nt":
-            pytest.skip("POSIX shell")
-        argv = ["/bin/sh", "-c"]
-    else:
-        powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
-        if not powershell:
-            pytest.skip("PowerShell unavailable")
-        argv = [powershell, "-NoProfile", "-NonInteractive", "-Command"]
-    command = render_hook_command(
-        [".specify/events.py"], target_os=target, project_root=".", running=""
-    )
-    result = subprocess.run(
-        [*argv, command],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 127
-    assert "project root" in result.stderr and "retry" in result.stderr
-    assert not result.stdout
-
-
-def test_handler_interpreter_failure_uses_existing_event_error_reporting(
-    tmp_path, monkeypatch, capsys
-):
-    from specify_cli import events
-    from specify_cli.hook_interpreters import interpreter_diagnostic
-
-    monkeypatch.setattr(
-        events, "_find_command_template", lambda *args: (tmp_path / "command.md", None)
-    )
-
-    def unavailable(*args):
-        raise ValueError(interpreter_diagnostic("speckit.demo"))
-
-    monkeypatch.setattr(events, "_resolve_event_command_argv", unavailable)
-    assert (
-        events.resolve_and_run_event_command("speckit.demo", "stop", "{}", tmp_path)
-        == 2
-    )
-    error = capsys.readouterr().err
-    assert "speckit.demo" in error and "hook interpreter" in error and "retry" in error
-    assert "Traceback" not in error
-
-
-@pytest.mark.parametrize("target", ["windows", "cmd"])
-def test_powershell_default_candidates_use_launcher_only_path(tmp_path, target):
-    from specify_cli.hook_interpreters import render_hook_command
-
-    powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
-    if not powershell:
-        pytest.skip("PowerShell unavailable")
-    binary = tmp_path / "bin"
-    binary.mkdir()
-    if os.name == "nt":
-        launcher = shutil.which("py.exe")
-        if not launcher:
-            pytest.skip("Windows Python launcher unavailable")
-        shutil.copy2(launcher, binary / "py.exe")
-    else:
-        launcher = binary / "py"
-        launcher.write_text(
-            "#!/bin/sh\n[ \"$1\" = '-3' ] || exit 12\nshift\n"
-            f'exec {shlex.quote(sys.executable)} "$@"\n',
-            encoding="utf-8",
-        )
-        launcher.chmod(0o755)
-    script = tmp_path / "hook.py"
-    script.write_text("import sys\nprint(sys.stdin.read())\n", encoding="utf-8")
-    command = render_hook_command(
-        [str(script)], target_os=target, project_root=str(tmp_path), running=""
-    )
-    args = (
-        ["-EncodedCommand", command.split()[-1]]
-        if target == "cmd"
-        else ["-Command", command]
-    )
-    result = subprocess.run(
-        [powershell, "-NoProfile", "-NonInteractive", *args],
-        env={**os.environ, "PATH": str(binary)},
-        input="launcher-only",
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "launcher-only"
-
-
-def test_powershell_default_candidates_relocate_project_venv(tmp_path):
-    from specify_cli.hook_interpreters import render_hook_command
-
-    powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
-    if not powershell:
-        pytest.skip("PowerShell unavailable")
-    project = tmp_path / "original project"
-    venv.EnvBuilder(with_pip=False).create(project / ".venv")
-    script = project / "hook.py"
-    script.write_text("import sys\nprint(sys.prefix)\n", encoding="utf-8")
-    relocated = tmp_path / "relocated project"
-    project.rename(relocated)
-    command = render_hook_command(
-        ["hook.py"], target_os="windows", project_root=str(relocated), running=""
-    )
-    result = subprocess.run(
-        [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
-        cwd=tmp_path,
-        env={**os.environ, "PATH": ""},
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    from pathlib import Path
-
-    assert Path(result.stdout.strip()).samefile(relocated / ".venv")
-
-
-@pytest.mark.parametrize("target", ["windows", "cmd"])
-def test_powershell_preserves_typographic_quotes(tmp_path, monkeypatch, target):
-    from specify_cli import hook_interpreters as hooks
-
-    powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
-    if not powershell:
-        pytest.skip("PowerShell unavailable")
-    monkeypatch.setattr(
-        hooks, "interpreter_candidates", lambda **kw: [(sys.executable,)]
-    )
-    script = tmp_path / "hook.py"
-    script.write_text(
-        "import json,sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8"
-    )
-    arguments = ["left\u2018right", "left\u2019right", "a\u201cb\u201d", "plain'quote"]
-    command = hooks.render_hook_command(
-        [str(script), *arguments], target_os=target, project_root=str(tmp_path)
-    )
-    args = (
-        ["-EncodedCommand", command.split()[-1]]
-        if target == "cmd"
-        else ["-Command", command]
-    )
-    result = subprocess.run(
-        [powershell, "-NoProfile", "-NonInteractive", *args],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == arguments
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX timer fixture")
-@pytest.mark.parametrize("path_timer", [True, False])
-def test_posix_probe_handles_missing_absolute_timer(
-    tmp_path, monkeypatch, path_timer
-):
-    from specify_cli import hook_interpreters as hooks
-
-    monkeypatch.setattr(
-        hooks, "interpreter_candidates", lambda **kw: [(sys.executable,)]
-    )
-    binary = tmp_path / "bin"
-    binary.mkdir()
-    if path_timer:
-        (binary / "sleep").symlink_to(shutil.which("sleep"))
-    command = hooks.render_hook_command(
-        ["-c", "print('working')"], target_os="posix", project_root=str(tmp_path)
-    ).replace("/bin/sleep", str(tmp_path / "missing-sleep"))
-    result = subprocess.run(
-        ["/bin/sh", "-c", command],
-        env={**os.environ, "PATH": str(binary)},
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    if path_timer:
-        assert result.returncode == 0, result.stderr
-        assert result.stdout == "working\n"
-    else:
-        assert result.returncode == 127
-        assert "sleep" in result.stderr and "retry" in result.stderr
-
-
-@pytest.mark.parametrize("fallback", [True, False])
-def test_powershell_probe_timeout_reaps_and_preserves_input(
-    tmp_path, monkeypatch, fallback
-):
-    from specify_cli import hook_interpreters as hooks
-
-    powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
-    if not powershell:
-        pytest.skip("PowerShell unavailable")
-    marker = tmp_path / "probe.pid"
-    blocked = tmp_path / "blocked probe.ps1"
-    blocked.write_text(
-        "[IO.File]::WriteAllText($env:SPECKIT_TEST_PROBE_PID, [string]$PID)\n"
-        "Start-Sleep -Seconds 30\n",
-        encoding="utf-8",
-    )
-    candidates = [
-        (powershell, "-NoProfile", "-NonInteractive", "-File", str(blocked))
-    ]
-    if fallback:
-        candidates.append((sys.executable,))
-    monkeypatch.setattr(hooks, "PROBE_TIMEOUT", 3 if os.name == "nt" else 1)
-    monkeypatch.setattr(hooks, "interpreter_candidates", lambda **kw: candidates)
-    command = hooks.render_hook_command(
-        ["-c", "import sys; print(sys.stdin.read()); sys.exit(7)"],
-        target_os="windows",
-        project_root=str(tmp_path),
-    )
-    result = subprocess.run(
-        [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
-        env={**os.environ, "SPECKIT_TEST_PROBE_PID": str(marker)},
-        input="once",
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    assert marker.exists(), result.stderr
-    pid = int(marker.read_text(encoding="utf-8"))
-    cleanup = subprocess.run(
-        [
-            powershell, "-NoProfile", "-NonInteractive", "-Command",
-            (
-                f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; "
-                "if ($p) { $p.Kill(); exit 1 }; exit 0"
-            ),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    assert cleanup.returncode == 0, "timed-out probe was not reaped"
-    if fallback:
-        assert result.returncode == 7, result.stderr
-        assert result.stdout.strip() == "once"
-    else:
-        assert result.returncode == 127
-        assert not result.stdout
-        assert "hook interpreter" in result.stderr and "retry" in result.stderr
-
-
-@pytest.mark.skipif(os.name != "nt", reason="Windows executable lookup")
-@pytest.mark.parametrize("working", [True, False])
-def test_windows_relative_probe_uses_project_not_callers_venv(
-    tmp_path, monkeypatch, working
-):
-    from specify_cli import hook_interpreters as hooks
-
-    project = tmp_path / "project"
-    project.mkdir()
-    caller = tmp_path / "caller"
-    venv.EnvBuilder(with_pip=False).create(caller / ".venv")
-    if working:
-        venv.EnvBuilder(with_pip=False).create(project / ".venv")
-    relative = ".venv/Scripts/python.exe"
-    monkeypatch.setattr(
-        hooks, "interpreter_candidates", lambda **kw: [(relative,)]
-    )
-    with monkeypatch.context() as scoped:
-        scoped.chdir(caller)
-        assert hooks.resolve_hook_interpreter(project) == (
-            (str(project / relative),) if working else None
-        )
-
-
-@pytest.mark.parametrize("exit_code", [0, 7])
-def test_project_venv_without_specify_uses_available_full_resolver(tmp_path, exit_code):
-    from pathlib import Path
-
+@pytest.mark.parametrize("package", ["missing", "incompatible", "syntax-error"])
+def test_dispatcher_requires_selected_environment_package_and_can_be_repaired(tmp_path, package):
     from specify_cli.events import _EVENTS_DISPATCHER_TEMPLATE
 
-    project = tmp_path / "project"
-    venv.EnvBuilder(with_pip=False).create(project / ".venv")
-    template = project / ".specify/templates/commands/demo.md"
-    template.parent.mkdir(parents=True)
-    template.write_text(
-        "---\nscripts: {py: scripts/boot.py}\n---\n", encoding="utf-8"
+    environment = tmp_path / "isolated"
+    venv.EnvBuilder(with_pip=False).create(environment)
+    interpreter = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    dispatcher = tmp_path / ".specify/events.py"
+    dispatcher.parent.mkdir()
+    dispatcher.write_text(_EVENTS_DISPATCHER_TEMPLATE, encoding="utf-8")
+    package_dir = dispatcher.parent / "specify_cli"
+    if package != "missing":
+        package_dir.mkdir()
+        (package_dir / "__init__.py").write_text("", encoding="utf-8")
+        (package_dir / "events.py").write_text(
+            "not valid Python !\n" if package == "syntax-error"
+            else "EVENT_SCRIPT_PATH_CONFINEMENT = False\n", encoding="utf-8",
+        )
+    argv = [str(interpreter), str(dispatcher), "speckit.demo", "stop"]
+    env = {**os.environ, "PYTHONPATH": ""}
+    bad = subprocess.run(argv, env=env, input="{}", capture_output=True, text=True, timeout=30, check=False)
+    assert bad.returncode != 0
+    assert "Specify" in bad.stderr and VARIABLES["py"] in bad.stderr
+    assert "install" in bad.stderr.lower()
+    assert "Traceback" not in bad.stderr
+    package_dir.mkdir(exist_ok=True)
+    (package_dir / "__init__.py").write_text("", encoding="utf-8")
+    (package_dir / "events.py").write_text(
+        "EVENT_SCRIPT_PATH_CONFINEMENT = True\n"
+        "def resolve_and_run_event_command(*args, **kwargs):\n"
+        "    print('repaired package'); return 0\n", encoding="utf-8",
     )
-    script = project / ".specify/scripts/boot.py"
-    script.parent.mkdir()
-    script.write_text(
-        "import json,sys\nfrom pathlib import Path\n"
-        "with Path('ran').open('a') as f:\n"
-        "    f.write(json.dumps([sys.prefix, sys.stdin.read()])+'\\n')\n"
-        f"sys.exit({exit_code})\n",
-        encoding="utf-8",
-    )
-    (project / ".specify/events.py").write_text(
-        _EVENTS_DISPATCHER_TEMPLATE, encoding="utf-8"
-    )
-    if os.name == "nt":
-        powershell = shutil.which("powershell.exe")
-        if not powershell:
-            pytest.skip("Windows PowerShell unavailable")
-        target = "windows"
-        prefix = [powershell, "-NoProfile", "-NonInteractive", "-Command"]
-    else:
-        target = "posix"
-        prefix = ["/bin/sh", "-c"]
-    command = _dispatcher_command(
-        CopilotIntegration(), project, "speckit.demo", "stop", target_os=target
-    )
-    result = subprocess.run(
-        [*prefix, command],
-        cwd=project,
-        env={**os.environ, "PYTHONPATH": "", "PATH": ""},
-        input="payload",
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == exit_code, result.stderr
-    records = (project / "ran").read_text().splitlines()
-    assert len(records) == 1
-    prefix, payload = json.loads(records[0])
-    assert Path(prefix).samefile(project / ".venv")
-    assert payload == "payload"
+    good = subprocess.run(argv, env=env, input="{}", capture_output=True, text=True, timeout=30, check=False)
+    assert good.returncode == 0, good.stderr
+    assert good.stdout.strip() == "repaired package"
 
 
 @pytest.mark.parametrize("key", ["copilot", "gemini", "vibe"])
-def test_native_deadline_reserves_all_resolution_stages(tmp_path, key):
+def test_native_deadline_retains_only_handler_cleanup_buffer(tmp_path, key):
     import tomllib
-
     from specify_cli.events import install_integration_events
-    from specify_cli.hook_interpreters import PROBE_TIMEOUT, interpreter_candidates
     from specify_cli.integrations import get_integration
     from specify_cli.integrations.manifest import IntegrationManifest
 
     integration = get_integration(key)
-    install_integration_events(
-        integration, tmp_path, IntegrationManifest(key, tmp_path),
-        {"pre_tool_use": [{"command": "speckit.demo", "timeout": 1}]},
-    )
+    install_integration_events(integration, tmp_path, IntegrationManifest(key, tmp_path),
+                               {"pre_tool_use": [{"command": "speckit.demo", "timeout": 1}]})
     content = (tmp_path / integration.events_config_file).read_text(encoding="utf-8")
     data = tomllib.loads(content) if key == "vibe" else json.loads(content)
     deadlines = []
@@ -802,49 +324,98 @@ def test_native_deadline_reserves_all_resolution_stages(tmp_path, key):
                 collect(child)
 
     collect(data)
-    assert deadlines
-    # Native launch, full-resolver delegation, then Python-handler resolution.
-    required = 1 + 3 * len(interpreter_candidates(windows=True)) * PROBE_TIMEOUT + 5
     unit = 1000 if getattr(integration, "events_timeout_unit", "s") == "ms" else 1
-    assert all(deadline >= required * unit for deadline in deadlines)
+    assert deadlines and all(deadline == 6 * unit for deadline in deadlines)
 
 
-def test_full_resolver_probe_matches_dispatcher_import_path(tmp_path, monkeypatch):
-    import runpy
-    from pathlib import Path
+@pytest.mark.parametrize("kind", VARIABLES)
+@pytest.mark.parametrize("location", ["PATH", "relative", "absolute"])
+@pytest.mark.parametrize("working", [True, False])
+def test_event_handler_uses_only_selected_interpreter(
+    tmp_path, monkeypatch, capsys, kind, location, working
+):
+    from specify_cli import events
 
-    from specify_cli.events import _EVENTS_DISPATCHER_TEMPLATE
-
-    project = tmp_path / "project"
-    venv.EnvBuilder(with_pip=False).create(project / ".venv")
-    interpreter = project / ".venv" / (
-        "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    template = tmp_path / ".specify/templates/commands/demo.md"
+    template.parent.mkdir(parents=True)
+    suffix = {"sh": "sh", "py": "py", "ps": "ps1"}[kind]
+    template.write_text(
+        f"---\nscripts:\n  {kind}: scripts/handler.{suffix} alpha\n---\n", encoding="utf-8"
     )
-    package = project / "specify_cli"
-    package.mkdir()
-    (package / "__init__.py").write_text("", encoding="utf-8")
-    (package / "events.py").write_text(
-        "EVENT_SCRIPT_PATH_CONFINEMENT = True\n", encoding="utf-8"
-    )
-    dispatcher = project / ".specify/events.py"
-    dispatcher.parent.mkdir()
-    dispatcher.write_text(_EVENTS_DISPATCHER_TEMPLATE, encoding="utf-8")
-    namespace = runpy.run_path(str(dispatcher))
-    run = subprocess.run
-    probes = []
-    dispatched = []
+    script = tmp_path / f".specify/scripts/handler.{suffix}"
+    script.parent.mkdir()
+    script.touch()
+    value = {"PATH": "selected", "relative": "bin with spaces/selected",
+             "absolute": str(tmp_path / "absolute selected")}[location]
+    monkeypatch.setenv(VARIABLES[kind], value)
+    calls = []
 
-    def run_candidate(argv, **kwargs):
-        if "-c" in argv:
-            if Path(argv[0]) == interpreter:
-                probes.append(argv)
-                return run(argv, **kwargs)
-            return subprocess.CompletedProcess(argv, 1)
-        dispatched.append(argv)
-        return subprocess.CompletedProcess(argv, 99)
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if not working:
+            raise FileNotFoundError("missing selected executable")
+        return subprocess.CompletedProcess(argv, 7, stdout="handler-output", stderr="handler-error")
 
-    monkeypatch.setenv("PYTHONPATH", "")
-    monkeypatch.setattr(subprocess, "run", run_candidate)
-    assert namespace["_delegate_full_resolver"](project, "payload", 1) is None
-    assert len(probes) == 1
-    assert not dispatched
+    monkeypatch.setattr(subprocess, "run", run)
+    result = events.resolve_and_run_event_command("speckit.demo", "stop", "payload", tmp_path, timeout=23)
+    assert len(calls) == 1
+    expected = str(tmp_path / value) if location == "relative" else value
+    assert calls[0][0] == [expected, *(["-File"] if kind == "ps" else []), str(script), "alpha"]
+    assert calls[0][1]["input"] == "payload" and calls[0][1]["timeout"] == 23
+    captured = capsys.readouterr()
+    if working:
+        assert result == 7
+        assert captured.out == "handler-output" and captured.err == "handler-error"
+    else:
+        assert result == 2 and not captured.out
+        assert expected in captured.err and VARIABLES[kind] in captured.err
+        assert "speckit.demo" in captured.err and "retry" in captured.err
+
+
+@pytest.mark.parametrize("kind", [pytest.param("sh", marks=requires_bash), "py", "ps"])
+@pytest.mark.parametrize("exit_code", [0, 7])
+@pytest.mark.parametrize("selection", ["default", "override"])
+def test_real_event_handler_keeps_input_and_result(tmp_path, monkeypatch, capsys, kind, exit_code, selection):
+    from specify_cli import events
+
+    interpreter = {
+        "py": sys.executable,
+        "sh": shutil.which("bash"),
+        "ps": shutil.which("powershell.exe") or shutil.which("pwsh"),
+    }[kind]
+    if not interpreter:
+        pytest.skip(f"{kind} unavailable")
+    suffix = {"sh": "sh", "py": "py", "ps": "ps1"}[kind]
+    body = {
+        "py": f"import sys\nsys.stdout.write(sys.argv[1]+sys.stdin.read())\nsys.exit({exit_code})\n",
+        "sh": f'printf "%s" "$1"\nwhile IFS= read -r line; do printf "%s" "$line"; done\nexit {exit_code}\n',
+        "ps": f"[Console]::Write($args[0]); [Console]::Write([Console]::In.ReadToEnd()); exit {exit_code}\n",
+    }[kind]
+    template = tmp_path / ".specify/templates/commands/demo.md"
+    template.parent.mkdir(parents=True)
+    template.write_text(f"---\nscripts:\n  {kind}: scripts/handler.{suffix} alpha\n---\n", encoding="utf-8")
+    script = tmp_path / f".specify/scripts/handler.{suffix}"
+    script.parent.mkdir()
+    script.write_text(body, encoding="utf-8")
+    if selection == "default":
+        monkeypatch.delenv(VARIABLES[kind], raising=False)
+    else:
+        monkeypatch.setenv(VARIABLES[kind], interpreter)
+    assert events.resolve_and_run_event_command("speckit.demo", "stop", "payload\n", tmp_path) == exit_code
+    assert capsys.readouterr().out.strip() == "alphapayload"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX host-shell fixture")
+@pytest.mark.parametrize("system", ["Windows_NT", "Linux"])
+def test_host_shell_default_uses_runtime_platform(tmp_path, monkeypatch, system):
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    name = "python" if system == "Windows_NT" else "python3"
+    (binary / name).symlink_to(sys.executable)
+    monkeypatch.delenv(VARIABLES["py"], raising=False)
+    monkeypatch.setenv("PATH", str(binary))
+    monkeypatch.setenv("OS", system)
+    command = render(["-c", "print('runtime default')"], target_os="host", project_root=str(tmp_path))
+    result = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "runtime default\n"

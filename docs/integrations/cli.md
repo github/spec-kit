@@ -480,38 +480,44 @@ limitations. These runtime events are distinct from extension command hooks.
 
 ### Hook interpreter prerequisites
 
-Generated hooks select a working Python 3.11+ interpreter when they run, rather
-than assuming the executable available during installation is still usable.
-They try project-local `.venv/bin/python` and `.venv/Scripts/python.exe`, then
-`python3` and `python` on PATH. Windows also tries `py -3` before the generating
-CLI's interpreter, when that interpreter is applicable to the target platform.
-An executable that exists but cannot run is skipped. Hook failures after launch
-are reported normally and do not cause the hook to run again under a fallback.
-Launchers locate the project from the invocation directory or its ancestors, so
-project-local interpreters still work after relocation or from a subdirectory.
-If the selected interpreter cannot import Specify, the dispatcher checks the
-same candidates for a compatible installed resolver before using its limited
-self-contained fallback. A handler is still executed only once. Each probe has
-a five-second limit; native hook deadlines reserve resolution time separately
-from the configured handler timeout.
+Specify assumes interpreters and their required packages are properly installed.
+Set one of these variables to select a different executable:
 
-Installing or refreshing native hooks warns if no candidate works on the current
-machine; otherwise valid setup still completes. This does not verify other
-operating systems represented in a generated configuration.
+| Variable | POSIX default | Windows default |
+|----------|---------------|-----------------|
+| `SPEC_KIT_INTERPRETER_BASH` | `bash` | `bash` |
+| `SPEC_KIT_INTERPRETER_PYTHON` | `python3` | `python` |
+| `SPEC_KIT_INTERPRETER_POWERSHELL` | `pwsh` | `powershell.exe` |
 
-Workflow run and resume check integrations with installed native hooks before
-starting steps. Any enabled applicable native handler counts, including an
-optional handler. Hook-disabled integrations, unrelated integrations, and
-shell-only workflows do not gain this prerequisite. Integration choices that
-depend on earlier step results are also checked immediately before dispatch.
-Missing-interpreter failures during dynamic dispatch follow the normal workflow
-step error policy. Unrelated integration manifests are not loaded by these checks.
+An unset or empty variable uses the default. Each override is one executable name
+on PATH or one path, including paths with spaces; it is not a shell command or an
+executable plus arguments. Relative paths resolve from the project root.
+There is no project-virtualenv search, alternate executable fallback, or probe.
+An activated environment can still affect ordinary PATH lookup.
 
-If a warning or error reports a missing hook interpreter, install Python 3.11+
-and expose `python3` or `python` on PATH (or `py -3` on Windows), or repair the
-project's `.venv`, then retry. After upgrading Specify, regenerate existing
-native hooks with `specify integration upgrade <key>` to install the fallback
-behavior.
+Generated hooks read the runtime environment, so changing an override does not
+require regeneration. For example, select a persistent project environment:
+
+```bash
+export SPEC_KIT_INTERPRETER_PYTHON=".venv/bin/python"
+```
+
+```powershell
+$env:SPEC_KIT_INTERPRETER_PYTHON = ".venv\Scripts\python.exe"
+```
+
+Set variables in the environment that launches the agent or workflow. Python
+must be 3.11+ and have a compatible Specify installation and its dependencies.
+A one-time `uvx` initialization does not provide a permanent hook runtime.
+Missing executables or packages fail at execution with repair/override guidance;
+they never trigger a retry in another environment. Setup/refresh and workflow
+start/resume do not probe or preflight interpreters.
+
+These settings control interpreters launched by Specify, not the native hook-host
+shell selected by an external agent. Cmd-based hooks use `powershell.exe` as their
+fixed command host; the PowerShell override selects PowerShell event-script
+interpreters, not that host. After upgrading Specify, use
+`specify integration upgrade <key>` once to replace older generated launchers.
 
 ## Workflow CLI Dispatch
 

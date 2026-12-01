@@ -336,11 +336,6 @@ class CommandStep(StepBase):
             check_dispatch_settings(impl, dispatch_settings, via="dispatch_command")
 
         project_root = Path(context.project_root) if context.project_root else None
-        if project_root is not None:
-            from specify_cli.events import preflight_integration_hooks
-
-            preflight_integration_hooks(project_root, integration_key)
-
         # Build sample args for fallback executable detection when impl.key is not executable.
         exec_args = impl.build_exec_args(
             "test",

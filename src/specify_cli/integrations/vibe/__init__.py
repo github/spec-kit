@@ -19,7 +19,6 @@ from .._file_changes import unlink as _unlink_file, write_bytes as _write_bytes
 from ..manifest import IntegrationManifest
 from ..._toml_string import escape_toml_basic
 from ..._utils import dump_frontmatter
-from ...hook_interpreters import resolution_timeout_budget
 
 # Per-command frontmatter overrides for skills that should run in a forked
 # subagent context.
@@ -34,9 +33,9 @@ from ...hook_interpreters import resolution_timeout_budget
 # place so a future command can be added here when that holds true.
 FORK_CONTEXT_COMMANDS: dict[str, dict[str, str]] = {}
 
-# Reserve interpreter resolution and cleanup beyond the handler timeout so
+# Reserve cleanup beyond the handler timeout so
 # Vibe does not terminate the dispatcher before it can reap its child.
-VIBE_EVENT_TIMEOUT_BUFFER = 5 + resolution_timeout_budget()
+VIBE_EVENT_TIMEOUT_BUFFER = 5
 
 logger = logging.getLogger(__name__)
 

@@ -214,10 +214,12 @@ class TestVibeTomlMerging:
 
     @staticmethod
     def _script(command):
-        if command.startswith("powershell.exe -NoProfile -NonInteractive -EncodedCommand "):
+        if "-EncodedCommand " in command:
             import base64
+            import re
 
-            return base64.b64decode(command.rsplit(" ", 1)[1]).decode("utf-16-le")
+            encoded = re.search(r"-EncodedCommand ([A-Za-z0-9+/=]+)", command).group(1)
+            return base64.b64decode(encoded).decode("utf-16-le")
         return command
 
     def test_generated_toml_is_valid_and_schema_conformant(self, tmp_path):
@@ -468,37 +470,29 @@ class TestVibeTomlMerging:
     def test_windows_host_uses_cmd_quoting(self, tmp_path, monkeypatch):
         """Vibe runs hooks via create_subprocess_shell — cmd.exe on Windows,
         where the encoded wrapper must protect paths from cmd reinterpretation."""
-        from specify_cli import hook_interpreters
-
         monkeypatch.setattr(
             VibeIntegration, "_hook_target_os", staticmethod(lambda: "cmd")
         )
-        monkeypatch.setattr(
-            hook_interpreters, "interpreter_candidates",
-            lambda **kwargs: [(r"C:\Program Files\Python\python.exe",)],
-        )
+        monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", r"C:\generation-only\python.exe")
         self._install(tmp_path, {"pre_tool_use": [{"command": "speckit.tdd.validate"}]})
         (hook,) = self._parse(tmp_path)["hooks"]
-        assert hook["command"].startswith("powershell.exe -NoProfile -NonInteractive -EncodedCommand ")
+        assert hook["command"].startswith("powershell.exe ")
         assert "'" not in hook["command"]
-        assert "'C:\\Program Files\\Python\\python.exe'" in self._script(hook["command"])
+        assert "$env:SPEC_KIT_INTERPRETER_PYTHON" in self._script(hook["command"])
+        assert "generation-only" not in self._script(hook["command"])
 
     def test_posix_host_keeps_shlex_quoting(self, tmp_path, monkeypatch):
-        from specify_cli import hook_interpreters
-
         # Pin the target: on a Windows CI runner _hook_target_os() would
         # return "cmd" and this test asserts the POSIX-host quoting path.
         monkeypatch.setattr(
             VibeIntegration, "_hook_target_os", staticmethod(lambda: "host")
         )
-        monkeypatch.setattr(
-            hook_interpreters, "interpreter_candidates",
-            lambda **kwargs: [("/opt/my venv/bin/python3",)],
-        )
+        monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", "/generation-only/python")
         self._install(tmp_path, {"pre_tool_use": [{"command": "speckit.tdd.validate"}]})
         (hook,) = self._parse(tmp_path)["hooks"]
-        assert "speckit_probe '/opt/my venv/bin/python3'" in hook["command"]
-        assert """then '/opt/my venv/bin/python3' "$@";""" in hook["command"]
+        assert "SPEC_KIT_INTERPRETER_PYTHON" in hook["command"]
+        assert 'exec "$_speckit_path" "$@"' in hook["command"]
+        assert "generation-only" not in hook["command"]
 
     def test_envelope_resolution(self):
         from specify_cli.events import _context_envelope_for

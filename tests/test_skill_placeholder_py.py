@@ -19,14 +19,7 @@ FRONTMATTER = {
 
 
 def _resolve(tmp_path: Path, script: str | None, monkeypatch) -> str:
-    monkeypatch.setattr(
-        "specify_cli.integrations.base.shutil.which",
-        lambda name: "/usr/bin/python3" if name == "python3" else None,
-    )
-    monkeypatch.setattr(
-        "specify_cli.integrations.base.IntegrationBase._interpreter_runs",
-        staticmethod(lambda path: True),
-    )
+    monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", "python3")
     if script:
         save_init_options(tmp_path, {"script": script})
     return CommandRegistrar.resolve_skill_placeholders(
@@ -55,8 +48,8 @@ def test_py_interpreter_with_spaces_uses_powershell_call_operator(
         "specify_cli.integrations.base.shutil.which", lambda name: None
     )
     monkeypatch.setattr(
-        "specify_cli.integrations.base.sys.executable",
-        interpreter,
+        "specify_cli.integrations.base.IntegrationBase.resolve_python_interpreter",
+        staticmethod(lambda project_root=None: interpreter),
     )
     monkeypatch.setattr(
         "specify_cli.integrations.base.os", SimpleNamespace(name="nt")

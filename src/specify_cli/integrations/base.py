@@ -18,7 +18,6 @@ import platform
 import re
 import shlex
 import shutil
-import subprocess
 import sys
 from abc import ABC
 from collections.abc import Mapping, Sequence
@@ -1090,54 +1089,10 @@ class IntegrationBase(ABC):
 
     @staticmethod
     def resolve_python_interpreter(project_root: Path | None = None) -> str:
-        """Resolve a portable Python interpreter command for ``{SCRIPT}``.
+        """Select the Python override or platform default without discovery."""
+        from ..interpreters import select_interpreter
 
-        Used to build the invocation string for the ``py`` script type so
-        that ``.py`` workflow scripts run consistently across platforms
-        (notably Windows, where ``.py`` files are not directly executable).
-
-        Resolution order:
-
-        1. A project virtual environment (``.venv``) interpreter, if one
-           exists under *project_root* (POSIX ``bin/python`` or Windows
-           ``Scripts/python.exe``).  The returned path is **relative to the
-           project root** (e.g. ``.venv/bin/python``) so generated
-           ``{SCRIPT}`` invocations stay portable and runnable from the
-           repo root regardless of where the project lives.
-        2. ``python3`` on ``PATH``.
-        3. ``python`` on ``PATH``.
-
-        Falls back to the running interpreter (``sys.executable``) when
-        ``PATH`` resolution fails so the generated command is guaranteed
-        to work in the current environment, and finally to ``"python3"``
-        if even that is unavailable.
-        """
-        if project_root is not None:
-            # (existence check path, repo-root-relative invocation string)
-            venv_candidates = (
-                (project_root / ".venv" / "bin" / "python", ".venv/bin/python"),
-                (
-                    project_root / ".venv" / "Scripts" / "python.exe",
-                    ".venv/Scripts/python.exe",
-                ),
-            )
-            for candidate, relative in venv_candidates:
-                if candidate.exists():
-                    return relative
-        for name in ("python3", "python"):
-            found = shutil.which(name)
-            if not found:
-                continue
-            # On Windows, python3/python on PATH may be the Microsoft
-            # Store App Execution Alias stub: it exists but only prints
-            # an installer hint and exits non-zero, so existence is not
-            # enough (see #3304 for the same defect in the sh scripts).
-            if sys.platform == "win32" and not IntegrationBase._interpreter_runs(
-                found
-            ):
-                continue
-            return name
-        return sys.executable or "python3"
+        return select_interpreter("py", project_root)
 
     @staticmethod
     def build_python_invocation(
@@ -1146,8 +1101,9 @@ class IntegrationBase(ABC):
         """Build a Python script command for the current platform shell."""
         interpreter = IntegrationBase.resolve_python_interpreter(project_root)
         if os.name == "nt" and not re.fullmatch(r"[A-Za-z0-9_./:\\-]+", interpreter):
-            quoted_interpreter = interpreter.replace("'", "''")
-            interpreter = f"& '{quoted_interpreter}'"
+            from ..interpreters import powershell_literal
+
+            interpreter = f"& {powershell_literal(interpreter)}"
         elif os.name != "nt":
             interpreter = shlex.quote(interpreter)
         return f"{interpreter} {script_command}"
@@ -1178,28 +1134,6 @@ class IntegrationBase(ABC):
             "No runnable script variant for this platform: "
             f"requested {requested!r}; available: {available}"
         )
-
-    @staticmethod
-    def _interpreter_runs(path: str) -> bool:
-        """Return True when *path* executes as a Python interpreter.
-
-        Runs isolated (``-I``) without ``site`` (``-S``) and discards
-        I/O so the probe is a fast liveness check that cannot trigger
-        ``sitecustomize``/user startup hooks.
-        """
-        try:
-            return (
-                subprocess.run(
-                    [path, "-I", "-S", "-c", ""],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=15,
-                ).returncode
-                == 0
-            )
-        except (OSError, subprocess.SubprocessError):
-            return False
 
     @staticmethod
     def process_template(
