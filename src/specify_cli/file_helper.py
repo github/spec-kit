@@ -7,6 +7,8 @@ import secrets
 import stat
 import sys
 import tempfile
+import time
+import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
@@ -189,6 +191,187 @@ class _DeletionDirectories:
         return parent
 
 
+@dataclass
+class _DirectoryLifetime:
+    parent: "_DirectoryLifetime | None" = None
+    active: bool = True
+
+    def require_open(self) -> None:
+        if not self.active:
+            raise FileHelperError("Scoped directory is closed")
+        if self.parent is not None:
+            self.parent.require_open()
+
+
+@dataclass(frozen=True)
+class _ScopedDirectory:
+    """Internal directory owner for operations relative to a retained parent."""
+
+    path: Path
+    fd: int | None
+    files: "FileHelper | None" = None
+    lifetime: _DirectoryLifetime = field(default_factory=_DirectoryLifetime)
+
+    def _require_open(self) -> None:
+        self.lifetime.require_open()
+        if self.files is not None:
+            self.files._require_open()
+
+    def _validate_fallback(self, path: Path, *, on_policy_error=None) -> None:
+        if self.fd is None and self.files is not None:
+            try:
+                self.files._scoped_path(
+                    path.absolute(), logical_path=path, allow_missing=True
+                )
+            except (SymlinkDeniedError, UnsupportedPathError):
+                if on_policy_error is not None:
+                    on_policy_error(path)
+                raise
+
+    @staticmethod
+    def _component(name: str) -> None:
+        if not name or name in {".", ".."} or any(c in name for c in "/\\\x00"):
+            raise PathEscapeError(f"Expected a single filesystem component: {name!r}")
+
+    def mkdir(self, name: str) -> None:
+        self._require_open()
+        self._component(name)
+        path = self.path / name
+        self._validate_fallback(path)
+        if self.fd is None:
+            path.mkdir(exist_ok=True)
+        else:
+            os.mkdir(name, dir_fd=self.fd)
+
+    def list_names(self) -> list[str]:
+        self._require_open()
+        self._validate_fallback(self.path)
+        return os.listdir(self.path if self.fd is None else self.fd)
+
+    def _open(self, name: str, flags: int, *, mode: int = 0o777, on_open_error=None) -> int:
+        """Open a single child without following a link in its retained parent."""
+        self._require_open()
+        self._component(name)
+        if self.fd is None or not getattr(os, "O_NOFOLLOW", 0):
+            raise FileHelperError("Descriptor-relative no-follow access is unavailable")
+        try:
+            return os.open(name, flags | os.O_NOFOLLOW, mode, dir_fd=self.fd)
+        except OSError as exc:
+            path = self.path / name
+            if on_open_error is not None:
+                on_open_error(exc, name, dir_fd=self.fd, path=path)
+            if exc.filename == name:
+                exc.filename = str(path)
+            raise
+
+    @contextmanager
+    def open_directory(self, name: str, *, on_open_error=None):
+        self._require_open()
+        self._component(name)
+        path = self.path / name
+        self._validate_fallback(path)
+        lifetime = _DirectoryLifetime(parent=self.lifetime)
+        if self.fd is None:
+            try:
+                yield _ScopedDirectory(path, None, self.files, lifetime)
+            finally:
+                lifetime.active = False
+            return
+        child = self._open(name, FileHelper._directory_flags(), on_open_error=on_open_error)
+        try:
+            yield _ScopedDirectory(path, child, self.files, lifetime)
+        finally:
+            lifetime.active = False
+            os.close(child)
+
+    def open_text(self, name: str, mode: str, *, on_open_error=None, **kwargs):
+        self._require_open()
+        self._component(name)
+        flags = {
+            "r": os.O_RDONLY,
+            "a": os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+            "w": os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+        }.get(mode)
+        if flags is None:
+            raise ValueError(f"Unsupported scoped file open mode: {mode!r}")
+        path = self.path / name
+        self._validate_fallback(path)
+        if self.fd is None:
+            return open(path, mode, **kwargs)
+        nofollow = getattr(os, "O_NOFOLLOW", None)
+        if nofollow is None or os.open not in os.supports_dir_fd:
+            raise OSError("Secure scoped file access is unavailable")
+        fd = self._open(name, flags, mode=0o666, on_open_error=on_open_error)
+        try:
+            return os.fdopen(fd, mode, **kwargs)
+        except IsADirectoryError as exc:
+            os.close(fd)
+            raise IsADirectoryError(exc.errno, exc.strerror, str(path)) from exc
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def atomic_write_text(self, name: str, write, *, validate) -> None:
+        """Write UTF-8 text atomically with owner-only, umask-filtered mode."""
+        self._require_open()
+        self._component(name)
+        path = self.path / name
+        temporary = f".{name}.{uuid.uuid4().hex}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        if self.fd is None:
+            tmp_path = self.path / temporary
+            validate(path)
+            self._validate_fallback(path, on_policy_error=validate)
+            try:
+                fd = os.open(tmp_path, flags, 0o600)
+                try:
+                    stream = os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace")
+                except BaseException:
+                    os.close(fd)
+                    raise
+                with stream:
+                    write(stream)
+                for delay in (0.01, 0.02, 0.04, 0.08, None):
+                    validate(path)
+                    validate(tmp_path)
+                    self._validate_fallback(path, on_policy_error=validate)
+                    self._validate_fallback(tmp_path, on_policy_error=validate)
+                    try:
+                        os.replace(tmp_path, path)
+                    except PermissionError as exc:
+                        if delay is None or getattr(exc, "winerror", None) not in (5, 32):
+                            raise
+                        time.sleep(delay)
+                    else:
+                        break
+            except BaseException:
+                try:
+                    validate(tmp_path)
+                    self._validate_fallback(tmp_path, on_policy_error=validate)
+                    tmp_path.unlink()
+                except (OSError, ValueError):
+                    pass
+                raise
+            return
+
+        fd = os.open(temporary, flags, 0o600, dir_fd=self.fd)
+        try:
+            try:
+                stream = os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace")
+            except BaseException:
+                os.close(fd)
+                raise
+            with stream:
+                write(stream)
+            os.rename(temporary, name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        except BaseException:
+            try:
+                os.unlink(temporary, dir_fd=self.fd)
+            except OSError:
+                pass
+            raise
+
+
 @dataclass(frozen=True)
 class FileHelper:
     """Own operations beneath one trusted root with an immutable link policy.
@@ -285,6 +468,87 @@ class FileHelper:
         raise PathEscapeError(f"Path is outside root {self.root}: {original}")
 
     @staticmethod
+    def _prepare_trusted_root(root: Path) -> None:
+        """Create an explicitly supplied root using legacy caller semantics."""
+        root.mkdir(parents=True, exist_ok=True)
+
+    @contextmanager
+    def _open_scoped_directory(
+        self, parts: tuple[str, ...], *, create: bool, readable: bool,
+        descriptor_access: bool, on_open_error=None, logical_root: Path | None = None,
+    ) -> Iterator[_ScopedDirectory]:
+        """Open a deny-mode directory, retaining its descriptor when available."""
+        self._require_open()
+        if self.allow_symlinks:
+            raise FileHelperError("Scoped directory operations require deny mode")
+        if not parts:
+            raise FileHelperError("Scoped directory requires a path below the root")
+        for part in parts:
+            _ScopedDirectory._component(part)
+        root = self.root if logical_root is None else Path(logical_root)
+        if root.absolute() != self.root:
+            raise PathEscapeError(f"Scoped directory root does not match {self.root}: {root}")
+        lifetime = _DirectoryLifetime()
+        if not descriptor_access:
+            destination = self._scoped_path(
+                Path(*parts), logical_path=root.joinpath(*parts), allow_missing=create
+            )
+            if create:
+                destination.mkdir(parents=True, exist_ok=True)
+            try:
+                yield _ScopedDirectory(root.joinpath(*parts), None, self, lifetime)
+            finally:
+                lifetime.active = False
+            return
+
+        flags = self._directory_flags()
+        fd = (
+            os.dup(self._root_anchor)
+            if isinstance(self._root_anchor, int)
+            else os.open(root, flags & ~os.O_NOFOLLOW)
+        )
+        path = root
+        try:
+            for index, name in enumerate(parts):
+                parent = _ScopedDirectory(path, fd, self, lifetime)
+                if create:
+                    try:
+                        parent.mkdir(name)
+                    except FileExistsError:
+                        pass
+                path = path / name
+                child_flags = flags
+                if readable and index == len(parts) - 1:
+                    child_flags = (
+                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                        | getattr(os, "O_CLOEXEC", 0)
+                    )
+                child = parent._open(name, child_flags, on_open_error=on_open_error)
+                os.close(fd)
+                fd = child
+            yield _ScopedDirectory(path, fd, self, lifetime)
+        finally:
+            lifetime.active = False
+            os.close(fd)
+
+    def _scoped_path(
+        self, path: Path, *, logical_path: Path, allow_missing: bool
+    ) -> Path:
+        """Preserve native non-directory errors for scoped pathname access."""
+        try:
+            return self._path(path, allow_missing=allow_missing, allow_special_leaf=True)
+        except _SpecialFileError as exc:
+            raise NotADirectoryError(
+                errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(logical_path)
+            ) from exc
+        except NotADirectoryError as exc:
+            if exc.errno is not None:
+                raise
+            raise NotADirectoryError(
+                errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(logical_path)
+            ) from exc
+
+    @staticmethod
     def _entry_mode(path: Path, *, dir_fd: int | None = None) -> int:
         entry = (
             path.lstat() if dir_fd is None
@@ -307,6 +571,7 @@ class FileHelper:
         follow_leaf: bool = True,
         links: tuple[Path, ...] = (),
         directories: _WalkDirectories | None = None,
+        allow_special_leaf: bool = False,
     ) -> Path:
         current = self._canonical_root
         for index, part in enumerate(parts):
@@ -356,13 +621,15 @@ class FileHelper:
                 )
             elif stat.S_ISDIR(mode) or stat.S_ISREG(mode):
                 current = candidate
+            elif allow_special_leaf and index == len(parts) - 1:
+                current = candidate
             else:
                 raise _SpecialFileError(f"Unsupported filesystem object: {candidate}")
         return current
 
     def _path(
         self, path: Path | str, *, allow_missing: bool = False, follow_leaf: bool = True,
-        root_handle: int | _WindowsDirectory | None = None,
+        root_handle: int | _WindowsDirectory | None = None, allow_special_leaf: bool = False,
     ) -> Path:
         self._require_open()
         original = Path(path)
@@ -378,7 +645,8 @@ class FileHelper:
                 if root_handle is not None else None
             )
             return self._walk(
-                parts, allow_missing=allow_missing, follow_leaf=follow_leaf, directories=directories
+                parts, allow_missing=allow_missing, follow_leaf=follow_leaf,
+                directories=directories, allow_special_leaf=allow_special_leaf,
             )
 
     @staticmethod

@@ -279,21 +279,21 @@ gate) or failed.
 The `.specify/workflows/runs` tree is a project-owned persistence boundary.
 Accessed storage ancestors, run directories, and persisted artifacts must be
 real filesystem objects rather than symlinks or Windows reparse points
-(including directory junctions). `RunState` shares `FileHelper`'s deny-mode
-entry classification before reading or writing `state.json`, `inputs.json`,
-`workflow.yml`, or `log.jsonl`; artifact opens also use no-follow flags and
-directory descriptors where supported.
+(including directory junctions). `RunState` uses `FileHelper`'s deny-mode
+entry classification and scoped directory owner before reading or writing
+`state.json`, `inputs.json`, `workflow.yml`, or `log.jsonl`; artifact opens
+also use no-follow flags and directory descriptors where supported.
 The descriptor-backed path opens the project root and walks `.specify`,
 `workflows`, and `runs` one component at a time with no-follow directory opens.
 Directory creation, run enumeration, atomic JSON replacement, and log appends
-use those descriptors directly (operations `FileHelper` does not anchor via
-directory descriptors), preventing an ancestor replacement from redirecting
-access outside the project.
+use the retained scoped directory, preventing an ancestor replacement from
+redirecting those operations outside the project.
 A symlink encountered by one of those no-follow opens after the pre-access
 checks is reported with the same policy error as one that existed beforehand;
 once a directory descriptor is open, descriptor-relative accesses continue
-against that directory even if its path is replaced, and atomic JSON writes
-replace a late artifact symlink in that directory without following it.
+against that directory even if its path is replaced. Run listing keeps the
+opened `runs` directory through entry validation and reads, and atomic JSON
+writes replace a late artifact symlink in that directory without following it.
 On Windows, artifact reads delegate to a deny-mode `FileHelper(project_root)`
 for parent-relative handle-backed reads; other descriptor-free operations
 recheck path components with `lstat()` before access and use atomic replacement

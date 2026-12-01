@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -64,6 +65,86 @@ def test_state_and_input_writes_are_owner_only(project_dir, monkeypatch, portabl
         assert temporary_modes == [0o600] * 4
     finally:
         os.umask(previous_umask)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits are required")
+@pytest.mark.parametrize("portable", [False, True])
+def test_checkpoint_creation_respects_restrictive_umask(project_dir, monkeypatch, portable):
+    from specify_cli.workflows.engine import RunState
+
+    if portable:
+        monkeypatch.setattr(
+            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        )
+    run_dir = _run_dir(project_dir)
+    previous_umask = os.umask(0o400)
+    try:
+        _state(project_dir).save()
+    finally:
+        os.umask(previous_umask)
+
+    for name in ("state.json", "inputs.json"):
+        assert stat.S_IMODE((run_dir / name).stat().st_mode) == 0o200
+
+
+@pytest.mark.parametrize("portable", [False, True])
+def test_missing_project_root_reads_do_not_create_it(project_dir, monkeypatch, portable):
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    if portable:
+        monkeypatch.setattr(
+            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        )
+    root = project_dir / "missing" / "project"
+    state = _state(root)
+    assert state.runs_dir == root / ".specify/workflows/runs/run-1"
+    assert state.definition_path == root / ".specify/workflows/runs/run-1/workflow.yml"
+    assert WorkflowEngine(root).list_runs() == []
+    with pytest.raises(FileNotFoundError, match="Run state not found"):
+        RunState.load("run-1", root)
+    assert not root.exists()
+
+    state.save()
+    assert RunState.load("run-1", root).run_id == "run-1"
+
+
+def test_project_root_alias_remains_trusted(project_dir, tmp_path):
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    alias = tmp_path / "project-alias"
+    alias.symlink_to(project_dir, target_is_directory=True)
+    state = _state(alias)
+    state.save()
+    state.append_log({"event": "test"})
+    assert RunState.load("run-1", alias).run_id == "run-1"
+    assert [run["run_id"] for run in WorkflowEngine(alias).list_runs()] == ["run-1"]
+
+    run = alias / ".specify/workflows/runs/run-1"
+    run.rename(tmp_path / "detached-run")
+    run.symlink_to(tmp_path / "detached-run", target_is_directory=True)
+    with pytest.raises(ValueError, match="symlinked workflow run path"):
+        RunState.load("run-1", alias)
+
+
+@pytest.mark.parametrize("portable", [False, True])
+def test_relative_project_root_preserves_logical_artifact_path(tmp_path, monkeypatch, portable):
+    from specify_cli.workflows.engine import RunState
+
+    if portable:
+        monkeypatch.setattr(
+            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        )
+    monkeypatch.chdir(tmp_path)
+    root = Path("relative-project")
+    state = _state(root)
+    state.save()
+    log_path = root / ".specify/workflows/runs/run-1/log.jsonl"
+    log_path.mkdir()
+
+    with pytest.raises(IsADirectoryError) as error:
+        state.append_log({"event": "test"})
+    assert error.value.filename == str(log_path)
+    assert RunState.load("run-1", root).run_id == "run-1"
 
 
 def test_workflow_operations_use_portable_storage_fallback(
@@ -130,6 +211,155 @@ def test_portable_storage_fallback_rechecks_artifact_symlinks(
                 pass
 
     assert external.read_text(encoding="utf-8") == "external state"
+
+
+def test_portable_late_artifact_symlink_keeps_workflow_error_label(
+    project_dir, tmp_path, monkeypatch
+):
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.workflows.engine import RunState
+
+    monkeypatch.setattr(
+        RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+    )
+    state = _state(project_dir)
+    state.save()
+    log_path = state.runs_dir / "log.jsonl"
+    outside = tmp_path / "outside-log"
+    outside.write_text("unchanged", encoding="utf-8")
+    original_path = FileHelper._path
+    swapped = False
+
+    def swap_before_helper_check(files, path, **kwargs):
+        nonlocal swapped
+        if Path(path).name == "log.jsonl" and not swapped:
+            swapped = True
+            log_path.symlink_to(outside)
+        return original_path(files, path, **kwargs)
+
+    monkeypatch.setattr(FileHelper, "_path", swap_before_helper_check)
+    with pytest.raises(ValueError, match="symlinked workflow run artifact 'log.jsonl' path"):
+        state.append_log({"event": "blocked"})
+    assert swapped
+    assert outside.read_text(encoding="utf-8") == "unchanged"
+
+
+@pytest.mark.parametrize("target", ["runs", "run-directory", "created-run"])
+def test_portable_late_directory_symlink_keeps_workflow_error_label(
+    project_dir, tmp_path, monkeypatch, target
+):
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    monkeypatch.setattr(
+        RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+    )
+    _state(project_dir).save()
+    runs = project_dir / ".specify/workflows/runs"
+    run = runs / ("run-2" if target == "created-run" else "run-1")
+    outside = tmp_path / "outside-directory"
+    outside.mkdir()
+    original_path = FileHelper._path
+    swapped = False
+
+    def swap_before_helper_check(files, path, **kwargs):
+        nonlocal swapped
+        inspected = Path(path)
+        wanted = inspected == Path(".specify/workflows/runs") if target == "runs" else inspected == run
+        if wanted and not swapped:
+            swapped = True
+            replaced = runs if target == "runs" else run
+            if target != "created-run":
+                replaced.rename(tmp_path / "detached-directory")
+            replaced.symlink_to(outside, target_is_directory=True)
+        return original_path(files, path, **kwargs)
+
+    monkeypatch.setattr(FileHelper, "_path", swap_before_helper_check)
+    expected = "symlinked workflow storage 'runs'" if target == "runs" else (
+        "symlinked workflow run path"
+    )
+    with pytest.raises(ValueError, match=expected):
+        if target == "runs":
+            WorkflowEngine(project_dir).list_runs()
+        elif target == "run-directory":
+            RunState.load("run-1", project_dir)
+        else:
+            _state(project_dir, "run-2").append_log({"event": "blocked"})
+    assert swapped
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("artifact", ["state.json", "inputs.json"])
+def test_portable_late_checkpoint_symlink_keeps_workflow_error_label(
+    project_dir, tmp_path, monkeypatch, artifact
+):
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.workflows._execution import CheckpointError
+    from specify_cli.workflows.engine import RunState
+
+    monkeypatch.setattr(
+        RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+    )
+    state = _state(project_dir)
+    state.save()
+    artifact_path = state.runs_dir / artifact
+    outside = tmp_path / "outside-checkpoint"
+    outside.write_text("unchanged", encoding="utf-8")
+    original_path = FileHelper._path
+    swapped = False
+
+    def swap_before_helper_check(files, path, **kwargs):
+        nonlocal swapped
+        if Path(path).name == artifact and not swapped:
+            swapped = True
+            artifact_path.unlink()
+            artifact_path.symlink_to(outside)
+        return original_path(files, path, **kwargs)
+
+    monkeypatch.setattr(FileHelper, "_path", swap_before_helper_check)
+    with pytest.raises(
+        CheckpointError, match=f"symlinked workflow run artifact '{artifact}' path"
+    ):
+        state.save()
+    assert swapped
+    assert state._checkpoint_failed
+    assert outside.read_text(encoding="utf-8") == "unchanged"
+
+
+def test_portable_late_checkpoint_temp_symlink_keeps_workflow_error_label(
+    project_dir, tmp_path, monkeypatch
+):
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.workflows._execution import CheckpointError
+    from specify_cli.workflows.engine import RunState
+
+    monkeypatch.setattr(
+        RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+    )
+    state = _state(project_dir)
+    state.save()
+    run_dir = state.runs_dir
+    outside = tmp_path / "outside-temp"
+    outside.write_text("unchanged", encoding="utf-8")
+    original_path = FileHelper._path
+    swapped = []
+
+    def swap_before_helper_check(files, path, **kwargs):
+        inspected = Path(path)
+        if inspected.name.startswith(".state.json.") and inspected.name.endswith(".tmp") and not swapped:
+            swapped.append(inspected.name)
+            staged = run_dir / inspected.name
+            staged.unlink()
+            staged.symlink_to(outside)
+        return original_path(files, path, **kwargs)
+
+    monkeypatch.setattr(FileHelper, "_path", swap_before_helper_check)
+    with pytest.raises(CheckpointError, match="symlinked workflow run artifact") as error:
+        state.save()
+    assert swapped
+    assert swapped[0] in str(error.value)
+    assert state._checkpoint_failed
+    assert outside.read_text(encoding="utf-8") == "unchanged"
 
 
 def test_load_rejects_symlinked_run_directory(project_dir, tmp_path):
@@ -466,6 +696,211 @@ def test_list_rejects_dangling_runs_root(project_dir, tmp_path, monkeypatch, por
         WorkflowEngine(project_dir).list_runs()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX error semantics are required")
+@pytest.mark.parametrize("portable", [False, True])
+@pytest.mark.parametrize("operation", ["list", "load", "save"])
+def test_non_directory_project_root_preserves_os_error(tmp_path, monkeypatch, portable, operation):
+    import errno
+    from specify_cli.workflows._execution import CheckpointError
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    if portable:
+        monkeypatch.setattr(
+            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        )
+    root = tmp_path / "project-file"
+    root.write_text("not a directory", encoding="utf-8")
+    runs = root / ".specify/workflows/runs"
+    if operation == "save":
+        with pytest.raises(CheckpointError) as error:
+            _state(root).save()
+        cause = error.value.__cause__
+        assert cause.errno == (errno.ENOTDIR if portable else errno.EEXIST)
+        assert cause.filename == str(runs if portable else root)
+    else:
+        with pytest.raises(NotADirectoryError) as error:
+            if operation == "list":
+                WorkflowEngine(root).list_runs()
+            else:
+                RunState.load("run-1", root)
+        expected = runs / "run-1/state.json" if portable and operation == "load" else (
+            runs if portable else root
+        )
+        assert error.value.errno == errno.ENOTDIR
+        assert error.value.filename == str(expected)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are unavailable")
+@pytest.mark.parametrize("portable", [False, True])
+@pytest.mark.parametrize("operation", ["list", "load", "save"])
+def test_fifo_runs_root_preserves_os_error(project_dir, monkeypatch, portable, operation):
+    import errno
+    from specify_cli.workflows._execution import CheckpointError
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    if portable:
+        monkeypatch.setattr(
+            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        )
+    runs = project_dir / ".specify/workflows/runs"
+    runs.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(runs)
+    if operation == "save":
+        with pytest.raises(CheckpointError) as error:
+            _state(project_dir).save()
+        cause = error.value.__cause__
+        assert cause.errno == (errno.EEXIST if portable else errno.ENOTDIR)
+        assert cause.filename == str(runs)
+    else:
+        with pytest.raises(NotADirectoryError) as error:
+            if operation == "list":
+                WorkflowEngine(project_dir).list_runs()
+            else:
+                RunState.load("run-1", project_dir)
+        expected = runs / "run-1/state.json" if portable and operation == "load" else runs
+        assert error.value.errno == errno.ENOTDIR
+        assert error.value.filename == str(expected)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX error semantics are required")
+@pytest.mark.parametrize("ancestor", [".specify", ".specify/workflows"])
+@pytest.mark.parametrize("kind", ["file", "fifo"])
+@pytest.mark.parametrize("portable", [False, True])
+@pytest.mark.parametrize("operation", ["list", "load", "save"])
+def test_non_directory_storage_ancestor_preserves_os_error(
+    tmp_path, monkeypatch, ancestor, kind, portable, operation
+):
+    import errno
+    from specify_cli.workflows._execution import CheckpointError
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    if kind == "fifo" and not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs are unavailable")
+    if portable:
+        monkeypatch.setattr(
+            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        )
+    path = project_dir / ancestor
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "fifo":
+        os.mkfifo(path)
+    else:
+        path.write_text("not a directory", encoding="utf-8")
+    runs = project_dir / ".specify/workflows/runs"
+    expected = (
+        runs / "run-1/state.json" if portable and operation == "load"
+        else runs if portable else path
+    )
+    if operation == "save":
+        with pytest.raises(CheckpointError) as error:
+            _state(project_dir).save()
+        cause = error.value.__cause__
+    else:
+        with pytest.raises(NotADirectoryError) as error:
+            if operation == "list":
+                WorkflowEngine(project_dir).list_runs()
+            else:
+                RunState.load("run-1", project_dir)
+        cause = error.value
+    assert isinstance(cause, NotADirectoryError)
+    assert cause.errno == errno.ENOTDIR
+    assert cause.filename == str(expected)
+
+
+@pytest.mark.parametrize("portable", [False, True])
+def test_file_in_place_of_run_directory(project_dir, monkeypatch, portable):
+    from specify_cli.workflows._execution import CheckpointError
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    if portable:
+        monkeypatch.setattr(
+            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        )
+    _state(project_dir, "good-run").save()
+    runs = project_dir / ".specify" / "workflows" / "runs"
+    (runs / "run-1").write_text("not a directory", encoding="utf-8")
+    state = _state(project_dir)
+
+    with pytest.raises(OSError, match="Workflow run path is not a directory"):
+        RunState.load("run-1", project_dir)
+    with pytest.raises(CheckpointError, match="Workflow run path is not a directory"):
+        state.save()
+    assert state._checkpoint_failed
+    assert [run["run_id"] for run in WorkflowEngine(project_dir).list_runs()] == ["good-run"]
+
+
+def test_list_keeps_open_runs_directory_after_ancestor_swap(
+    project_dir, tmp_path, monkeypatch
+):
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    if not RunState._supports_descriptor_access():
+        pytest.skip("directory descriptors are unavailable")
+    _state(project_dir).save()
+    runs = project_dir / ".specify" / "workflows" / "runs"
+    detached = tmp_path / "detached-runs"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    original_listdir = os.listdir
+    swapped = False
+
+    def list_then_swap(path):
+        nonlocal swapped
+        names = original_listdir(path)
+        if isinstance(path, int) and not swapped:
+            swapped = True
+            runs.rename(detached)
+            runs.symlink_to(outside, target_is_directory=True)
+        return names
+
+    monkeypatch.setattr(RunState, "_supports_descriptor_access", staticmethod(lambda: True))
+    monkeypatch.setattr(os, "listdir", list_then_swap)
+
+    assert [run["run_id"] for run in WorkflowEngine(project_dir).list_runs()] == ["run-1"]
+    assert swapped
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("target", ["run-directory", "state.json"])
+def test_list_rejects_late_symlinks_inside_open_runs_directory(
+    project_dir, tmp_path, monkeypatch, target
+):
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    if not RunState._supports_descriptor_access():
+        pytest.skip("directory descriptors are unavailable")
+    _state(project_dir).save()
+    runs = project_dir / ".specify" / "workflows" / "runs"
+    run_dir = runs / "run-1"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    original_listdir = os.listdir
+    swapped = False
+
+    def list_then_swap(path):
+        nonlocal swapped
+        names = original_listdir(path)
+        if isinstance(path, int) and not swapped:
+            swapped = True
+            if target == "run-directory":
+                run_dir.rename(tmp_path / "detached-run")
+                run_dir.symlink_to(outside, target_is_directory=True)
+            else:
+                (run_dir / "state.json").rename(tmp_path / "detached-state")
+                (run_dir / "state.json").symlink_to(outside / "state.json")
+        return names
+
+    monkeypatch.setattr(RunState, "_supports_descriptor_access", staticmethod(lambda: True))
+    monkeypatch.setattr(os, "listdir", list_then_swap)
+
+    with pytest.raises(ValueError, match="symlinked workflow run"):
+        WorkflowEngine(project_dir).list_runs()
+    assert swapped
+    assert list(outside.iterdir()) == []
+
+
 @pytest.mark.parametrize("portable", [False, True])
 def test_list_ignores_entries_that_cannot_be_runs(
     project_dir, tmp_path, monkeypatch, portable
@@ -491,6 +926,7 @@ def test_list_ignores_entries_that_cannot_be_runs(
 def test_descriptor_open_reports_policy_for_late_symlink(
     project_dir, tmp_path, monkeypatch, replaced
 ):
+    from specify_cli.file_helper import _ScopedDirectory
     from specify_cli.workflows.engine import RunState
 
     if not RunState._supports_descriptor_access():
@@ -503,10 +939,10 @@ def test_descriptor_open_reports_policy_for_late_symlink(
     (outside / "state.json").write_text(
         (run_dir / "state.json").read_text(encoding="utf-8"), encoding="utf-8"
     )
-    original_open = RunState._open_no_follow
+    original_open = _ScopedDirectory._open
     swapped = False
 
-    def swap_before_open(name, flags, **kwargs):
+    def swap_before_open(directory, name, flags, **kwargs):
         nonlocal swapped
         target = "run-1" if replaced == "run-directory" else "state.json"
         if not swapped and name == target:
@@ -517,9 +953,9 @@ def test_descriptor_open_reports_policy_for_late_symlink(
             else:
                 (run_dir / "state.json").unlink()
                 (run_dir / "state.json").symlink_to(outside / "state.json")
-        return original_open(name, flags, **kwargs)
+        return original_open(directory, name, flags, **kwargs)
 
-    monkeypatch.setattr(RunState, "_open_no_follow", staticmethod(swap_before_open))
+    monkeypatch.setattr(_ScopedDirectory, "_open", swap_before_open)
     label = "workflow run path" if replaced == "run-directory" else (
         "workflow run artifact 'state.json' path"
     )
@@ -782,6 +1218,7 @@ def test_open_artifact_closes_descriptor_when_fdopen_fails(
     project_dir, monkeypatch
 ):
     import errno
+    from specify_cli.file_helper import _ScopedDirectory
     from specify_cli.workflows.engine import RunState, WorkflowEngine
 
     if not RunState._supports_descriptor_access():
@@ -789,18 +1226,16 @@ def test_open_artifact_closes_descriptor_when_fdopen_fails(
 
     state_path = _run_dir(project_dir) / "state.json"
     state_path.mkdir()
-    original_open_no_follow = RunState._open_no_follow
+    original_open = _ScopedDirectory._open
     opened_fds = []
 
-    def record_artifact_fd(name, flags, **kwargs):
-        fd = original_open_no_follow(name, flags, **kwargs)
+    def record_artifact_fd(directory, name, flags, **kwargs):
+        fd = original_open(directory, name, flags, **kwargs)
         if name == "state.json":
             opened_fds.append(fd)
         return fd
 
-    monkeypatch.setattr(
-        RunState, "_open_no_follow", staticmethod(record_artifact_fd)
-    )
+    monkeypatch.setattr(_ScopedDirectory, "_open", record_artifact_fd)
 
     with pytest.raises(IsADirectoryError) as artifact_error:
         RunState.load("run-1", project_dir)

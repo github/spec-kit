@@ -83,12 +83,13 @@ This guarantee does not cover unmigrated consumers such as
 `bundles.project.active_integration`, whose containment-checked reads can still
 follow contained state-file links.
 Persisted workflow runs under `.specify/workflows/runs` are likewise an
-always-deny managed-storage boundary: `RunState` shares `FileHelper`'s
-deny-mode entry classification (`FileHelper._entry_mode`) and Windows
-handle-backed reads (`FileHelper.read_bytes`). Where the platform supports
-directory descriptors, `RunState` uses them for directory creation, run
-enumeration, owner-only (`0600`) atomic JSON replacement, and append-only log
-writes.
+always-deny managed-storage boundary. `RunState` uses `FileHelper`'s entry
+classification, internal scoped directory owner, and Windows handle-backed
+reads. On descriptor-capable platforms the scoped owner retains the opened
+directory during creation, enumeration, owner-only atomic JSON replacement,
+and append-only log writes. The run layer retains its labels, serialization,
+locking, and error mapping. Descriptor-free operations validate their paths
+before accessing them, but cannot prevent concurrent pathname replacement.
 
 The shared CLI resolver and bundle ancestor search use a deny-mode FileHelper
 probe for the `.specify` marker. Their Path-returning resolvers preflight
@@ -234,6 +235,14 @@ descriptor-relative or change their documented concurrency limitations.
 - `close()` releases the helper's retained root handles and is idempotent.
   `with FileHelper(...) as files:` closes on both success and failure. Operations
   on an explicitly closed helper raise `FileHelperError`.
+- The internal deny-only scoped directory owner supports run-storage directory
+  creation, enumeration, child opens, text opens, and atomic text replacement.
+  On POSIX it duplicates the helper's retained root descriptor when available,
+  and opens each child without following links. The caller maps open failures
+  to domain errors but does not choose how the filesystem open is performed.
+  Its pathname fallback rechecks policy but is not race-free. Owners become
+  unusable on context exit. This internal boundary does not change the existing
+  public `mkdir`, `iterdir`, or `write_bytes` contracts below.
 - `mkdir(path, parents=False, exist_ok=False)` creates directories.
 - `directory_exists(path)` checks for a directory under the helper's link
   policy. A missing path returns false; regular and special files raise

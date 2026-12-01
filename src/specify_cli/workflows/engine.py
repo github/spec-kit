@@ -17,7 +17,6 @@ import os
 import re
 import stat
 import threading
-import time
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -27,7 +26,9 @@ from typing import Any
 
 import yaml
 
-from ..file_helper import FileHelper, SymlinkDeniedError, UnsupportedPathError
+from ..file_helper import (
+    FileHelper, SymlinkDeniedError, UnsupportedPathError, _ScopedDirectory,
+)
 from ..integration_state import (
     default_integration_key,
     try_read_integration_json,
@@ -691,26 +692,27 @@ class RunState:
         run_dir = runs_root / run_id
         cls._reject_symlink(run_dir, "workflow run")
         if create:
-            with cls._open_runs_directory(project_root, create=True) as runs_fd:
+            with cls._open_runs_directory(project_root, create=True) as runs:
                 try:
-                    if runs_fd is None:
-                        run_dir.mkdir(exist_ok=True)
-                    else:
-                        os.mkdir(run_id, dir_fd=runs_fd)
+                    runs.mkdir(run_id)
                 except FileExistsError:
                     # Existing entries are validated before artifact access.
                     pass
+                except (SymlinkDeniedError, UnsupportedPathError):
+                    cls._validate_runs_path(project_root)
+                    cls._reject_symlink(run_dir, "workflow run")
+                    raise
 
-        cls._reject_symlink(run_dir, "workflow run")
-        if run_dir.exists() and not run_dir.is_dir():
+        mode = cls._reject_symlink(run_dir, "workflow run")
+        if mode is not None and not stat.S_ISDIR(mode):
             raise OSError(f"Workflow run path is not a directory: {run_dir}")
         return run_dir
 
     @staticmethod
     def _reject_symlink(
         path: Path, label: str, *, dir_fd: int | None = None
-    ) -> None:
-        """Reject an existing symlink or Windows reparse point via FileHelper."""
+    ) -> int | None:
+        """Reject links and return an existing entry's mode via FileHelper."""
         try:
             mode = FileHelper._entry_mode(path, dir_fd=dir_fd)
         except (FileNotFoundError, NotADirectoryError):
@@ -731,6 +733,7 @@ class RunState:
             raise SymlinkDeniedError(
                 f"Refusing to use symlinked {label} path: {path}"
             )
+        return mode
 
     @staticmethod
     def _supports_descriptor_access() -> bool:
@@ -753,40 +756,22 @@ class RunState:
         )
 
     @staticmethod
-    def _open_no_follow(
-        name: str,
-        flags: int,
-        *,
-        dir_fd: int,
-        label: str,
-        path: Path,
-        mode: int = 0o777,
-    ) -> int:
-        """Open *name* under *dir_fd*, reporting a symlink with the storage policy.
-
-        A no-follow open of a symlink fails with an errno that varies by
-        platform and flags (``ELOOP``, ``EMLINK``, or ``ENOTDIR`` with
-        ``O_DIRECTORY``); confirm with ``lstat`` so callers always see the
-        same policy error as the pre-access checks.
-        """
-        try:
-            return os.open(name, flags, mode, dir_fd=dir_fd)
-        except OSError as exc:
-            symlink_errnos = {
-                errno.ELOOP,
-                errno.ENOTDIR,
-                getattr(errno, "EMLINK", errno.ELOOP),
-            }
-            if exc.errno in symlink_errnos:
-                try:
-                    RunState._reject_symlink(path, label, dir_fd=dir_fd)
-                except (SymlinkDeniedError, UnsupportedPathError) as policy_exc:
-                    raise policy_exc from exc
-                except (OSError, NotImplementedError):
-                    pass
-            if exc.filename == name:
-                exc.filename = str(path)
-            raise
+    def _report_open_error(
+        exc: OSError, *, dir_fd: int, label: str, path: Path
+    ) -> None:
+        """Translate no-follow open failures into the workflow storage policy."""
+        symlink_errnos = {
+            errno.ELOOP,
+            errno.ENOTDIR,
+            getattr(errno, "EMLINK", errno.ELOOP),
+        }
+        if exc.errno in symlink_errnos:
+            try:
+                RunState._reject_symlink(path, label, dir_fd=dir_fd)
+            except (SymlinkDeniedError, UnsupportedPathError) as policy_exc:
+                raise policy_exc from exc
+            except (OSError, NotImplementedError):
+                pass
 
     @classmethod
     def _validate_runs_path(cls, project_root: Path) -> None:
@@ -802,51 +787,50 @@ class RunState:
     ):
         """Walk storage ancestors relative to the trusted project directory."""
         cls._validate_runs_path(project_root)
+        descriptor_access = cls._supports_descriptor_access()
         runs_path = project_root / ".specify" / "workflows" / "runs"
-        if not cls._supports_descriptor_access():
-            if create:
-                runs_path.mkdir(parents=True, exist_ok=True)
-            cls._validate_runs_path(project_root)
-            yield None
-            return
-
-        traversal_flags = FileHelper._directory_flags()
-        readable_flags = (
-            os.O_RDONLY
-            | os.O_DIRECTORY
-            | os.O_NOFOLLOW
-            | getattr(os, "O_CLOEXEC", 0)
-        )
         if create:
-            project_root.mkdir(parents=True, exist_ok=True)
-        fd = os.open(project_root, traversal_flags & ~os.O_NOFOLLOW)
-        path = project_root
-        try:
-            for name in (".specify", "workflows", "runs"):
-                path = path / name
-                if create:
+            try:
+                FileHelper._prepare_trusted_root(project_root)
+            except FileExistsError:
+                if not descriptor_access:
                     try:
-                        os.mkdir(name, dir_fd=fd)
-                    except FileExistsError:
-                        # An existing component must still pass the no-follow open.
+                        with FileHelper(project_root):
+                            pass
+                    except NotADirectoryError as exc:
+                        raise NotADirectoryError(
+                            errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(runs_path)
+                        ) from exc
+                    except (OSError, ValueError, RuntimeError):
                         pass
-                flags = (
-                    readable_flags
-                    if readable and name == "runs"
-                    else traversal_flags
-                )
-                child_fd = cls._open_no_follow(
-                    name,
-                    flags,
-                    dir_fd=fd,
-                    label=f"workflow storage {name!r}",
-                    path=path,
-                )
-                os.close(fd)
-                fd = child_fd
-            yield fd
-        finally:
-            os.close(fd)
+                raise
+
+        def storage_open_error(exc, name, *, dir_fd, path):
+            cls._report_open_error(
+                exc, dir_fd=dir_fd, label=f"workflow storage {name!r}", path=path,
+            )
+
+        try:
+            try:
+                files = FileHelper(project_root)
+            except NotADirectoryError as exc:
+                path = project_root if descriptor_access else runs_path
+                raise NotADirectoryError(
+                    errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path)
+                ) from exc
+            with files:
+                with files._open_scoped_directory(
+                    (".specify", "workflows", "runs"), create=create,
+                    readable=readable, descriptor_access=descriptor_access,
+                    on_open_error=storage_open_error, logical_root=project_root,
+                ) as runs:
+                    if not descriptor_access:
+                        cls._validate_runs_path(project_root)
+                    yield runs
+        except (SymlinkDeniedError, UnsupportedPathError):
+            if not descriptor_access:
+                cls._validate_runs_path(project_root)
+            raise
 
     @classmethod
     def _validate_fallback_path(cls, path: Path) -> None:
@@ -871,22 +855,19 @@ class RunState:
     def _open_run_directory(cls, project_root: Path, run_id: str, *, create=False):
         """Open a run directory without following a replacement symlink."""
         cls._run_directory(project_root, run_id, create=create)
-        if not cls._supports_descriptor_access():
-            yield None
-            return
 
-        with cls._open_runs_directory(project_root) as runs_fd:
-            run_fd = cls._open_no_follow(
-                run_id,
-                FileHelper._directory_flags(),
-                dir_fd=runs_fd,
-                label="workflow run",
-                path=project_root / ".specify" / "workflows" / "runs" / run_id,
-            )
-        try:
-            yield run_fd
-        finally:
-            os.close(run_fd)
+        def run_open_error(exc, name, *, dir_fd, path):
+            cls._report_open_error(exc, dir_fd=dir_fd, label="workflow run", path=path)
+
+        with cls._open_runs_directory(project_root) as runs:
+            try:
+                with runs.open_directory(run_id, on_open_error=run_open_error) as run:
+                    yield run
+            except (SymlinkDeniedError, UnsupportedPathError):
+                if runs.fd is None:
+                    cls._validate_runs_path(project_root)
+                    cls._reject_symlink(runs.path / run_id, "workflow run")
+                raise
 
     @staticmethod
     def _read_with_file_helper(path: Path, **kwargs):
@@ -898,7 +879,7 @@ class RunState:
                 raw = files.read_bytes(rel_path)
         except (SymlinkDeniedError, UnsupportedPathError) as exc:
             RunState._validate_fallback_path(path)
-            if path.is_dir():
+            if RunState._is_directory(path):
                 raise IsADirectoryError(
                     errno.EISDIR, os.strerror(errno.EISDIR), str(path)
                 ) from exc
@@ -917,7 +898,7 @@ class RunState:
                     "Unsupported Windows reparse point (including directory "
                     f"junctions) for workflow run artifact {path.name!r} path: {path}"
                 ) from exc
-            if exc.errno == errno.EINVAL and path.is_dir():
+            if exc.errno == errno.EINVAL and RunState._is_directory(path):
                 raise IsADirectoryError(
                     errno.EISDIR, os.strerror(errno.EISDIR), str(path)
                 ) from exc
@@ -925,41 +906,35 @@ class RunState:
         return io.TextIOWrapper(io.BytesIO(raw), **kwargs)
 
     @staticmethod
+    def _is_directory(path: Path) -> bool:
+        try:
+            return stat.S_ISDIR(FileHelper._entry_mode(path))
+        except (OSError, ValueError):
+            return False
+
+    @staticmethod
     def _open_artifact(
-        path: Path, mode: str, *, dir_fd: int | None = None, **kwargs
+        path: Path, mode: str, *, dir_fd: _ScopedDirectory | None = None, **kwargs
     ):
         """Open a run artifact relative to its safely opened run directory."""
-        if dir_fd is None:
+        directory = dir_fd or _ScopedDirectory(path.parent, None)
+        if directory.fd is None:
             RunState._validate_fallback_path(path)
             if mode == "r" and os.name == "nt":
                 return RunState._read_with_file_helper(path, **kwargs)
-            return open(path, mode, **kwargs)
 
-        flags = {
-            "r": os.O_RDONLY,
-            "a": os.O_WRONLY | os.O_CREAT | os.O_APPEND,
-            "w": os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-        }.get(mode)
-        if flags is None:
-            raise ValueError(f"Unsupported workflow artifact open mode: {mode!r}")
-        nofollow = getattr(os, "O_NOFOLLOW", None)
-        if nofollow is None or os.open not in os.supports_dir_fd:
-            raise OSError("Secure workflow artifact access is unavailable")
-        fd = RunState._open_no_follow(
-            path.name,
-            flags | nofollow,
-            dir_fd=dir_fd,
-            label=f"workflow run artifact {path.name!r}",
-            path=path,
-            mode=0o666,
-        )
+        def artifact_open_error(exc, name, *, dir_fd, path):
+            RunState._report_open_error(
+                exc, dir_fd=dir_fd, label=f"workflow run artifact {name!r}", path=path,
+            )
+
         try:
-            return os.fdopen(fd, mode, **kwargs)
-        except IsADirectoryError as exc:
-            os.close(fd)
-            raise IsADirectoryError(exc.errno, exc.strerror, str(path)) from exc
-        except BaseException:
-            os.close(fd)
+            return directory.open_text(
+                path.name, mode, on_open_error=artifact_open_error, **kwargs
+            )
+        except (SymlinkDeniedError, UnsupportedPathError):
+            if directory.fd is None:
+                RunState._validate_fallback_path(path)
             raise
 
     @staticmethod
@@ -1180,74 +1155,15 @@ class RunState:
 
     @staticmethod
     def _atomic_write_json(
-        path: Path, data: dict[str, Any], *, dir_fd: int | None = None
+        path: Path, data: dict[str, Any], *, dir_fd: _ScopedDirectory | None = None
     ) -> None:
         """Write *data* as indented JSON to *path* atomically."""
-        tmp = f".{path.name}.{uuid.uuid4().hex}.tmp"
-        # Windows opens descriptors in CRT text mode unless O_BINARY is set,
-        # which would add a second CR to the text layer's CRLF newlines.
-        create_flags = (
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        directory = dir_fd or _ScopedDirectory(path.parent, None)
+        directory.atomic_write_text(
+            path.name,
+            lambda stream: json.dump(data, stream, indent=2, ensure_ascii=False),
+            validate=RunState._validate_fallback_path,
         )
-        if dir_fd is None:
-            tmp_path = path.with_name(tmp)
-            RunState._validate_fallback_path(path)
-            try:
-                fd = os.open(tmp_path, create_flags, 0o600)
-                try:
-                    stream = os.fdopen(
-                        fd, "w", encoding="utf-8", errors="backslashreplace"
-                    )
-                except BaseException:
-                    os.close(fd)
-                    raise
-                with stream as f:
-                    json.dump(data, f, indent=2, ensure_ascii=False)
-                # Windows can refuse to replace a checkpoint while a reader
-                # holds it open (access denied or sharing violation).
-                for delay in (0.01, 0.02, 0.04, 0.08, None):
-                    RunState._validate_fallback_path(path)
-                    RunState._validate_fallback_path(tmp_path)
-                    try:
-                        os.replace(tmp_path, path)
-                    except PermissionError as exc:
-                        if delay is None or getattr(exc, "winerror", None) not in (5, 32):
-                            raise
-                        time.sleep(delay)
-                    else:
-                        break
-            except BaseException:
-                try:
-                    RunState._validate_fallback_path(tmp_path)
-                    tmp_path.unlink()
-                except (OSError, ValueError):
-                    # Preserve the original write failure if cleanup is unsafe or fails.
-                    pass
-                raise
-            return
-
-        fd = os.open(tmp, create_flags, 0o600, dir_fd=dir_fd)
-        try:
-            # Keep non-ASCII text readable in these human-auditable records;
-            # backslashreplace writes a lone surrogate as its JSON \u escape.
-            try:
-                stream = os.fdopen(
-                    fd, "w", encoding="utf-8", errors="backslashreplace"
-                )
-            except BaseException:
-                os.close(fd)
-                raise
-            with stream as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-            os.rename(
-                tmp, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd
-            )
-        except BaseException:
-            try:
-                os.unlink(tmp, dir_fd=dir_fd)
-            except OSError:
-                pass
-            raise
 
     @classmethod
     def load(cls, run_id: str, project_root: Path) -> RunState:
@@ -1275,6 +1191,12 @@ class RunState:
         except FileNotFoundError:
             msg = f"Run state not found: {state_path}"
             raise FileNotFoundError(msg)
+        except NotADirectoryError as exc:
+            if not cls._supports_descriptor_access():
+                raise NotADirectoryError(
+                    errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(state_path)
+                ) from exc
+            raise
         if not isinstance(state_data, dict):
             raise ValueError("Invalid run state: expected a JSON object")
         missing_fields = [
@@ -1954,43 +1876,55 @@ class WorkflowEngine:
     def list_runs(self) -> list[dict[str, Any]]:
         """List all workflow runs in the project."""
         runs_dir = self.project_root / ".specify" / "workflows" / "runs"
+        result: list[dict[str, Any]] = []
+
+        def run_open_error(exc, name, *, dir_fd, path):
+            RunState._report_open_error(exc, dir_fd=dir_fd, label="workflow run", path=path)
+
         try:
             with RunState._open_runs_directory(
                 self.project_root, readable=True
-            ) as runs_fd:
-                names = sorted(os.listdir(runs_dir if runs_fd is None else runs_fd))
+            ) as runs:
+                for name in sorted(runs.list_names()):
+                    if not RunState._RUN_ID_PATTERN.fullmatch(name):
+                        # The engine never creates such entries, so they cannot be runs.
+                        continue
+                    run_dir = runs_dir / name
+                    mode = RunState._reject_symlink(
+                        run_dir, "workflow run", dir_fd=runs.fd
+                    )
+                    if mode is None or not stat.S_ISDIR(mode):
+                        continue
+                    try:
+                        if runs.fd is None:
+                            state_path = RunState._run_artifact(
+                                self.project_root, name, "state.json"
+                            )
+                            with RunState._open_run_directory(
+                                self.project_root, name
+                            ) as run:
+                                with RunState._open_artifact(
+                                    state_path, "r", dir_fd=run, encoding="utf-8"
+                                ) as f:
+                                    state_data = json.load(f)
+                        else:
+                            with runs.open_directory(name, on_open_error=run_open_error) as run:
+                                state_path = run_dir / "state.json"
+                                RunState._reject_symlink(
+                                    state_path, "workflow run artifact 'state.json'",
+                                    dir_fd=run.fd,
+                                )
+                                with RunState._open_artifact(
+                                    state_path, "r", dir_fd=run, encoding="utf-8"
+                                ) as f:
+                                    state_data = json.load(f)
+                    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+                        continue
+                    if isinstance(state_data, dict) and "run_id" in state_data:
+                        result.append(state_data)
         except FileNotFoundError:
             return []
-
-        runs: list[dict[str, Any]] = []
-        for name in names:
-            if not RunState._RUN_ID_PATTERN.fullmatch(name):
-                # The engine never creates such entries, so they cannot be runs.
-                continue
-            run_dir = runs_dir / name
-            RunState._reject_symlink(run_dir, "workflow run")
-            if not run_dir.is_dir():
-                continue
-            try:
-                state_path = RunState._run_artifact(
-                    self.project_root, run_dir.name, "state.json"
-                )
-                with RunState._open_run_directory(
-                    self.project_root, run_dir.name
-                ) as run_fd:
-                    with RunState._open_artifact(
-                        state_path,
-                        "r",
-                        dir_fd=run_fd,
-                        encoding="utf-8",
-                    ) as f:
-                        state_data = json.load(f)
-            except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-                continue
-            if not isinstance(state_data, dict) or "run_id" not in state_data:
-                continue
-            runs.append(state_data)
-        return runs
+        return result
 
 
 class WorkflowAbortError(Exception):
