@@ -15,7 +15,7 @@ from .._init_options import (
     resolve_active_agent_for_registration,
 )
 from ..extensions import ExtensionRegistry
-from ..integrations._file_changes import write_text as _write_text
+from ..shared_infra import _ensure_safe_shared_directory, _write_shared_text
 from ._manifest import PresetManifest
 from ._resolver import PresetResolver
 
@@ -92,6 +92,15 @@ def _substitute_core_template(
 class _PresetCommandMethods:
     """Command artifact methods shared through PresetManager's lifecycle state."""
 
+    def _write_composed_command(
+        self, directory: Path, command_name: str, content: str
+    ) -> Path:
+        """Write a generated command through the project-contained writer."""
+        _ensure_safe_shared_directory(self.project_root, directory)
+        destination = directory / f"{command_name}.md"
+        _write_shared_text(self.project_root, destination, content)
+        return destination
+
     def _register_commands(
         self,
         manifest: PresetManifest,
@@ -131,7 +140,6 @@ class _PresetCommandMethods:
         # front.
         # Handle composition strategies: resolve composed content for non-replace commands
         resolver = PresetResolver(self.project_root)
-        composed_dir = None
         commands_to_register = []
         for cmd in command_templates:
             strategy = cmd.get("strategy", "replace")
@@ -146,11 +154,9 @@ class _PresetCommandMethods:
                 if top_layer_is_ours:
                     composed = resolver.resolve_content(cmd["name"], "command")
                     if composed is not None:
-                        if composed_dir is None:
-                            composed_dir = preset_dir / ".composed"
-                            composed_dir.mkdir(parents=True, exist_ok=True)
-                        composed_file = composed_dir / f"{cmd['name']}.md"
-                        _write_text(composed_file, composed, encoding="utf-8")
+                        self._write_composed_command(
+                            preset_dir / ".composed", cmd["name"], composed
+                        )
                         commands_to_register.append({
                             **cmd,
                             "file": f".composed/{cmd['name']}.md",
@@ -1131,10 +1137,9 @@ class _PresetCommandMethods:
                         continue
                     for tmpl in manifest.templates:
                         if tmpl.get("name") == cmd_name and tmpl.get("type") == "command":
-                            composed_dir = pack_dir / ".composed"
-                            composed_dir.mkdir(parents=True, exist_ok=True)
-                            composed_file = composed_dir / f"{cmd_name}.md"
-                            _write_text(composed_file, composed, encoding="utf-8")
+                            self._write_composed_command(
+                                pack_dir / ".composed", cmd_name, composed
+                            )
                             written = self._register_for_non_skill_agents(
                                 registrar,
                                 [{**tmpl, "file": f".composed/{cmd_name}.md"}],
@@ -1151,10 +1156,9 @@ class _PresetCommandMethods:
                 if not registered:
                     # No preset owns this composed command — write to a
                     # shared .composed dir and register from the top layer.
-                    shared_composed = self.presets_dir / ".composed"
-                    shared_composed.mkdir(parents=True, exist_ok=True)
-                    composed_file = shared_composed / f"{cmd_name}.md"
-                    _write_text(composed_file, composed, encoding="utf-8")
+                    composed_file = self._write_composed_command(
+                        self.presets_dir / ".composed", cmd_name, composed
+                    )
                     source = layers[0]["source"]
                     if source.startswith("extension:"):
                         source_id = source.split(":", 1)[1].split(" ", 1)[0]
