@@ -15,6 +15,19 @@ runner = CliRunner()
 REPO_ROOT = Path(__file__).parents[3]
 
 
+def test_bundle_init_surfaces_powershell_notice(tmp_path, monkeypatch):
+    from specify_cli.bundles import command_init
+
+    monkeypatch.setattr(command_init, "_default_script_type", lambda: "ps")
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["bundle", "init", "--integration", "none", "--offline"])
+
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / ".specify" / "scripts" / "powershell" / "common.ps1").is_file()
+    assert result.stderr.count("PowerShell Support Notice") == 1
+
+
 def test_bundle_init_uses_declared_integration_in_new_project(tmp_path, monkeypatch):
     bundle = write_manifest(
         tmp_path / "claude-bundle",
