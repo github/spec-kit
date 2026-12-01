@@ -41,6 +41,22 @@ console = Console(highlight=False)
 # never contaminate stdout (which carries machine-readable ``--json`` payloads).
 err_console = Console(stderr=True, highlight=False)
 
+
+def show_powershell_support_notice() -> None:
+    err_console.print()
+    err_console.print(
+        Panel(
+            "Spec Kit's Windows PowerShell 5.1 support will be deprecated "
+            "in the next point release. PowerShell 5.1 remains supported "
+            "for now.\n\n"
+            "Migration guidance: https://github.github.io/spec-kit/installation.html",
+            title="[yellow]PowerShell Support Notice[/yellow]",
+            border_style="yellow",
+            padding=(1, 2),
+        )
+    )
+
+
 class StepTracker:
     """Track and render hierarchical steps without emojis, similar to Claude Code tree output.
     Supports live auto-refresh via an attached refresh callback.

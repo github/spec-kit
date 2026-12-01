@@ -26,7 +26,13 @@ from ._assets import (
     _locate_bundled_workflow,
     get_speckit_version,
 )
-from ._console import StepTracker, console, select_with_arrows, show_banner
+from ._console import (
+    StepTracker,
+    console,
+    select_with_arrows,
+    show_banner,
+    show_powershell_support_notice,
+)
 from ._utils import check_tool
 
 
@@ -1101,6 +1107,8 @@ def register(app: typer.Typer) -> None:
         if _transient:
             console.print(tracker.render())
         lifecycle_success("\n[bold green]Project ready.[/bold green]")
+
+        show_powershell_support_notice()
 
         agent_config = AGENT_CONFIG.get(selected_ai)
         if agent_config:
