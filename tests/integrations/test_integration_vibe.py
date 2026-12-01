@@ -212,6 +212,14 @@ class TestVibeTomlMerging:
     def _parse(self, tmp_path):
         return tomllib.loads((tmp_path / ".vibe" / "hooks.toml").read_text(encoding="utf-8"))
 
+    @staticmethod
+    def _script(command):
+        if command.startswith("powershell.exe -NoProfile -NonInteractive -EncodedCommand "):
+            import base64
+
+            return base64.b64decode(command.rsplit(" ", 1)[1]).decode("utf-16-le")
+        return command
+
     def test_generated_toml_is_valid_and_schema_conformant(self, tmp_path):
         self._install(tmp_path, {
             "pre_tool_use": [{"command": "speckit.tdd.validate", "matcher": "Edit|Write"}],
@@ -296,7 +304,7 @@ class TestVibeTomlMerging:
         assert len(hooks) == 2
         names = [h["name"] for h in hooks]
         assert len(set(names)) == 2
-        commands = " ".join(h["command"] for h in hooks)
+        commands = " ".join(self._script(h["command"]) for h in hooks)
         assert "speckit.tdd.validate" in commands
         assert "speckit.other.validate" in commands
 
@@ -451,28 +459,32 @@ class TestVibeTomlMerging:
             "stop": [{"command": "speckit.session.finish"}],
         })
         for hook in self._parse(tmp_path)["hooks"]:
-            assert hook["command"].endswith(" hook_specific_output"), hook["name"]
+            command = self._script(hook["command"])
+            if hook["command"] != command:
+                assert " hook_specific_output');" in command, hook["name"]
+            else:
+                assert command.endswith(" hook_specific_output"), hook["name"]
 
     def test_windows_host_uses_cmd_quoting(self, tmp_path, monkeypatch):
         """Vibe runs hooks via create_subprocess_shell — cmd.exe on Windows,
-        where POSIX single quotes don't quote. A host interpreter path with
-        spaces must be double-quoted, never shlex-quoted."""
-        import specify_cli.events as events_mod
+        where the encoded wrapper must protect paths from cmd reinterpretation."""
+        from specify_cli import hook_interpreters
 
         monkeypatch.setattr(
             VibeIntegration, "_hook_target_os", staticmethod(lambda: "cmd")
         )
         monkeypatch.setattr(
-            events_mod, "_resolve_interpreter",
-            lambda root: r"C:\Program Files\Python\python.exe",
+            hook_interpreters, "interpreter_candidates",
+            lambda **kwargs: [(r"C:\Program Files\Python\python.exe",)],
         )
         self._install(tmp_path, {"pre_tool_use": [{"command": "speckit.tdd.validate"}]})
         (hook,) = self._parse(tmp_path)["hooks"]
-        assert hook["command"].startswith('"C:\\Program Files\\Python\\python.exe" ')
+        assert hook["command"].startswith("powershell.exe -NoProfile -NonInteractive -EncodedCommand ")
         assert "'" not in hook["command"]
+        assert "'C:\\Program Files\\Python\\python.exe'" in self._script(hook["command"])
 
     def test_posix_host_keeps_shlex_quoting(self, tmp_path, monkeypatch):
-        import specify_cli.events as events_mod
+        from specify_cli import hook_interpreters
 
         # Pin the target: on a Windows CI runner _hook_target_os() would
         # return "cmd" and this test asserts the POSIX-host quoting path.
@@ -480,12 +492,13 @@ class TestVibeTomlMerging:
             VibeIntegration, "_hook_target_os", staticmethod(lambda: "host")
         )
         monkeypatch.setattr(
-            events_mod, "_resolve_interpreter",
-            lambda root: "/opt/my venv/bin/python3",
+            hook_interpreters, "interpreter_candidates",
+            lambda **kwargs: [("/opt/my venv/bin/python3",)],
         )
         self._install(tmp_path, {"pre_tool_use": [{"command": "speckit.tdd.validate"}]})
         (hook,) = self._parse(tmp_path)["hooks"]
-        assert hook["command"].startswith("'/opt/my venv/bin/python3' ")
+        assert "speckit_probe '/opt/my venv/bin/python3'" in hook["command"]
+        assert """then '/opt/my venv/bin/python3' "$@";""" in hook["command"]
 
     def test_envelope_resolution(self):
         from specify_cli.events import _context_envelope_for
