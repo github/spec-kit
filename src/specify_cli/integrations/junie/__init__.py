@@ -232,6 +232,28 @@ def _is_standalone_path(text: str, start: int, end: int) -> bool:
         if not _is_valid_dir_component(comp, idx == 0):
             return False
 
+    if inner.startswith("speckit."):
+        first_ws = inner.find(" ")
+        if first_ws > 0:
+            first_tok = inner[:first_ws]
+            if (
+                "/" not in first_tok
+                and "\\" not in first_tok
+                and _SPECKIT_DOTTED_REF.fullmatch(first_tok) is not None
+            ):
+                first_comp_words = dir_comps[0].split()
+                first_sep = min(
+                    pos for pos in (inner.find("/"), inner.find("\\")) if pos >= 0
+                )
+                after_first_sep = inner[first_sep + 1 :]
+                if (
+                    len(first_comp_words) >= 3
+                    or (len(first_comp_words) >= 2 and first_comp_words[1][0] in ".~-")
+                    or len(dir_comps) == 1
+                    or "speckit." not in after_first_sep
+                ):
+                    return False
+
     base = inner[last_sep + 1 :]
     if not base:
         return False
