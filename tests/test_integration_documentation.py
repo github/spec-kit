@@ -52,10 +52,10 @@ def catalog(tmp_path):
     return data, path, tmp_path / "docs"
 
 
-def test_real_catalog_empty_state_has_no_misleading_controls_or_mutation(tmp_path, monkeypatch):
-    path = ROOT / "integrations/catalog.community.json"
+def test_empty_state_has_no_misleading_controls_or_mutation(tmp_path, monkeypatch):
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps({"schema_version": "1.0", "integrations": {}}), encoding="utf-8")
     original = path.read_bytes()
-    assert json.loads(original)["integrations"] == {}
     monkeypatch.setattr(generator.shared, "urlopen", lambda *a, **k: pytest.fail("empty catalog fetch"))
     assert generator.generate(path, tmp_path, fetch_stars=True) == 0
     listing = (tmp_path / "_generated/integration-directory.md").read_text(encoding="utf-8")
@@ -64,6 +64,22 @@ def test_real_catalog_empty_state_has_no_misleading_controls_or_mutation(tmp_pat
     assert "catalog submission guide" in listing
     assert all(value not in listing for value in ("<form", "<script", "<select", "<input", "0 integrations"))
     assert not list((tmp_path / "community/integrations").glob("*.md"))
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("source", ["production", "populated-fixture"])
+def test_catalog_smoke_derives_expected_output_from_entries(catalog, source):
+    _, fixture_path, docs = catalog
+    path = ROOT / "integrations/catalog.community.json" if source == "production" else fixture_path
+    original = path.read_bytes()
+    entries = json.loads(original)["integrations"]
+    assert generator.generate(path, docs) == len(entries)
+    parsed = DirectoryParser()
+    parsed.feed((docs / "_generated/integration-directory.md").read_text(encoding="utf-8"))
+    assert len(parsed.entries) == len(entries)
+    assert {page.stem for page in (docs / "community/integrations").glob("*.md")} == set(entries)
+    for key in entries:
+        assert f"integrations/{key}.md" in parsed.links
     assert path.read_bytes() == original
 
 
