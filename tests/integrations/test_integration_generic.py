@@ -1095,10 +1095,13 @@ def test_generic_layout_change_registry_error_restores_previous_artifacts(
     assert manager.remove("sample")
 
 
-@pytest.mark.parametrize("skills", [False, True])
+@pytest.mark.parametrize(
+    ("skills", "register_commands"),
+    [(False, True), (True, True), (True, False)],
+)
 @pytest.mark.parametrize("ignored_source", [False, True])
 def test_generic_partial_registration_rolls_back_all_artifacts(
-    tmp_path, generic_extension, skills, ignored_source,
+    tmp_path, generic_extension, skills, register_commands, ignored_source,
 ):
     manifest_path = generic_extension / "extension.yml"
     manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
@@ -1119,7 +1122,9 @@ def test_generic_partial_registration_rolls_back_all_artifacts(
     manager = ExtensionManager(project)
 
     with pytest.raises(ExtensionError, match="missing"):
-        manager.install_from_directory(generic_extension, "1.0.0")
+        manager.install_from_directory(
+            generic_extension, "1.0.0", register_commands=register_commands,
+        )
 
     output = project / ".custom/commands"
     assert not (output / ("speckit-sample-run/SKILL.md" if skills else "speckit.sample.run.md")).exists()
@@ -1129,7 +1134,9 @@ def test_generic_partial_registration_rolls_back_all_artifacts(
         "---\ndescription: Resolved source\n---\ncontent\n", encoding="utf-8",
     )
     (generic_extension / ".extensionignore").unlink(missing_ok=True)
-    manager.install_from_directory(generic_extension, "1.0.0")
+    manager.install_from_directory(
+        generic_extension, "1.0.0", register_commands=register_commands,
+    )
     assert manager.registry.is_installed("sample")
     assert manager.remove("sample")
 
@@ -1324,7 +1331,9 @@ def test_generic_failed_registration_preserves_reinstall_config(
     (generic_extension / ".extensionignore").write_text(
         "commands/other.md\n", encoding="utf-8",
     )
-    with pytest.raises(ExtensionError, match="missing invocation artifacts"):
+    with pytest.raises(
+        ExtensionError, match="ignored source|missing invocation artifacts"
+    ):
         manager.install_from_directory(generic_extension, "1.0.0")
 
     assert config.read_text(encoding="utf-8") == "user: preserved\n"
@@ -1461,11 +1470,16 @@ def test_generic_extension_update_uses_project_registrar(
             if file.is_file():
                 zip_file.write(file, file.relative_to(updated_source))
 
-    def install_update(self, _zip_path, speckit_version, *, catalog_name=None):
+    def install_update(
+        self, _zip_path, speckit_version, *, catalog_name=None, register_commands=True
+    ):
         if fail_install:
             raise RuntimeError("simulated update failure")
         return self.install_from_directory(
-            updated_source, speckit_version, catalog_name=catalog_name
+            updated_source,
+            speckit_version,
+            catalog_name=catalog_name,
+            register_commands=register_commands,
         )
 
     with (
@@ -1655,11 +1669,16 @@ def test_generic_update_rollback_restores_previous_output_directory(
             if file.is_file():
                 zip_file.write(file, file.relative_to(updated_source))
 
-    def install_update(self, _zip_path, speckit_version, *, catalog_name=None):
+    def install_update(
+        self, _zip_path, speckit_version, *, catalog_name=None, register_commands=True
+    ):
         if fail_install:
             raise RuntimeError("simulated update failure")
         return self.install_from_directory(
-            updated_source, speckit_version, catalog_name=catalog_name
+            updated_source,
+            speckit_version,
+            catalog_name=catalog_name,
+            register_commands=register_commands,
         )
 
     fail_install = True
