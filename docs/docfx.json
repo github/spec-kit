@@ -8,6 +8,7 @@
           "community/*.md",
           "community/presets/*.md",
           "community/extensions/*.md",
+          "community/integrations/*.md",
           "community/bundles/*.md",
           "community/workflows/*.md",
           "community/workflow-steps/*.md",
