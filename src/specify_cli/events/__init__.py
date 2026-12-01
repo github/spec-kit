@@ -1628,6 +1628,27 @@ def install_integration_events(
     return created
 
 
+def planned_event_outputs(integration: IntegrationBase, events: ResolvedEvents) -> list[Path]:
+    """Return the project-relative files ``install_integration_events()`` rewrites in full.
+
+    Side-effect-free. Native config files are merged (user entries kept), so
+    only the shared dispatcher and opencode's TS plugin count.
+    """
+    canonical_to_native = getattr(integration, "CANONICAL_TO_NATIVE", {})
+    if not any(
+        isinstance(handlers, list) and ev in canonical_to_native
+        for ev, handlers in events.items()
+    ):
+        return []
+    planned = [EVENTS_DISPATCHER_DIR / EVENTS_DISPATCHER_FILENAME]
+    if (
+        getattr(integration, "events_config_file", None)
+        and getattr(integration, "events_format", "json-nested") == "ts-plugin"
+    ):
+        planned.append(Path(".opencode/plugin/speckit-events.ts"))
+    return planned
+
+
 def _remove_native_event_hooks(
     integration: IntegrationBase,
     project_root: Path,

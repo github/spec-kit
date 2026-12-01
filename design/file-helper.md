@@ -505,6 +505,8 @@ This is not runtime enforcement or whole-program type inference.
 
 Only three modules are exempt: `file_helper.py` implements the primitives,
 `_file_handles.py` provides native filesystem operations, `_file_policy.py`
-establishes trusted roots and bootstraps policy. The deny-mode policy for
+establishes trusted roots and bootstraps policy. `_file_handles.real_path()`
+and `file_identity()` serve code that compares paths without reading or
+writing through them, such as the `integration switch` overwrite guard. The deny-mode policy for
 `integration_state.py` does not exempt it from this guard. Existing direct calls
 elsewhere are not exempt when their call sites change.

@@ -1634,6 +1634,46 @@ def test_switch_ignores_modified_files_outside_target_directory(tmp_path):
     assert state["default_integration"] == "agy"
 
 
+@pytest.mark.parametrize("alias", ["edited", "hardlinked-skill", "target-without-events"])
+def test_switch_guard_sees_the_event_dispatcher_target_rewrites(tmp_path, alias):
+    """Claude's setup rewrites .specify/events.py, so an edited dispatcher blocks the switch."""
+    project = tmp_path / "proj"
+    (project / ".specify").mkdir(parents=True)
+    events = "integrations:\n  codex:\n    events:\n      session_start:\n        command: speckit.plan\n"
+    if alias != "target-without-events":
+        events += "  claude:\n    events:\n      session_start:\n        command: speckit.plan\n"
+    (project / ".specify" / "integration-events.yml").write_text(events, encoding="utf-8")
+    result = _run_in_project(project, [
+        "init", "--here", "--force", "--integration", "codex",
+        "--script", "sh", "--ignore-agent-tools",
+    ])
+    assert result.exit_code == 0, result.output
+    dispatcher = project / ".specify/events.py"
+    edited = dispatcher
+    if alias == "hardlinked-skill":
+        edited = project / ".agents/skills/speckit-plan/SKILL.md"
+        edited.unlink()
+        try:
+            edited.hardlink_to(dispatcher)
+        except OSError as exc:
+            pytest.skip(f"hard links unavailable: {exc}")
+    dispatcher.write_text(dispatcher.read_text(encoding="utf-8") + "\n# User's hook tweak\n", encoding="utf-8")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert "# User's hook tweak" in edited.read_text(encoding="utf-8")
+    if alias == "target-without-events":
+        assert result.exit_code == 0, result.output
+        return
+    assert result.exit_code == 1, result.output
+    assert ".specify/events.py" in result.output
+    if alias == "hardlinked-skill":
+        assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
 @pytest.mark.parametrize(("target", "skills_dir"), [("copilot", ".github/skills"), ("bob", ".bob/skills")])
 def test_switch_guard_follows_target_skills_directory(tmp_path, target, skills_dir):
     """Copilot and Bob write skills outside their registrar directory."""
@@ -2206,8 +2246,38 @@ def test_switch_refuses_overwriting_retained_preset_skill_replaced_by_user(tmp_p
     assert _project_file_state(project) == before
 
 
+@pytest.mark.parametrize("replacement", ["personal-text", "own-frontmatter"])
+@pytest.mark.parametrize("force", [False, True], ids=["unforced", "force"])
+def test_switch_refuses_deleting_native_preset_skill_replaced_by_user(tmp_path, replacement, force):
+    """Preset cleanup unlinks native preset skills unread, so a user's replacement keeps the guard."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    plan = project / ".agents/skills/speckit-plan/SKILL.md"
+    personal = "# Personal planning skill\nDo not delete.\n"
+    if replacement == "own-frontmatter":
+        personal = "---\nname: speckit-plan\ndescription: My plan\n---\n" + personal
+    plan.write_text(personal, encoding="utf-8")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "agy"] + (["--force"] if force else []))
+
+    if force:
+        assert result.exit_code == 0, result.output
+        assert "Personal planning skill" not in plan.read_text(encoding="utf-8")
+        return
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert ".agents/skills/speckit-tasks/SKILL.md" not in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
 def test_switch_preset_exemption_does_not_match_hardlinked_edited_skill(tmp_path):
-    """Preset cleanup unlinks only its own path, never an edited skill hard-linked to it."""
+    """An edited skill hard-linked to a preset path stays protected: cleanup unlinks only its own path."""
     project = _init_project(tmp_path, "codex")
     added = _run_in_project(
         project,
@@ -2228,7 +2298,6 @@ def test_switch_preset_exemption_does_not_match_hardlinked_edited_skill(tmp_path
 
     assert result.exit_code == 1, result.output
     assert ".agents/skills/speckit-clarify/SKILL.md" in result.output
-    assert ".agents/skills/speckit-plan/SKILL.md" not in result.output
     assert "No files were changed" in result.output
     assert _project_file_state(project) == before
 
