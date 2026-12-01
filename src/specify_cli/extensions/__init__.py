@@ -893,15 +893,13 @@ class ExtensionRegistry:
         Callers that remove or write extension files before saving run this
         first, so a refused save cannot strand an entry whose files are gone.
         Atomic replacement creates a sibling staging file, so the directory
-        must accept new entries; a probe file is created and removed to check
-        that. A missing directory or registry passes: saving creates them.
+        must accept new entries; ``check_atomic_write`` opens and removes a
+        stage the way the save does. A missing directory passes: saving
+        creates it.
         """
         try:
             with self._registry_files() as files:
-                self._existing_mode(files)
-                probe = f"{self.REGISTRY_FILE}.{os.urandom(4).hex()}.probe"
-                files.create_bytes(probe, b"", mode=0o600)
-                files.delete(probe)
+                files.check_atomic_write(self.REGISTRY_FILE)
         except FileNotFoundError:
             pass
         except OSError as exc:

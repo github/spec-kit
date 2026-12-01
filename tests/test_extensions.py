@@ -1779,6 +1779,45 @@ class TestExtensionRegistry:
         registry_path = extensions_dir / ExtensionRegistry.REGISTRY_FILE
         assert registry_path.stat().st_mode & 0o777 == expected
 
+    def test_check_writable_needs_no_more_access_than_the_save(self, temp_dir, monkeypatch):
+        """On Windows, deletion needs directory-list access on every ancestor
+        while the save's staging does not. Modelled portably at the
+        FileHelper boundary, the preflight passes beneath a nonlistable
+        ancestor, leaves no probe behind, and the save then succeeds."""
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+
+        from specify_cli import file_helper
+        from specify_cli._file_handles import _WindowsFileIdentity
+
+        extensions_dir = temp_dir / "extensions"
+        extensions_dir.mkdir()
+        registry = ExtensionRegistry(extensions_dir)
+        registry.add("first-ext", {"version": "1.0.0"})
+
+        @contextmanager
+        def handle(path, *, directory, pin=True, parent=None, traverse=False):
+            if pin and directory and not traverse and path != extensions_dir.resolve():
+                raise PermissionError("ancestor listing denied")
+            yield 123
+
+        monkeypatch.setattr(file_helper, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+        monkeypatch.setattr(file_helper, "_windows_handle", handle)
+        monkeypatch.setattr(
+            file_helper, "_windows_file_id",
+            lambda _, **kwargs: _WindowsFileIdentity("fileid128", 1, b"root"),
+        )
+        monkeypatch.setattr(file_helper, "_windows_stat", lambda _: extensions_dir.stat())
+
+        registry.check_writable()
+        assert sorted(p.name for p in extensions_dir.iterdir()) == [
+            ExtensionRegistry.REGISTRY_FILE
+        ]
+        registry.add("second-ext", {"version": "2.0.0"})
+        monkeypatch.undo()
+
+        assert ExtensionRegistry(extensions_dir).is_installed("second-ext")
+
     def test_save_refuses_a_symlinked_registry(self, temp_dir):
         """A ``.registry`` symlink is neither written through nor replaced:
         the save is refused and both the link and its target are unchanged."""

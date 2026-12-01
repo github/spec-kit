@@ -2451,6 +2451,59 @@ def test_windows_read_does_not_require_ancestor_listing_portably(
     assert active == []
 
 
+def test_windows_check_atomic_write_does_not_require_ancestor_listing_portably(
+    root, monkeypatch
+):
+    """The write preflight needs no more access than ``write_bytes``: under
+    a traversable but nonlistable ancestor, where deletion is denied, it
+    passes and leaves no staging file."""
+    (root / "registry").write_text("keep")
+    active = []
+
+    @contextmanager
+    def handle(path, *, directory, pin=True, parent=None, traverse=False):
+        if pin and directory and not traverse and path != root:
+            raise PermissionError("ancestor listing denied")
+        active.append((path, pin))
+        try:
+            yield 123
+        finally:
+            assert active.pop() == (path, pin)
+
+    monkeypatch.setattr(file_helper, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    monkeypatch.setattr(file_helper, "_windows_handle", handle)
+    monkeypatch.setattr(
+        file_helper, "_windows_file_id",
+        lambda _, **kwargs: _WindowsFileIdentity("fileid128", 1, b"root"),
+    )
+    monkeypatch.setattr(file_helper, "_windows_stat", lambda _: root.stat())
+    with FileHelper(root) as files:
+        files.check_atomic_write("registry")
+        files.check_atomic_write("missing")
+        with pytest.raises(PermissionError, match="ancestor listing denied"):
+            files.delete("registry")
+    assert sorted(path.name for path in root.iterdir()) == ["registry"]
+    assert (root / "registry").read_text() == "keep"
+    assert active == []
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_check_atomic_write_validates_the_destination(root, link, allow):
+    (root / "directory").mkdir()
+    (root / "target").write_bytes(b"x")
+    link(root / "alias", root / "target")
+    with FileHelper(root, allow_symlinks=allow) as files:
+        files.check_atomic_write("target")
+        with pytest.raises(UnsupportedPathError):
+            files.check_atomic_write("directory")
+        if allow:
+            files.check_atomic_write("alias")
+        else:
+            with pytest.raises(SymlinkDeniedError):
+                files.check_atomic_write("alias")
+    assert sorted(path.name for path in root.iterdir()) == ["alias", "directory", "target"]
+
+
 @pytest.mark.parametrize("failure", ["open", "identity"])
 def test_windows_read_preserves_native_deletion_capability_error(
     root, monkeypatch, failure, windows_victim_read_fd
