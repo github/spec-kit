@@ -47,20 +47,11 @@ def test_strict_directory_root_denies_links(tmp_path, kind):
 
 
 def test_strict_directory_root_rejects_non_directory_before_parent_fold(tmp_path, monkeypatch):
-    """Model Windows probes folding '..'; reject the original file prefix first."""
-    import stat
-    from types import SimpleNamespace
+    """The native walk must encounter the file before processing '..'."""
     policy = policy_module()
-    original = Path.lstat
-
-    def metadata(path):
-        if path == tmp_path / "file":
-            return SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=0)
-        return original(path)
-
-    monkeypatch.setattr(Path, "lstat", metadata)
+    (tmp_path / "file").write_text("file")
     monkeypatch.setattr(Path, "resolve", lambda *a, **k: pytest.fail("must reject before resolve"))
-    with pytest.raises(policy.ProjectPolicyError, match="non-directory"):
+    with pytest.raises(policy.ProjectPolicyError):
         policy.resolve_nofollow_directory(tmp_path / "file/../existing")
 
 
@@ -71,10 +62,13 @@ def test_strict_directory_root_preserves_errors_and_rejects_relative(tmp_path, m
     with pytest.raises(policy.ProjectPolicyError, match="absolute"):
         policy.resolve_nofollow_directory(Path("relative"))
 
-    def denied(path):
+    def denied(*args, **kwargs):
         raise PermissionError("root denied")
 
-    monkeypatch.setattr(Path, "lstat", denied)
+    if os.name == "nt":
+        monkeypatch.setattr("specify_cli._file_handles._open_windows_handle", denied)
+    else:
+        monkeypatch.setattr(os, "open", denied)
     with pytest.raises(policy.ProjectPolicyError, match="root denied") as raised:
         policy.resolve_nofollow_directory(tmp_path)
     assert isinstance(raised.value.__cause__, PermissionError)

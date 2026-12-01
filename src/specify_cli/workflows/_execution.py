@@ -7,6 +7,7 @@ in an expression context; tree positions distinguish repeated executions.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, replace
 import threading
@@ -30,7 +31,8 @@ from .expressions import evaluate_condition, evaluate_expression
 
 HALTING = {"paused", "failed", "aborted"}
 EXECUTION_VERSION = 2
-ISOLATED_EXECUTION_VERSION = 3
+ISOLATED_EXECUTION_VERSION = 4
+LEGACY_ISOLATED_VERSION = 3
 
 
 def unknown_step_error(kind):
@@ -68,26 +70,77 @@ def new_execution(
 
 
 def contains_isolation(value):
-    """Inspect executable configuration, including as-yet unbound nested calls."""
-    if isinstance(value, list):
-        return any(contains_isolation(item) for item in value)
-    if not isinstance(value, dict):
-        return False
-    if (
-        (
-            value.get("type") == "workflow"
-            or "definition" in value
-            and "workflow" in value
-        )
-        and isinstance(value.get("execution"), dict)
-        and value["execution"].get("mode") == "subprocess"
-    ):
-        return True
-    return any(
-        contains_isolation(item)
-        for key, item in value.items()
-        if key not in {"inputs", "input", "output", "result", "initial", "fan_results"}
-    )
+    """Visit each executable container once: O(V+E) time and O(V) state."""
+    pending, seen = [], set()
+    opaque = {
+        "inputs",
+        "input",
+        "outputs",
+        "output",
+        "result",
+        "initial",
+        "fan_results",
+    }
+
+    def enqueue(item):
+        if isinstance(item, (dict, list)) and id(item) not in seen:
+            seen.add(id(item))
+            pending.append(item)
+
+    enqueue(value)
+    while pending:
+        item = pending.pop()
+        if isinstance(item, list):
+            for child in item:
+                enqueue(child)
+            continue
+        if (
+            (
+                item.get("type") == "workflow"
+                or "definition" in item
+                and "workflow" in item
+            )
+            and isinstance(item.get("execution"), dict)
+            and item["execution"].get("mode") == "subprocess"
+        ):
+            return True
+        for key, child in item.items():
+            if key not in opaque:
+                enqueue(child)
+    return False
+
+
+def same_snapshot(left, right):
+    """Compare parsed YAML graphs without recursively expanding alias paths.
+
+    State is bounded by the reached pairs of containers (at most Vleft*Vright),
+    distinct from the single-graph isolation scan's linear bound.
+    """
+    pending, seen = [(left, right)], set()
+    while pending:
+        a, b = pending.pop()
+        # Match container equality's identity shortcut, including YAML's
+        # shared native NaN singleton; distinct NaNs remain unequal.
+        if a is b:
+            continue
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, (dict, list)):
+            pair = id(a), id(b)
+            if pair in seen:
+                continue
+            seen.add(pair)
+            if len(a) != len(b):
+                return False
+            if isinstance(a, dict):
+                if a.keys() != b.keys():
+                    return False
+                pending.extend((a[k], b[k]) for k in a)
+            else:
+                pending.extend(zip(a, b))
+        elif a != b:
+            return False
+    return True
 
 
 def stored_isolation(node):
@@ -108,12 +161,16 @@ def stored_isolation(node):
     return False
 
 
-def promote_execution(tree, content=None):
+def promote_execution(tree, content=None, *, loading=False):
     """Promote in memory; the normal parent checkpoint remains the only writer."""
-    if tree.get("version") == EXECUTION_VERSION and stored_isolation(
+    if tree.get("version") in (
+        {EXECUTION_VERSION} if loading else {EXECUTION_VERSION, LEGACY_ISOLATED_VERSION}
+    ) and stored_isolation(
         {"children": [tree["sequence"]]} if content is None else content
     ):
-        tree["version"] = ISOLATED_EXECUTION_VERSION
+        tree["version"] = (
+            LEGACY_ISOLATED_VERSION if loading else ISOLATED_EXECUTION_VERSION
+        )
 
 
 def steps_of(seq: dict[str, Any]) -> Any:
@@ -420,7 +477,11 @@ def validate_execution(
             not isinstance(tree, dict)
             or type(tree.get("version")) is not int
             or tree.get("version")
-            not in {EXECUTION_VERSION, ISOLATED_EXECUTION_VERSION}
+            not in {
+                EXECUTION_VERSION,
+                LEGACY_ISOLATED_VERSION,
+                ISOLATED_EXECUTION_VERSION,
+            }
         ):
             raise ValueError("Unsupported execution version")
         offset = tree.get("offset", 0)
@@ -431,15 +492,84 @@ def validate_execution(
         ):
             raise ValueError("Invalid execution offset or initial aliases")
         check_sequence(tree["sequence"])
+        if tree["version"] == ISOLATED_EXECUTION_VERSION:
+            for binding in continuing_bindings(tree):
+                if "execution" in binding:
+                    check_bound_execution(binding["execution"], require_identity=True)
         if workflow_steps is not None:
             if offset >= len(workflow_steps) or offset > current_step_index:
                 raise ValueError("Invalid execution offset for workflow position")
-            if steps_of(tree["sequence"]) != workflow_steps[offset:]:
+            if not same_snapshot(steps_of(tree["sequence"]), workflow_steps[offset:]):
                 raise ValueError(
                     "Invalid execution state: root sequence differs from workflow snapshot"
                 )
     except (KeyError, TypeError, yaml.YAMLError, RecursionError) as exc:
         raise ValueError(f"Invalid execution state: {exc}") from exc
+
+
+def continuing_bindings(tree):
+    """Completed workflow calls replay without entering retained descendants."""
+    pending = list(reversed(tree["sequence"]["nodes"]))
+    while pending:
+        node = pending.pop()
+        if "binding" in node:
+            if node["phase"] == "done":
+                continue
+            yield node["binding"]
+        for child in reversed(node.get("children", [])):
+            pending.extend(reversed(child["nodes"]))
+
+
+def preflight_execution(tree):
+    """All continuing roots before any resume mutation; no historical enrollment."""
+    from .composition import bound_roots
+
+    owners = ExitStack()
+    try:
+        for binding in continuing_bindings(tree):
+            if "execution" in binding:
+                owners.enter_context(bound_roots(binding["execution"]))
+        return owners
+    except BaseException:
+        owners.close()
+        raise
+
+
+def guard_transition(node, operation, changes):
+    """Common immutable-metadata guard, including peers omitting children."""
+    phases, fields = TRANSITIONS[operation]
+    if node["phase"] not in phases:
+        raise ValueError(f"Invalid {operation} transition from {node['phase']}")
+    if changes.keys() - fields:
+        raise ValueError(f"Invalid fields for {operation} transition")
+    if operation in {"bind", "expand"}:
+        if any(key in node for key in ("binding", "template", "children")):
+            raise ValueError("Transition rewrites frozen binding or expansion")
+        required = (
+            {"binding", "children"} if operation == "bind" else {"result", "children"}
+        )
+        if not required <= changes.keys():
+            raise ValueError("Incomplete first attachment")
+    if operation == "rebind":
+        previous, proposed = node.get("binding"), changes.get("binding")
+        if (
+            not isinstance(previous, dict)
+            or not isinstance(proposed, dict)
+            or not same_snapshot(
+                {k: v for k, v in previous.items() if k != "inputs"},
+                {k: v for k, v in proposed.items() if k != "inputs"},
+            )
+        ):
+            raise ValueError("Rebind changes frozen workflow metadata")
+    if "children" in changes:
+        children, old = changes["children"], node.get("children", [])
+        if not isinstance(children, list):
+            raise ValueError("Invalid transition children")
+        if operation == "iterate":
+            if len(children) != len(old) + 1 or not same_snapshot(children[:-1], old):
+                raise ValueError("Iteration rewrites acknowledged children")
+        elif operation not in {"bind", "expand"}:
+            raise ValueError("Transition rewrites existing children")
 
 
 def active_step(tree):
@@ -599,6 +729,7 @@ class Execution:
         self.isolated = isolated
         self.decision_inputs = {}
         self.call_decisions = {}
+        self.root_stack = ExitStack()
 
     def project(self, context, name, result, *, public, qualified):
         """Apply an occurrence result to its local and public views."""
@@ -630,14 +761,10 @@ class Execution:
         Validate the candidate before changing memory or writing anything.
         """
         node = occurrence.node
-        with self.state._lock:
+        with self.state._lock, ExitStack() as acquired:
             if self.state._checkpoint_failed:
                 raise CheckpointError("A previous checkpoint failed")
-            phases, fields = TRANSITIONS[operation]
-            if node["phase"] not in phases:
-                raise ValueError(f"Invalid {operation} transition from {node['phase']}")
-            if set(changes or {}) - fields:
-                raise ValueError(f"Invalid fields for {operation} transition")
+            guard_transition(node, operation, changes or {})
             candidate = {**node, **(changes or {})}
             if operation in {"expand", "bind"}:
                 candidate["phase"] = "children"
@@ -686,6 +813,10 @@ class Execution:
                 changed=set(changes or ()),
                 new_children=new_children,
             )
+            if operation == "bind" and "execution" in candidate["binding"]:
+                from .composition import bound_roots
+
+                acquired.enter_context(bound_roots(candidate["binding"]["execution"]))
             if input_update is not None:
                 from .composition import require_json
 
@@ -732,6 +863,7 @@ class Execution:
             # Do not insert a second checkpoint between completion and its event.
             if operation != "leave":
                 self.state.save()
+            self.root_stack.enter_context(acquired.pop_all())
         if announce:
             self.notify(operation, occurrence, publish=publish)
 
@@ -787,7 +919,9 @@ class Execution:
     ):
         steps = steps_of(seq) if steps is None else steps
         if root:
-            self.decision_inputs[id(context.inputs)] = set(context.inputs)
+            self.decision_inputs[id(context.inputs)] = set(
+                getattr(self.state, "_declared_inputs", context.inputs)
+            )
         for index, (config, node) in enumerate(zip(steps, seq["nodes"])):
             config = {"id": f"step-{index}", **config}
             name = config["id"]
@@ -1058,7 +1192,9 @@ class Execution:
             try:
                 validate_runtime_call(config)
                 target = evaluate_expression(target, context)
-                metadata = bind_execution(config, context, self.source_root)
+                metadata = bind_execution(
+                    config, context, self.source_root, stack=self.root_stack
+                )
                 definition = resolve_target(self.source_root, target, ancestry)
                 input_engine = self.engine
                 if metadata is not None:
@@ -1092,7 +1228,9 @@ class Execution:
             definition = WorkflowDefinition(yaml.safe_load(binding["definition"]))
             metadata = binding.get("execution")
             if metadata is not None:
-                check_bound_execution(metadata, paths=True)
+                from .composition import bound_roots
+
+                self.root_stack.enter_context(bound_roots(metadata))
             if self.rebind:
                 input_engine = self.engine
                 if metadata is not None:

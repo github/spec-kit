@@ -6,7 +6,7 @@ blocks until that writer has validated and checkpointed it.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from contextvars import ContextVar
 from copy import deepcopy
 import json
@@ -94,11 +94,7 @@ def cancel_workers(scope):
     finally:
         deadline = time.monotonic() + 2
         for worker in workers:
-            if worker.proc is not None:
-                try:
-                    worker.proc.wait(timeout=max(0, deadline - time.monotonic()))
-                except subprocess.TimeoutExpired:
-                    pass
+            worker.wait_exit(deadline)
             worker.kill()
         with _active_lock:
             _cancelling[scope] -= 1
@@ -210,15 +206,36 @@ class Channel:
     """Polled reader and bounded asynchronous writes; no unbounded teardown join."""
 
     def __init__(self, incoming, outgoing, *, on_eof=None):
-        self.incoming, self.outgoing = incoming, outgoing
+        from specify_cli._file_handles import _duplicate_pipe
+
         self.stop = threading.Event()
         self.messages = queue.Queue(maxsize=2)
         self.writes = queue.Queue(maxsize=1)
         self.on_eof = on_eof
         self.read_thread = threading.Thread(target=self._read, daemon=True)
         self.write_thread = threading.Thread(target=self._write, daemon=True)
-        self.read_thread.start()
-        self.write_thread.start()
+        self.ownership_lock = threading.Lock()
+        self.claimed = set()
+        with ExitStack() as originals, ExitStack() as acquired:
+            originals.callback(incoming.close)
+            originals.callback(outgoing.close)
+            self.incoming = acquired.enter_context(_duplicate_pipe(incoming, "rb"))
+            self.outgoing = acquired.enter_context(_duplicate_pipe(outgoing, "wb"))
+            # The original wrappers cannot close a thread's independent fd.
+            originals.close()
+            try:
+                for thread in (self.read_thread, self.write_thread):
+                    thread.start()
+            except BaseException:
+                self.stop.set()
+                # A successfully started thread is its descriptor's sole closer.
+                acquired.pop_all()
+                with self.ownership_lock:
+                    for pipe in (self.incoming, self.outgoing):
+                        if id(pipe) not in self.claimed:
+                            pipe.close()
+                raise
+            acquired.pop_all()  # Ownership transferred, not abandoned.
 
     def _exact(self, size, *, header=False):
         result = bytearray()
@@ -244,7 +261,16 @@ class Channel:
             except queue.Full:
                 pass
 
+    def _claim(self, pipe):
+        with self.ownership_lock:
+            if pipe.closed:
+                return False
+            self.claimed.add(id(pipe))
+            return True
+
     def _read(self):
+        if not self._claim(self.incoming):
+            return
         try:
             while not self.stop.is_set():
                 (length,) = struct.unpack("!I", self._exact(4, header=True))
@@ -255,8 +281,18 @@ class Channel:
             self._put(exc)
             if self.on_eof is not None and not self.stop.is_set():
                 self.on_eof()
+        finally:
+            self.incoming.close()
 
     def _write(self):
+        if not self._claim(self.outgoing):
+            return
+        try:
+            self._write_frames()
+        finally:
+            self.outgoing.close()
+
+    def _write_frames(self):
         while not self.stop.is_set():
             try:
                 data, done, outcome = self.writes.get(timeout=0.05)
@@ -309,13 +345,6 @@ class Channel:
         deadline = time.monotonic() + 1 if deadline is None else deadline
         for reader in (self.read_thread, self.write_thread):
             reader.join(max(0, deadline - time.monotonic()))
-        # Never close a file object whose reader holds a buffered I/O lock.
-        for pipe, thread in (
-            (self.incoming, self.read_thread),
-            (self.outgoing, self.write_thread),
-        ):
-            if not thread.is_alive():
-                pipe.close()
         return not self.read_thread.is_alive() and not self.write_thread.is_alive()
 
 
@@ -332,6 +361,11 @@ class Supervisor:
         self.drained = False
         self.reader_stop = threading.Event()
         self.reader = None
+        self.diagnostic = None
+        self.diagnostic_claimed = False
+        self.observed_exit = None
+        self.roots = None
+        self.launch_roots = ExitStack()
         with _active_lock:
             _active.setdefault(scope, set()).add(self)
             if scope in _cancelling:
@@ -350,6 +384,29 @@ class Supervisor:
                     if os.name == "nt"
                     else {"start_new_session": True}
                 )
+                if os.name != "nt" and not all(
+                    hasattr(os, name)
+                    for name in ("waitid", "WNOWAIT", "WEXITED", "WNOHANG", "P_PID")
+                ):
+                    raise OSError("Non-reaping process exit observation is unavailable")
+                if self.roots is not None:
+                    from .composition import bound_roots
+
+                    held = self.launch_roots.enter_context(bound_roots(self.metadata))
+                    if os.name != "nt":
+                        handoff = {
+                            role: owner.handle for role, owner in held.roots.items()
+                        }
+                        handoff.update(
+                            {
+                                role + "_identity": owner.identity
+                                for role, owner in held.roots.items()
+                            }
+                        )
+                        options["pass_fds"] = tuple(
+                            owner.handle for owner in held.roots.values()
+                        )
+                        args = [*args, json.dumps(handoff)]
                 self.proc = subprocess.Popen(
                     args,
                     cwd=root,
@@ -367,8 +424,22 @@ class Supervisor:
                         self.kill()
                         raise
                 self.channel = Channel(self.proc.stdout, self.proc.stdin)
-                self.reader = threading.Thread(target=self._drain, daemon=True)
-                self.reader.start()
+                from specify_cli._file_handles import _duplicate_pipe
+
+                try:
+                    self.diagnostic = _duplicate_pipe(self.proc.stderr, "rb")
+                    self.proc.stderr.close()
+                    self.reader = threading.Thread(target=self._drain, daemon=True)
+                    self.reader.start()
+                except BaseException:
+                    self.reader_stop.set()
+                    # The lock prevents a new reader from claiming the pipe
+                    # while setup releases an untransferred duplicate.
+                    if self.diagnostic is not None and not self.diagnostic_claimed:
+                        self.diagnostic.close()
+                    if self.reader is not None and self.reader.ident is None:
+                        self.reader = None
+                    raise
             if interrupted:
                 self.cancel()
                 raise KeyboardInterrupt
@@ -385,12 +456,16 @@ class Supervisor:
         self.sink.flush()
 
     def _drain(self):
+        with self.lock:
+            if self.diagnostic.closed:
+                return
+            self.diagnostic_claimed = True
         try:
             while not self.reader_stop.is_set():
-                if not _available(self.proc.stderr):
+                if not _available(self.diagnostic):
                     self.reader_stop.wait(0.05)
                     continue
-                chunk = os.read(self.proc.stderr.fileno(), 65536)
+                chunk = os.read(self.diagnostic.fileno(), 65536)
                 if not chunk:
                     if hasattr(self, "decoder"):
                         self._relay_text(self.decoder.decode(b"", final=True))
@@ -415,19 +490,44 @@ class Supervisor:
             # Stopping before EOF is an incomplete drain, never a successful result.
         except BaseException as exc:
             self.relay_error = exc
+        finally:
+            self.diagnostic.close()
+
+    def exit_code(self):
+        """Observe POSIX exit without releasing the leader's numeric identity."""
+        with self.lock:
+            if self.proc is None:
+                return None
+            if os.name == "nt" or self.closed:
+                return self.proc.poll()
+            if self.observed_exit is None:
+                status = os.waitid(
+                    os.P_PID, self.proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT
+                )
+                if status is not None:
+                    self.observed_exit = (
+                        status.si_status
+                        if status.si_code == os.CLD_EXITED
+                        else -status.si_status
+                    )
+            return self.observed_exit
+
+    def wait_exit(self, deadline):
+        while (
+            self.proc is not None
+            and self.exit_code() is None
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.02)
+        return self.exit_code()
 
     def cancel(self):
         self.cancelled.set()
-        # Closing the controller's write channel lets the worker's independent
-        # EOF monitor cancel nested sessions and captures before group kill.
+        # Writer-owned closure delivers cooperative EOF. A full write keeps its
+        # fd until peer termination unwinds it; cancellation never closes it.
         with self.lock:
-            if self.closed:
-                return
-            if self.proc is not None and self.proc.stdin is not None:
-                try:
-                    self.proc.stdin.close()
-                except OSError:
-                    pass
+            if not self.closed and self.channel is not None:
+                self.channel.stop.set()
 
     def kill(self):
         with self.lock:
@@ -440,49 +540,75 @@ class Supervisor:
                     os.killpg(self.proc.pid, signal.SIGKILL)
                 except OSError:
                     pass
-            try:
-                self.proc.kill()
-            except OSError:
-                pass
+            if os.name == "nt":
+                try:
+                    self.proc.kill()
+                except OSError:
+                    pass
 
     def close(self, *, cancel=False):
         complete = True
-        if self.proc is not None:
-            if cancel:
-                self.cancel()
-                try:
-                    self.proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    pass
-                self.kill()  # Also kill still-owned descendants after direct exit.
-            try:
-                self.proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self.kill()
-                complete = False
-            drain_deadline = time.monotonic() + 1
-            if self.channel is not None:
-                complete &= self.channel.close(deadline=drain_deadline)
-            if self.reader is not None:
-                self.reader.join(
-                    timeout=max(0, drain_deadline - time.monotonic() - 0.1)
-                )
+        deadline = time.monotonic() + 5
+        try:
+            if self.proc is not None:
+                if cancel:
+                    self.cancel()
+                    self.wait_exit(min(deadline, time.monotonic() + 2))
+                    self.kill()
+                exited = self.wait_exit(min(deadline, time.monotonic() + 2)) is not None
+                if not exited:
+                    self.kill()
+                    complete = False
+                # Preserve time for termination and final drain within one budget.
+                drain_deadline = min(deadline - 1, time.monotonic() + 1)
+                if self.channel is not None:
+                    complete &= self.channel.close(deadline=drain_deadline)
+                if self.reader is not None:
+                    self.reader.join(max(0, drain_deadline - time.monotonic()))
+                    if (
+                        self.reader.is_alive()
+                        or self.relay_error is not None
+                        or not self.drained
+                    ):
+                        complete = False
+                if not complete:
+                    # Normal result + incomplete diagnostics still owns a live
+                    # group/job. Terminate before releasing its identity.
+                    self.kill()
+                self.wait_exit(min(deadline, time.monotonic() + 1))
                 self.reader_stop.set()
-                self.reader.join(timeout=max(0, drain_deadline - time.monotonic()))
-                complete &= not self.reader.is_alive() and (cancel or self.drained)
-                if not self.reader.is_alive():
-                    self.proc.stderr.close()
-            if self.job is not None:
-                _capture._windows().CloseHandle(self.job)
-                self.job = None
-        with self.lock:
-            self.closed = True
-        with _active_lock:
-            group = _active.get(self.scope)
-            if group is not None:
-                group.discard(self)
-                if not group:
-                    del _active[self.scope]
+                # A borrowed sink cannot be unblocked by peer termination.
+                # Give final drains one shared second, not all unused budget.
+                final_drain = min(deadline, time.monotonic() + 1)
+                if self.channel is not None:
+                    complete &= self.channel.close(deadline=final_drain)
+                if self.reader is not None:
+                    self.reader.join(max(0, final_drain - time.monotonic()))
+                    complete &= not self.reader.is_alive()
+                # No group signal is permitted after this lock-protected release.
+                with self.lock:
+                    self.closed = True
+                    try:
+                        self.proc.wait(timeout=max(0, deadline - time.monotonic()))
+                    except subprocess.TimeoutExpired:
+                        complete = False
+                # Untransferred Popen wrappers (partial construction) are ours.
+                for pipe in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+                    if pipe is not None and not pipe.closed:
+                        pipe.close()
+        finally:
+            with self.lock:
+                self.closed = True
+                if self.job is not None:
+                    _capture._windows().CloseHandle(self.job)
+                    self.job = None
+            self.launch_roots.close()
+            with _active_lock:
+                group = _active.get(self.scope)
+                if group is not None:
+                    group.discard(self)
+                    if not group:
+                        del _active[self.scope]
         return complete
 
 
@@ -646,17 +772,15 @@ def checked_input_update(boundary, position, inputs, *, resolved=None):
 
 def validate_remote_transition(local, operation, changes, *, lookup=None):
     """A snapshot in a transition cannot rewrite acknowledged descendants."""
-    from ._execution import check_sequence
+    from ._execution import check_sequence, guard_transition
     from dataclasses import replace
 
     lookup = StructuralLookup(local) if lookup is None else lookup
     node = local.node
-    if operation == "rebind":
-        previous, proposed = node.get("binding", {}), changes.get("binding", {})
-        if {k: v for k, v in previous.items() if k != "inputs"} != {
-            k: v for k, v in proposed.items() if k != "inputs"
-        }:
-            raise ProtocolError("Rebind changes frozen workflow metadata")
+    try:
+        guard_transition(node, operation, changes)
+    except ValueError as exc:
+        raise ProtocolError(str(exc)) from exc
     if "children" not in changes:
         return
     children = changes["children"]
@@ -737,11 +861,11 @@ def _home_origin(value, *, windows=None):
 
 def isolated_call(execution, occurrence):
     from .base import StepResult, StepStatus
-    from .composition import check_bound_execution
+    from .composition import bound_roots
 
     binding = occurrence.node["binding"]
     metadata = binding["execution"]
-    check_bound_execution(metadata, paths=True)
+    held_roots = execution.root_stack.enter_context(bound_roots(metadata))
     env = os.environ.copy()
     # Trust, auth and user catalog/config paths use Path.home(). Resolve its
     # platform fallback now; the execution project must not select their origin.
@@ -771,6 +895,8 @@ def isolated_call(execution, occurrence):
         "nonce": uuid.uuid4().hex,
     }
     supervisor = Supervisor(execution)
+    supervisor.roots = held_roots.roots
+    supervisor.metadata = metadata
     timeout = metadata["timeout"]
     deadline = None if timeout is None else time.monotonic() + timeout
     normal = False
@@ -972,11 +1098,11 @@ def isolated_call(execution, occurrence):
                     raise ProtocolError(f"Trailing worker message: {extra['kind']}")
                 exit_deadline = time.monotonic() + 2
                 while (
-                    supervisor.proc.poll() is None and time.monotonic() < exit_deadline
+                    supervisor.exit_code() is None and time.monotonic() < exit_deadline
                 ):
                     check()
                     time.sleep(0.02)
-                if supervisor.proc.poll() != 0:
+                if supervisor.exit_code() != 0:
                     raise ProtocolError("Worker exit was not successful")
                 normal = True
                 return StepResult(

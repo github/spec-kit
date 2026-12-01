@@ -2,6 +2,8 @@
 
 import importlib.util
 import json
+import os
+from contextlib import ExitStack
 from pathlib import Path
 import sys
 
@@ -68,7 +70,18 @@ def _load_handles():
 
 def main():
     handles = _load_handles()
-    with handles.worker_stdio() as control:
+    with ExitStack() as roots, handles.worker_stdio() as control:
+        if len(sys.argv) > 3:
+            handoff = json.loads(sys.argv[3])
+            for role in ("source", "project"):
+                fd = handoff[role]
+                if type(fd) is not int or fd < 3:
+                    raise RuntimeError("Invalid owned directory handoff")
+                roots.callback(os.close, fd)
+                os.set_inheritable(fd, False)
+                handles._directory_identity(fd, handoff[role + "_identity"])
+            os.fchdir(handoff["project"])
+
         source = Path(sys.argv[1])
         dependencies = json.loads(sys.argv[2])
         if (

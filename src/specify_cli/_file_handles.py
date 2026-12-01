@@ -632,11 +632,16 @@ def worker_stdio() -> Iterator[WorkerStdio]:
     with ExitStack() as owners:
         incoming = owners.enter_context(_stdio_control(0, "rb"))
         outgoing = owners.enter_context(_stdio_control(1, "wb"))
-        null = os.open(os.devnull, os.O_RDONLY)
+        eof_read, eof_write = os.pipe()
         try:
-            os.dup2(null, 0)
+            # A closed-writer pipe provides EOF without NUL's character-device
+            # isatty behavior on Windows, including for inherited helper stdin.
+            os.close(eof_write)
+            os.dup2(eof_read, 0)
         finally:
-            os.close(null)
+            # Own the read end immediately. Never retry a raw close error:
+            # its number may already have been reused.
+            os.close(eof_read)
         os.dup2(2, 1)
         streams = []
         for fd, mode, options in (
@@ -652,3 +657,188 @@ def worker_stdio() -> Iterator[WorkerStdio]:
             yield WorkerStdio(incoming, outgoing)
         finally:
             sys.stdin, sys.stdout, sys.stderr = previous
+
+
+def _check_directory_identity(value):
+    """Validate durable evidence without opening a path or selecting a backend."""
+    if not isinstance(value, dict):
+        raise ValueError("Invalid directory identity")
+    if value.get("platform") == "posix" and value.get("scheme") == "devino":
+        if (
+            set(value)
+            not in (
+                {"platform", "scheme", "device", "inode"},
+                {"platform", "scheme", "device", "inode", "birth_ns"},
+            )
+            or any(
+                type(value[k]) is not int or value[k] < 0 for k in ("device", "inode")
+            )
+            or not value["inode"]
+        ):
+            raise ValueError("Invalid POSIX directory identity")
+        if "birth_ns" in value and (
+            type(value["birth_ns"]) is not int or value["birth_ns"] < 0
+        ):
+            raise ValueError("Invalid directory birth time")
+    elif (
+        value.get("platform") == "windows"
+        and isinstance(value.get("scheme"), str)
+        and value.get("scheme") in {"fileid128", "legacy64"}
+    ):
+        size = 32 if value["scheme"] == "fileid128" else 16
+        if (
+            set(value) != {"platform", "scheme", "volume", "file_id"}
+            or type(value["volume"]) is not int
+            or not 0 <= value["volume"] < 2 ** (64 if size == 32 else 32)
+            or not isinstance(value["file_id"], str)
+            or len(value["file_id"]) != size
+            or any(c not in "0123456789abcdef" for c in value["file_id"])
+            or not int(value["file_id"], 16)
+        ):
+            raise ValueError("Invalid Windows directory identity")
+    else:
+        raise ValueError("Unsupported directory identity platform or scheme")
+
+
+def _directory_identity(handle, expected=None):
+    """Query the already selected identity scheme from an owned object."""
+    if expected is not None:
+        _check_directory_identity(expected)
+        if expected["platform"] != ("windows" if os.name == "nt" else "posix"):
+            raise OSError(errno.ENOTSUP, "Directory identity platform is unavailable")
+    if os.name == "nt":
+        value = _windows_file_id(
+            handle, kind=None if expected is None else expected["scheme"]
+        )
+        result = {
+            "platform": "windows",
+            "scheme": value.kind,
+            "volume": value.volume,
+            "file_id": value.file_id.hex(),
+        }
+    else:
+        value = os.fstat(handle)
+        if not stat.S_ISDIR(value.st_mode):
+            raise NotADirectoryError("Execution root is not a directory")
+        result = {
+            "platform": "posix",
+            "scheme": "devino",
+            "device": value.st_dev,
+            "inode": value.st_ino,
+        }
+        birth = getattr(value, "st_birthtime_ns", None)
+        if birth is None and hasattr(value, "st_birthtime"):
+            birth = int(value.st_birthtime * 1_000_000_000)
+        if birth is not None:
+            result["birth_ns"] = birth
+    _check_directory_identity(result)
+    if expected is not None and result != expected:
+        raise ValueError("Bound execution root identity changed")
+    return result
+
+
+class _OwnedDirectory:
+    """Strict root walk and live object ownership, separate from trusted aliases.
+
+    No path resolution follows selection. Native references remain alive until
+    close, including ancestors on Windows, where pinning excludes delete sharing.
+    """
+
+    def __init__(self, target, expected=None):
+        self._owners = ExitStack()
+        self.path = Path(target)
+        self.handle = None
+        try:
+            if not self.path.is_absolute() or "\0" in str(self.path):
+                raise ValueError("Directory root must be absolute and NUL-free")
+            if os.name != "nt":
+                if (
+                    not os.supports_dir_fd
+                    or not hasattr(os, "O_NOFOLLOW")
+                    or not hasattr(os, "O_DIRECTORY")
+                ):
+                    raise OSError(
+                        errno.ENOTSUP,
+                        "Strict directory-relative traversal is unavailable",
+                    )
+                access = getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0)
+                if not access:
+                    import sys
+
+                    access = 0x40000000 if sys.platform == "darwin" else os.O_RDONLY
+                self._flags = flags = (
+                    access
+                    | os.O_DIRECTORY
+                    | os.O_NOFOLLOW
+                    | getattr(os, "O_CLOEXEC", 0)
+                )
+
+                def opened(name, parent=None):
+                    fd = os.open(
+                        name, flags, **({} if parent is None else {"dir_fd": parent})
+                    )
+                    self._owners.callback(os.close, fd)
+                    return fd
+            else:
+
+                def opened(name, parent=None):
+                    handle = _open_windows_handle(
+                        Path(name), directory=True, parent=parent, traverse=True
+                    )
+                    self._owners.callback(_windows_api().CloseHandle, handle)
+                    return handle
+
+            stack = [opened(self.path.anchor)]
+            names = []
+            for part in self.path.parts[1:]:
+                if part == "..":
+                    # Every preceding component was opened, even before '..'.
+                    if names:
+                        names.pop()
+                        stack.pop()
+                else:
+                    stack.append(opened(part, stack[-1]))
+                    names.append(part)
+            self.path = Path(self.path.anchor).joinpath(*names)
+            self.handle = stack[-1]
+            self.identity = _directory_identity(self.handle, expected)
+        except BaseException:
+            self.close()
+            raise
+
+    def check_cwd(self):
+        """Compare the actual cwd object, independent of its displayed spelling."""
+        if os.name == "nt":
+            with _windows_handle(Path("."), directory=True, traverse=True) as handle:
+                _directory_identity(handle, self.identity)
+        else:
+            fd = os.open(".", self._flags)
+            try:
+                _directory_identity(fd, self.identity)
+            finally:
+                os.close(fd)
+
+    def close(self):
+        self._owners.close()
+        self.handle = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+def _duplicate_pipe(stream, mode):
+    """Independently owned, non-inheritable unbuffered pipe; caller closes it."""
+    fd = os.dup(stream.fileno())
+    try:
+        os.set_inheritable(fd, False)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.setmode(fd, os.O_BINARY)
+        return os.fdopen(fd, mode, buffering=0)
+    except BaseException:
+        os.close(fd)
+        raise

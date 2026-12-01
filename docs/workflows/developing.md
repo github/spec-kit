@@ -171,3 +171,12 @@ bootstrap with the built-in init offline to check process isolation. Test
 native Windows job/startup behavior on Windows; POSIX results do not establish
 native parity. Keep homes, credentials and temporary paths isolated in test
 launchers; production workers inherit ordinary tool configuration.
+
+
+For lifecycle regressions, exchange a selected directory at a synchronized
+selection/launch boundary, and rename/recreate a paused execution root. Verify
+refusal before resume artifact changes. Exercise descriptor cancellation with
+an acquisition barrier and an unrelated sentinel, partial thread construction,
+and a non-detached diagnostic helper whose heartbeat must stop before return.
+Historical fixtures must remove root identities, rather than only relabel a v4
+checkpoint. Keep completed replay and optional declared verdict controls.

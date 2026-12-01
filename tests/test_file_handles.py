@@ -172,8 +172,18 @@ assert 'specify_cli' not in sys.modules
 def test_worker_stdio_owns_only_its_resources_in_real_child(outcome):
     result = _stdio_child(
         """
-import errno, io
+import errno, io, stat
+from types import SimpleNamespace
 previous = sys.stdin, sys.stdout, sys.stderr
+stderr_identity = os.fstat(2)
+pipe_fds, closes = [], []
+def pipe():
+    pair = os.pipe(); pipe_fds.extend(pair); return pair
+def close(fd):
+    closes.append(fd); os.close(fd)
+model = SimpleNamespace(**vars(os))
+model.pipe, model.close = pipe, close
+handles.os = model
 reused = None
 try:
     with handles.worker_stdio() as control:
@@ -181,7 +191,17 @@ try:
         assert not os.get_inheritable(incoming_fd) and not os.get_inheritable(outgoing_fd)
         assert isinstance(control.incoming, io.FileIO) and isinstance(control.outgoing, io.FileIO)
         assert control.incoming.read() == b'controller input'
+        assert not stat.S_ISCHR(os.fstat(0).st_mode), 'workload stdin is a character device'
+        assert not os.isatty(0) and not sys.stdin.isatty()
+        assert os.read(0, 1) == b''
         assert sys.stdin.read() == ''
+        assert len(pipe_fds) == 2 and all(closes.count(fd) == 1 for fd in pipe_fds)
+        for fd in pipe_fds:
+            try: os.fstat(fd)
+            except OSError as error: assert error.errno == errno.EBADF
+            else: raise AssertionError('temporary EOF endpoint leaked')
+        temporary_reuse = os.open(os.devnull, os.O_RDONLY)
+        assert temporary_reuse in pipe_fds
         assert all(stream.encoding == 'utf-8' for stream in (sys.stdin, sys.stdout, sys.stderr))
         assert sys.stdout.line_buffering and sys.stderr.line_buffering
         control.outgoing.write(b'CONTROL')
@@ -199,7 +219,12 @@ try:
 except BaseException as error:
     assert (sys.argv[2] == 'error' and isinstance(error, RuntimeError)) or (sys.argv[2] == 'cancel' and isinstance(error, KeyboardInterrupt))
 assert (sys.stdin, sys.stdout, sys.stderr) == previous
+assert all(not stream.closed for stream in previous)
+assert os.path.samestat(os.fstat(2), stderr_identity)
 assert control.incoming.closed and control.outgoing.closed
+assert all(closes.count(fd) == 1 for fd in pipe_fds)
+os.fstat(temporary_reuse)
+os.close(temporary_reuse)
 for fd in (incoming_fd, outgoing_fd):
     if fd == reused: continue
     try: os.fstat(fd)
@@ -226,6 +251,30 @@ print('after-context')
         assert text in result.stderr
 
 
+def test_worker_stdio_helper_inherits_noninteractive_eof():
+    result = _stdio_child(
+        """
+import subprocess
+with handles.worker_stdio() as control:
+    assert control.incoming.read() == b'controller input'
+    helper = subprocess.run(
+        [sys.executable, '-I', '-S', '-B', '-c',
+         "import os, stat, sys; "
+         "assert not stat.S_ISCHR(os.fstat(0).st_mode), 'helper stdin is a character device'; "
+         "assert not os.isatty(0) and not sys.stdin.isatty(); "
+         "assert os.read(0, 1) == b''; assert sys.stdin.read() == ''; "
+         "print('helper-eof'); os.write(2, b'helper-stderr')"],
+        timeout=5,
+    )
+    assert helper.returncode == 0, helper.returncode
+    control.outgoing.write(b'CONTROL')
+"""
+    )
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    assert result.stdout == b"CONTROL"
+    assert b"helper-eof" in result.stderr and b"helper-stderr" in result.stderr
+
+
 @pytest.mark.parametrize(
     "failure",
     [
@@ -235,8 +284,10 @@ print('after-context')
         "inherit-second",
         "fdopen-first",
         "fdopen-second",
-        "null-open",
-        "null-dup",
+        "pipe-create",
+        "pipe-writer-close",
+        "eof-dup",
+        "pipe-reader-close",
         "diagnostic-dup",
         "text-stdin",
         "text-stdout",
@@ -251,13 +302,16 @@ import builtins, errno
 from types import SimpleNamespace
 failure = sys.argv[2]
 previous = sys.stdin, sys.stdout, sys.stderr
-owned, calls = [], {}
-original = {name: getattr(os, name) for name in ('dup', 'set_inheritable', 'fdopen', 'open', 'dup2')}
+owned, calls, pipe_fds, closes = [], {}, [], []
+reused = None
+standard = [os.fstat(fd) for fd in (0, 1, 2)]
+original = {name: getattr(os, name) for name in ('dup', 'set_inheritable', 'fdopen', 'pipe', 'close', 'dup2')}
 real_open = builtins.open
+primary = OSError(errno.EIO, 'injected setup failure')
 def tick(name):
     calls[name] = calls.get(name, 0) + 1
     return calls[name]
-def fail(): raise OSError(errno.EIO, 'injected setup failure')
+def fail(): raise primary
 def dup(fd):
     index = tick('dup')
     if failure == ('dup-first' if index == 1 else 'dup-second'): fail()
@@ -270,17 +324,28 @@ def fdopen(fd, *args, **kwargs):
     index = tick('fdopen')
     if failure == ('fdopen-first' if index == 1 else 'fdopen-second'): fail()
     return original['fdopen'](fd, *args, **kwargs)
-def null(*args, **kwargs):
-    if failure == 'null-open': fail()
-    value = original['open'](*args, **kwargs); owned.append(value); return value
+def pipe():
+    if failure == 'pipe-create': fail()
+    pair = original['pipe'](); owned.extend(pair); pipe_fds.extend(pair); return pair
+def close(fd):
+    global reused
+    if fd in pipe_fds: closes.append(fd)
+    original['close'](fd)
+    if pipe_fds and failure == ('pipe-reader-close' if fd == pipe_fds[0] else 'pipe-writer-close'):
+        # Model a completed close that reports failure, then reuse its number.
+        # Cleanup must not retry that uncertain numeric descriptor.
+        reused = os.open(os.devnull, os.O_RDONLY)
+        assert reused == fd
+        fail()
 def dup2(source, target):
-    if failure == ('null-dup' if target == 0 else 'diagnostic-dup'): fail()
+    if failure == ('eof-dup' if target == 0 else 'diagnostic-dup'): fail()
     return original['dup2'](source, target)
 def text(fd, *args, **kwargs):
     if failure == {0: 'text-stdin', 1: 'text-stdout', 2: 'text-stderr'}[fd]: fail()
     return real_open(fd, *args, **kwargs)
 model = SimpleNamespace(**vars(os))
-model.dup, model.set_inheritable, model.fdopen, model.open, model.dup2 = dup, inherit, fdopen, null, dup2
+model.dup, model.set_inheritable, model.fdopen = dup, inherit, fdopen
+model.pipe, model.close, model.dup2 = pipe, close, dup2
 handles.os = model
 handles.open = text
 if failure == 'binary':
@@ -289,13 +354,24 @@ if failure == 'binary':
 try:
     with handles.worker_stdio(): raise AssertionError('setup must fail')
 except OSError as error:
-    assert error.errno == errno.EIO
+    assert error is primary
 assert (sys.stdin, sys.stdout, sys.stderr) == previous
+assert all(not stream.closed for stream in previous)
+assert all(closes.count(fd) == 1 for fd in pipe_fds), closes
 for fd in owned:
+    if fd == reused: continue
     try: os.fstat(fd)
     except OSError as error: assert error.errno == errno.EBADF
     else: raise AssertionError('partial setup leaked descriptor')
 for fd in (0, 1, 2): os.fstat(fd)
+assert os.path.samestat(os.fstat(2), standard[2])
+if failure in {'dup-first', 'dup-second', 'inherit-first', 'inherit-second', 'fdopen-first', 'fdopen-second', 'binary', 'pipe-create', 'pipe-writer-close', 'eof-dup'}:
+    assert all(os.path.samestat(os.fstat(fd), standard[fd]) for fd in (0, 1, 2))
+else:
+    assert not os.isatty(0) and os.read(0, 1) == b''
+if reused is not None:
+    os.fstat(reused)
+    os.close(reused)
 """,
         failure,
     )
@@ -2282,3 +2358,85 @@ def test_windows_reads_do_not_require_folder_listing(tmp_path, restricted, allow
             check=True,
             capture_output=True,
         )
+
+
+@pytest.mark.parametrize("tail", ["missing/../child", "file/../child", "link/../child"])
+def test_lifecycle_owned_directory_checks_before_parent(tmp_path, tail):
+    (tmp_path / "child").mkdir()
+    (tmp_path / "file").write_text("file")
+    from tests.workflows.test_subprocess_composition import symlink_or_skip
+
+    symlink_or_skip(tmp_path / "link", tmp_path / "child", directory=True)
+    with pytest.raises((OSError, ValueError)):
+        handles._OwnedDirectory(tmp_path / tail)
+    with handles._OwnedDirectory(tmp_path / "child/../child") as owner:
+        assert owner.path == tmp_path / "child"
+        assert owner.identity
+    assert owner.handle is None
+
+
+def test_lifecycle_owned_directory_replacement_and_cleanup(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    with handles._OwnedDirectory(root) as owner:
+        identity = owner.identity
+        if os.name == "nt":
+            with pytest.raises(OSError):
+                root.rename(tmp_path / "old")
+        else:
+            fd = owner.handle
+            root.rename(tmp_path / "old")
+            root.mkdir()
+            with pytest.raises(ValueError, match="identity changed"):
+                handles._OwnedDirectory(root, identity)
+            assert os.fstat(fd).st_ino == identity["inode"]
+    if os.name != "nt":
+        with pytest.raises(OSError):
+            os.fstat(fd)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {},
+        {"platform": "posix", "scheme": "devino", "device": True, "inode": 1},
+        {"platform": "posix", "scheme": "devino", "device": 1, "inode": 0},
+        {"platform": "posix", "scheme": "devino", "device": 1, "inode": 2, "ctime": 3},
+        {
+            "platform": "windows",
+            "scheme": "fileid128",
+            "volume": 1,
+            "file_id": "ab" * 8,
+        },
+        {"platform": "windows", "scheme": "legacy64", "volume": 1, "file_id": "00" * 8},
+    ],
+)
+def test_lifecycle_directory_identity_strict(value):
+    with pytest.raises(ValueError):
+        handles._check_directory_identity(value)
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX open failure; Windows native acquisition cases are separate",
+)
+def test_lifecycle_owned_directory_partial_acquisition_releases(tmp_path, monkeypatch):
+    child = tmp_path / "child"
+    child.mkdir()
+    original = os.open
+    opened = []
+
+    def fail(path, *args, **kwargs):
+        if path == "child":
+            raise PermissionError("fixture acquisition denied")
+        fd = original(path, *args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    monkeypatch.setattr(os, "open", fail)
+    with pytest.raises(PermissionError, match="fixture acquisition denied"):
+        handles._OwnedDirectory(child)
+    assert opened
+    for fd in opened:
+        with pytest.raises(OSError):
+            os.fstat(fd)

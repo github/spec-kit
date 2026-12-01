@@ -611,3 +611,458 @@ def test_review_frozen_validation_keeps_available_config_and_metadata_checks():
         "Invalid ID", [{"id": "removed", "type": "removed-implementation"}]
     )
     assert validate_workflow(bad_header, _allow_missing_steps=True)
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX descriptor exchange; native Windows uses independent CRT handles",
+)
+def test_lifecycle_a2_cancellation_cannot_reuse_writer_fd(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    from specify_cli.workflows._subprocess import Supervisor
+
+    read_in, write_in = os.pipe()
+    read_out, write_out = os.pipe()
+    incoming = os.fdopen(read_in, "rb", buffering=0)
+    outgoing = os.fdopen(write_out, "wb", buffering=0)
+    acquired, release = threading.Event(), threading.Event()
+    saved_write = os.write
+    held = []
+    errors = []
+
+    def write(fd, data):
+        if threading.current_thread().name == "lifecycle-send":
+            return saved_write(fd, data)
+        if not acquired.is_set():
+            held.append(fd)
+            acquired.set()
+            assert release.wait(10)
+        return saved_write(fd, data)
+
+    monkeypatch.setattr(os, "write", write)
+    supervisor = Supervisor(object())
+    channel = Channel(incoming, outgoing)
+    supervisor.channel = channel
+    supervisor.proc = SimpleNamespace(stdin=outgoing)
+
+    def send():
+        try:
+            channel.send(envelope("ready", IDENTITY))
+        except (EOFError, ProtocolError) as exc:
+            errors.append(exc)
+
+    sender = threading.Thread(target=send, name="lifecycle-send")
+    sender.start()
+    sentinel = None
+    try:
+        assert acquired.wait(10)
+        supervisor.cancel()
+        # Reuse the old numeric fd only if cancellation actually released it.
+        try:
+            os.fstat(held[0])
+        except OSError:
+            sentinel = os.open(tmp_path / "sentinel", os.O_CREAT | os.O_RDWR, 0o600)
+            if sentinel != held[0]:
+                os.dup2(sentinel, held[0])
+        release.set()
+        sender.join(5)
+        channel.close()
+        if sentinel is not None:
+            assert (tmp_path / "sentinel").read_bytes() == b"", (
+                "control frame reached an unrelated file"
+            )
+        assert not sender.is_alive()
+    finally:
+        release.set()
+        sender.join(5)
+        channel.close()
+        supervisor.proc = None
+        supervisor.close()
+        os.close(write_in)
+        os.close(read_out)
+        if sentinel is not None:
+            if sentinel != held[0]:
+                os.close(held[0])
+            os.close(sentinel)
+
+
+@pytest.mark.parametrize(
+    "operation,children,mutation",
+    [
+        (operation, children, mutation)
+        for operation in ("bind", "expand")
+        for children in ("omitted", "empty", "replacement")
+        for mutation in (
+            ("definition", "root", "identity") if operation == "bind" else ("template",)
+        )
+    ],
+)
+def test_lifecycle_a4_hostile_reattachment(
+    projects, monkeypatch, tmp_path, children, operation, mutation
+):
+    from specify_cli.workflows import _subprocess
+    from tests.workflows.test_subprocess_composition import lifecycle_gate
+
+    source, target = projects
+    if operation == "bind":
+        install(
+            source,
+            definition(
+                "leaf",
+                [lifecycle_gate()],
+                inputs={"verdict": {"type": "string", "default": ""}},
+            ),
+        )
+        steps = [isolated(target, "leaf", input={"verdict": "{{ inputs.verdict }}"})]
+    else:
+        steps = [
+            {
+                "id": "batch",
+                "type": "fan-out",
+                "items": [1],
+                "step": {"id": "item", "type": "boundary-probe", "status": "paused"},
+            }
+        ]
+    install(
+        source,
+        definition(
+            "child", steps, inputs={"verdict": {"type": "string", "default": ""}}
+        ),
+    )
+    parent = definition(
+        "parent",
+        [isolated(target, input={"verdict": "{{ inputs.verdict }}"})],
+        inputs={"verdict": {"type": "string", "default": ""}},
+    )
+    state = WorkflowEngine(source).execute(parent)
+    assert state.status.value == "paused", state.error
+    before = deepcopy(state.execution["sequence"]["nodes"][0])
+    ack = tmp_path / "invalid-ack"
+    script = Path(__file__).parent / "fixtures/subprocess/adversary.py"
+    monkeypatch.setattr(
+        _subprocess,
+        "startup_args",
+        lambda: [
+            sys.executable,
+            "-I",
+            "-S",
+            "-B",
+            str(script),
+            f"reattach-{operation}-{children}-{mutation}",
+            str(ack),
+        ],
+    )
+    with pytest.raises((ProtocolError, ValueError)):
+        WorkflowEngine(source).resume(state.run_id)
+    saved = RunState.load(state.run_id, source).execution["sequence"]["nodes"][0]
+    assert not ack.exists(), "hostile transition was acknowledged"
+    assert saved["binding"] == before["binding"]
+    if operation == "bind":
+        assert saved["children"] == before["children"]
+    else:
+        old = before["children"][0]["nodes"][0]
+        new = saved["children"][0]["nodes"][0]
+        assert new["template"] == old["template"]
+        assert new["children"] == old["children"]
+
+
+@pytest.mark.parametrize("after_start", [False, True])
+@pytest.mark.parametrize("which", [1, 2])
+def test_lifecycle_a2_partial_thread_start_has_one_closer(
+    tmp_path, monkeypatch, after_start, which
+):
+    import threading
+    import time
+    from specify_cli import _file_handles
+
+    read_in, write_in = os.pipe()
+    read_out, write_out = os.pipe()
+    incoming, outgoing = (
+        os.fdopen(read_in, "rb", buffering=0),
+        os.fdopen(write_out, "wb", buffering=0),
+    )
+    duplicate = _file_handles._duplicate_pipe
+    start = threading.Thread.start
+    streams, threads = [], []
+
+    def copy(stream, mode):
+        result = duplicate(stream, mode)
+        streams.append(result)
+        return result
+
+    def fail(thread):
+        threads.append(thread)
+        if len(threads) == which:
+            if after_start:
+                start(thread)
+            raise RuntimeError("fixture thread construction")
+        start(thread)
+
+    monkeypatch.setattr(_file_handles, "_duplicate_pipe", copy)
+    monkeypatch.setattr(threading.Thread, "start", fail)
+    try:
+        with pytest.raises(RuntimeError, match="fixture thread construction"):
+            Channel(incoming, outgoing)
+        for thread in threads:
+            if thread.ident is not None:
+                thread.join(2)
+                assert not thread.is_alive()
+        assert incoming.closed and outgoing.closed
+        assert all(stream.closed for stream in streams)
+        sentinel = os.open(tmp_path / "sentinel", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            time.sleep(0.05)
+            os.write(sentinel, b"safe")
+            assert (tmp_path / "sentinel").read_bytes() == b"safe"
+        finally:
+            os.close(sentinel)
+    finally:
+        os.close(write_in)
+        os.close(read_out)
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX nonblocking pipe fill; native Windows backpressure remains separate",
+)
+def test_lifecycle_a2_full_pipe_cancel_unwinds_owned_writer(tmp_path, monkeypatch):
+    import threading
+    import time
+    from specify_cli.workflows._subprocess import Supervisor
+
+    supervisor = Supervisor(object())
+    entered = threading.Event()
+    errors = []
+    try:
+        supervisor.launch(
+            [sys.executable, "-I", "-S", "-B", "-c", "import time; time.sleep(30)"],
+            str(tmp_path),
+            os.environ.copy(),
+        )
+
+        fd = supervisor.channel.outgoing.fileno()
+        write = os.write
+        os.set_blocking(fd, False)
+        try:
+            while True:
+                write(fd, b"x" * 65536)
+        except BlockingIOError:
+            pass
+        finally:
+            os.set_blocking(fd, True)
+
+        def blocked_write(number, data):
+            if number == fd:
+                entered.set()
+            return write(number, data)
+
+        monkeypatch.setattr(os, "write", blocked_write)
+
+        def send():
+            try:
+                supervisor.channel.send(
+                    envelope("start", IDENTITY, value="x" * 1_000_000)
+                )
+            except (ProtocolError, EOFError) as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=send)
+        thread.start()
+        assert entered.wait(2)
+        started = time.monotonic()
+        supervisor.cancel()
+        os.fstat(fd)  # The blocked writer still owns a valid descriptor.
+        supervisor.close(cancel=True)
+        thread.join(2)
+        assert not thread.is_alive()
+        assert not supervisor.channel.write_thread.is_alive()
+        assert time.monotonic() - started < 8
+    finally:
+        if not supervisor.closed:
+            supervisor.close(cancel=True)
+
+
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX waitid identity; Windows retains native process/job handles",
+)
+def test_lifecycle_a3_signals_end_before_reap(tmp_path, monkeypatch):
+    import time
+    from specify_cli.workflows._subprocess import Supervisor
+
+    supervisor = Supervisor(object())
+    original = os.killpg
+    signals = []
+
+    def signal_group(pid, sig):
+        assert supervisor.proc.returncode is None, "group signal after leader reap"
+        signals.append((pid, sig))
+        return original(pid, sig)
+
+    monkeypatch.setattr(os, "killpg", signal_group)
+    try:
+        supervisor.launch(
+            [sys.executable, "-I", "-S", "-B", "-c", "pass"],
+            str(tmp_path),
+            os.environ.copy(),
+        )
+        assert supervisor.wait_exit(time.monotonic() + 5) == 0
+        assert supervisor.proc.returncode is None
+        supervisor.kill()
+        supervisor.close()
+        assert supervisor.proc.returncode == 0
+        before = list(signals)
+        supervisor.kill()
+        assert signals == before
+    finally:
+        if not supervisor.closed:
+            supervisor.close(cancel=True)
+
+
+@pytest.mark.parametrize("size", [0, 3])
+def test_lifecycle_a2_short_and_no_progress_writes(tmp_path, monkeypatch, size):
+    read_in, write_in = os.pipe()
+    read_out, write_out = os.pipe()
+    channel = Channel(
+        os.fdopen(read_in, "rb", buffering=0), os.fdopen(write_out, "wb", buffering=0)
+    )
+    write = os.write
+    data = bytearray()
+
+    def short(fd, value):
+        if fd == channel.outgoing.fileno():
+            if not size:
+                return 0
+            chunk = value[:size]
+            data.extend(chunk)
+            return write(fd, chunk)
+        return write(fd, value)
+
+    monkeypatch.setattr(os, "write", short)
+    try:
+        message = envelope("ready", IDENTITY)
+        if size:
+            channel.send(message)
+            assert bytes(data) == encode(message)
+        else:
+            with pytest.raises(ProtocolError, match="no progress"):
+                channel.send(message)
+    finally:
+        channel.close()
+        os.close(write_in)
+        os.close(read_out)
+
+
+@pytest.mark.parametrize("which", [1, 2, 3])
+def test_lifecycle_partial_pipe_acquisition_terminates_process(
+    tmp_path, monkeypatch, which
+):
+    from specify_cli import _file_handles
+    from specify_cli.workflows._subprocess import Supervisor
+
+    supervisor = Supervisor(object())
+    original = _file_handles._duplicate_pipe
+    streams = []
+    calls = []
+
+    def duplicate(stream, mode):
+        calls.append(mode)
+        if len(calls) == which:
+            raise OSError("fixture pipe acquisition")
+        result = original(stream, mode)
+        streams.append(result)
+        return result
+
+    monkeypatch.setattr(_file_handles, "_duplicate_pipe", duplicate)
+    try:
+        with pytest.raises(OSError, match="fixture pipe acquisition"):
+            supervisor.launch(
+                [sys.executable, "-I", "-S", "-B", "-c", "import time; time.sleep(30)"],
+                str(tmp_path),
+                os.environ.copy(),
+            )
+    finally:
+        supervisor.close(cancel=True)
+    assert supervisor.proc.returncode is not None
+    assert all(stream.closed for stream in streams)
+    assert all(
+        pipe.closed
+        for pipe in (
+            supervisor.proc.stdin,
+            supervisor.proc.stdout,
+            supervisor.proc.stderr,
+        )
+    )
+
+
+@pytest.mark.parametrize("role", ["source", "project"])
+def test_lifecycle_remote_first_bind_parent_checks_identity(
+    projects, monkeypatch, tmp_path, role
+):
+    import yaml
+    from specify_cli.workflows import _subprocess
+    from tests.workflows.test_subprocess_composition import lifecycle_gate
+
+    source, target = projects
+    leaf = definition(
+        "leaf", [{"id": "forbidden", "type": "boundary-probe", "effect": "forbidden"}]
+    )
+    install(source, leaf)
+    install(
+        source,
+        definition(
+            "child",
+            [lifecycle_gate(), isolated(target, "leaf")],
+            inputs={"verdict": {"type": "string", "default": ""}},
+        ),
+    )
+    state = WorkflowEngine(source).execute(
+        definition(
+            "parent",
+            [isolated(target, input={"verdict": "{{ inputs.verdict }}"})],
+            inputs={"verdict": {"type": "string", "default": ""}},
+        )
+    )
+    assert state.status.value == "paused"
+    before = deepcopy(state.execution["sequence"]["nodes"][0])
+    metadata = deepcopy(before["binding"]["execution"])
+    identity = metadata[role + "_identity"]
+    if identity["platform"] == "posix":
+        identity["inode"] += 1
+    else:
+        identity["file_id"] = "01" * (16 if identity["scheme"] == "fileid128" else 8)
+    changes = {
+        "binding": {
+            "workflow": "leaf",
+            "definition": yaml.safe_dump(leaf.data),
+            "inputs": {},
+            "workflow_dir": None,
+            "execution": metadata,
+        },
+        "children": [{"nodes": [{"phase": "ready"}]}],
+    }
+    ack = tmp_path / "invalid-ack"
+    script = Path(__file__).parent / "fixtures/subprocess/adversary.py"
+    monkeypatch.setattr(
+        _subprocess,
+        "startup_args",
+        lambda: [
+            sys.executable,
+            "-I",
+            "-S",
+            "-B",
+            str(script),
+            "first-bind-forged",
+            str(ack),
+            json.dumps(changes),
+        ],
+    )
+    with pytest.raises((ValueError, ProtocolError), match="identity|root"):
+        WorkflowEngine(source).resume(state.run_id)
+    saved = RunState.load(state.run_id, source).execution["sequence"]["nodes"][0]
+    assert not ack.exists() and not (target / "forbidden").exists()
+    assert (
+        saved["binding"] == before["binding"]
+        and saved["children"] == before["children"]
+    )

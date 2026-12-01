@@ -76,6 +76,22 @@ class BoundaryProbe(StepBase):
                 "exec('while True: p.write_text(str(time.time_ns())); time.sleep(.03)')"
             )
             run_captured([sys.executable, "-B", "-c", code, str(root / "heartbeat")])
+        if config.get("owned_diagnostics"):
+            import subprocess
+            import sys
+
+            code = "import time,sys; from pathlib import Path; p=Path(sys.argv[1]); exec('while True: p.write_text(str(time.time_ns())); time.sleep(.02)')"
+            helper = subprocess.Popen(
+                [sys.executable, "-B", "-c", code, str(root / "owned-heartbeat")],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+            (root / "owned-helper.pid").write_text(str(helper.pid))
+            deadline = time.monotonic() + 5
+            while not (root / "owned-heartbeat").exists():
+                if time.monotonic() > deadline:
+                    raise RuntimeError("Owned heartbeat did not start")
+                time.sleep(0.01)
         if config.get("detached_diagnostics"):
             import subprocess
             import sys

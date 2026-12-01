@@ -295,6 +295,13 @@ the private transport to that subtree; reporting aliases are not transport IDs.
 The common occurrence runner validates a transition, checkpoints it in the
 parent, and emits its lifecycle notification before acknowledging the worker.
 A worker cannot start the next effect until that acknowledgement arrives.
+Bind and expand are first attachments; existing binding/template/child metadata
+cannot be replaced by changing the operation label or omitting children. Rebind
+changes only explicit private inputs. The parent independently acquires and
+checks proposed native root identities before accepting a new isolated binding.
+Continuing historical bindings without identities refuse resume before any
+input/state/log mutation; read-only inspection and completed-scope replay remain
+available. Identity-bearing checkpoints use execution version 4.
 Nested workers proxy acknowledgements to the same writer. A failed checkpoint
 poisons that writer and withholds acknowledgement. Final outputs alone never
 replace intermediate progress. Memory-only exception unwinding retains its

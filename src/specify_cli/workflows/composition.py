@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
 import math
 import os
 from pathlib import Path
 from typing import Any
 
-from specify_cli._file_policy import ProjectPolicyError, resolve_nofollow_directory
+from specify_cli._file_policy import ProjectPolicyError, own_nofollow_directory
 
 from .base import StepContext
 from .expressions import evaluate_expression
@@ -100,8 +101,7 @@ def valid_timeout(value):
         return False
 
 
-def checked_root(value, base=None):
-    """Freeze an existing directory, refusing symlink/reparse traversal."""
+def _root_path(value, base=None):
     if not isinstance(value, str) or not value.strip() or "\x00" in value:
         raise CallError("Execution root must resolve to a nonempty NUL-free string")
     path = Path(value)
@@ -111,55 +111,90 @@ def checked_root(value, base=None):
         if base is None:
             raise CallError("Stored execution root must be absolute")
         path = Path(base).absolute() / path
+    return path
+
+
+def _own_root(value, base=None, expected=None):
     try:
-        return str(resolve_nofollow_directory(path))
+        return own_nofollow_directory(_root_path(value, base), expected)
     except ProjectPolicyError as exc:
-        if isinstance(exc.__cause__, OSError):
-            # Existing bind/resume callers own their distinct OS-error envelopes.
-            raise exc.__cause__
-        raise CallError(str(exc)) from exc
+        raise CallError(f"Cannot use bound execution root: {exc}") from exc
 
 
-def bind_execution(config, context, source_root):
+def checked_root(value, base=None):
+    """Compatibility spelling only; binding and launch retain owned references."""
+    with _own_root(value, base) as owner:
+        return str(owner.path)
+
+
+def bind_execution(config, context, source_root, *, stack=None):
     value = config.get("execution", {"mode": "in-process"})
     if value["mode"] == "in-process":
         return None
     root = evaluate_expression(value["project_root"], context)
-    try:
-        return {
+    with ExitStack() as acquired:
+        source = acquired.enter_context(_own_root(os.fspath(source_root), os.getcwd()))
+        project = acquired.enter_context(
+            _own_root(root, context.project_root or os.getcwd())
+        )
+        result = {
             "mode": "subprocess",
-            "source_root": checked_root(os.fspath(source_root), os.getcwd()),
-            "project_root": checked_root(root, context.project_root or os.getcwd()),
+            "source_root": str(source.path),
+            "project_root": str(project.path),
             "timeout": value.get("timeout"),
+            "source_identity": source.identity,
+            "project_identity": project.identity,
         }
-    except OSError as exc:
-        raise CallError(f"Cannot use execution root: {exc}") from exc
+        if stack is not None:
+            stack.enter_context(acquired.pop_all())
+        return result
 
 
-def check_bound_execution(value, *, paths=False):
-    """Validate persisted metadata before it can select a worker or cwd."""
+def check_bound_execution(value, *, paths=False, require_identity=False):
+    """Structural inspection does not enroll or open historical roots."""
+    from specify_cli._file_handles import _check_directory_identity
+
+    basic = {"mode", "source_root", "project_root", "timeout"}
+    identities = {"source_identity", "project_identity"}
     if (
         not isinstance(value, dict)
-        or set(value) != {"mode", "source_root", "project_root", "timeout"}
+        or set(value) not in (basic, basic | identities)
         or value["mode"] != "subprocess"
         or (value["timeout"] is not None and not valid_timeout(value["timeout"]))
     ):
         raise CallError("Invalid bound execution metadata")
-    for name in ("source_root", "project_root"):
-        root = value[name]
-        if (
-            not isinstance(root, str)
-            or not root.strip()
-            or "\x00" in root
-            or not Path(root).is_absolute()
-        ):
-            raise CallError("Invalid bound execution root")
-        if paths:
-            try:
-                if checked_root(root) != root:
-                    raise CallError("Bound execution root changed")
-            except OSError as exc:
-                raise CallError(f"Cannot use bound execution root: {exc}") from exc
+    if require_identity and not identities <= value.keys():
+        raise CallError(
+            "Unfinished historical isolated binding lacks root identity; cannot resume"
+        )
+    for role in ("source", "project"):
+        _root_path(value[role + "_root"])
+        if role + "_identity" in value:
+            _check_directory_identity(value[role + "_identity"])
+    if paths:
+        with bound_roots(value):
+            pass
+
+
+def bound_roots(value):
+    """Independently verify both roles; retain them through checkpoint/launch."""
+    check_bound_execution(value, require_identity=True)
+    acquired = ExitStack()
+    try:
+        roots = {}
+        for role in ("source", "project"):
+            owner = acquired.enter_context(
+                _own_root(value[role + "_root"], expected=value[role + "_identity"])
+            )
+            if str(owner.path) != value[role + "_root"]:
+                raise CallError("Bound execution root changed")
+            roots[role] = owner
+        # ExitStack supports explicit role lookup without serializing handles.
+        acquired.roots = roots
+        return acquired
+    except BaseException:
+        acquired.close()
+        raise
 
 
 def validate_runtime_call(config: dict[str, Any]) -> None:
@@ -302,16 +337,34 @@ def mapped_decision_inputs(config, reachable):
 def isolated_gate_error(config, declared, reachable, values, inside_fan_out):
     """An isolated gate cannot ask its DEVNULL stdin for a new decision."""
     verdict = config.get("verdict_input")
+    resumable = isinstance(verdict, str) and verdict in reachable
+    fixed = values.get(verdict) if isinstance(verdict, str) else None
+    options = config.get("options", ["approve", "reject"])
+    valid_options = (
+        isinstance(options, list)
+        and bool(options)
+        and all(isinstance(o, str) for o in options)
+    )
+    choice = (
+        next(
+            (
+                o.lower()
+                for o in options
+                if isinstance(fixed, str) and o.lower() == fixed.lower()
+            ),
+            None,
+        )
+        if valid_options
+        else None
+    )
+    fixed_can_finish = choice is not None and (
+        choice not in {"reject", "abort"} or config.get("on_reject", "abort") != "retry"
+    )
     if (
         inside_fan_out
         or not isinstance(verdict, str)
         or verdict not in declared
-        or (
-            verdict not in reachable
-            and (
-                values.get(verdict) in (None, "") or config.get("on_reject") == "retry"
-            )
-        )
+        or (not resumable and not fixed_can_finish)
     ):
         return (
             f"Unsupported isolated gate {config.get('id', '?')!r}: declare a verdict_input and map it "

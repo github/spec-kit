@@ -779,6 +779,14 @@ deadline. The root must resolve to a nonempty string naming an existing
 directory. Relative roots use the caller's project directory. There is no
 home or environment expansion, implicit directory creation, or fallback to cwd.
 Symlink/junction traversal and ambiguous Windows relative roots are refused.
+Selection walks opened directory objects without following links, including
+components before `..`. Both source and execution roots retain native references
+through checkpoint and launch. Each binding stores separate tagged filesystem
+identities: POSIX device/inode and available birth time, or a selected Windows
+volume/file-ID scheme. The parent independently verifies worker-proposed roots
+before checkpoint/ACK; startup verifies both roles and the actual cwd before
+loading workload plugins. Unsupported native traversal/identity capabilities
+fail explicitly. This strict boundary does not change init's trusted root aliases.
 
 Workflow lookup, overlays, custom steps/functions, and companion assets stay
 with the source project, even when the execution directory is empty. Installed
@@ -800,10 +808,13 @@ before its downstream steps. `init` and fan-out scheduling retain their existing
 behavior. Same-process calls retain their existing process-global constraints.
 Worker stdin and workload subprocess stdin receive EOF. An undecided isolated
 `gate` must declare `verdict_input` and explicitly map that input from a root
-resume input through every enclosing workflow call. An empty mapped verdict
+resume input through every enclosing workflow call. Optional root inputs may
+be declared without defaults and mapped with `default('')`; reachability does
+not create an input value. An empty mapped verdict
 pauses; resume with a new root verdict to continue. Retry consumes the private
 verdict and pauses again, without repeating completed effects. A fixed nonempty
-verdict can decide a gate immediately, but cannot supply a later retry decision.
+verdict can decide a gate immediately, including an approving choice with
+`on_reject: retry`; a fixed rejecting retry still needs a resumable mapping.
 Unmapped or fixed-empty decision paths and gates inside inherited fan-out scopes
 fail with an actionable configuration error. Move batch gates before or after
 fan-out. Completed gates replay without asking for another decision.
@@ -811,18 +822,34 @@ fan-out. Completed gates replay without asking for another decision.
 Isolation itself persists only the parent run. An independent workflow explicitly
 started by a workload receives its own run identity; the parent identity is
 control data and is not exported as `SPECKIT_WORKFLOW_RUN_ID`.
-New checkpoints containing isolated-call configuration use execution version 3,
-including unbound calls and frozen or dynamically expanded definitions. Ordinary
-in-process runs retain version 2. Legacy isolated version-2 checkpoints load and
-promote in memory; the next normal checkpoint persists the promotion. Reading
-status does not rewrite them. Older clients cannot safely read historical
-isolated version-2 files until a newer client has checkpointed that promotion.
+New checkpoints containing isolated-call configuration or identity-bearing
+bindings use execution version 4 before their first authoritative save, including
+unbound calls and frozen or dynamically expanded definitions. Older readers
+reject version 4. Ordinary in-process runs retain version 2.
+
+Historical isolated version-2/3 checkpoints remain available for no-write
+load/status inspection (version 2 normalizes to 3 only in memory). Resume refuses
+any unfinished historical isolated binding lacking either root identity before
+changing inputs, state or logs or launching a worker. Current pathname enrollment
+cannot prove historical identity. Output finalization is still unfinished work.
+Completed workflow calls replay their saved result without entering their old
+roots, implementations or retained child scopes, including children retained
+under a completed `continue_on_error` call. Such replay, ordinary work and first
+bindings remain allowed; an allowed legacy continuation promotes to version 4
+at its next authoritative save, retaining identity-less evidence only in those
+replay-only scopes. Older clients are not made safe for unpromoted historical files.
 
 The worker waits for the parent to checkpoint
 each transition before advancing. Resume starts a fresh worker and replays
 completed occurrences without their implementations. Bound targets,
 definitions, execution roots and timeouts stay frozen; explicit resume inputs
-still cross the declared mappings. Missing or moved bound directories fail.
+still cross the declared mappings. Continuing identity-bearing calls verify all
+saved roots before any resume mutation. A directory moved and replaced at the
+same spelling fails; missing or linked roots fail as well. Persistent identities
+are filesystem evidence, not cryptographic identities: deletion/reuse after
+references close, restart, remount/reboot and unstable filesystem IDs limit the
+guarantee. Available birth time reduces reuse ambiguity. Retained references do
+not freeze contents or sandbox trusted workloads' later pathname operations.
 An effect interrupted before its completion checkpoint can repeat. There is
 no exactly-once effect guarantee or filesystem rollback.
 
@@ -852,10 +879,17 @@ and can apply backpressure without blocking control progress. A blocked external
 sink is outside the controller's control; teardown reports an unfinished relay
 within its bounds and never closes or reconfigures the borrowed sink.
 
-Cancellation closes control to let nested workers and captures stop, allows up
-to two seconds of cooperation, then kills the owned POSIX process group or
-Windows job. Reaping is bounded to two seconds and final control/diagnostic
-draining to one shared second; incomplete teardown is reported. A timeout affects its
+Cancellation requests writer-owned control closure to let nested workers and
+captures stop. A writer blocked on a full pipe keeps its descriptor until peer
+termination unwinds the write; no other thread closes its live descriptor.
+Supervisors allow bounded cooperation, terminate the owned POSIX group or Windows
+job, reap the direct child and drain within one approximate five-second cleanup
+budget. Incomplete normal-result diagnostic drain also terminates the owned
+group/job before release and reports failure. POSIX exit observation keeps the
+leader unreaped until all group signaling ends, preventing post-reap ID reuse
+signals. A permanently blocked borrowed sink or escaped descriptor holder can
+outlive that budget; its thread retains descriptor ownership until it unwinds.
+Incomplete teardown is reported. A timeout affects its
 invocation subtree. This is process-state isolation, not a security sandbox.
 Credentials and tool configuration remain inherited. Detached external helpers
 that escape the group/job, and workers unable to run their EOF monitor, are

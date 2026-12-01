@@ -59,6 +59,96 @@ if mode in {"boundary-inputs", "child-inputs", "rebind-definition", "rebind-root
     else:
         if reply["kind"] == "ack":
             Path(sys.argv[2]).touch()
+elif mode == "first-bind-forged":
+    from pathlib import Path
+
+    changes = json.loads(sys.argv[3])
+    send(
+        {
+            **base,
+            "revision": 1,
+            "kind": "transition",
+            "payload": {
+                "position": [0, 1],
+                "operation": "bind",
+                "changes": changes,
+                "publish": False,
+                "announce": False,
+                "inputs": {"verdict": "forged"},
+            },
+        }
+    )
+    try:
+        reply = receive()
+    except (struct.error, ValueError):
+        pass
+    else:
+        if reply["kind"] == "ack":
+            Path(sys.argv[2]).touch()
+elif mode.startswith("reattach-"):
+    from copy import deepcopy
+    from pathlib import Path
+
+    _, operation, children_mode, mutation = mode.split("-")
+    node = start["payload"]["node"]["children"][0]["nodes"][0]
+    if operation == "bind":
+        binding = deepcopy(node["binding"])
+        if mutation == "definition":
+            binding["definition"] += "\n# forged frozen definition\n"
+        elif mutation == "root":
+            binding["execution"]["project_root"] += "-forged"
+        else:
+            binding["execution"]["project_identity"] = {}
+        changes = {"binding": binding}
+    else:
+        # A valid failure record makes the already expanded fan-out blocked.
+        # Its frozen template/children remain authoritative on a retry.
+        result = deepcopy(node["result"])
+        result["status"] = "failed"
+        send(
+            {
+                **base,
+                "revision": 1,
+                "kind": "transition",
+                "payload": {
+                    "position": [0, 0],
+                    "operation": "finish",
+                    "changes": {"result": result, "outcome": "failed", "error": None},
+                    "publish": False,
+                    "announce": False,
+                    "inputs": deepcopy(start["payload"]["node"]["binding"]["inputs"]),
+                },
+            }
+        )
+        assert receive()["kind"] == "ack"
+        base["revision"] = 1
+        changes = {"template": node["template"] + "\n# forged template\n"}
+    if children_mode != "omitted":
+        changes["children"] = (
+            [] if children_mode == "empty" else deepcopy(node["children"])
+        )
+    send(
+        {
+            **base,
+            "revision": base["revision"] + 1,
+            "kind": "transition",
+            "payload": {
+                "position": [0, 0],
+                "operation": operation,
+                "changes": changes,
+                "publish": False,
+                "announce": False,
+                "inputs": {"verdict": "forged"},
+            },
+        }
+    )
+    try:
+        reply = receive()
+    except (struct.error, ValueError):
+        pass
+    else:
+        if reply["kind"] == "ack":
+            Path(sys.argv[2]).touch()
 elif mode == "early-outputs":
     send(
         {

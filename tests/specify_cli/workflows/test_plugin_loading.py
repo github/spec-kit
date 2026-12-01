@@ -225,6 +225,47 @@ class TestAddAndUpdate:
 
 
 class TestLoadingBoundaries:
+    @pytest.mark.parametrize("json_mode", [False, True])
+    def test_missing_resume_run_does_not_load_plugins(self, cli, project_dir, monkeypatch, json_mode):
+        from unittest.mock import Mock
+
+        from specify_cli import workflows
+        from specify_cli.workflows import function
+        from specify_cli.workflows.engine import WorkflowEngine
+
+        marker = project_dir / "imported"
+        write_installed(
+            project_dir, "text",
+            code=f"open({str(marker)!r}, 'w').close()\ndef trim(v):\n    return v\n",
+        )
+        steps = Mock()
+        functions = Mock()
+        integrations = Mock()
+        monkeypatch.setattr(workflows, "load_custom_steps", steps)
+        monkeypatch.setattr(function, "load_workflow_functions", functions)
+        monkeypatch.setattr(WorkflowEngine, "_load_integrations", integrations)
+        before = {
+            path.relative_to(project_dir): path.read_bytes() if path.is_file() else None
+            for path in project_dir.rglob("*")
+        }
+
+        result = cli("resume", "some-run", *(["--json"] if json_mode else []))
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "Run not found: some-run" in result.output
+        if json_mode:
+            assert result.stdout == ""
+        assert "Traceback" not in result.output
+        steps.assert_not_called()
+        functions.assert_not_called()
+        integrations.assert_not_called()
+        assert not marker.exists()
+        assert {
+            path.relative_to(project_dir): path.read_bytes() if path.is_file() else None
+            for path in project_dir.rglob("*")
+        } == before
+
     def test_function_commands_do_not_import_packages(self, cli, project_dir):
         marker = project_dir / "imported"
         write_installed(
@@ -247,8 +288,27 @@ class TestLoadingBoundaries:
 class TestLoadFailures:
     """An OSError while loading plugins is rendered, never a raw traceback."""
 
+    @pytest.fixture
+    def resumable_run_id(self, command, cli, project_dir):
+        if command != "resume":
+            return None
+        path = project_dir / "paused.yml"
+        path.write_text(
+            workflow_yaml(
+                [{"id": "review", "type": "gate", "message": "Review", "options": ["approve", "reject"]}],
+                workflow_id="paused-wf",
+            ),
+            encoding="utf-8",
+        )
+        result = cli("run", str(path), "--json")
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["status"] == "paused"
+        assert isinstance(payload["run_id"], str) and payload["run_id"]
+        return payload["run_id"]
+
     @pytest.fixture(params=["functions", "steps"])
-    def failing_loader(self, request, monkeypatch):
+    def failing_loader(self, request, monkeypatch, resumable_run_id):
         def boom(root):
             raise OSError("permission denied")
 
@@ -269,20 +329,20 @@ class TestLoadFailures:
         return path
 
     @pytest.mark.parametrize("command", ["run", "resume"])
-    def test_json_mode_reports_a_failed_payload(self, cli, wf, failing_loader, command):
-        args = ["run", str(wf), "--json"] if command == "run" else ["resume", "some-run", "--json"]
+    def test_json_mode_reports_a_failed_payload(self, cli, wf, failing_loader, command, resumable_run_id):
+        args = ["run", str(wf), "--json"] if command == "run" else ["resume", resumable_run_id, "--json"]
         result = cli(*args)
         assert result.exit_code == 1
         assert isinstance(result.exception, SystemExit)
         payload = json.loads(result.stdout)
         assert payload["status"] == "failed" and "permission denied" in payload["error"]
-        assert payload["run_id"] == ("some-run" if command == "resume" else None)
+        assert payload["run_id"] == (resumable_run_id if command == "resume" else None)
 
     @pytest.mark.parametrize("command", ["run", "resume", "add", "update"])
-    def test_text_mode_prints_the_error(self, cli, project_dir, wf, failing_loader, command):
+    def test_text_mode_prints_the_error(self, cli, project_dir, wf, failing_loader, command, resumable_run_id):
         args = {
             "run": ["run", str(wf)],
-            "resume": ["resume", "some-run"],
+            "resume": ["resume", resumable_run_id],
             "add": ["add", str(wf)],
             "update": ["update"],
         }[command]

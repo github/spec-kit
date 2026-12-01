@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from copy import deepcopy
 import os
 from pathlib import Path
@@ -25,11 +26,12 @@ def run(incoming, outgoing, verify_packages):
     from . import STEP_REGISTRY, load_custom_steps
     from ._execution import Execution, Occurrence, check_node, check_sequence
     from .base import StepContext
-    from .composition import check_bound_execution
+    from .composition import bound_roots
     from .engine import WorkflowDefinition, WorkflowEngine, validate_workflow
     from .function import load_workflow_functions
 
     executor = None
+    root_owners = ExitStack()
     finished = threading.Event()
 
     def lost_controller():
@@ -83,7 +85,8 @@ def run(incoming, outgoing, verify_packages):
         check_node(payload["config"], node)
         binding = node["binding"]
         metadata = binding["execution"]
-        check_bound_execution(metadata, paths=True)
+        held_roots = root_owners.enter_context(bound_roots(metadata))
+        held_roots.roots["project"].check_cwd()
         root, source = Path(metadata["project_root"]), Path(metadata["source_root"])
         definition = WorkflowDefinition(yaml.safe_load(binding["definition"]))
         check_sequence(node["children"][0], definition.steps, shared=True)
@@ -239,3 +242,6 @@ def run(incoming, outgoing, verify_packages):
         with execution_scope(executor), cancel_captures():
             pass
         channel.close()
+        if executor is not None:
+            executor.root_stack.close()
+        root_owners.close()

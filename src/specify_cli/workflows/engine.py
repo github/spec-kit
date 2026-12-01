@@ -10,13 +10,16 @@ The engine is the orchestrator that:
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import json
 import os
 import re
 import tempfile
 import threading
 import uuid
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1022,7 +1025,7 @@ class RunState:
             validate_execution(state.execution)
             from ._execution import promote_execution
 
-            promote_execution(state.execution)
+            promote_execution(state.execution, loading=True)
 
         inputs_path = runs_dir / "inputs.json"
         if "inputs" not in state_data and inputs_path.exists():
@@ -1070,6 +1073,17 @@ class RunState:
 
 
 # -- Workflow Engine ------------------------------------------------------
+
+
+@dataclass
+class _PreparedResume:
+    """One invocation's loaded snapshot, valid only while its owners are live."""
+
+    engine: WorkflowEngine
+    state: RunState
+    definition: WorkflowDefinition
+    active: bool = True
+    consumed: bool = False
 
 
 class WorkflowEngine:
@@ -1216,6 +1230,9 @@ class WorkflowEngine:
             yaml.safe_dump(definition.data, f, sort_keys=False, allow_unicode=True)
 
         state.inputs = resolved_inputs
+        state._declared_inputs = (
+            set(definition.inputs) if isinstance(definition.inputs, dict) else set()
+        )
         workflow_dir = workflow_dir_for(definition)
         state.workflow_dir = workflow_dir
         state.status = RunStatus.RUNNING
@@ -1276,8 +1293,18 @@ class WorkflowEngine:
         workflow inputs. Keys not supplied keep their persisted values; an
         empty/``None`` ``inputs`` leaves the run's inputs unchanged.
         """
+        with self._prepare_resume(run_id) as prepared:
+            self._load_integrations()
+            return self._resume_prepared(prepared, inputs)
+
+    @contextmanager
+    def _prepare_resume(self, run_id: str) -> Iterator[_PreparedResume]:
+        """Load and preflight once, retaining root owners through continuation.
+
+        Both entrypoints use this before loading executable project packages or
+        changing origin metadata. Refusal stays outside execution failure saves.
+        """
         self._execution_state.set(None)
-        self._load_integrations()
         state = RunState.load(run_id, self.project_root)
         self._execution_state.set(state)
         if state.status not in (RunStatus.PAUSED, RunStatus.FAILED):
@@ -1316,9 +1343,37 @@ class WorkflowEngine:
                 current_step_index=state.current_step_index,
             )
 
+        from ._execution import preflight_execution
+
+        # Keep this outside the resume failure handler: refusal writes nothing.
+        with (
+            preflight_execution(state.execution)
+            if state.execution is not None
+            else ExitStack()
+        ):
+            prepared = _PreparedResume(self, state, definition)
+            try:
+                yield prepared
+            finally:
+                prepared.active = False
+
+    def _resume_prepared(
+        self, prepared: _PreparedResume, inputs: dict[str, Any] | None = None
+    ) -> RunState:
+        """Continue the exact prepared snapshot once, within its owning scope."""
+        if prepared.engine is not self or not prepared.active or prepared.consumed:
+            raise ValueError(
+                "Resume preparation is closed, consumed or belongs to another engine"
+            )
+        prepared.consumed = True
+        state, definition = prepared.state, prepared.definition
         dispatch_default_errors = _dispatch_default_errors(definition)
         if dispatch_default_errors:
             raise ValueError(" ".join(dispatch_default_errors))
+
+        state._declared_inputs = (
+            set(definition.inputs) if isinstance(definition.inputs, dict) else set()
+        )
 
         # Merge any newly-supplied inputs over the persisted ones and
         # re-validate through the same typing path as the initial run.
@@ -1350,6 +1405,10 @@ class WorkflowEngine:
 
         if state.execution is None and contains_isolation(remaining_steps):
             state.execution = new_execution(remaining_steps, step_offset, context.steps)
+        if state.execution is not None:
+            from ._execution import promote_execution
+
+            promote_execution(state.execution)
         state.error = None
         state.status = RunStatus.RUNNING
         state.save()
@@ -1409,6 +1468,7 @@ class WorkflowEngine:
                 tree, context, (state.workflow_id,), root=True
             )
         finally:
+            executor.root_stack.close()
             active = active_step(state.execution)
             if active is not None:
                 state.current_step_id = active[2]

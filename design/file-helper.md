@@ -366,11 +366,12 @@ entries, not reject a whole project for excluded/unrelated links.
 
 ## Runtime root and native-resource boundaries
 
-`_file_policy.resolve_nofollow_directory` establishes an existing execution root
-before a project policy exists. It inspects every original lexical prefix with
-no-follow metadata before strict resolution, requiring directories and rejecting
-symlinks and all Windows reparse points, including before `..`. It neither reads
-project configuration nor prepares an init target. This stricter operation is
+`_file_policy.own_nofollow_directory` establishes an existing execution root
+before a project policy exists. It walks opened directory objects without
+following links, including components before `..`, and retains their native
+references through the operation. There is no later pathname resolution.
+`resolve_nofollow_directory` is the closing Path-returning compatibility wrapper.
+Neither reads project configuration nor prepares an init target. This stricter operation is
 separate from the trusted root aliases accepted by `FileHelper`; it does not
 change `allow_symlinks` or existing configuration/bootstrap APIs.
 
@@ -405,6 +406,18 @@ failed close or unlink syscalls do not guarantee complete cleanup. This remains
 per-file atomic replacement, without a new crash-durability or multi-file
 transaction guarantee. `RunState.save` still controls checkpoint poisoning and
 the controller still acknowledges transitions only after persistence succeeds.
+
+## Isolated execution root ownership
+
+Workflow subprocess roots use a separate private `_OwnedDirectory` boundary,
+not FileHelper's trusted alias contract. A strict native no-follow walk retains
+opened objects and derives spelling without a later `resolve()` lookup. Saved
+tagged identities are distinct from paths. Operation owners retain references
+through binding, parent verification and launch; compatibility Path-returning
+policy calls close their temporary owner. Unsupported traversal or identity
+capabilities fail explicitly for isolation. This does not migrate other
+FileHelper consumers or expand its public API. Persistent identity and namespace
+limits are documented in the [isolated-call reference](../docs/workflow-steps/types.md#isolated-workflow-calls).
 
 ## Safety limits and migration
 
