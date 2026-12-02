@@ -3212,6 +3212,48 @@ class TestFailedInstallRollsBackNativeOutputs:
         manager = self._install_expecting_failure(project_dir, temp_dir)
         self._assert_no_outputs(project_dir, manager)
 
+    def test_registry_failure_rolls_back_home_skills_and_project_marker(
+        self, project_dir, temp_dir, monkeypatch
+    ):
+        from specify_cli.extensions import ExtensionRegistry
+
+        home = temp_dir / "home"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", lambda: home)
+        _create_init_options(project_dir, ai="hermes", ai_skills=True)
+        skills = home / ".hermes/skills"
+        existing = skills / "speckit-test-ext-hello/SKILL.md"
+        created = skills / "speckit-test-ext-world"
+        unrelated = skills / "user-skill/SKILL.md"
+        marker = project_dir / ".hermes"
+        original = b"---\nmetadata:\n  source: test-ext:commands/hello.md\n---\nPrior output\n"
+        for path, content in ((existing, original), (unrelated, b"User skill\n")):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(content)
+
+        manager = ExtensionManager(project_dir)
+        source = _create_extension_dir(temp_dir)
+
+        def fail_registry(registry):
+            assert existing.read_bytes() != original
+            assert (created / "SKILL.md").is_file()
+            assert (marker / "skills").is_dir()
+            raise RuntimeError("simulated registry-write failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ExtensionRegistry, "_save", fail_registry)
+            with pytest.raises(RuntimeError, match="simulated registry-write failure"):
+                manager.install_from_directory(source, "1.0.0")
+
+        assert existing.read_bytes() == original
+        assert not created.exists()
+        assert not marker.exists()
+        assert unrelated.read_bytes() == b"User skill\n"
+        assert not manager.registry.is_installed("test-ext")
+        manager.install_from_directory(source, "1.0.0")
+        assert existing.read_bytes() != original
+        assert (created / "SKILL.md").is_file()
+
     def test_registry_failure_restores_preexisting_native_output(
         self, project_dir, temp_dir, monkeypatch
     ):
