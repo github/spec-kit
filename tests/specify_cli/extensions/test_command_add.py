@@ -159,8 +159,9 @@ class TestExtensionAddCLI:
         skill.parent.mkdir(parents=True)
         skill.write_text("Existing user skill", encoding="utf-8")
 
-        monkeypatch.chdir(project_dir)
-        result = CliRunner().invoke(app, ["extension", "add", "--dev", str(extension_dir)])
+        with monkeypatch.context() as project_context:
+            project_context.chdir(project_dir)
+            result = CliRunner().invoke(app, ["extension", "add", "--dev", str(extension_dir)])
         output = " ".join(strip_ansi(result.output).split())
         assert result.exit_code == 0, output
         assert f"Warning: Skipped native skill '{command}'" in output
