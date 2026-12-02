@@ -1908,44 +1908,45 @@ class TestExtensionManager:
         self, extension_dir, project_dir, monkeypatch, relative_root
     ):
         """Reinstalling after `remove --keep-config` must not overwrite preserved config."""
-        root = project_dir
-        if relative_root:
-            monkeypatch.chdir(project_dir.parent)
-            root = Path(project_dir.name)
-        manager = ExtensionManager(root)
+        with monkeypatch.context() as cwd:
+            root = project_dir
+            if relative_root:
+                cwd.chdir(project_dir.parent)
+                root = Path(project_dir.name)
+            manager = ExtensionManager(root)
 
-        # Add a packaged default config so the reinstall has a file to overwrite.
-        # Without the fix, the packaged default would silently win on reinstall.
-        packaged_config = extension_dir / "test-ext-config.yml"
-        packaged_config.write_text("model: default-model\nmax_iterations: 1\n")
+            # Add a packaged default config so the reinstall has a file to overwrite.
+            # Without the fix, the packaged default would silently win on reinstall.
+            packaged_config = extension_dir / "test-ext-config.yml"
+            packaged_config.write_text("model: default-model\nmax_iterations: 1\n")
 
-        # Install once (packaged default is copied into the installed directory)
-        manager.install_from_directory(
-            extension_dir, "0.1.0", register_commands=False
-        )
+            # Install once (packaged default is copied into the installed directory)
+            manager.install_from_directory(
+                extension_dir, "0.1.0", register_commands=False
+            )
 
-        # Overwrite the installed config with user-customized values
-        ext_dir = project_dir / ".specify" / "extensions" / "test-ext"
-        config_file = ext_dir / "test-ext-config.yml"
-        config_file.write_text("model: custom-model\nmax_iterations: 99\n")
+            # Overwrite the installed config with user-customized values
+            ext_dir = project_dir / ".specify" / "extensions" / "test-ext"
+            config_file = ext_dir / "test-ext-config.yml"
+            config_file.write_text("model: custom-model\nmax_iterations: 99\n")
 
-        # Remove while preserving config
-        manager.remove("test-ext", keep_config=True)
-        assert not manager.registry.is_installed("test-ext")
-        assert config_file.exists()
-        assert "custom-model" in config_file.read_text()
+            # Remove while preserving config
+            manager.remove("test-ext", keep_config=True)
+            assert not manager.registry.is_installed("test-ext")
+            assert config_file.exists()
+            assert "custom-model" in config_file.read_text()
 
-        # Plain reinstall (no --force) — packaged default is still present in
-        # extension_dir, so a naive implementation would overwrite the custom values.
-        manager.install_from_directory(
-            extension_dir, "0.1.0", register_commands=False
-        )
+            # Plain reinstall (no --force) — packaged default is still present in
+            # extension_dir, so a naive implementation would overwrite the custom values.
+            manager.install_from_directory(
+                extension_dir, "0.1.0", register_commands=False
+            )
 
-        # Preserved config must survive the reinstall and beat the packaged default
-        assert config_file.exists()
-        assert "custom-model" in config_file.read_text()
-        assert "99" in config_file.read_text()
-        assert "default-model" not in config_file.read_text()
+            # Preserved config must survive the reinstall and beat the packaged default
+            assert config_file.exists()
+            assert "custom-model" in config_file.read_text()
+            assert "99" in config_file.read_text()
+            assert "default-model" not in config_file.read_text()
 
     def test_reinstall_after_keep_config_preserves_local_config(
         self, extension_dir, project_dir

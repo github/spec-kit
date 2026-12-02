@@ -3284,30 +3284,31 @@ class TestFailedInstallRollsBackNativeOutputs:
         skills_dir = project_dir / ".claude/skills"
         skills_dir.mkdir(parents=True)
         source = _create_extension_dir(temp_dir)
-        root = project_dir
-        if relative_root:
-            monkeypatch.chdir(project_dir.parent)
-            root = Path(project_dir.name)
-        manager = ExtensionManager(root)
-        manager.install_from_directory(source, "1.0.0")
+        with monkeypatch.context() as cwd:
+            root = project_dir
+            if relative_root:
+                cwd.chdir(project_dir.parent)
+                root = Path(project_dir.name)
+            manager = ExtensionManager(root)
+            manager.install_from_directory(source, "1.0.0")
 
-        installed_dir = manager.extensions_dir / "test-ext"
-        config = installed_dir / "test-ext-config.yml"
-        config.write_text("setting: custom\n", encoding="utf-8")
-        shared = project_dir / "shared"
-        shared.mkdir()
-        note = shared / "note.txt"
-        note.write_text("shared content\n", encoding="utf-8")
-        link = installed_dir / "linked-directory"
-        link.symlink_to(shared, target_is_directory=True)
+            installed_dir = manager.extensions_dir / "test-ext"
+            config = installed_dir / "test-ext-config.yml"
+            config.write_text("setting: custom\n", encoding="utf-8")
+            shared = project_dir / "shared"
+            shared.mkdir()
+            note = shared / "note.txt"
+            note.write_text("shared content\n", encoding="utf-8")
+            link = installed_dir / "linked-directory"
+            link.symlink_to(shared, target_is_directory=True)
 
-        manager.install_from_directory(source, "1.0.0", force=True)
+            manager.install_from_directory(source, "1.0.0", force=True)
 
-        assert not link.is_symlink()
-        assert note.read_text(encoding="utf-8") == "shared content\n"
-        assert config.read_text(encoding="utf-8") == "setting: custom\n"
-        assert manager.registry.is_installed("test-ext")
-        assert (skills_dir / "speckit-test-ext-hello/SKILL.md").is_file()
+            assert not link.is_symlink()
+            assert note.read_text(encoding="utf-8") == "shared content\n"
+            assert config.read_text(encoding="utf-8") == "setting: custom\n"
+            assert manager.registry.is_installed("test-ext")
+            assert (skills_dir / "speckit-test-ext-hello/SKILL.md").is_file()
 
     @pytest.mark.parametrize(
         ("agent", "output_dir"),
@@ -3371,34 +3372,35 @@ class TestFailedInstallRollsBackNativeOutputs:
         _create_init_options(project_dir, ai="claude", ai_skills=False)
         (project_dir / ".claude/skills").mkdir(parents=True)
         source = _create_extension_dir(temp_dir)
-        root = project_dir
-        if relative_root:
-            monkeypatch.chdir(project_dir.parent)
-            root = Path(project_dir.name)
-        manager = ExtensionManager(root)
-        manager.install_from_directory(source, "1.0.0")
+        with monkeypatch.context() as cwd:
+            root = project_dir
+            if relative_root:
+                cwd.chdir(project_dir.parent)
+                root = Path(project_dir.name)
+            manager = ExtensionManager(root)
+            manager.install_from_directory(source, "1.0.0")
 
-        config = manager.extensions_dir / "test-ext" / f"test-ext{suffix}"
-        saved_settings = project_dir / "settings.yml"
-        saved_settings.write_text("setting: custom\n", encoding="utf-8")
-        config.symlink_to(saved_settings)
-        original_target = config.readlink()
-        installed = manager.registry.get("test-ext")
-        hooks = HookExecutor(project_dir).get_project_config()
-        skill = project_dir / ".claude/skills/speckit-test-ext-hello/SKILL.md"
-        original = skill.read_bytes()
+            config = manager.extensions_dir / "test-ext" / f"test-ext{suffix}"
+            saved_settings = project_dir / "settings.yml"
+            saved_settings.write_text("setting: custom\n", encoding="utf-8")
+            config.symlink_to(saved_settings)
+            original_target = config.readlink()
+            installed = manager.registry.get("test-ext")
+            hooks = HookExecutor(project_dir).get_project_config()
+            skill = project_dir / ".claude/skills/speckit-test-ext-hello/SKILL.md"
+            original = skill.read_bytes()
 
-        with pytest.raises(ValidationError) as failure:
-            manager.install_from_directory(source, "1.0.0", force=True)
+            with pytest.raises(ValidationError) as failure:
+                manager.install_from_directory(source, "1.0.0", force=True)
 
-        assert manager.registry.get("test-ext") == installed
-        assert HookExecutor(project_dir).get_project_config() == hooks
-        assert skill.read_bytes() == original
-        assert config.is_symlink()
-        assert config.readlink() == original_target
-        assert config.samefile(saved_settings)
-        assert saved_settings.read_text(encoding="utf-8") == "setting: custom\n"
-        assert "Cannot preserve config" in str(failure.value)
+            assert manager.registry.get("test-ext") == installed
+            assert HookExecutor(project_dir).get_project_config() == hooks
+            assert skill.read_bytes() == original
+            assert config.is_symlink()
+            assert config.readlink() == original_target
+            assert config.samefile(saved_settings)
+            assert saved_settings.read_text(encoding="utf-8") == "setting: custom\n"
+            assert "Cannot preserve config" in str(failure.value)
 
     def test_rollback_preserves_preexisting_user_skill_dir(
         self, project_dir, temp_dir, monkeypatch
