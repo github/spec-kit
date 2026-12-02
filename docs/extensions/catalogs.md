@@ -211,11 +211,11 @@ specify extension add jira
 
 ### Private GitHub-hosted catalogs
 
-`GH_TOKEN` or `GITHUB_TOKEN` authenticates requests to GitHub-hosted URLs
-(`raw.githubusercontent.com`, `github.com`, `api.github.com`, and
-`codeload.github.com`). Private catalog JSON and extension ZIPs require access
-to the relevant repositories. Non-GitHub catalog URLs are fetched without
-these credentials.
+Configure a GitHub provider in [`~/.specify/auth.json`](../reference/authentication.md)
+for the catalog and download hosts, with `token_env` set to `GITHUB_TOKEN` or
+`GH_TOKEN`. Setting the variable alone does not enable Specify authentication.
+Private catalog JSON and extension ZIPs require access to the relevant
+repositories. The following example assumes `token_env` is `GITHUB_TOKEN`:
 
 ```bash
 export GITHUB_TOKEN=$(gh auth token)

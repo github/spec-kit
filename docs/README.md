@@ -73,6 +73,7 @@ the site homepage. Process command references and authentication remain under
 - `overview/history.md` - Project history and stewardship
 - `toc.yml` - Table of contents configuration
 - `overview/core.md` - Core CLI commands and shared project configuration
+- `env-vars.md` - Environment variables for Specify and its helpers
 - `overview/mcp.md` - Experimental local stdio MCP server
 - `overview/artifacts.md` - Artifact inventory and composition reference
 - `reference/authentication.md` - Authentication configuration guide and reference
