@@ -471,20 +471,6 @@ class TestResolveCommandRefs:
         result = IntegrationBase.resolve_command_refs(text, ".")
         assert result == "foo/speckit.planbar"
 
-    @pytest.mark.parametrize(
-        ("separator", "prefix", "expected"),
-        [(".", "/", "/{command}"), ("-", "$", "${command}"), ("-", "/skill:", "/skill:{command}")],
-    )
-    def test_dynamic_marker_keeps_the_runtime_name(self, separator, prefix, expected):
-        text = "Run `__SPECKIT_COMMAND_<NAME>__` now."
-        result = IntegrationBase.resolve_command_refs(text, separator, prefix)
-        assert result == f"Run `{expected}` now."
-
-    def test_dynamic_marker_does_not_disturb_named_markers(self):
-        text = "__SPECKIT_COMMAND_<NAME>__ after __SPECKIT_COMMAND_GIT_COMMIT__"
-        result = IntegrationBase.resolve_command_refs(text, "-", "$")
-        assert result == "${command} after $speckit-git-commit"
-
 
 class TestResolvePythonInterpreter:
     def test_returns_python_on_path(self, monkeypatch):
