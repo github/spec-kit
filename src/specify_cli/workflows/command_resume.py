@@ -44,6 +44,8 @@ def workflow_resume(
                     state=engine._execution_state.get(),
                     resume=True,
                 )
+            if json_output:
+                cli._fail_integration_load(FileNotFoundError(f"Run not found: {run_id}"), json_output=True, run_id=run_id)
             err.print(f"[red]Error:[/red] Run not found: {run_id}")
             raise cli.typer.Exit(1)
         except ValueError as exc:
@@ -64,7 +66,8 @@ def workflow_resume(
             raise cli.typer.Exit(1)
 
         cli._load_project_workflow_plugins_or_exit(
-            project_root, json_output=json_output, run_id=run_id
+            project_root, json_output=json_output, run_id=run_id,
+            **({"_source": prepared.source} if prepared.source is not None else {})
         )
         try:
             with cli._stdout_to_stderr_when(json_output):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import hashlib
 import re
 from pathlib import Path
@@ -14,7 +15,7 @@ from ..expressions.filters import (
     unregister_custom_filter,
     unregister_custom_filters,
 )
-from ._domain import FunctionManifest, WorkflowFunctionError, parse_function_manifest
+from ._domain import WorkflowFunctionError, parse_function_manifest
 
 _CUSTOM_FUNCTION_MODULES: set[str] = set()
 
@@ -51,7 +52,7 @@ def _collision_error(collisions: list[tuple[str, str, str]]) -> WorkflowFunction
     )
 
 
-def load_workflow_functions(project_root: Path) -> list[str]:
+def load_workflow_functions(project_root: Path, *, _source=None) -> list[str]:
     """Load every valid function package for *project_root*.
 
     Discovery and validation happen before importing any package, so a manifest
@@ -59,31 +60,50 @@ def load_workflow_functions(project_root: Path) -> list[str]:
     a bad export does not leave its earlier exports or synthetic modules behind.
     """
     _unload_custom_functions()
-    functions_dir, _ = _function_paths(Path(project_root))
-    if not functions_dir.exists():
-        return []
-    if not functions_dir.is_dir():
-        raise WorkflowFunctionError(f"Function directory is not a directory: '{functions_dir}'")
+    with ExitStack() as readers:
+        source = None
+        if _source is not None:
+            functions_dir = Path(project_root) / ".specify/workflows/functions"
+            try:
+                source = readers.enter_context(_source.descend((".specify", "workflows", "functions")))
+            except FileNotFoundError:
+                return []
+            entries = [functions_dir / name for name in source.entries()]
+        else:
+            functions_dir, _ = _function_paths(Path(project_root))
+            if not functions_dir.exists():
+                return []
+            if not functions_dir.is_dir():
+                raise WorkflowFunctionError(f"Function directory is not a directory: '{functions_dir}'")
+            entries = functions_dir.iterdir()
+        return _load_entries(entries, source, readers)
 
-    manifests: list[tuple[Path, FunctionManifest]] = []
+
+def _load_entries(entries, source, readers):
+    manifests = []
     owners: dict[str, str] = {name: "built-in filters" for name in BUILTIN_FILTERS}
     collisions: list[tuple[str, str, str]] = []
-    for package_dir in sorted(functions_dir.iterdir(), key=lambda p: p.name):
+    for package_dir in sorted(entries, key=lambda p: p.name):
         if package_dir.name in {"function-registry.json", ".cache"}:
-            continue
-        if package_dir.is_symlink():
-            continue
-        if not package_dir.is_dir():
             continue
         manifest_path = package_dir / "function.yml"
         init_path = package_dir / "__init__.py"
-        if manifest_path.is_symlink() or init_path.is_symlink():
-            continue
-        if not manifest_path.is_file() or not init_path.is_file():
+        package_source = None
+        if source is not None:
+            try:
+                if source.kind(package_dir.name) != "directory":
+                    continue
+                package_source = readers.enter_context(source.child(package_dir.name))
+                if package_source.kind("function.yml") != "file" or package_source.kind("__init__.py") != "file":
+                    continue
+            except OSError:
+                continue
+        elif (package_dir.is_symlink() or not package_dir.is_dir() or manifest_path.is_symlink()
+              or init_path.is_symlink() or not manifest_path.is_file() or not init_path.is_file()):
             continue
         try:
             manifest = parse_function_manifest(
-                manifest_path.read_text(encoding="utf-8"), package_dir.name
+                package_source.read_text("function.yml") if package_source is not None else manifest_path.read_text(encoding="utf-8"), package_dir.name
             )
         except (OSError, UnicodeError):
             continue
@@ -97,12 +117,12 @@ def load_workflow_functions(project_root: Path) -> list[str]:
                 collisions.append((export.name, owners[export.name], f"package '{manifest.id}'"))
             else:
                 owners[export.name] = f"package '{manifest.id}'"
-        manifests.append((package_dir, manifest))
+        manifests.append((package_dir, manifest, package_source))
     if collisions:
         raise _collision_error(collisions)
 
     loaded: list[str] = []
-    for package_dir, manifest in manifests:
+    for package_dir, manifest, package_source in manifests:
         safe_id = re.sub(r"[^A-Za-z0-9_]", "_", manifest.id)
         module_name = (
             f"_speckit_workflow_function_{safe_id}_"
@@ -111,7 +131,7 @@ def load_workflow_functions(project_root: Path) -> list[str]:
         added: list[str] = []
         successful = False
         try:
-            module = _import_package(module_name, package_dir)
+            module = _import_package(module_name, package_dir, **({"_source": package_source} if package_source is not None else {}))
             handlers: list[tuple[Any, Any]] = []
             for export in manifest.exports:
                 handler = getattr(module, export.handler, None)

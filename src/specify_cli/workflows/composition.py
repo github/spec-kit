@@ -225,7 +225,7 @@ def validate_outputs(outputs: Any) -> list[str]:
     return errors
 
 
-def resolve_target(project_root: Path, target: Any, ancestry: tuple[str, ...]):
+def resolve_target(project_root: Path, target: Any, ancestry: tuple[str, ...], *, _source=None):
     from .catalog import WorkflowRegistry
     from .engine import _ID_PATTERN, validate_workflow
     from .overlay import WorkflowResolver
@@ -244,12 +244,12 @@ def resolve_target(project_root: Path, target: Any, ancestry: tuple[str, ...]):
             raise CallError(
                 f"Workflow composition exceeds maximum depth {MAX_COMPOSITION_DEPTH}"
             )
-        metadata = WorkflowRegistry(project_root).get(target)
+        metadata = WorkflowRegistry(project_root, **({"_source": _source} if _source is not None else {})).get(target)
         if not isinstance(metadata, dict):
             raise CallError(f"Workflow {target!r} is not installed")
         if not metadata.get("enabled", True):
             raise CallError(f"Workflow {target!r} is disabled")
-        definition = WorkflowResolver(project_root).resolve(target)
+        definition = WorkflowResolver(project_root, **({"_source": _source} if _source is not None else {})).resolve(target)
         if definition.id != target:
             raise CallError(
                 f"Workflow {target!r} resolves to mismatched ID {definition.id!r}"
@@ -408,3 +408,140 @@ def check_isolated_gates(
                 )
         if isinstance(config.get("step"), dict):
             check_isolated_gates([config["step"]], declared, reachable, values, True)
+
+
+class _RootLease:
+    """One reference to a selected native root in an invocation table."""
+
+    def __init__(self, table, key, owner):
+        self.table, self.key, self.owner = table, key, owner
+
+    def __getattr__(self, name):
+        return getattr(self.owner, name)
+
+    def borrow(self):
+        with self.table.lock:
+            if self.owner is None:
+                raise ValueError("Root lease is closed")
+            self.table.entries[self.key][1] += 1
+            return _RootLease(self.table, self.key, self.owner)
+
+    def close(self):
+        with self.table.lock:
+            if self.owner is not None:
+                entry = self.table.entries[self.key]
+                self.owner = None
+                entry[1] -= 1
+                if not entry[1]:
+                    del self.table.entries[self.key]
+                    entry[0].close()
+
+
+class RootLeases:
+    """Live occurrences and resume reservations, never completed-call history."""
+
+    def __init__(self):
+        import threading
+
+        self.lock = threading.RLock()
+        self.entries = {}
+        self.calls = {}
+        self.stack = ExitStack()
+        self.closed = False
+
+    def acquire(self, value, base=None, expected=None):
+        path = _root_path(value, base)
+        key = (str(path), json.dumps(expected, sort_keys=True))
+        with self.lock:
+            if self.closed:
+                raise ValueError("Root reservations are closed")
+            if expected is not None and key in self.entries:
+                owner, count = self.entries[key]
+                self.entries[key][1] = count + 1
+                return _RootLease(self, key, owner)
+            owner = _own_root(str(path), expected=expected)
+            key = (str(owner.path), json.dumps(owner.identity, sort_keys=True))
+            if key in self.entries:
+                owner.close()
+                owner = self.entries[key][0]
+                self.entries[key][1] += 1
+            else:
+                self.entries[key] = [owner, 1]
+            return _RootLease(self, key, owner)
+
+    def bind(self, node, metadata):
+        check_bound_execution(metadata, require_identity=True)
+        with self.lock:
+            existing = self.calls.get(id(node))
+            if existing is not None:
+                for role, lease in existing.items():
+                    if (
+                        str(lease.path) != metadata[role + "_root"]
+                        or lease.identity != metadata[role + "_identity"]
+                    ):
+                        raise CallError("Bound execution root changed")
+                return existing
+            roots = {}
+            try:
+                for role in ("source", "project"):
+                    roots[role] = self.acquire(
+                        metadata[role + "_root"], expected=metadata[role + "_identity"]
+                    )
+                self.calls[id(node)] = roots
+                return roots
+            except BaseException:
+                for lease in roots.values():
+                    lease.close()
+                raise
+
+    def select(self, node, config, context, source_root, source_reader=None):
+        value = config.get("execution", {"mode": "in-process"})
+        if value["mode"] == "in-process":
+            return None
+        roots = {}
+        try:
+            roots["source"] = (
+                source_reader.fork()
+                if source_reader is not None
+                else self.acquire(os.fspath(source_root), os.getcwd())
+            )
+            roots["project"] = self.acquire(
+                evaluate_expression(value["project_root"], context),
+                context.project_root or os.getcwd(),
+            )
+            metadata = {"mode": "subprocess", "timeout": value.get("timeout")}
+            for role, lease in roots.items():
+                metadata[role + "_root"] = str(lease.path)
+                metadata[role + "_identity"] = lease.identity
+            with self.lock:
+                self.calls[id(node)] = roots
+            return metadata
+        except BaseException:
+            for lease in roots.values():
+                lease.close()
+            raise
+
+    def release(self, node):
+        with self.lock:
+            pending = [node]
+            while pending:
+                current = pending.pop()
+                for lease in self.calls.pop(id(current), {}).values():
+                    lease.close()
+                for child in current.get("children", []):
+                    pending.extend(child["nodes"])
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            for roots in self.calls.values():
+                for lease in roots.values():
+                    lease.close()
+            self.calls.clear()
+            self.stack.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()

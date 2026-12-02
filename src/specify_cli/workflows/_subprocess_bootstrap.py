@@ -71,16 +71,31 @@ def _load_handles():
 def main():
     handles = _load_handles()
     with ExitStack() as roots, handles.worker_stdio() as control:
+        handoff = None
         if len(sys.argv) > 3:
             handoff = json.loads(sys.argv[3])
+            registered = set()
             for role in ("source", "project"):
                 fd = handoff[role]
                 if type(fd) is not int or fd < 3:
                     raise RuntimeError("Invalid owned directory handoff")
-                roots.callback(os.close, fd)
-                os.set_inheritable(fd, False)
+                if fd not in registered:
+                    roots.callback(handles._windows_api().CloseHandle if os.name == "nt" else os.close, fd)
+                    registered.add(fd)
+                if os.name == "nt":
+                    os.set_handle_inheritable(fd, False)
+                else:
+                    handles._directory_cloexec(fd)
                 handles._directory_identity(fd, handoff[role + "_identity"])
-            os.fchdir(handoff["project"])
+            if os.name != "nt":
+                # Validate Popen's actual cwd before using the retained handle.
+                # fchdir alone would hide a pathname exchange during Popen.
+                cwd = os.open(".", handles._source_directory_flags())
+                try:
+                    handles._directory_identity(cwd, handoff["project_identity"])
+                finally:
+                    os.close(cwd)
+                os.fchdir(handoff["project"])
 
         source = Path(sys.argv[1])
         dependencies = json.loads(sys.argv[2])
@@ -108,6 +123,7 @@ def main():
             control.incoming,
             control.outgoing,
             lambda: verify_packages(package, handles),
+            handoff=handoff,
         )
 
 

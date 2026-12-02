@@ -789,11 +789,25 @@ loading workload plugins. Unsupported native traversal/identity capabilities
 fail explicitly. This strict boundary does not change init's trusted root aliases.
 
 Workflow lookup, overlays, custom steps/functions, and companion assets stay
-with the source project, even when the execution directory is empty. Installed
+with the source project, even when the execution directory is empty. Framework
+definition/manifest reads, Python source imports in owned package namespaces and
+read-only resource APIs use retained source directories. These references do not
+freeze file contents. Logical `workflow_dir`, `SPECKIT_WORKFLOW_DIR`, `__file__`,
+`resource_path` and `as_file` paths keep their original writable source semantics.
+Direct I/O through those paths and explicit resource write/update operations are
+trusted workload operations outside this read guarantee; no copies or copy-back
+are involved. Unrelated imports keep their ordinary Python behavior. Installed
 integrations load freshly from the execution project and must pass its usual
 trust and hash checks. An `integration: auto` child input reads that project's
 integration configuration. Inputs and outputs retain the same private-scope
 contract as other workflow calls.
+
+Native extension module discovery stays within the selected package, but CPython
+loads the primary native binary from its logical pathname through
+`ExtensionFileLoader`. That OS load is not protected against pathname replacement; native dependency loading
+also follows normal OS rules. Unregistering a package removes Python
+registrations, not native libraries or their static state, and does not promise
+native hot reload.
 
 The effective home for user configuration and integration trust is made absolute
 before changing directory and inherited by nested workers. This includes the
@@ -839,6 +853,10 @@ bindings remain allowed; an allowed legacy continuation promotes to version 4
 at its next authoritative save, retaining identity-less evidence only in those
 replay-only scopes. Older clients are not made safe for unpromoted historical files.
 
+Root ownership follows live calls and continuing resume reservations. Completed
+calls release their references after worker teardown and the completion
+checkpoint; loaded package readers last through lazy imports until unload.
+
 The worker waits for the parent to checkpoint
 each transition before advancing. Resume starts a fresh worker and replays
 completed occurrences without their implementations. Bound targets,
@@ -852,6 +870,13 @@ guarantee. Available birth time reduces reuse ambiguity. Retained references do
 not freeze contents or sandbox trusted workloads' later pathname operations.
 An effect interrupted before its completion checkpoint can repeat. There is
 no exactly-once effect guarantee or filesystem rollback.
+
+Finalization has a two-second deadline covering result delivery, control EOF and
+direct-worker exit, even without an authored timeout. Cleanup uses one additional
+five-second budget. Successful return requires quiescence of the owned process
+group/job, including helpers that redirected all streams; the leader identity
+is retained until termination and observation finish. Terminal results must
+match acknowledged durable child progress, including output-evaluation failures.
 
 Returned failures and timeouts can be handled with `continue_on_error`; pauses
 and explicit aborts still halt. Startup, protocol, checkpoint, expression and

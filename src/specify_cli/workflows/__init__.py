@@ -12,6 +12,7 @@ Provides:
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -87,11 +88,15 @@ BUILTIN_STEP_TYPES: frozenset[str] = frozenset(STEP_REGISTRY)
 _CUSTOM_STEP_MODULES: set[str] = set()
 
 
-def _import_package(module_name: str, package_dir: Path):
+def _import_package(module_name: str, package_dir: Path, *, _source=None):
     """Import an installed package under an isolated synthetic module name."""
     import importlib.util
     import sys
 
+    if _source is not None:
+        from ._source_import import import_package
+
+        return import_package(module_name, _source)
     init_py = Path(package_dir) / "__init__.py"
     spec = importlib.util.spec_from_file_location(
         module_name,
@@ -120,6 +125,9 @@ def _drop_modules(module_names: set[str] | list[str] | tuple[str, ...]) -> None:
         prefix = module_name + "."
         for loaded_name in [name for name in sys.modules if name.startswith(prefix)]:
             sys.modules.pop(loaded_name, None)
+        from ._source_import import drop_namespace
+
+        drop_namespace(module_name)
 
 
 def _unload_custom_steps() -> None:
@@ -131,7 +139,7 @@ def _unload_custom_steps() -> None:
     _CUSTOM_STEP_MODULES.clear()
 
 
-def load_custom_steps(project_root: Path) -> list[str]:
+def load_custom_steps(project_root: Path, *, _source=None) -> list[str]:
     """Load community-installed custom step types into STEP_REGISTRY.
 
     Scans ``.specify/workflows/steps/`` for installed step packages.
@@ -141,9 +149,6 @@ def load_custom_steps(project_root: Path) -> list[str]:
     Returns a list of type_keys that were successfully loaded.
     Silently skips packages that fail to import or validate.
     """
-    import hashlib as _hashlib
-    import re as _re
-
     _unload_custom_steps()
     steps_dir = Path(project_root) / ".specify" / "workflows" / "steps"
 
@@ -152,34 +157,52 @@ def load_custom_steps(project_root: Path) -> list[str]:
     # the import outside the project root and bypass the install-time
     # symlink guard.  Check symlinks *before* is_dir() since the latter
     # follows symlinks and would stat an external target.
-    _current = Path(project_root)
-    for _part in (".specify", "workflows", "steps"):
-        _current = _current / _part
-        if _current.is_symlink():
-            return []
+    with ExitStack() as readers:
+        source = None
+        if _source is not None:
+            try:
+                source = readers.enter_context(_source.descend((".specify", "workflows", "steps")))
+            except FileNotFoundError:
+                return []
+            entries = [steps_dir / name for name in source.entries()]
+        else:
+            _current = Path(project_root)
+            for _part in (".specify", "workflows", "steps"):
+                _current = _current / _part
+                if _current.is_symlink():
+                    return []
+            if not steps_dir.is_dir():
+                return []
+            entries = steps_dir.iterdir()
+        return _load_step_entries(entries, source, readers)
 
-    if not steps_dir.is_dir():
-        return []
+
+def _load_step_entries(entries, source, readers):
+    import hashlib as _hashlib
+    import re as _re
 
     loaded: list[str] = []
-    for step_dir in steps_dir.iterdir():
-        # Check symlinks before is_dir() since the latter follows symlinks
-        # and would stat an external target through a symlinked directory.
-        if step_dir.is_symlink():
-            continue
-        if not step_dir.is_dir():
-            continue
+    for step_dir in entries:
+        package_source = None
         step_yml = step_dir / "step.yml"
         init_py = step_dir / "__init__.py"
-        if step_yml.is_symlink() or init_py.is_symlink():
-            continue
-        if not step_yml.is_file() or not init_py.is_file():
+        if source is not None:
+            try:
+                if source.kind(step_dir.name) != "directory":
+                    continue
+                package_source = readers.enter_context(source.child(step_dir.name))
+                if package_source.kind("step.yml") != "file" or package_source.kind("__init__.py") != "file":
+                    continue
+            except OSError:
+                continue
+        elif (step_dir.is_symlink() or not step_dir.is_dir() or step_yml.is_symlink()
+              or init_py.is_symlink() or not step_yml.is_file() or not init_py.is_file()):
             continue
 
         try:
             import yaml as _yaml
 
-            meta = _yaml.safe_load(step_yml.read_text(encoding="utf-8")) or {}
+            meta = _yaml.safe_load(package_source.read_text("step.yml") if package_source is not None else step_yml.read_text(encoding="utf-8")) or {}
             step_meta = meta.get("step", {})
             type_key = step_meta.get("type_key", "")
             if not type_key:
@@ -201,7 +224,7 @@ def load_custom_steps(project_root: Path) -> list[str]:
 
             # Treat the step directory as a proper package so that relative
             # imports inside the step (e.g. ``from .helpers import …``) work.
-            module = _import_package(module_name, step_dir)
+            module = _import_package(module_name, step_dir, **({"_source": package_source} if package_source is not None else {}))
             registered = False
             try:
                 # Find the StepBase subclass in the module
@@ -245,8 +268,8 @@ def load_custom_steps(project_root: Path) -> list[str]:
     return loaded
 
 
-def load_workflow_functions(project_root: Path) -> list[str]:
+def load_workflow_functions(project_root: Path, *, _source=None) -> list[str]:
     """Load project-installed workflow expression functions."""
     from .function.loader import load_workflow_functions as loader
 
-    return loader(project_root)
+    return loader(project_root, **({"_source": _source} if _source is not None else {}))

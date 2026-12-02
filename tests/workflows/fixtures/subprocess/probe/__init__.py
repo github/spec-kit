@@ -76,15 +76,18 @@ class BoundaryProbe(StepBase):
                 "exec('while True: p.write_text(str(time.time_ns())); time.sleep(.03)')"
             )
             run_captured([sys.executable, "-B", "-c", code, str(root / "heartbeat")])
-        if config.get("owned_diagnostics"):
+        if config.get("owned_diagnostics") or config.get("owned_redirected"):
             import subprocess
             import sys
 
             code = "import time,sys; from pathlib import Path; p=Path(sys.argv[1]); exec('while True: p.write_text(str(time.time_ns())); time.sleep(.02)')"
+            if config.get("owned_redirected"):
+                code = code.replace("exec('while True:", "deadline=time.monotonic()+10; exec('while time.monotonic()<deadline:")
             helper = subprocess.Popen(
                 [sys.executable, "-B", "-c", code, str(root / "owned-heartbeat")],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL if config.get("owned_redirected") else None,
             )
             (root / "owned-helper.pid").write_text(str(helper.pid))
             deadline = time.monotonic() + 5

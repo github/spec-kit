@@ -737,6 +737,23 @@ def _directory_identity(handle, expected=None):
     return result
 
 
+def _directory_cloexec(fd):
+    """Use fcntl for search-only descriptors (Darwin rejects their ioctl)."""
+    import fcntl
+
+    flags = fcntl.fcntl(fd, fcntl.F_GETFD)
+    fcntl.fcntl(fd, fcntl.F_SETFD, flags | fcntl.FD_CLOEXEC)
+
+
+def _source_directory_flags():
+    import sys
+
+    access = getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0)
+    if not access:
+        access = 0x40000000 if sys.platform == "darwin" else os.O_RDONLY
+    return access | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
 class _OwnedDirectory:
     """Strict root walk and live object ownership, separate from trusted aliases.
 
@@ -801,6 +818,9 @@ class _OwnedDirectory:
                     names.append(part)
             self.path = Path(self.path.anchor).joinpath(*names)
             self.handle = stack[-1]
+            self.parent_handle = stack[-2] if len(stack) > 1 else None
+            self.name = names[-1] if names else None
+            self._walk = list(zip(stack, names, stack[1:]))
             self.identity = _directory_identity(self.handle, expected)
         except BaseException:
             self.close()
@@ -817,6 +837,22 @@ class _OwnedDirectory:
                 _directory_identity(fd, self.identity)
             finally:
                 os.close(fd)
+
+    def check_path(self):
+        """Check launch spelling against retained parents, without reacquiring it.
+
+        Windows pins every component. POSIX allows rename while handles remain
+        open, so reject an exchanged execution path before launching workload.
+        This is selection validation, not a sandbox for subsequent workload I/O.
+        """
+        if os.name != "nt":
+            for parent, name, child in self._walk:
+                current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                selected = os.fstat(child)
+                if not stat.S_ISDIR(current.st_mode) or (
+                    current.st_dev, current.st_ino
+                ) != (selected.st_dev, selected.st_ino):
+                    raise OSError(errno.ESTALE, "Bound execution root path changed")
 
     def close(self):
         self._owners.close()

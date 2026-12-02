@@ -319,7 +319,7 @@ def test_real_bootstrap_isolates_noisy_package_import_before_application(
     (workflows / "_subprocess.py").write_text("")
     (workflows / "_subprocess_worker.py").write_text(
         "import os, sys\n"
-        "def run(incoming, outgoing, verify):\n"
+        "def run(incoming, outgoing, verify, *, handoff=None):\n"
         "    verify()\n"
         "    assert incoming.read() == b'controller'\n"
         "    assert sys.stdin.read() == ''\n"
@@ -424,7 +424,7 @@ def test_review_bootstrap_stdlib_precedes_dependencies(tmp_path):
         "assert 'fractions' not in sys.modules, 'lazy-import control'\n"
         "import fractions, legitimate\n"
         "assert fractions.Fraction(1, 2).denominator == 2 and legitimate.VALUE == 42\n"
-        "def run(incoming, outgoing, verify):\n"
+        "def run(incoming, outgoing, verify, *, handoff=None):\n"
         "    verify()\n"
         "    outgoing.write(b'STDLIB-OK')\n"
     )
@@ -1066,3 +1066,31 @@ def test_lifecycle_remote_first_bind_parent_checks_identity(
         saved["binding"] == before["binding"]
         and saved["children"] == before["children"]
     )
+
+
+@pytest.mark.parametrize('status', ['failed', 'paused'])
+@pytest.mark.parametrize('continue_on_error', [False, True])
+def test_review9_terminal_result_requires_durable_frontier(projects, monkeypatch, status, continue_on_error):
+    from specify_cli.workflows import _subprocess
+    source, target = projects
+    install(source, definition('child', [{'id': 'effect', 'type': 'boundary-probe', 'effect': 'must-run'}]))
+    script = Path(__file__).parent / 'fixtures/subprocess/adversary.py'
+    monkeypatch.setattr(_subprocess, 'startup_args', lambda: [sys.executable, '-I', '-S', '-B', str(script), 'forged-' + status])
+    with pytest.raises(ProtocolError, match='durable progress'):
+        WorkflowEngine(source).execute(definition('parent', [isolated(target, continue_on_error=continue_on_error)]))
+    assert not (target / 'must-run').exists()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX control-writer inheritance via fork')
+@pytest.mark.parametrize('mode', ['finalize-no-result', 'result-no-eof'])
+def test_review9_no_timeout_finalization_is_bounded(projects, monkeypatch, mode):
+    import time
+    from specify_cli.workflows import _subprocess
+    source, target = projects
+    install(source, definition('child', [{'id': 'effect', 'type': 'boundary-probe'}]))
+    script = Path(__file__).parent / 'fixtures/subprocess/adversary.py'
+    monkeypatch.setattr(_subprocess, 'startup_args', lambda: [sys.executable, '-I', '-S', '-B', str(script), mode])
+    started = time.monotonic()
+    with pytest.raises(ProtocolError, match='finalization deadline'):
+        WorkflowEngine(source).execute(definition('parent', [isolated(target)]))
+    assert time.monotonic() - started < 8

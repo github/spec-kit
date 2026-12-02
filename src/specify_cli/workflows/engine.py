@@ -126,10 +126,13 @@ class WorkflowDefinition:
         self.steps: list[dict[str, Any]] = data.get("steps", [])
 
     @classmethod
-    def from_yaml(cls, path: Path) -> WorkflowDefinition:
+    def from_yaml(cls, path: Path, *, _source=None) -> WorkflowDefinition:
         """Load a workflow definition from a YAML file."""
-        with open(path, encoding="utf-8") as f:
-            data = _safe_yaml_load(f, str(path))
+        if _source is None:
+            with open(path, encoding="utf-8") as f:
+                data = _safe_yaml_load(f, str(path))
+        else:
+            data = _safe_yaml_load(_source.read_text(path.relative_to(_source.path).parts), str(path))
         if not isinstance(data, dict):
             msg = f"Workflow YAML must be a mapping, got {type(data).__name__}."
             raise ValueError(msg)
@@ -1084,6 +1087,7 @@ class _PreparedResume:
     definition: WorkflowDefinition
     active: bool = True
     consumed: bool = False
+    source: Any = None
 
 
 class WorkflowEngine:
@@ -1256,29 +1260,34 @@ class WorkflowEngine:
             default_context_size=definition.default_context_size,
         )
 
-        # Execute steps
-        try:
-            self._execute_steps(definition.steps, context, state, STEP_REGISTRY)
-        except KeyboardInterrupt:
-            state.status = RunStatus.PAUSED
-            state.append_log({"event": "workflow_interrupted"})
+        from .composition import RootLeases
+
+        with ExitStack() as roots:
+            state._root_stack = roots
+            state._root_owners = roots.enter_context(RootLeases())
+            # Execute steps
+            try:
+                self._execute_steps(definition.steps, context, state, STEP_REGISTRY)
+            except KeyboardInterrupt:
+                state.status = RunStatus.PAUSED
+                state.append_log({"event": "workflow_interrupted"})
+                state.save()
+                return state
+            except Exception as exc:
+                if state._checkpoint_failed:
+                    raise
+                state.status = RunStatus.FAILED
+                state.error = str(exc)
+                state._recorded_exception = exc
+                state.append_log({"event": "workflow_failed", "error": str(exc)})
+                state.save()
+                raise
+
+            if state.status == RunStatus.RUNNING:
+                state.status = RunStatus.COMPLETED
+            state.append_log({"event": "workflow_finished", "status": state.status.value})
             state.save()
             return state
-        except Exception as exc:
-            if state._checkpoint_failed:
-                raise
-            state.status = RunStatus.FAILED
-            state.error = str(exc)
-            state._recorded_exception = exc
-            state.append_log({"event": "workflow_failed", "error": str(exc)})
-            state.save()
-            raise
-
-        if state.status == RunStatus.RUNNING:
-            state.status = RunStatus.COMPLETED
-        state.append_log({"event": "workflow_finished", "status": state.status.value})
-        state.save()
-        return state
 
     def resume(
         self,
@@ -1343,15 +1352,41 @@ class WorkflowEngine:
                 current_step_index=state.current_step_index,
             )
 
-        from ._execution import preflight_execution
+        from ._execution import preflight_execution, contains_isolation
+        from .composition import RootLeases
 
         # Keep this outside the resume failure handler: refusal writes nothing.
         with (
             preflight_execution(state.execution)
             if state.execution is not None
-            else ExitStack()
-        ):
-            prepared = _PreparedResume(self, state, definition)
+            else RootLeases()
+        ) as owners, ExitStack() as reads:
+            from ._source_read import SourceDir
+
+            # Continuing reservations must survive terminal saves as well as
+            # their call checkpoints. These are bounded by the initial frontier.
+            reserved = set()
+            for roots in owners.calls.values():
+                for lease in roots.values():
+                    if id(lease.owner) not in reserved:
+                        reserved.add(id(lease.owner))
+                        reads.callback(lease.borrow().close)
+            state._root_owners = owners
+            state._root_stack = reads
+            source = None
+            if owners.calls or contains_isolation(definition.steps):
+                source_path = str(self.project_root.absolute())
+                expected = next(
+                    (roots["source"].identity for roots in owners.calls.values()
+                     if str(roots["source"].path) == source_path), None
+                )
+                lease = owners.acquire(source_path, expected=expected)
+                try:
+                    source = reads.enter_context(SourceDir.from_lease(lease))
+                finally:
+                    lease.close()
+            state._source_reader = source
+            prepared = _PreparedResume(self, state, definition, source=source)
             try:
                 yield prepared
             finally:
@@ -1468,7 +1503,6 @@ class WorkflowEngine:
                 tree, context, (state.workflow_id,), root=True
             )
         finally:
-            executor.root_stack.close()
             active = active_step(state.execution)
             if active is not None:
                 state.current_step_id = active[2]

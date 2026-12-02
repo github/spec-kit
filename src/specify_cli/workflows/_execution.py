@@ -21,7 +21,6 @@ from .base import StepContext, StepResult, StepStatus
 from .composition import (
     CallError,
     bind_inputs,
-    bind_execution,
     check_bound_execution,
     evaluate_outputs,
     resolve_target,
@@ -82,14 +81,15 @@ def contains_isolation(value):
         "fan_results",
     }
 
-    def enqueue(item):
-        if isinstance(item, (dict, list)) and id(item) not in seen:
-            seen.add(id(item))
-            pending.append(item)
+    def enqueue(item, cases=False):
+        key = (id(item), cases)
+        if isinstance(item, (dict, list)) and key not in seen:
+            seen.add(key)
+            pending.append((item, cases))
 
     enqueue(value)
     while pending:
-        item = pending.pop()
+        item, cases = pending.pop()
         if isinstance(item, list):
             for child in item:
                 enqueue(child)
@@ -105,8 +105,8 @@ def contains_isolation(value):
         ):
             return True
         for key, child in item.items():
-            if key not in opaque:
-                enqueue(child)
+            if cases or key not in opaque:
+                enqueue(child, not cases and item.get("type") == "switch" and key == "cases")
     return False
 
 
@@ -507,7 +507,7 @@ def validate_execution(
         raise ValueError(f"Invalid execution state: {exc}") from exc
 
 
-def continuing_bindings(tree):
+def continuing_nodes(tree):
     """Completed workflow calls replay without entering retained descendants."""
     pending = list(reversed(tree["sequence"]["nodes"]))
     while pending:
@@ -515,20 +515,25 @@ def continuing_bindings(tree):
         if "binding" in node:
             if node["phase"] == "done":
                 continue
-            yield node["binding"]
+            yield node
         for child in reversed(node.get("children", [])):
             pending.extend(reversed(child["nodes"]))
 
 
+def continuing_bindings(tree):
+    for node in continuing_nodes(tree):
+        yield node["binding"]
+
+
 def preflight_execution(tree):
     """All continuing roots before any resume mutation; no historical enrollment."""
-    from .composition import bound_roots
+    from .composition import RootLeases
 
-    owners = ExitStack()
+    owners = RootLeases()
     try:
-        for binding in continuing_bindings(tree):
-            if "execution" in binding:
-                owners.enter_context(bound_roots(binding["execution"]))
+        for node in continuing_nodes(tree):
+            if "execution" in node["binding"]:
+                owners.bind(node, node["binding"]["execution"])
         return owners
     except BaseException:
         owners.close()
@@ -721,6 +726,7 @@ class Execution:
         transition_sink=None,
         source_root=None,
         isolated=False,
+        source_reader=None,
     ):
         self.engine, self.state, self.registry = engine, state, registry
         self.rebind = rebind
@@ -729,7 +735,13 @@ class Execution:
         self.isolated = isolated
         self.decision_inputs = {}
         self.call_decisions = {}
-        self.root_stack = ExitStack()
+        from .composition import RootLeases
+
+        self.source_reader = source_reader or getattr(state, "_source_reader", None)
+        self.root_stack = getattr(state, "_root_stack", None) or ExitStack()
+        self.owners = getattr(state, "_root_owners", None) or RootLeases()
+        if not hasattr(state, "_root_owners"):
+            self.root_stack.callback(self.owners.close)
 
     def project(self, context, name, result, *, public, qualified):
         """Apply an occurrence result to its local and public views."""
@@ -761,7 +773,7 @@ class Execution:
         Validate the candidate before changing memory or writing anything.
         """
         node = occurrence.node
-        with self.state._lock, ExitStack() as acquired:
+        with self.state._lock:
             if self.state._checkpoint_failed:
                 raise CheckpointError("A previous checkpoint failed")
             guard_transition(node, operation, changes or {})
@@ -814,9 +826,7 @@ class Execution:
                 new_children=new_children,
             )
             if operation == "bind" and "execution" in candidate["binding"]:
-                from .composition import bound_roots
-
-                acquired.enter_context(bound_roots(candidate["binding"]["execution"]))
+                self.owners.bind(node, candidate["binding"]["execution"])
             if input_update is not None:
                 from .composition import require_json
 
@@ -863,7 +873,6 @@ class Execution:
             # Do not insert a second checkpoint between completion and its event.
             if operation != "leave":
                 self.state.save()
-            self.root_stack.enter_context(acquired.pop_all())
         if announce:
             self.notify(operation, occurrence, publish=publish)
 
@@ -1009,7 +1018,10 @@ class Execution:
             result = (
                 self.workflow(occurrence) if calls else self.execute_step(occurrence)
             )
-            return self.finish(occurrence, result)
+            outcome = self.finish(occurrence, result)
+            if calls and outcome == "completed":
+                self.owners.release(node)
+            return outcome
         except BaseException:
             if node.get("active"):
                 try:
@@ -1192,10 +1204,14 @@ class Execution:
             try:
                 validate_runtime_call(config)
                 target = evaluate_expression(target, context)
-                metadata = bind_execution(
-                    config, context, self.source_root, stack=self.root_stack
-                )
-                definition = resolve_target(self.source_root, target, ancestry)
+                metadata = self.owners.select(node, config, context, self.source_root, self.source_reader)
+                with ExitStack() as reads:
+                    reader = self.source_reader
+                    if metadata is not None:
+                        from ._source_read import SourceDir
+
+                        reader = reads.enter_context(SourceDir.from_lease(self.owners.calls[id(node)]["source"]))
+                    definition = resolve_target(self.source_root, target, ancestry, **({"_source": reader} if reader is not None else {}))
                 input_engine = self.engine
                 if metadata is not None:
                     from .engine import WorkflowEngine
@@ -1206,7 +1222,7 @@ class Execution:
                     "workflow": target,
                     "definition": yaml.safe_dump(definition.data, sort_keys=False),
                     "inputs": bind_inputs(input_engine, definition, config, context),
-                    "workflow_dir": workflow_dir_for(definition),
+                    "workflow_dir": (str(definition.source_path.parent) if reader is not None and definition.source_path is not None else workflow_dir_for(definition)),
                     **({"execution": metadata} if metadata is not None else {}),
                 }
                 self.transition(
@@ -1228,9 +1244,7 @@ class Execution:
             definition = WorkflowDefinition(yaml.safe_load(binding["definition"]))
             metadata = binding.get("execution")
             if metadata is not None:
-                from .composition import bound_roots
-
-                self.root_stack.enter_context(bound_roots(metadata))
+                self.owners.bind(node, metadata)
             if self.rebind:
                 input_engine = self.engine
                 if metadata is not None:
@@ -1416,3 +1430,23 @@ class Execution:
         finally:
             _shutdown_workers(pool, futures.values(), interrupted=interrupted)
         return "completed", None, results
+
+
+def durable_sequence_outcome(seq):
+    """Reduce the first unfinished frontier, never an arbitrary stale failure."""
+    for node in seq["nodes"]:
+        if node["phase"] == "done":
+            continue
+        if node.get("active"):
+            return None, None
+        if node["phase"] == "blocked":
+            return node.get("outcome"), node.get("error")
+        if node["phase"] == "children":
+            for child in node.get("children", []):
+                outcome, error = durable_sequence_outcome(child)
+                if outcome != "completed":
+                    if outcome in HALTING and node.get("outcome") == outcome and node.get("error") == error:
+                        return outcome, error
+                    return None, None
+        return None, None
+    return "completed", None

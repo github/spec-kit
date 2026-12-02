@@ -22,11 +22,12 @@ from ._subprocess import (
 )
 
 
-def run(incoming, outgoing, verify_packages):
+def run(incoming, outgoing, verify_packages, *, handoff=None):
     from . import STEP_REGISTRY, load_custom_steps
     from ._execution import Execution, Occurrence, check_node, check_sequence
     from .base import StepContext
-    from .composition import bound_roots
+    from ._source_read import SourceDir
+    from specify_cli._file_handles import _directory_identity
     from .engine import WorkflowDefinition, WorkflowEngine, validate_workflow
     from .function import load_workflow_functions
 
@@ -85,13 +86,29 @@ def run(incoming, outgoing, verify_packages):
         check_node(payload["config"], node)
         binding = node["binding"]
         metadata = binding["execution"]
-        held_roots = root_owners.enter_context(bound_roots(metadata))
-        held_roots.roots["project"].check_cwd()
         root, source = Path(metadata["project_root"]), Path(metadata["source_root"])
+        if handoff is None:
+            raise ProtocolError("Missing owned directory handoff")
+        for role in ("source", "project"):
+            if handoff[role + "_identity"] != metadata[role + "_identity"]:
+                raise ProtocolError("Root handoff differs from start metadata")
+            _directory_identity(handoff[role], metadata[role + "_identity"])
+        if os.name == "nt":
+            from specify_cli._file_handles import _windows_handle
+            with _windows_handle(Path('.'), directory=True, traverse=True) as cwd:
+                _directory_identity(cwd, metadata["project_identity"])
+        else:
+            from specify_cli._file_handles import _source_directory_flags
+            cwd = os.open('.', _source_directory_flags())
+            try:
+                _directory_identity(cwd, metadata["project_identity"])
+            finally:
+                os.close(cwd)
+        source_reader = root_owners.enter_context(SourceDir.from_handle(handoff["source"], source))
         definition = WorkflowDefinition(yaml.safe_load(binding["definition"]))
         check_sequence(node["children"][0], definition.steps, shared=True)
-        load_custom_steps(source)
-        load_workflow_functions(source)
+        load_custom_steps(source, **({"_source": source_reader} if source_reader is not None else {}))
+        load_workflow_functions(source, **({"_source": source_reader} if source_reader is not None else {}))
         engine = WorkflowEngine(root)
         engine._load_integrations()
         errors = validate_workflow(
@@ -184,6 +201,7 @@ def run(incoming, outgoing, verify_packages):
             transition_sink=transition,
             source_root=source,
             isolated=True,
+            source_reader=source_reader,
         )
         executor.call_decisions[id(node)] = set(payload["decision_inputs"])
         channel.send(envelope("ready", identity))
@@ -244,4 +262,9 @@ def run(incoming, outgoing, verify_packages):
         channel.close()
         if executor is not None:
             executor.root_stack.close()
+        from . import _unload_custom_steps
+        from .function.loader import _unload_custom_functions
+
+        _unload_custom_steps()
+        _unload_custom_functions()
         root_owners.close()

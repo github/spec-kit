@@ -51,7 +51,7 @@ def _error_console(json_output: bool):
 
 
 def _load_project_workflow_plugins_or_exit(
-    project_root: Path, *, json_output: bool = False, run_id: str | None = None
+    project_root: Path, *, json_output: bool = False, run_id: str | None = None, _source=None
 ) -> None:
     """Load project workflow steps and expression functions before validation."""
     from . import load_custom_steps
@@ -61,8 +61,8 @@ def _load_project_workflow_plugins_or_exit(
         # Package imports may write diagnostics. Keep them off a JSON run's
         # stdout, but render the expected failure after this context exits.
         with _stdout_to_stderr_when(json_output):
-            load_custom_steps(project_root)
-            load_workflow_functions(project_root)
+            load_custom_steps(project_root, **({"_source": _source} if _source is not None else {}))
+            load_workflow_functions(project_root, **({"_source": _source} if _source is not None else {}))
     except (WorkflowFunctionError, OSError) as exc:
         # OSError (an unreadable steps or functions directory or package file)
         # was rendered by run/resume's integration-load handler before plugin

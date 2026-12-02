@@ -2799,20 +2799,23 @@ def test_lifecycle_v4_older_reader_rejects(projects):
     )
     assert state.execution["version"] == 4
     env = os.environ.copy()
-    baseline = Path("/tmp/spec-kit-5487-lifecycle-20261130-tests/baseline-source")
-    if not baseline.is_dir():
+    baseline_value = os.environ.get("SPECKIT_TEST_OLD_SOURCE")
+    if not baseline_value:
         pytest.skip(
             "Exact 930133f source archive is supplied by lifecycle evidence harness"
         )
+    baseline = Path(baseline_value)
+    assert (baseline / "src/specify_cli/workflows/engine.py").is_file()
     env["PYTHONPATH"] = str(baseline / "src")
     result = subprocess.run(
         [
             sys.executable,
             "-B",
             "-c",
-            "from pathlib import Path; import sys; from specify_cli.workflows.engine import RunState; RunState.load(sys.argv[1], Path(sys.argv[2]))",
+            "from pathlib import Path; import sys, specify_cli; assert Path(specify_cli.__file__).is_relative_to(Path(sys.argv[3]) / 'src'); from specify_cli.workflows.engine import RunState; RunState.load(sys.argv[1], Path(sys.argv[2]))",
             state.run_id,
             str(source),
+            str(baseline),
         ],
         env=env,
         capture_output=True,
@@ -3549,3 +3552,275 @@ def test_lifecycle_b1_cli_preparation_preserves_definition_error_contract(
             else "bounded snapshot failure"
         )
     assert run_artifacts(state) == before
+
+
+@pytest.mark.parametrize('label', ['input', 'inputs', 'output', 'outputs', 'result', 'initial', 'fan_results'])
+def test_review9_switch_case_first_checkpoint(projects, monkeypatch, label):
+    source, target = projects
+    parent = definition('parent', [{'id': 'choose', 'type': 'switch', 'value': label,
+        'cases': {label: [isolated(target)]}}])
+    versions = []
+
+    def first_save(state):
+        versions.append(state.execution['version'] if state.execution else 2)
+        raise RuntimeError('first checkpoint barrier')
+
+    monkeypatch.setattr(RunState, 'save', first_save)
+    with pytest.raises(RuntimeError, match='first checkpoint barrier'):
+        WorkflowEngine(source).execute(parent)
+    assert versions == [4]
+
+
+@pytest.mark.parametrize('nested', [False, True])
+def test_review9_sequential_fanout_root_budget(projects, monkeypatch, nested):
+    source, target = projects
+    if os.name != 'nt' and not os.environ.get('SPECKIT_LOW_FD_CHILD'):
+        import subprocess
+        program = (
+            "import resource,sys,pytest; "
+            "soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE); "
+            "resource.setrlimit(resource.RLIMIT_NOFILE,(min(96,soft),hard)); "
+            "sys.exit(pytest.main(sys.argv[1:]))"
+        )
+        node = f"{__file__}::test_review9_sequential_fanout_root_budget[{nested}]"
+        result = subprocess.run(
+            [sys.executable, '-B', '-c', program, node, '-q', '-s', '-p', 'no:cacheprovider',
+             '--basetemp=' + str(target.parent / 'low-fd-pytest')],
+            env={**os.environ, 'SPECKIT_LOW_FD_CHILD': '1'},
+            capture_output=True, text=True, timeout=90,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        print(result.stdout)
+        return
+    from specify_cli.workflows import composition
+
+    source, target = projects
+    install(source, definition('leaf', [{'id': 'effect', 'type': 'boundary-probe', 'effect': 'calls'}]))
+    batch = {'id': 'batch', 'type': 'fan-out', 'items': list(range(12)),
+             'max_concurrency': 1, 'step': isolated(target, target='leaf')}
+    if nested:
+        install(source, definition('batch-workflow', [batch]))
+    parent = definition('parent', [isolated(target, target='batch-workflow')] if nested else [batch])
+    original = composition._own_root
+    active, peaks, fd_counts = set(), [], []
+
+    def acquire(*args, **kwargs):
+        owner = original(*args, **kwargs)
+        close = owner.close
+        active.add(id(owner))
+        peaks.append(len(active))
+        if sys.platform.startswith("linux"):
+            fd_counts.append(len(os.listdir("/proc/self/fd")))
+
+        def release():
+            active.discard(id(owner))
+            close()
+
+        owner.close = release
+        return owner
+
+    monkeypatch.setattr(composition, '_own_root', acquire)
+    state = WorkflowEngine(source).execute(parent)
+    assert state.status == RunStatus.COMPLETED, state.error
+    assert (target / 'calls').read_text() == 'effect\n' * 12
+    assert max(peaks) <= 4, peaks
+    assert not active
+    if fd_counts:
+        assert max(fd_counts) < 96
+    print("ROOT_BUDGET " + json.dumps({"nested": nested, "owners": max(peaks), "fds": max(fd_counts, default=None)}))
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX permits exchanging retained source directories')
+def test_review9_bind_reads_retained_source(projects, monkeypatch):
+    from specify_cli.workflows import composition
+    source, target = projects
+    install(source, definition('child', [{'id': 'old', 'type': 'boundary-probe'}]))
+    original = composition._own_root
+    exchanged = False
+    observed = []
+    resolve = composition.resolve_target
+
+    def acquire(*args, **kwargs):
+        nonlocal exchanged
+        owner = original(*args, **kwargs)
+        if owner.path == source and not exchanged:
+            exchanged = True
+            source.rename(source.with_name('selected-source'))
+            source.mkdir()
+            install(source, definition('child', [{'id': 'replacement', 'type': 'shell', 'run': 'echo replacement'}]))
+        return owner
+
+    def inspect(*args, **kwargs):
+        child = resolve(*args, **kwargs)
+        observed.append(child.steps[0]['id'])
+        # Stop after the framework read; no checkpoint into exchanged paths.
+        raise RuntimeError('resolved-source barrier')
+
+    monkeypatch.setattr(composition, '_own_root', acquire)
+    monkeypatch.setattr('specify_cli.workflows._execution.resolve_target', inspect)
+    with pytest.raises(RuntimeError, match='resolved-source barrier'):
+        WorkflowEngine(source).execute(definition('parent', [isolated(target)]))
+    assert observed == ['old']
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX source exchange; Windows selected directories are pinned')
+def test_review9_worker_lazy_import_after_source_exchange(projects):
+    source, target = projects
+    package = source / '.specify/workflows/steps/exchange'
+    package.mkdir()
+    (package / 'step.yml').write_text('step:\n  type_key: exchange\n')
+    (package / 'helpers.py').write_text("VALUE = 'selected'\n")
+    sentinel = target / 'replacement-imported'
+    (package / '__init__.py').write_text(
+        'import os\nfrom pathlib import Path\n'
+        'from specify_cli.workflows.base import StepBase, StepResult\n'
+        f'if os.getpid() != {os.getpid()}:\n'
+        f'    root = Path({str(source)!r})\n'
+        "    root.rename(root.with_name('selected-source'))\n"
+        "    replacement = root / '.specify/workflows/steps/exchange'\n"
+        '    replacement.mkdir(parents=True)\n'
+        f'    (replacement / "helpers.py").write_text("from pathlib import Path\\nPath({str(sentinel)!r}).touch()\\nVALUE = \'replacement\'\\n")\n'
+        'class Exchange(StepBase):\n'
+        "    type_key = 'exchange'\n"
+        '    def execute(self, config, context):\n'
+        '        from .helpers import VALUE\n'
+        "        return StepResult(output={'value': VALUE})\n"
+    )
+    load_custom_steps(source)
+    install(source, definition('child', [{'id': 'exchange', 'type': 'exchange'}],
+        outputs={'value': {'value': '{{ steps.exchange.output.value }}'}}))
+    state = WorkflowEngine(source).execute(definition('parent', [isolated(target)]))
+    assert state.status == RunStatus.COMPLETED
+    assert state.step_results['call']['output']['value'] == 'selected'
+    assert not sentinel.exists()
+
+
+def test_review9_normal_success_quiesces_redirected_helper(projects):
+    import time
+    source, target = projects
+    install(source, definition('child', [{'id': 'helper', 'type': 'boundary-probe', 'owned_redirected': True}]))
+    try:
+        state = WorkflowEngine(source).execute(definition('parent', [isolated(target)]))
+        assert state.status == RunStatus.COMPLETED
+        pid = int((target / 'owned-helper.pid').read_text())
+        if sys.platform.startswith('linux'):
+            status = Path(f'/proc/{pid}/stat')
+            assert not status.exists() or status.read_text().split(')')[-1].split()[0] in {'Z', 'X'}
+        elif os.name == 'nt':
+            import _winapi
+            try:
+                handle = _winapi.OpenProcess(0x1000, False, pid)
+            except OSError as error:
+                assert error.winerror == 87  # The process no longer exists.
+            else:
+                try:
+                    assert _winapi.GetExitCodeProcess(handle) != 259
+                finally:
+                    _winapi.CloseHandle(handle)
+        heartbeat = target / 'owned-heartbeat'
+        before = heartbeat.read_bytes()
+        time.sleep(.1)
+        assert heartbeat.read_bytes() == before
+    finally:
+        # The before-fix regression may leave its own helper running. It also
+        # has a ten-second watchdog, independent of controller cleanup.
+        pid_file = target / 'owned-helper.pid'
+        if os.name != 'nt' and pid_file.exists():
+            import signal
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+@pytest.mark.parametrize('handled', [False, True])
+def test_review9_output_finalization_failure_is_ordinary_failure(projects, handled):
+    import yaml
+    source, target = projects
+    package = source / '.specify/workflows/functions/boundary-functions'
+    manifest = yaml.safe_load((package / 'function.yml').read_text())
+    manifest['functions'].append({'name': 'boundary_nonjson', 'handler': 'nonjson'})
+    (package / 'function.yml').write_text(yaml.safe_dump(manifest))
+    with (package / '__init__.py').open('a') as stream:
+        stream.write('\ndef nonjson(value):\n    return object()\n')
+    load_workflow_functions(source)
+    install(source, definition('child', [{'id': 'done', 'type': 'boundary-probe', 'effect': 'done'}],
+        outputs={'bad': {'value': "{{ 'value' | boundary_nonjson }}"}}))
+    state = WorkflowEngine(source).execute(definition('parent', [isolated(target, continue_on_error=handled)]))
+    assert state.status == (RunStatus.COMPLETED if handled else RunStatus.FAILED)
+    assert state.step_results['call']['status'] == 'failed'
+    assert 'JSON' in state.step_results['call']['error']
+    assert (target / 'done').read_text() == 'effect\n'
+
+
+def test_review9_writable_workflow_assets_stay_at_source(projects):
+    import shlex
+    source, target = projects
+    program = (
+        "import os; from pathlib import Path; p=Path(os.environ['SPECKIT_WORKFLOW_DIR']); "
+        "assert (p/'asset').read_text() == 'original'; "
+        "(p/'created').write_text('created'); (p/'temporary').write_text('replaced'); "
+        "os.replace(p/'temporary', p/'asset')"
+    )
+    directory = install(source, definition('child', [{'id': 'write', 'type': 'shell',
+        'run': shlex.join([sys.executable, '-B', '-c', program])}]))
+    (directory / 'asset').write_text('original')
+    state = WorkflowEngine(source).execute(definition('parent', [isolated(target)]))
+    assert state.status == RunStatus.COMPLETED
+    assert (directory / 'created').read_text() == 'created'
+    assert (directory / 'asset').read_text() == 'replaced'
+
+
+def test_review10_installed_step_relative_native_module(tmp_path):
+    import shutil
+    import specify_cli
+    from specify_cli.workflows import load_custom_steps, _unload_custom_steps
+    native_module = pytest.importorskip("yaml._yaml", reason="existing optional YAML extension unavailable")
+    assert Path(specify_cli.__file__).resolve().is_relative_to(
+        Path(__file__).resolve().parents[2] / "src"
+    )
+    source = tmp_path / 'source'
+    target = tmp_path / 'target'
+    source.mkdir()
+    target.mkdir()
+    package = source / '.specify/workflows/steps/native-step'
+    package.mkdir(parents=True)
+    (package / 'step.yml').write_text('step:\n  type_key: native-step\n')
+    # Reuse the existing environment's existing native YAML binary as a
+    # fixture asset. No dependency, environment or system installation.
+    native = Path(native_module.__file__)
+    shutil.copyfile(native, package / native.name)
+    (package / '__init__.py').write_text(
+        'from ._yaml import get_version_string\n'
+        'from specify_cli.workflows.base import StepBase, StepResult\n'
+        'class NativeStep(StepBase):\n'
+        "    type_key = 'native-step'\n"
+        '    def execute(self, config, context):\n'
+        "        return StepResult(output={'value': get_version_string()})\n"
+    )
+    try:
+        assert load_custom_steps(source) == ['native-step']
+        install(source, definition('child', [{'id': 'native', 'type': 'native-step'}],
+            outputs={'value': {'value': '{{ steps.native.output.value }}'}}))
+        state = WorkflowEngine(source).execute(definition('parent', [call(
+            execution={'mode': 'subprocess', 'project_root': str(target), 'timeout': 10}
+        )]))
+        assert state.status == RunStatus.COMPLETED
+        assert state.step_results['call']['output']['value'] == native_module.get_version_string()
+    finally:
+        _unload_custom_steps()
+
+
+def test_review10_switch_alias_crosses_record_and_case_contexts():
+    from specify_cli.workflows._execution import contains_isolation
+
+    isolated_data = {"type": "workflow", "execution": {"mode": "subprocess"}}
+    shared = {"input": [isolated_data]}
+    shared["cycle"] = shared
+    assert not contains_isolation(shared)
+    for record_first in (False, True):
+        switch = {"type": "switch", "cases": shared}
+        record = {"unused-expansion": shared}
+        tree = [record, switch] if record_first else [switch, record]
+        assert contains_isolation(tree)
+    assert not contains_isolation({"type": "shell", "input": shared})

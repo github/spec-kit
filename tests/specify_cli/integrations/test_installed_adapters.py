@@ -2031,11 +2031,29 @@ def test_lazy_relative_import_verifies_the_bytes_it_executes(tmp_path, server):
     assert INTEGRATION_REGISTRY[KEY].build_exec_args("Sample prompt") == ["sample-agent-process", "Sample prompt"]
 
 
+def _prepared_adapter_resume_fixture(project):
+    """Reach adapter loading with a valid, unfinished persisted workflow."""
+    from specify_cli.workflows.base import RunStatus
+    from specify_cli.workflows.engine import RunState
+
+    state = RunState(run_id="sample-run", workflow_id="sample-workflow", project_root=project)
+    state.status = RunStatus.PAUSED
+    state.installed_origin_tracked = True
+    state.save()
+    state.definition_path.write_text(yaml.safe_dump({
+        "workflow": {"id": "sample-workflow", "name": "Sample Workflow"},
+        "steps": [{"id": "unfinished", "type": "shell", "run": "echo sample"}],
+    }))
+    return state
+
+
 @pytest.mark.parametrize("command", ["run", "resume"])
 def test_workflow_adapter_load_errors_are_json_envelopes(tmp_path, server, command):
     publish(server)
     project = catalog_project(tmp_path, server)
     install(project)
+    if command == "resume":
+        _prepared_adapter_resume_fixture(project)
     (project / f".specify/integrations/packages/{KEY}/__init__.py").write_text("raise RuntimeError('changed')")
     source = project / "sample-workflow.yml"
     source.write_text("schema_version: '1.0'\n")
@@ -2912,7 +2930,7 @@ def test_round2_workflow_reload_oserror_uses_single_json_envelope(tmp_path, serv
     def fail_second_load(package):
         nonlocal calls
         calls += 1
-        if calls >= 2:
+        if calls >= (1 if operation == "resume" else 2):
             raise PermissionError("sample package read denied")
         return original(package)
 
@@ -2924,6 +2942,7 @@ def test_round2_workflow_reload_oserror_uses_single_json_envelope(tmp_path, serv
     payload = json.loads(result.stdout)
     assert payload["status"] == "failed"
     assert "sample package read denied" in payload["error"]
+    assert calls >= (1 if operation == "resume" else 2)
     assert result.stderr == ""
 
 
@@ -3255,22 +3274,21 @@ def test_round3_event_refresh_surfaces_failed_adapter_load(tmp_path, server):
 
 @pytest.mark.parametrize("json_output", [False, True])
 def test_round3_resume_disappearing_run_has_specific_missing_run_error(tmp_path, server, monkeypatch, json_output):
-    from specify_cli.workflows.base import RunStatus
-    from specify_cli.workflows.engine import RunState, WorkflowEngine
+    from specify_cli.workflows.engine import RunState
 
     publish(server)
     project = catalog_project(tmp_path, server)
     install(project)
-    state = RunState(run_id="sample-run", workflow_id="sample-workflow", project_root=project)
-    state.status = RunStatus.PAUSED
-    state.installed_origin_tracked = True
-    state.save()
+    _prepared_adapter_resume_fixture(project)
+    reached = []
 
-    def disappear(engine, run_id, inputs):
+    def disappear(cls, run_id, project_root):
+        reached.append((run_id, project_root))
         raise FileNotFoundError("sample state disappeared")
 
-    monkeypatch.setattr(WorkflowEngine, "resume", disappear)
+    monkeypatch.setattr(RunState, "load", classmethod(disappear))
     result = run(project, ["workflow", "resume", "sample-run", *(["--json"] if json_output else [])])
+    assert reached == [("sample-run", project)]
     assert result.exit_code == 1, result.output
     if json_output:
         assert json.loads(result.stdout)["error"] == "Run not found: sample-run"
@@ -3281,28 +3299,24 @@ def test_round3_resume_disappearing_run_has_specific_missing_run_error(tmp_path,
 
 def test_round3_resume_adapter_file_disappearance_is_not_a_missing_run(tmp_path, server, monkeypatch):
     from specify_cli.integrations import installer
-    from specify_cli.workflows.base import RunStatus
-    from specify_cli.workflows.engine import RunState
 
     publish(server)
     project = catalog_project(tmp_path, server)
     install(project)
-    state = RunState(run_id="sample-run", workflow_id="sample-workflow", project_root=project)
-    state.status = RunStatus.PAUSED
-    state.installed_origin_tracked = True
-    state.save()
+    _prepared_adapter_resume_fixture(project)
     original = installer.package_hashes
     calls = 0
 
     def disappear_on_resume(package):
         nonlocal calls
         calls += 1
-        if calls == 2:
+        if calls == 1:
             raise FileNotFoundError("sample adapter source disappeared")
         return original(package)
 
     monkeypatch.setattr(installer, "package_hashes", disappear_on_resume)
     result = run(project, ["workflow", "resume", "sample-run", "--json"])
+    assert calls == 1
     assert result.exit_code == 1, result.output
     assert "sample adapter source disappeared" in json.loads(result.stdout)["error"]
     assert "Run not found" not in result.stdout

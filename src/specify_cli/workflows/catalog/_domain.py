@@ -84,13 +84,16 @@ class WorkflowRegistry:
     SCHEMA_VERSION = "1.0"
 
     def __init__(
-        self, project_root: Path, *, read_files: FileHelper | None = None
+        self, project_root: Path, *, read_files: FileHelper | None = None, _source=None
     ) -> None:
         self.project_root = project_root
         self.workflows_dir = project_root / ".specify" / "workflows"
         self.registry_path = self.workflows_dir / self.REGISTRY_FILE
         # Optional read-policy handoff for workflow.list. Existing callers and
         # all mutation paths retain their established behavior.
+        if read_files is not None and _source is not None:
+            raise ValueError("Specify only one registry read source")
+        self._source = _source
         self._read_files = read_files
         self.data = self._load()
 
@@ -117,14 +120,19 @@ class WorkflowRegistry:
         # workflow is absent, skip removing it, then delete the bundle
         # record -- leaving the workflow untracked but still on disk. Fail
         # closed here just like the unreadable-file case below.
-        if self._has_symlinked_parent() or self.registry_path.is_symlink():
+        if self._source is None and (self._has_symlinked_parent() or self.registry_path.is_symlink()):
             raise OSError(
                 f"Refusing to read workflow registry at {self.registry_path}: "
                 "a parent directory or the registry file itself is a symlink"
             )
-        if self._read_files is not None or self.registry_path.exists():
+        if self._source is not None or self._read_files is not None or self.registry_path.exists():
             try:
-                if self._read_files is None:
+                if self._source is not None:
+                    try:
+                        data = json.loads(self._source.read_text((".specify", "workflows", self.REGISTRY_FILE)))
+                    except FileNotFoundError:
+                        return default_registry
+                elif self._read_files is None:
                     with open(self.registry_path, encoding="utf-8") as f:
                         data = json.load(f)
                 else:

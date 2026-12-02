@@ -423,3 +423,45 @@ class TestFilesystemSafety:
         functions_dir(project_dir).write_text("not a directory")
         with pytest.raises(WorkflowFunctionError, match="not a directory"):
             load_workflow_functions(project_dir)
+
+
+@pytest.mark.parametrize("mode", ["success", "collision", "broken"])
+def test_anchored_native_function_lifetime_and_rollback(project_dir, mode):
+    from pathlib import Path
+    from tests.workflows.test_source_read import selected
+
+    native = pytest.importorskip("yaml._yaml", reason="existing optional YAML extension unavailable")
+    exports = [trim_export(name="upper")] if mode == "collision" else [trim_export()]
+    marker = project_dir / "imported"
+    package = write_installed(
+        project_dir, "native", exports,
+        code=(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n"
+              + ("from .nested import _yaml\n" if mode == "broken" else "")
+              + "def trim(value):\n    from .nested import _yaml\n    return _yaml.get_version_string()\n"),
+    )
+    nested = package / "nested"
+    nested.mkdir()
+    binary = nested / Path(native.__file__).name
+    if mode == "broken":
+        binary.write_bytes(b"invalid native image")
+    else:
+        shutil.copyfile(native.__file__, binary)
+    with selected(project_dir) as reader:
+        if mode == "collision":
+            with pytest.raises(WorkflowFunctionError, match="collid"):
+                load_workflow_functions(project_dir, _source=reader)
+            assert not marker.exists()
+        else:
+            assert load_workflow_functions(project_dir, _source=reader) == (
+                ["trim"] if mode == "success" else []
+            )
+    if mode == "success":
+        # Lazy nested native import remains valid after invocation owners close.
+        assert run("{{ inputs.s | trim }}", s="") == native.get_version_string()
+        with selected(project_dir) as reader:
+            assert load_workflow_functions(project_dir, _source=reader) == ["trim"]
+        assert run("{{ inputs.s | trim }}", s="") == native.get_version_string()
+    else:
+        assert custom_filters() == [] and synthetic_modules() == []
+    loader_module._unload_custom_functions()
+    assert custom_filters() == [] and synthetic_modules() == []

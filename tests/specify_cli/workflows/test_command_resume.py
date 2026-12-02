@@ -787,3 +787,59 @@ steps:
 
         result = runner.invoke(app, ["workflow", "resume", run_id, "--json"])
         assert result.exit_code == 0, result.output
+
+
+def test_review9_prepared_resume_import_uses_selected_source(tmp_path, monkeypatch):
+    import json
+    import os
+    import pytest
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli import workflows
+    from specify_cli.workflows.base import RunStatus
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    if os.name == 'nt':
+        pytest.skip('POSIX source exchange; Windows selected roots are pinned')
+    root = tmp_path / 'source'
+    root.mkdir()
+    package = root / '.specify/workflows/steps/identity'
+    package.mkdir(parents=True)
+    (package / 'step.yml').write_text('step:\n  type_key: identity\n')
+    code = ('from specify_cli.workflows.base import StepBase, StepResult\n'
+            'class Identity(StepBase):\n'
+            "    type_key = 'identity'\n"
+            "    origin = 'selected'\n"
+            '    def execute(self, config, context): return StepResult()\n')
+    (package / '__init__.py').write_text(code)
+    state = RunState(run_id='sample-run', workflow_id='sample', project_root=root)
+    state.status = RunStatus.PAUSED
+    state.save()
+    state.definition_path.write_text('workflow:\n  id: sample\n  name: sample\nsteps:\n  - id: pending\n    type: workflow\n    workflow: child\n    execution:\n      mode: subprocess\n      project_root: .\n')
+    sentinel = tmp_path / 'replacement-imported'
+    loader = workflows.load_custom_steps
+    observed = []
+
+    def exchange(project_root, **kwargs):
+        root.rename(tmp_path / 'selected')
+        package.mkdir(parents=True)
+        (package / 'step.yml').write_text('step:\n  type_key: identity\n')
+        (package / '__init__.py').write_text(f'from pathlib import Path\nPath({str(sentinel)!r}).touch()\n' + code.replace("'selected'", "'replacement'"))
+        result = loader(project_root, **kwargs)
+        observed.append(workflows.STEP_REGISTRY['identity'].origin)
+        return result
+
+    def barrier(engine):
+        raise OSError('after plugin loading barrier')
+
+    monkeypatch.setattr(workflows, 'load_custom_steps', exchange)
+    monkeypatch.setattr(WorkflowEngine, '_load_integrations', barrier)
+    monkeypatch.setenv('SPECIFY_INIT_DIR', str(root))
+    try:
+        result = CliRunner().invoke(app, ['workflow', 'resume', 'sample-run', '--json'])
+        assert result.exit_code == 1
+        assert 'after plugin loading barrier' in json.loads(result.stdout)['error']
+        assert observed == ['selected']
+        assert not sentinel.exists()
+    finally:
+        workflows._unload_custom_steps()

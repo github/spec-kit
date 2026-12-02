@@ -255,7 +255,9 @@ class TestLoadingBoundaries:
         assert isinstance(result.exception, SystemExit)
         assert "Run not found: some-run" in result.output
         if json_mode:
-            assert result.stdout == ""
+            payload = json.loads(result.stdout)
+            assert payload["status"] == "failed"
+            assert "Run not found: some-run" in payload["error"]
         assert "Traceback" not in result.output
         steps.assert_not_called()
         functions.assert_not_called()

@@ -2440,3 +2440,21 @@ def test_lifecycle_owned_directory_partial_acquisition_releases(tmp_path, monkey
     for fd in opened:
         with pytest.raises(OSError):
             os.fstat(fd)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX directory descriptor inheritance')
+def test_review9_search_descriptor_cloexec_preserves_flags_and_bad_fd(tmp_path):
+    import fcntl
+    from specify_cli._file_handles import _directory_cloexec, _source_directory_flags
+
+    fd = os.open(tmp_path, _source_directory_flags())
+    try:
+        flags = fcntl.fcntl(fd, fcntl.F_GETFD)
+        _directory_cloexec(fd)
+        assert fcntl.fcntl(fd, fcntl.F_GETFD) == flags | fcntl.FD_CLOEXEC
+        assert os.fstat(fd).st_ino == tmp_path.stat().st_ino
+    finally:
+        os.close(fd)
+    with pytest.raises(OSError) as error:
+        _directory_cloexec(fd)
+    assert error.value.errno == errno.EBADF

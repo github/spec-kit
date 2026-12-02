@@ -390,23 +390,27 @@ class Supervisor:
                 ):
                     raise OSError("Non-reaping process exit observation is unavailable")
                 if self.roots is not None:
-                    from .composition import bound_roots
-
-                    held = self.launch_roots.enter_context(bound_roots(self.metadata))
-                    if os.name != "nt":
-                        handoff = {
-                            role: owner.handle for role, owner in held.roots.items()
-                        }
-                        handoff.update(
-                            {
-                                role + "_identity": owner.identity
-                                for role, owner in held.roots.items()
-                            }
-                        )
-                        options["pass_fds"] = tuple(
-                            owner.handle for owner in held.roots.values()
-                        )
-                        args = [*args, json.dumps(handoff)]
+                    self.roots["project"].check_path()
+                    handoff = {}
+                    for role, owner in self.roots.items():
+                        handoff[role + "_identity"] = owner.identity
+                        if os.name == "nt":
+                            import _winapi
+                            process = _winapi.GetCurrentProcess()
+                            handle = _winapi.DuplicateHandle(process, owner.handle, process, 0, True, _winapi.DUPLICATE_SAME_ACCESS)
+                            self.launch_roots.callback(_winapi.CloseHandle, handle)
+                        else:
+                            handle = os.dup(owner.handle)
+                            self.launch_roots.callback(os.close, handle)
+                        handoff[role] = handle
+                    if os.name == "nt":
+                        startup = subprocess.STARTUPINFO()
+                        startup.lpAttributeList = {"handle_list": [handoff["source"], handoff["project"]]}
+                        options["startupinfo"] = startup
+                        options["close_fds"] = True
+                    else:
+                        options["pass_fds"] = (handoff["source"], handoff["project"])
+                    args = [*args, json.dumps(handoff)]
                 self.proc = subprocess.Popen(
                     args,
                     cwd=root,
@@ -417,6 +421,7 @@ class Supervisor:
                     bufsize=0,
                     **options,
                 )
+                self.launch_roots.close()
                 if os.name == "nt":
                     try:
                         self.job = _capture._start_in_job(self.proc)
@@ -558,6 +563,16 @@ class Supervisor:
                 exited = self.wait_exit(min(deadline, time.monotonic() + 2)) is not None
                 if not exited:
                     self.kill()
+                    complete = False
+                from ._subprocess_processes import quiescent
+
+                if not cancel and self.reader is not None:
+                    self.reader.join(max(0, min(1, deadline - time.monotonic())))
+                    complete &= self.drained and self.relay_error is None
+                self.kill()
+                try:
+                    complete &= quiescent(self.proc.pid, self.job, deadline - 1)
+                except (OSError, ValueError, TimeoutError):
                     complete = False
                 # Preserve time for termination and final drain within one budget.
                 drain_deadline = min(deadline - 1, time.monotonic() + 1)
@@ -861,11 +876,9 @@ def _home_origin(value, *, windows=None):
 
 def isolated_call(execution, occurrence):
     from .base import StepResult, StepStatus
-    from .composition import bound_roots
-
     binding = occurrence.node["binding"]
     metadata = binding["execution"]
-    held_roots = execution.root_stack.enter_context(bound_roots(metadata))
+    held_roots = execution.owners.bind(occurrence.node, metadata)
     env = os.environ.copy()
     # Trust, auth and user catalog/config paths use Path.home(). Resolve its
     # platform fallback now; the execution project must not select their origin.
@@ -895,13 +908,14 @@ def isolated_call(execution, occurrence):
         "nonce": uuid.uuid4().hex,
     }
     supervisor = Supervisor(execution)
-    supervisor.roots = held_roots.roots
+    supervisor.roots = held_roots
     supervisor.metadata = metadata
     timeout = metadata["timeout"]
     deadline = None if timeout is None else time.monotonic() + timeout
     normal = False
     revision = 0
     finalized = False
+    final_deadline = None
     lookup = StructuralLookup(occurrence)
 
     def check():
@@ -913,6 +927,8 @@ def isolated_call(execution, occurrence):
             ) from supervisor.relay_error
         if deadline is not None and time.monotonic() >= deadline:
             raise IsolationDeadlineExceeded("Isolated workflow timeout")
+        if final_deadline is not None and time.monotonic() >= final_deadline:
+            raise ProtocolError("Isolated workflow finalization deadline exceeded")
 
     for key in tuple(env):
         if key.upper() in {
@@ -1037,8 +1053,11 @@ def isolated_call(execution, occurrence):
                     )
                 revision += 1
                 channel.send(envelope("ack", identity, revision), check)
+                if local.node["phase"] == "done":
+                    execution.owners.release(local.node)
             elif kind == "finalize" and not finalized and not payload:
                 finalized = True
+                final_deadline = min(deadline, time.monotonic() + 2) if deadline is not None else time.monotonic() + 2
                 channel.send(envelope("ack", identity, revision), check)
             elif kind == "result" and finalized:
                 if (
@@ -1089,6 +1108,16 @@ def isolated_call(execution, occurrence):
                     )
                 ):
                     raise ProtocolError("Invalid workflow result contract")
+                from ._execution import durable_sequence_outcome
+
+                outcome, error = durable_sequence_outcome(occurrence.node["children"][0])
+                if occurrence.node["phase"] == "outputs" and outcome == "completed":
+                    valid = output["status"] == "completed" and payload["error"] is None
+                    valid |= output["status"] == "failed" and isinstance(payload["error"], str)
+                else:
+                    valid = outcome in {"failed", "paused", "aborted"} and output["status"] == outcome and payload["error"] == error
+                if not valid:
+                    raise ProtocolError("Worker result lacks matching durable progress")
                 # Require EOF, no additional frame, and successful direct worker exit.
                 try:
                     extra = channel.receive(check)
@@ -1096,7 +1125,7 @@ def isolated_call(execution, occurrence):
                     pass
                 else:
                     raise ProtocolError(f"Trailing worker message: {extra['kind']}")
-                exit_deadline = time.monotonic() + 2
+                exit_deadline = final_deadline
                 while (
                     supervisor.exit_code() is None and time.monotonic() < exit_deadline
                 ):

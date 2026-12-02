@@ -26,7 +26,40 @@ base = {
 }
 send(base)
 mode = sys.argv[1]
-if mode in {"boundary-inputs", "child-inputs", "rebind-definition", "rebind-root"}:
+if mode in {"forged-failed", "forged-paused", "finalize-no-result", "result-no-eof"}:
+    import os
+    import time
+
+    revision = 0
+    if mode == "result-no-eof":
+        for position, operation, changes in [
+            ([0, 0], "begin", {}),
+            ([0, 0], "finish", {"result": {"type": "boundary-probe", "output": {}, "status": "completed", "error": None}, "outcome": "completed", "error": None}),
+            ([], "outputs", {}),
+        ]:
+            revision += 1
+            send({**base, "kind": "transition", "revision": revision, "payload": {
+                "position": position, "operation": operation, "changes": changes,
+                "publish": False, "announce": False, "inputs": {} if position else None,
+            }})
+            receive()
+    send({**base, "kind": "finalize", "revision": revision})
+    receive()
+    if mode == "finalize-no-result":
+        time.sleep(10)
+        sys.exit(0)
+    status = mode.removeprefix("forged-") if mode.startswith("forged-") else "completed"
+    send({**base, "kind": "result", "revision": revision, "payload": {
+        "status": status, "error": None,
+        "output": {"workflow": "child", "status": status},
+    }})
+    if mode == "result-no-eof" and os.fork() == 0:
+        os.close(0)
+        os.close(2)
+        time.sleep(10)
+        os._exit(0)
+    sys.exit(0)
+elif mode in {"boundary-inputs", "child-inputs", "rebind-definition", "rebind-root"}:
     from copy import deepcopy
     from pathlib import Path
 
