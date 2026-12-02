@@ -271,6 +271,61 @@ def test_heading_slugs_use_rendered_link_text_and_entities(tracking_module):
         tracking_module._plan(REPO, FEATURE, "commit", TRACKING, docs, [])
 
 
+@pytest.mark.parametrize(("heading", "anchor", "incorrect"), [
+    ("API `__init__` and _Data_", "api-__init__-and-data", "api-init-and-data"),
+    ("API [`<Widget>`](api.md)", "api-widget", "api-"),
+    ("API `<!-- config -->`", "api----config---", "api-"),
+    ("API `` &amp; `__init__` ``", "api-amp-__init__", "api--init"),
+])
+def test_heading_slugs_preserve_code_spans(tracking_module, heading, anchor, incorrect):
+    docs = {**DOCS, "plan.md": f"## {heading}\n"}
+    mapping = TRACKING.replace("#technical-context", f"#{anchor}")
+    plan = tracking_module._plan(REPO, FEATURE, "commit", mapping, docs, [])
+    assert f"plan.md#{anchor}" in plan["milestone-validation"].body
+    wrong_mapping = TRACKING.replace("#technical-context", f"#{incorrect}")
+    with pytest.raises(tracking_module.TrackingError, match="Unknown plan.md anchor"):
+        tracking_module._plan(REPO, FEATURE, "commit", wrong_mapping, docs, [])
+
+
+@pytest.mark.parametrize("indent", ["    ", "\t"])
+@pytest.mark.parametrize(("file", "reference", "error"), [
+    ("spec.md", "- **FR-001**: Example requirement", "one definition"),
+    ("tasks.md", "- [ ] T002 Example task", "Unknown task ID"),
+])
+def test_indented_code_cannot_supply_definitions(tracking_module, indent, file, reference, error):
+    if file == "spec.md":
+        text = "## Scenarios\n\n"
+    else:
+        text = "- [ ] T001 Start\n- [ ] T003 Finish\n- [ ] T1000 Ship\n\n"
+        text += "## Examples\n\n"
+    text += f"{indent}{reference}\n"
+    docs = {**DOCS, file: text}
+    mapping = TRACKING.replace("T001..T003", "T001, T002, T003")
+    with pytest.raises(tracking_module.TrackingError, match=error):
+        tracking_module._plan(REPO, FEATURE, "commit", mapping, docs, [])
+    docs[file] += f"\n{reference}\n"
+    plan = tracking_module._plan(REPO, FEATURE, "commit", mapping, docs, [])
+    assert f"{file}?plain=1#L{len(docs[file].splitlines())})" in plan["milestone-validation"].body
+
+
+@pytest.mark.parametrize("example", [
+    "      - [ ] T002 Indented example\n",
+    "  ```markdown\n  - [ ] T002 Fenced example\n  ```\n",
+])
+def test_nested_list_tasks_remain_visible(tracking_module, example):
+    nested = "- [ ] T001 Start\n\n" + example
+    remaining = "- [ ] T003 Finish\n- [ ] T1000 Ship\n"
+    docs = {**DOCS, "tasks.md": nested + remaining}
+    mapping = TRACKING.replace("T001..T003", "T001, T002, T003")
+    with pytest.raises(tracking_module.TrackingError, match="Unknown task ID"):
+        tracking_module._plan(REPO, FEATURE, "commit", mapping, docs, [])
+
+    visible = nested + "\n    - [ ] T002 Nested task\n"
+    docs["tasks.md"] = visible + remaining
+    plan = tracking_module._plan(REPO, FEATURE, "commit", mapping, docs, [])
+    assert f"tasks.md?plain=1#L{len(visible.splitlines())})" in plan["milestone-validation"].body
+
+
 def test_untrusted_marker_does_not_authorize_reuse(tracking_module, project, github):
     root, feature = project
     marker = tracking_module._marker(FEATURE, "milestone-validation")

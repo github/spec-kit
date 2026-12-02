@@ -70,19 +70,42 @@ def _run(*args: str, root: Path, payload: str | None = None) -> str:
         raise TrackingError(f"{args[0]} failed: {exc.stderr.strip()}") from exc
 
 
+# CommonMark code spans close only at a backtick run of the same length.
+_CODE_SPAN = re.compile(r"(?<![\\`])(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_LIST_MARKER = re.compile(r"^ *(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?=\S)")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
 def _markdown_lines(text: str):
-    """Yield numbered Markdown lines outside fenced code and HTML comments."""
+    """Yield numbered Markdown lines outside code blocks and HTML comments."""
     fence = ""
+    fence_indent = 0
     in_comment = False
+    list_indents: list[int] = []
     for number, line in enumerate(text.splitlines(), 1):
-        token = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        expanded = line.expandtabs(4)
+        stripped = expanded.lstrip(" ")
+        indent = len(expanded) - len(stripped)
         if fence:
-            if token and token[1].startswith(fence) and not token[2].strip():
-                fence = ""
+            if not stripped or indent >= fence_indent:
+                token = _FENCE.match(expanded[fence_indent:])
+                if token and token[1].startswith(fence) and not token[2].strip():
+                    fence = ""
+                continue
+            # A fence inside a list ends when the document leaves that item.
+            fence = ""
+        if not stripped:
             continue
-        if not in_comment and token:
-            fence = token[1]
-            continue
+        if not in_comment:
+            while list_indents and indent < list_indents[-1]:
+                list_indents.pop()
+            container_indent = list_indents[-1] if list_indents else 0
+            if indent - container_indent >= 4:
+                continue
+            token = _FENCE.match(expanded[container_indent:])
+            if token:
+                fence, fence_indent = token[1], container_indent
+                continue
         visible = []
         while line:
             if in_comment:
@@ -90,23 +113,44 @@ def _markdown_lines(text: str):
                 if not end:
                     break
                 in_comment = False
+                continue
+            comment = line.find("<!--")
+            code = _CODE_SPAN.search(line)
+            if code and (comment == -1 or code.start() < comment):
+                visible.append(line[:code.end()])
+                line = line[code.end():]
             else:
                 before, start, line = line.partition("<!--")
                 visible.append(before)
                 in_comment = bool(start)
-        if visible:
-            yield number, "".join(visible)
+        active = "".join(visible)
+        if active.strip():
+            item = _LIST_MARKER.match(active.expandtabs(4))
+            if item:
+                list_indents.append(item.end())
+            yield number, active
 
 
 def _heading_slug(markdown: str) -> str:
-    # Render inline link labels, discard tags, and decode entities before
-    # applying the GFM fragment punctuation and space rules.
+    # Render inline markup outside code spans. Values inside code keep their
+    # literal underscores, entities, and tag-like text.
+    code_spans: list[str] = []
+
+    def store_code(match: re.Match[str]) -> str:
+        value = match[2]
+        if value.startswith(" ") and value.endswith(" ") and value.strip(" "):
+            value = value[1:-1]
+        code_spans.append(value)
+        return f"\x00{len(code_spans) - 1}\x00"
+
+    markdown = _CODE_SPAN.sub(store_code, markdown.replace("\x00", "\ufffd"))
     markdown = re.sub(r"!?\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)", r"\1", markdown)
     markdown = re.sub(r"!?\[([^\[\]]*)\]\[[^\]]*\]", r"\1", markdown)
     markdown = re.sub(r"<((?:https?://|mailto:)[^<>]+)>", r"\1", markdown)
     markdown = re.sub(r"</?[A-Za-z][^<>]*>", "", markdown)
     markdown = re.sub(r"(?<!\w)(_{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", markdown)
-    return re.sub(r"[^\w -]", "", unescape(markdown).lower()).replace(" ", "-")
+    plain = re.sub(r"\x00([0-9]+)\x00", lambda match: code_spans[int(match[1])], unescape(markdown))
+    return re.sub(r"[^\w -]", "", plain.lower()).replace(" ", "-")
 
 
 def _anchors(text: str) -> set[str]:
