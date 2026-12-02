@@ -10,10 +10,41 @@ The first caller is released in a ``finally`` block. A completion
 event is followed by a bounded join before that worker is treated as
 terminated. Only workers that started are joined. A release-file
 failure does not skip those joins or replace the original failure.
+
+The module logs the counts and outcomes it actually observed. It does not
+emit a fixed success line.
+
+Reproduction
+------------
+
+Use this file byte for byte on each source. Create a separate editable
+environment for each source (``python -m venv .venv``, then
+``pip install -e ".[test]"``). Point that environment at that source only.
+From the source, run this module by itself. That invokes public
+``WorkflowEngine.resume`` and does not import the private lock modules::
+
+    python -m pytest tests/workflows/test_resume_public_regression.py --log-cli-level=INFO
+
+On Windows the interpreter is ``.venv\\Scripts\\python.exe``.
+``--log-cli-level=INFO`` turns on pytest's live logging. The
+``public-resume-regression`` line prints the same-run effect count, the
+distinct-run effect count, the competing resume outcome, the ownership
+refusal result, and whether the other run completed while the first resume
+stayed suspended.
+
+Negative outcome, on upstream without the ownership change: collection
+succeeds, the same run records more than one effect, the competing resume
+is not refused, and pytest exits nonzero on the same-run effect assertion.
+
+Positive outcome, on the tree that refuses a second owner: collection
+succeeds, the same run records one effect, the competing resume is an
+``OSError`` whose text contains ``already held``, the other run completed
+while the first resume stayed suspended, and pytest exits 0.
 """
 
 from __future__ import annotations
 
+import logging
 import sys
 import threading
 from pathlib import Path
@@ -23,6 +54,8 @@ import pytest
 
 from specify_cli.workflows.base import RunStatus
 from specify_cli.workflows.engine import RunState, WorkflowDefinition, WorkflowEngine
+
+logger = logging.getLogger(__name__)
 
 # Observation waits stay inside this bound. The in-load wait is only a
 # backstop so ``finally`` releases the caller before the backstop fires.
@@ -88,6 +121,24 @@ def _lines(path: Path) -> list[str]:
     if not path.exists():
         return []
     return [line for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def _observed_outcome(value: object) -> str:
+    """Format the competing resume result this process recorded."""
+    if isinstance(value, RunState):
+        return f"RunState:{value.status.name}"
+    if isinstance(value, BaseException):
+        return f"{type(value).__name__}:{value}"
+    if value is None:
+        return "absent"
+    return type(value).__name__
+
+
+def _ownership_refusal(value: object) -> str:
+    """Format an ownership OSError, or none when resume was not refused."""
+    if isinstance(value, OSError):
+        return f"{type(value).__name__}:{value}"
+    return "none"
 
 
 class _PausedLoadBarrier:
@@ -238,6 +289,23 @@ def test_public_resume_rejects_a_second_owner_and_allows_another_run(
                     cleanup_error = exc
         if pending is None and cleanup_error is not None:
             raise cleanup_error
+
+    same_run_effects = _lines(log_a)
+    distinct_run_effects = _lines(log_b)
+    competing = outcomes.get("second")
+    logger.info(
+        "public-resume-regression same_run_effect_count=%s same_run_effects=%s "
+        "distinct_run_effect_count=%s distinct_run_effects=%s "
+        "competing_resume_outcome=%s ownership_refusal=%s "
+        "other_completed_while_first_suspended=%s",
+        len(same_run_effects),
+        same_run_effects,
+        len(distinct_run_effects),
+        distinct_run_effects,
+        _observed_outcome(competing),
+        _ownership_refusal(competing),
+        other_completed_while_held,
+    )
 
     observed = {key: type(value).__name__ for key, value in outcomes.items()}
     assert other_completed_while_held, (
