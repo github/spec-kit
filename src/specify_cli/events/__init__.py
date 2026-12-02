@@ -2555,13 +2555,15 @@ def _remove_toml_entries(dst: Path, *, project_root: Path) -> bool:
     return False
 
 
-def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]]:
-    """Read owned, correctly routed dispatcher handlers from Copilot hooks."""
+def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]] | None:
+    """Read owned, correctly routed handlers, or None for unreadable config."""
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
         return {}
     existing = _load_user_json(project_root / config_file)
-    hooks = existing.get("hooks", {}) if existing is not None else {}
+    if existing is None:
+        return None
+    hooks = existing.get("hooks", {})
     if not isinstance(hooks, dict):
         return {}
     target = "windows" if os.name == "nt" else "posix"
@@ -2573,6 +2575,8 @@ def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path
             continue
         for entry in entries:
             if not isinstance(entry, dict) or entry.get(_SPECKIT_MARKER) is not True:
+                continue
+            if entry.get("type", "command") != "command":
                 continue
             command = entry.get(field)
             if not isinstance(command, str):

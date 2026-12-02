@@ -1689,6 +1689,77 @@ class TestCopilotDispatchSettings:
         assert _SECRET_OUTPUT not in log
 
 
+@pytest.mark.parametrize("action", ["install", "upgrade"])
+@pytest.mark.parametrize("case", ["default", "disabled-present", "disabled-absent", "disabled-dangling", "empty-override"])
+def test_copilot_hook_preflight_with_symlinked_directory(tmp_path, action, case):
+    from tests.specify_cli.integrations._helpers import _init_project, _run_in_project, _symlink_or_skip, _tree
+
+    if action == "install":
+        project = _init_project(tmp_path, "claude")
+        # Install would recreate missing shared infrastructure before setup.
+        (project / ".specify/templates/plan-template.md").unlink()
+    else:
+        project = _init_project(tmp_path, "copilot", "--events false")
+        # A forced upgrade would overwrite this template and skill before hooks.
+        (project / ".specify/templates/plan-template.md").write_text("local template\n", encoding="utf-8")
+        (project / ".github/skills/speckit-plan/SKILL.md").write_text("local skill\n", encoding="utf-8")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "sentinel").write_text("outside file\n", encoding="utf-8")
+    config = outside / "speckit.json"
+    if case == "disabled-present":
+        config.write_text('{"hooks":{"sessionStart":[{"__speckit_event__":true}]}}\n', encoding="utf-8")
+    elif case == "disabled-dangling":
+        _symlink_or_skip(config, outside / "missing.json")
+    hooks = project / ".github/hooks"
+    hooks.parent.mkdir(exist_ok=True)
+    _symlink_or_skip(hooks, outside, directory=True)
+
+    args = ["integration", action, "copilot", "--force"]
+    if case.startswith("disabled-") and action == "install":
+        args.append("--integration-options=--events false")
+    elif not case.startswith("disabled-") and action == "upgrade":
+        args.append("--integration-options=")  # Clear the persisted --events false.
+    if case == "empty-override":
+        (project / ".specify/integration-events.yml").write_text(
+            "integrations:\n  copilot:\n    events: {}\n", encoding="utf-8",
+        )
+
+    before_project, before_outside = _tree(project), _tree(outside)
+    result = _run_in_project(project, args)
+    if case in ("default", "disabled-present"):
+        assert result.exit_code == 1, result.output
+        assert _tree(project) == before_project
+        output = " ".join(result.output.replace("\\", "/").split())
+        assert ".github/hooks/speckit.json (symlinked at .github/hooks)" in output
+        assert "No files were changed." in output
+    else:
+        assert result.exit_code == 0, result.output
+        assert (project / ".github/skills/speckit-plan/SKILL.md").is_file()
+        assert not (project / ".specify/events.py").exists()
+    assert hooks.is_symlink()
+    assert _tree(outside) == before_outside
+
+
+def test_copilot_hook_preflight_rejects_symlinked_dispatcher(tmp_path):
+    from tests.specify_cli.integrations._helpers import _init_project, _run_in_project, _symlink_or_skip, _tree
+
+    project = _init_project(tmp_path, "copilot", "--events false")
+    outside = tmp_path / "outside.py"
+    outside.write_bytes(b"# outside\n")
+    _symlink_or_skip(project / ".specify/events.py", outside)
+    (project / ".specify/templates/plan-template.md").write_text("local template\n", encoding="utf-8")
+    before = _tree(project)
+
+    result = _run_in_project(project, ["integration", "upgrade", "copilot", "--force", "--integration-options="])
+
+    assert result.exit_code == 1, result.output
+    assert _tree(project) == before
+    assert outside.read_bytes() == b"# outside\n"
+    assert "No files were changed." in result.output
+
+
 @pytest.fixture
 def context_delivery_install(tmp_path):
     from specify_cli.events import install_integration_events, resolve_events
@@ -1710,6 +1781,7 @@ def test_copilot_context_delivery_install(tmp_path, context_delivery_install):
     copilot = context_delivery_install
     native = json.loads((tmp_path / copilot.events_config_file).read_text(encoding="utf-8"))
     entry = native["hooks"]["sessionStart"][0]
+    assert entry["type"] == "command"
     assert entry["__speckit_event__"] is True
     assert all(ADDITIONAL_CONTEXT_HANDLER in entry[field] for field in ("bash", "powershell"))
     assert copilot.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
@@ -1717,7 +1789,7 @@ def test_copilot_context_delivery_install(tmp_path, context_delivery_install):
 
 
 @pytest.mark.parametrize("damage", [
-    "malformed", "jsonc", "wrong_native_event", "wrong_command", "wrong_canonical_event",
+    "wrong_native_event", "wrong_type", "null_type", "wrong_command", "wrong_canonical_event",
     "wrong_envelope", "unmarked", "marker_not_true", "stale_dispatcher", "modified_dispatcher",
 ])
 def test_copilot_context_delivery_rejects_damaged_install(tmp_path, context_delivery_install, damage):
@@ -1729,6 +1801,10 @@ def test_copilot_context_delivery_rejects_damaged_install(tmp_path, context_deli
     entry = native["hooks"]["sessionStart"][0]
     if damage == "wrong_native_event":
         native["hooks"]["sessionEnd"] = native["hooks"].pop("sessionStart")
+    elif damage == "wrong_type":
+        entry["type"] = "prompt"
+    elif damage == "null_type":
+        entry["type"] = None
     elif damage in ("wrong_command", "wrong_canonical_event", "wrong_envelope"):
         original, replacement = {
             "wrong_command": (ADDITIONAL_CONTEXT_HANDLER, "other-handler"),
@@ -1745,8 +1821,7 @@ def test_copilot_context_delivery_rejects_damaged_install(tmp_path, context_deli
         dispatcher = tmp_path / ".specify/events.py"
         dispatcher.write_text("# stale\n" if damage == "stale_dispatcher" else
                               dispatcher.read_text(encoding="utf-8") + "# modified\n", encoding="utf-8")
-    content = {"malformed": "{", "jsonc": '{// comment\n"hooks": {}}'}.get(damage, json.dumps(native))
-    path.write_text(content, encoding="utf-8")
+    path.write_text(json.dumps(native), encoding="utf-8")
     error = context_delivery_error(copilot, tmp_path)
     assert "missing or outdated" in error
     assert "specify integration upgrade copilot" in error
@@ -1793,8 +1868,33 @@ def test_copilot_context_delivery_reader_maps_owned_handlers(tmp_path, context_d
     }
 
 
-@pytest.mark.parametrize("content", ['[]', '{"hooks": []}', '{"hooks": {"sessionStart": {}}}'])
-def test_copilot_context_delivery_reader_rejects_non_object_or_invalid_hooks(
+@pytest.mark.parametrize("content", ["{", '{// comment\n"hooks": {}}', "[]"], ids=["malformed", "jsonc", "non-object"])
+def test_copilot_context_delivery_unreadable_config_requires_repair(tmp_path, context_delivery_install, content):
+    from specify_cli.events import context_delivery_error
+
+    copilot = context_delivery_install
+    path = tmp_path / copilot.events_config_file
+    path.write_text(content, encoding="utf-8")
+    error = context_delivery_error(copilot, tmp_path)
+    assert "native events config '.github/hooks/speckit.json' could not be read" in error
+    assert "Fix '.github/hooks/speckit.json' or move it aside, then run 'specify integration upgrade copilot'." in error
+    assert copilot.installed_event_handlers(tmp_path) is None
+    assert path.read_text(encoding="utf-8") == content
+
+
+def test_copilot_context_delivery_missing_config_only_requires_upgrade(tmp_path, context_delivery_install):
+    from specify_cli.events import context_delivery_error
+
+    copilot = context_delivery_install
+    (tmp_path / copilot.events_config_file).unlink()
+    error = context_delivery_error(copilot, tmp_path)
+    assert "missing or outdated" in error
+    assert "Run 'specify integration upgrade copilot'." in error
+    assert copilot.installed_event_handlers(tmp_path) == {}
+
+
+@pytest.mark.parametrize("content", ['{"hooks": []}', '{"hooks": {"sessionStart": {}}}'])
+def test_copilot_context_delivery_reader_rejects_invalid_hooks(
     tmp_path, context_delivery_install, content
 ):
     from specify_cli.events import context_delivery_error

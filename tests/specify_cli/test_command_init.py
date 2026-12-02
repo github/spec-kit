@@ -157,8 +157,9 @@ def test_init_copilot_refuses_symlinked_hooks_dir(tmp_path, monkeypatch):
     ])
 
     assert result.exit_code != 0, result.output
-    assert "Refusing to record symlinked manifest path:" in result.output
-    assert ".github/hooks/speckit.json (symlinked at .github/hooks)" in result.output
+    output = " ".join(result.output.replace("\\", "/").split())
+    assert "Refusing to record symlinked manifest path:" in output
+    assert ".github/hooks/speckit.json (symlinked at .github/hooks)" in output
     assert hooks.is_symlink()
     assert not list(outside.iterdir())
 

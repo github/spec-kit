@@ -663,6 +663,25 @@ class CopilotIntegration(IntegrationBase):
             )
         return updated
 
+    def preflight_setup(
+        self,
+        project_root: Path,
+        parsed_options: dict[str, Any] | None = None,
+        *,
+        script_type: str | None = None,
+    ) -> None:
+        """Reject unsafe event destinations before the CLI writes files."""
+        from ...events import EVENTS_DISPATCHER_REL, _ensure_safe_destination, resolve_events
+
+        events = resolve_events(self.key, self.config, project_root, parsed_options)
+        writes_hooks = any(event in self.CANONICAL_TO_NATIVE for event in events)
+        config_path = project_root / self.events_config_file
+        if writes_hooks:
+            _ensure_safe_destination(project_root / EVENTS_DISPATCHER_REL, project_root)
+        # An empty event map still removes old hooks if the config exists.
+        if writes_hooks or config_path.exists():
+            _ensure_safe_destination(config_path, project_root)
+
     def setup(
         self,
         project_root: Path,
