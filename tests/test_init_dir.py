@@ -190,6 +190,7 @@ def test_composes_with_target_feature_json(tmp_path: Path) -> None:
     (web / ".specify" / "feature.json").write_text(
         '{"feature_directory": "specs/004-fj"}'
     )
+    (web / "specs" / "004-fj").mkdir(parents=True)
     env = {**_clean_env(), "SPECIFY_INIT_DIR": str(web)}
     result = _bash("get_feature_paths", cwd=tmp_path, env=env)
     assert result.returncode == 0, result.stderr

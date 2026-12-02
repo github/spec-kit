@@ -85,6 +85,8 @@ def plan_repo(tmp_path: Path) -> Path:
     _install_bash_scripts(repo)
     _install_ps_scripts(repo)
     _write_feature_json(repo)
+    # A persisted pointer must name an existing directory (#5566).
+    (repo / "specs" / "001-my-feature").mkdir(parents=True)
     return repo
 
 
@@ -116,7 +118,7 @@ def test_setup_plan_creates_plan_when_missing(plan_repo: Path) -> None:
 def test_setup_plan_preserves_existing_plan(plan_repo: Path) -> None:
     """Rerun must not overwrite an existing plan.md."""
     feat = plan_repo / "specs" / "001-my-feature"
-    feat.mkdir(parents=True)
+    feat.mkdir(parents=True, exist_ok=True)
     existing_content = "# My carefully authored plan\n\nDo not overwrite me.\n"
     (feat / "plan.md").write_text(existing_content, encoding="utf-8")
 
@@ -138,7 +140,7 @@ def test_setup_plan_preserves_existing_plan(plan_repo: Path) -> None:
 def test_setup_plan_skip_message_on_stderr_in_json_mode(plan_repo: Path) -> None:
     """In --json mode, status messages must go to stderr, not stdout."""
     feat = plan_repo / "specs" / "001-my-feature"
-    feat.mkdir(parents=True)
+    feat.mkdir(parents=True, exist_ok=True)
     (feat / "plan.md").write_text("# existing\n", encoding="utf-8")
 
     script = plan_repo / ".specify" / "scripts" / "bash" / "setup-plan.sh"
@@ -206,7 +208,7 @@ def test_ps_setup_plan_preserves_existing_plan(plan_repo: Path, feature_name: st
     """Rerun must not overwrite an existing plan.md."""
     _write_feature_json(plan_repo, f"specs/{feature_name}")
     feat = plan_repo / "specs" / feature_name
-    feat.mkdir(parents=True)
+    feat.mkdir(parents=True, exist_ok=True)
     existing_content = "# My carefully authored plan\n\nDo not overwrite me.\n"
     (feat / "plan.md").write_text(existing_content, encoding="utf-8")
 
@@ -234,6 +236,7 @@ def test_ps_setup_plan_does_not_match_another_features_plan(plan_repo: Path) -> 
     """A wildcard-shaped feature path must not match a neighboring plan."""
     feature_name = "001-my-feature [v2]"
     _write_feature_json(plan_repo, f"specs/{feature_name}")
+    (plan_repo / "specs" / feature_name).mkdir(parents=True)
     neighbor = plan_repo / "specs" / "001-my-feature v"
     neighbor.mkdir(parents=True)
     existing_content = "# Another feature's plan\n"
