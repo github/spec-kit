@@ -110,7 +110,7 @@ def _remove_created(
 
 
 def _require_owner_only(fd: int, info: os.stat_result, name: str) -> None:
-    """Refuse a new, still-empty file that someone other than its owner can open.
+    """Refuse a new, still-empty file or directory that someone other than its owner can open.
 
     Group or other mode bits mean the filesystem ignored the creation mode, and a
     different owner means it mapped ownership. On
@@ -135,7 +135,7 @@ def _require_owner_only(fd: int, info: os.stat_result, name: str) -> None:
     if sys.platform == "darwin" and _has_inherited_allow_entry(fd):
         raise PermissionError(
             errno.EACCES,
-            f"Refusing to write {name}: its directory's inheritable ACL entries allow "
+            f"Refusing {name}: its directory's inheritable ACL entries allow "
             "others access",
         )
 

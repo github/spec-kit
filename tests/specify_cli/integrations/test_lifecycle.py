@@ -1817,7 +1817,9 @@ def test_journal_explains_a_temp_dir_that_cannot_hold_private_snapshots(tmp_path
     from specify_cli.integrations import _lifecycle, installer
 
     def refuse(**kwargs):
-        raise PermissionError(13, "volume does not keep access-control lists")
+        error = PermissionError(13, "volume does not keep access-control lists")
+        error.add_note("Could not remove empty directory /tmp/speckit-x")
+        raise error
 
     monkeypatch.setattr(_lifecycle, "private_mkdtemp", refuse)
     root = tmp_path / "project"
@@ -1828,6 +1830,25 @@ def test_journal_explains_a_temp_dir_that_cannot_hold_private_snapshots(tmp_path
             ran.append(True)
     assert not ran
     assert "access-control lists" in str(raised.value)
+    # A note left by cleanup reaches the user.
+    assert "Could not remove empty directory /tmp/speckit-x" in str(raised.value)
+
+
+def test_journal_reports_a_replaced_snapshot_directory_as_an_install_error(tmp_path, monkeypatch):
+    """A FileHelperError (a ValueError) is reported as an install error, without TMPDIR advice."""
+    from specify_cli.file_helper import FileHelperError
+    from specify_cli.integrations import _lifecycle, installer
+
+    def replaced(**kwargs):
+        raise FileHelperError("Another process replaced the new directory speckit-x")
+
+    monkeypatch.setattr(_lifecycle, "private_mkdtemp", replaced)
+    root = tmp_path / "project"
+    (root / ".specify").mkdir(parents=True)
+    with pytest.raises(installer.IntegrationInstallError, match="replaced the new directory") as raised:
+        with _lifecycle._journalled(root, [root / ".specify"], [], {"retained": False}):
+            pass
+    assert "TMPDIR" not in str(raised.value)
 
 
 def test_journal_passes_on_other_temp_dir_failures_unchanged(tmp_path, monkeypatch):
