@@ -808,6 +808,60 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         assert "_dir/speckit.git.commit.md" in text
         assert "note: _/speckit-plan_" in text
 
+    def test_em_dash_and_dash_separated_prose_after_paths(self, tmp_path):
+        """Normalize speckit.* commands separated from prose paths by dashes."""
+        assert (
+            hyphenate_command_refs('"Read docs/setup.md — speckit.plan"')
+            == '"Read docs/setup.md — speckit-plan"'
+        )
+        assert (
+            hyphenate_command_refs('"Read docs/setup.md—speckit.plan"')
+            == '"Read docs/setup.md—speckit-plan"'
+        )
+        assert (
+            hyphenate_command_refs('"Read docs/setup.md – speckit.plan"')
+            == '"Read docs/setup.md – speckit-plan"'
+        )
+        assert (
+            hyphenate_command_refs('"Read docs/setup.md -- speckit.plan"')
+            == '"Read docs/setup.md -- speckit-plan"'
+        )
+        assert (
+            hyphenate_command_refs('"Read docs/setup.md - speckit.plan"')
+            == '"Read docs/setup.md - speckit-plan"'
+        )
+        assert (
+            hyphenate_command_refs('"Read docs/speckit.setup.md — speckit.plan"')
+            == '"Read docs/speckit.setup.md — speckit-plan"'
+        )
+
+        for preserved in (
+            '"docs/notes — draft/speckit.git.commit.md"',
+            '"docs/speckit.demo.md — notes"',
+            '"scripts/v1.0 - speckit.git.commit.sh"',
+        ):
+            assert hyphenate_command_refs(preserved) == preserved
+
+        fm_out = _hyphenate_frontmatter_refs(
+            {
+                "note": "Read docs/setup.md — speckit.plan",
+                "dir_dash": "docs/notes — draft/speckit.git.commit.md",
+            }
+        )
+        assert fm_out == {
+            "note": "Read docs/setup.md — speckit-plan",
+            "dir_dash": "docs/notes — draft/speckit.git.commit.md",
+        }
+
+        text = self._register_junie_command(
+            tmp_path,
+            "git",
+            '"Read docs/setup.md — speckit.plan".\n',
+            frontmatter='note: "Read docs/setup.md — speckit.plan"\n',
+        )
+        assert '"Read docs/setup.md — speckit-plan".' in text
+        assert "note: Read docs/setup.md — speckit-plan" in text
+
     def test_junie_hook_instruction_injection(self):
         """Verify junie injects the dot-to-hyphen note for hooks."""
         junie = get_integration("junie")

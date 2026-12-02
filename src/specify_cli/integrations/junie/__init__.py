@@ -360,6 +360,9 @@ def _is_standalone_path(
     base = inner[last_sep + 1 :]
     if not base:
         return False
+    for sep in ("\u2014", "\u2013", "\u2192"):
+        if sep in base and "speckit." in base.split(sep, 1)[1]:
+            return False
     if " " not in base:
         return True
 
@@ -369,6 +372,19 @@ def _is_standalone_path(
     if any(
         w.endswith(",") and "." in w[:-1] and w[:-1].rsplit(".", 1)[-1].isalpha()
         for w in words[:-1]
+    ):
+        return False
+    if len(words) >= 3 and any(
+        (
+            w == "--"
+            or (
+                w == "-"
+                and "." in words[idx]
+                and words[idx].rsplit(".", 1)[-1].isalpha()
+            )
+        )
+        and any("speckit." in after for after in words[idx + 2 :])
+        for idx, w in enumerate(words[1:-1])
     ):
         return False
     if len(words) >= 3 and any(
