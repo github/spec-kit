@@ -549,7 +549,11 @@ def _emit_event_stdout(output: str, envelope: str, native_event: str = "") -> No
         # harmlessly ignored on pre_tool/post_agent).
         sys.stdout.write(json.dumps({"decision": "allow", "hook_specific_output": {"additional_context": output}}) + "\n")
         return
-    sys.stdout.write(output)
+    # Match the generated dispatcher's plain-output path above.
+    if hasattr(sys.stdout, "buffer"):
+        sys.stdout.buffer.write(output.encode("utf-8"))
+    else:
+        sys.stdout.write(output)
 
 
 # -- Sourcing events map (CLI/Orchestration domain) -------------------------

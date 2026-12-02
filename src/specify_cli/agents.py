@@ -102,7 +102,10 @@ class CommandRegistrar:
         Returns:
             Tuple of (frontmatter_dict, body_content)
         """
-        if not content.startswith("---"):
+        # A UTF-8 BOM before the opening delimiter is an encoding marker, not
+        # content. Inputs without frontmatter are still returned unchanged.
+        text = content.removeprefix("\ufeff")
+        if not text.startswith("---"):
             return {}, content
 
         # The closing delimiter is a line that is exactly ``---`` (a YAML
@@ -113,7 +116,7 @@ class CommandRegistrar:
         # which truncates the frontmatter and spills the remainder into the
         # body. Match on line boundaries instead, mirroring the line-anchored
         # scan in ``VibeIntegration._inject_frontmatter_flag``.
-        lines = content.splitlines(keepends=True)
+        lines = text.splitlines(keepends=True)
         end_line = next(
             (i for i in range(1, len(lines)) if lines[i].rstrip() == "---"),
             None,
@@ -344,13 +347,15 @@ class CommandRegistrar:
         if self._has_illegal_toml_control(body):
             toml_lines.append(f"prompt = {self._render_basic_toml_string(body)}")
         elif '"""' not in body and "\\" not in body:
-            toml_lines.append('prompt = """')
-            toml_lines.append(body)
-            toml_lines.append('"""')
+            if body.endswith('"'):
+                toml_lines.append('prompt = """\n' + body + '\\\n"""')
+            else:
+                toml_lines.append('prompt = """\n' + body + '"""')
         elif "'''" not in body:
-            toml_lines.append("prompt = '''")
-            toml_lines.append(body)
-            toml_lines.append("'''")
+            if body.endswith("'"):
+                toml_lines.append(f"prompt = {self._render_basic_toml_string(body)}")
+            else:
+                toml_lines.append("prompt = '''\n" + body + "'''")
         else:
             toml_lines.append(f"prompt = {self._render_basic_toml_string(body)}")
 
@@ -544,6 +549,14 @@ class CommandRegistrar:
             )
 
         script_command = scripts.get(script_variant) if script_variant else None
+        if rewrite_paths:
+            body = CommandRegistrar.rewrite_project_relative_paths(
+                body, extension_id=extension_id
+            )
+            if script_command:
+                script_command = CommandRegistrar.rewrite_project_relative_paths(
+                    script_command, extension_id=extension_id
+                )
         if script_command:
             if script_variant == "py":
                 script_command = IntegrationBase.build_python_invocation(
@@ -554,10 +567,6 @@ class CommandRegistrar:
 
         body = body.replace("{ARGS}", "$ARGUMENTS").replace("__AGENT__", agent_name)
 
-        if rewrite_paths:
-            return CommandRegistrar.rewrite_project_relative_paths(
-                body, extension_id=extension_id
-            )
         return body
 
     def _convert_argument_placeholder(

@@ -69,6 +69,25 @@ def test_template_renders_python_invocation(name: str):
     ), f"{name} did not render a Python invocation"
 
 
+@pytest.mark.parametrize("interpreter", [
+    "scripts/python-launcher", "./scripts/Python runtime/python",
+    "../../scripts/python-launcher", "/scripts/python-launcher",
+    "memory/python-launcher", "templates/python-launcher",
+])
+def test_template_path_rewriting_preserves_interpreter_override(tmp_path, monkeypatch, interpreter):
+    monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", interpreter)
+    content = (
+        "---\nscripts:\n  py: scripts/python/setup_plan.py --json\n---\n"
+        "{SCRIPT}\nRead templates/plan-template.md.\n"
+    )
+    result = IntegrationBase.process_template(content, "agent", "py", project_root=tmp_path)
+    expected = IntegrationBase.build_python_invocation(
+        ".specify/scripts/python/setup_plan.py --json", tmp_path
+    )
+    assert f"\n{expected}\n" in result
+    assert "Read .specify/templates/plan-template.md." in result
+
+
 def test_py_missing_variant_rejects_opposite_shell_only():
     opposite_variant = "sh" if os.name == "nt" else "ps"
     opposite_command = (

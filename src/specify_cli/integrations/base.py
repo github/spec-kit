@@ -1148,16 +1148,21 @@ class IntegrationBase(ABC):
         """Process a raw command template into agent-ready content.
 
         Performs the same transformations as the release script:
-        1. Select ``scripts.<script_type>`` from YAML frontmatter, falling
+        1. Rewrite template paths before inserting the selected interpreter
+        2. Select ``scripts.<script_type>`` from YAML frontmatter, falling
            back to a runnable platform shell or Python variant when unavailable
-        2. Replace ``{SCRIPT}`` with the extracted script command
-        3. Strip ``scripts:`` section from frontmatter
-        4. Replace ``{ARGS}`` and ``$ARGUMENTS`` with *arg_placeholder*
-        5. Replace ``__AGENT__`` with *agent_name*
-        6. Rewrite paths: ``scripts/`` → ``.specify/scripts/`` etc.
+        3. Replace ``{SCRIPT}`` with the extracted script command
+        4. Strip ``scripts:`` section from frontmatter
+        5. Replace ``{ARGS}`` and ``$ARGUMENTS`` with *arg_placeholder*
+        6. Replace ``__AGENT__`` with *agent_name*
         7. Replace ``__SPECKIT_COMMAND_<NAME>__`` with invocation strings
         """
-        # 1. Extract script command from frontmatter
+        from specify_cli.agents import CommandRegistrar
+
+        # Interpreter overrides are user paths, not template resources.
+        content = CommandRegistrar.rewrite_project_relative_paths(content)
+
+        # 2. Extract script command from frontmatter
         script_commands: dict[str, str] = {}
         script_pattern = re.compile(r"^\s*([A-Za-z0-9_-]+):\s*(.+)$")
         # Find the scripts: block
@@ -1189,7 +1194,7 @@ class IntegrationBase(ABC):
 
         script_command = script_commands.get(selected_script_type, "")
 
-        # 2. Replace {SCRIPT}
+        # 3. Replace {SCRIPT}
         if script_command:
             # For the Python script type, prefix the resolved interpreter so
             # the command is portable (``.py`` files are not directly
@@ -1200,7 +1205,7 @@ class IntegrationBase(ABC):
                 )
             content = content.replace("{SCRIPT}", script_command)
 
-        # 3. Strip scripts: section from frontmatter
+        # 4. Strip scripts: section from frontmatter
         lines = content.splitlines(keepends=True)
         output_lines: list[str] = []
         in_frontmatter = False
@@ -1228,21 +1233,14 @@ class IntegrationBase(ABC):
             output_lines.append(line)
         content = "".join(output_lines)
 
-        # 4. Replace {ARGS} and $ARGUMENTS
+        # 5. Replace {ARGS} and $ARGUMENTS
         content = content.replace("{ARGS}", arg_placeholder)
         content = content.replace("$ARGUMENTS", arg_placeholder)
 
-        # 5. Replace __AGENT__
+        # 6. Replace __AGENT__
         content = content.replace("__AGENT__", agent_name)
 
-        # 6. Rewrite paths — delegate to the shared implementation in
-        #    CommandRegistrar so extension-local paths are preserved and
-        #    boundary rules stay consistent across the codebase.
-        from specify_cli.agents import CommandRegistrar
-
-        content = CommandRegistrar.rewrite_project_relative_paths(content)
-
-        # 8. Replace __SPECKIT_COMMAND_<NAME>__ with invocation strings
+        # 7. Replace __SPECKIT_COMMAND_<NAME>__ with invocation strings
         invocation_prefix = get_invocation_prefix(
             agent_name, invoke_separator == "-"
         )

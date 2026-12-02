@@ -33,6 +33,42 @@ def test_py_variant_prefixes_interpreter(tmp_path, monkeypatch):
     assert "{SCRIPT}" not in body
 
 
+@pytest.mark.parametrize("interpreter", [
+    "scripts/python-launcher", "./scripts/Python runtime/python",
+    "../../scripts/python-launcher", "/scripts/python-launcher",
+    "memory/python-launcher", "templates/python-launcher",
+])
+def test_skill_path_rewriting_preserves_interpreter_override(tmp_path, monkeypatch, interpreter):
+    from specify_cli.integrations.base import IntegrationBase
+
+    monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", interpreter)
+    save_init_options(tmp_path, {"script": "py"})
+    body = CommandRegistrar.resolve_skill_placeholders(
+        "codex", FRONTMATTER, "{SCRIPT}\nRead templates/plan-template.md.", tmp_path
+    )
+    expected = IntegrationBase.build_python_invocation(
+        ".specify/scripts/python/setup_plan.py --json", tmp_path
+    )
+    assert body == f"{expected}\nRead .specify/templates/plan-template.md."
+
+
+@pytest.mark.parametrize("rewrite_paths", [False, True])
+def test_extension_skill_rewrites_scripts_without_rewriting_launcher(tmp_path, monkeypatch, rewrite_paths):
+    from specify_cli.integrations.base import IntegrationBase
+
+    monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", "scripts/python-launcher")
+    save_init_options(tmp_path, {"script": "py"})
+    body = CommandRegistrar.resolve_skill_placeholders(
+        "codex", FRONTMATTER, "{SCRIPT}", tmp_path,
+        extension_id="demo", rewrite_paths=rewrite_paths,
+    )
+    script = (
+        ".specify/extensions/demo/scripts/python/setup_plan.py"
+        if rewrite_paths else "scripts/python/setup_plan.py"
+    )
+    assert body == IntegrationBase.build_python_invocation(f"{script} --json", tmp_path)
+
+
 def test_sh_variant_is_not_prefixed(tmp_path, monkeypatch):
     body = _resolve(tmp_path, "sh", monkeypatch)
     assert ".specify/scripts/bash/setup-plan.sh --json" in body
