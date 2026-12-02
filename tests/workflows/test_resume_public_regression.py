@@ -8,8 +8,8 @@ during the suspension. Upstream lets the second caller execute the same
 run. Revision J refuses that caller with the existing ownership error.
 The first caller is released in a ``finally`` block. A completion
 event is followed by a bounded join before that worker is treated as
-terminated. Only workers that started are joined, so cleanup cannot
-replace the original failure.
+terminated. Only workers that started are joined. A release-file
+failure does not skip those joins or replace the original failure.
 """
 
 from __future__ import annotations
@@ -220,19 +220,24 @@ def test_public_resume_rejects_a_second_owner_and_allows_another_run(
         )
     finally:
         pending = sys.exc_info()[1]
-        barrier.release.set()
-        if not release.exists():
-            try:
-                release.write_text("go", encoding="utf-8")
-            except BaseException:  # noqa: BLE001 - cleanup must not mask the original failure
-                if pending is None:
-                    raise
+        cleanup_error: BaseException | None = None
+        try:
+            barrier.release.set()
+        except BaseException as exc:  # noqa: BLE001 - cleanup must not mask the original failure
+            cleanup_error = exc
+        try:
+            release.write_text("go", encoding="utf-8")
+        except BaseException as exc:  # noqa: BLE001 - cleanup must not mask the original failure
+            if cleanup_error is None:
+                cleanup_error = exc
         for thread in started:
             try:
                 thread.join(_OBSERVE_SECONDS)
-            except BaseException:  # noqa: BLE001 - cleanup must not mask the original failure
-                if pending is None:
-                    raise
+            except BaseException as exc:  # noqa: BLE001 - cleanup must not mask the original failure
+                if cleanup_error is None:
+                    cleanup_error = exc
+        if pending is None and cleanup_error is not None:
+            raise cleanup_error
 
     observed = {key: type(value).__name__ for key, value in outcomes.items()}
     assert other_completed_while_held, (
