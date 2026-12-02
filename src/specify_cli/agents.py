@@ -1039,13 +1039,6 @@ class CommandRegistrar:
                             rewrite_paths=not copy_mode,
                         )
 
-                if (
-                    agent_config["extension"] == "/SKILL.md"
-                    and _integration is not None
-                    and hasattr(_integration, "post_process_skill_content")
-                ):
-                    alias_output = _integration.post_process_skill_content(alias_output)
-
                 alias_file = (
                     commands_dir / f"{alias_output_name}{agent_config['extension']}"
                 )
