@@ -539,3 +539,148 @@ def test_scoped_directory_owns_descriptor_capability_probe(tmp_path, monkeypatch
             ("runs",), create=True, readable=True
         ) as runs:
             assert runs.fd is None
+
+
+@pytest.mark.skipif(not FileHelper._supports_scoped_descriptors(), reason="directory descriptors are unavailable")
+def test_scoped_directory_without_root_anchor_ignores_alias_swap_and_rejects_root_replacement(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(file_helper, "_DELETE_DIR_FD_SUPPORTED", False)
+    real_parent = tmp_path / "real"
+    real_project = real_parent / "project"
+    (real_project / "runs").mkdir(parents=True)
+    (real_project / "runs/marker.txt").write_text("inside", encoding="utf-8")
+
+    outside = tmp_path / "outside"
+    (outside / "project/runs").mkdir(parents=True)
+    (outside / "project/runs/marker.txt").write_text("outside", encoding="utf-8")
+
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(real_parent, target_is_directory=True)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"Symlink creation unavailable: {exc}")
+
+    # 1. Alias swap after construction stays anchored to the canonical root.
+    with FileHelper(alias / "project") as files:
+        assert files._root_anchor is None
+        alias.unlink()
+        alias.symlink_to(outside, target_is_directory=True)
+        with files._open_scoped_directory(
+            ("runs",), create=False, readable=True, logical_root=alias / "project"
+        ) as runs:
+            with runs.open_text("marker.txt", "r", encoding="utf-8") as stream:
+                assert stream.read() == "inside"
+
+    # 2. Root symlink replacement after construction fails with O_NOFOLLOW.
+    project = tmp_path / "direct-project"
+    (project / "runs").mkdir(parents=True)
+    (project / "runs/marker.txt").write_text("inside", encoding="utf-8")
+    with FileHelper(project) as files:
+        assert files._root_anchor is None
+        project.rename(tmp_path / "detached-direct")
+        project.symlink_to(outside / "project", target_is_directory=True)
+        with pytest.raises(OSError) as exc_info:
+            with files._open_scoped_directory(("runs",), create=False, readable=True):
+                pass
+        assert exc_info.value.errno in (
+            errno.ELOOP, errno.ENOTDIR, getattr(errno, "EMLINK", errno.ELOOP),
+        )
+        assert exc_info.value.filename == str(project)
+
+    # 3. Canonical root replacement beneath an alias reports the logical root.
+    alias_project = alias / "project"
+    alias.unlink()
+    alias.symlink_to(real_parent, target_is_directory=True)
+    with FileHelper(alias_project) as files:
+        assert files._root_anchor is None
+        real_project.rename(tmp_path / "detached-real-project")
+        real_project.symlink_to(outside / "project", target_is_directory=True)
+        with pytest.raises(OSError) as alias_exc:
+            with files._open_scoped_directory(
+                ("runs",), create=False, readable=True, logical_root=alias_project
+            ):
+                pass
+        assert alias_exc.value.errno in (
+            errno.ELOOP, errno.ENOTDIR, getattr(errno, "EMLINK", errno.ELOOP),
+        )
+        assert alias_exc.value.filename == str(alias_project)
+
+    # 4. Canonical ancestor symlink replacement fails samestat verification and closes fd.
+    ancestor = tmp_path / "ancestor"
+    anchored_project = ancestor / "project"
+    (anchored_project / "runs").mkdir(parents=True)
+    original_open = os.open
+    opened = []
+
+    def tracking_open(path, *args, **kwargs):
+        fd = original_open(path, *args, **kwargs)
+        if kwargs.get("dir_fd") is None:
+            opened.append(fd)
+        return fd
+
+    monkeypatch.setattr(os, "open", tracking_open)
+    with FileHelper(anchored_project) as files:
+        assert files._root_anchor is None
+        ancestor.rename(tmp_path / "detached-ancestor")
+        ancestor.symlink_to(outside, target_is_directory=True)
+        with pytest.raises(FileHelperError, match="Established root changed"):
+            with files._open_scoped_directory(("runs",), create=False, readable=True):
+                pass
+    assert len(opened) == 1
+    with pytest.raises(OSError) as closed_exc:
+        os.fstat(opened[0])
+    assert closed_exc.value.errno == errno.EBADF
+    assert (outside / "project/runs/marker.txt").read_text(encoding="utf-8") == "outside"
+
+
+@pytest.mark.parametrize("wrapped_name", ["open", "rename", "unlink", "mkdir", "listdir"])
+def test_scoped_descriptors_probe_preserves_support_when_posix_functions_are_wrapped(
+    tmp_path, monkeypatch, wrapped_name
+):
+    if not FileHelper._supports_scoped_descriptors():
+        pytest.skip("directory descriptors are unavailable")
+
+    original = getattr(os, wrapped_name)
+    calls = []
+
+    def wrapper(*args, **kwargs):
+        calls.append((args, kwargs))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(os, wrapped_name, wrapper)
+    assert FileHelper._supports_scoped_descriptors() is True
+
+    root = tmp_path / "project"
+    root.mkdir()
+    with FileHelper(root) as files:
+        with files._open_scoped_directory(
+            ("runs",), create=True, readable=True
+        ) as runs:
+            assert runs.fd is not None
+            runs.mkdir("run-1")
+            assert runs.list_names() == ["run-1"]
+            with runs.open_directory("run-1") as run:
+                run.atomic_write_text(
+                    "state.json",
+                    lambda stream: stream.write('{"ok": true}'),
+                    validate=lambda path: None,
+                )
+                with pytest.raises(RuntimeError, match="abort"):
+                    run.atomic_write_text(
+                        "failed.json",
+                        lambda stream: (_ for _ in ()).throw(RuntimeError("abort")),
+                        validate=lambda path: None,
+                    )
+
+    if wrapped_name == "open":
+        assert any(kwargs.get("dir_fd") is not None for _, kwargs in calls)
+    elif wrapped_name == "rename":
+        assert any(
+            kwargs.get("src_dir_fd") is not None and kwargs.get("dst_dir_fd") is not None
+            for _, kwargs in calls
+        )
+    elif wrapped_name in ("unlink", "mkdir"):
+        assert any(kwargs.get("dir_fd") is not None for _, kwargs in calls)
+    else:
+        assert any(args and isinstance(args[0], int) for args, _ in calls)

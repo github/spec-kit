@@ -111,7 +111,7 @@ steps:
         (outside / "state.json").write_text(
             json.dumps({
                 "run_id": "run-1",
-                "workflow_id": "workflow",
+                "workflow_id": "external-secret-wf",
                 "status": "paused",
             }),
             encoding="utf-8",
@@ -136,9 +136,12 @@ steps:
         else:
             assert "symlinked" in result.stdout
             assert result.stderr == ""
+        assert "external-secret-wf" not in (result.stdout + result.stderr)
 
     @pytest.mark.parametrize("json_output", [False, True])
-    @pytest.mark.parametrize("symlink_target", ["run-directory", "state.json"])
+    @pytest.mark.parametrize(
+        "symlink_target", ["run-directory", "state.json", "dangling-runs-root"]
+    )
     def test_status_single_rejects_symlinked_storage(
         self, project_dir, tmp_path, symlink_target, json_output
     ):
@@ -159,11 +162,15 @@ steps:
         if symlink_target == "run-directory":
             (runs_dir / "run-1").symlink_to(outside, target_is_directory=True)
             expected = "Refusing to use symlinked workflow run path"
-        else:
+        elif symlink_target == "state.json":
             run_dir = runs_dir / "run-1"
             run_dir.mkdir()
             (run_dir / "state.json").symlink_to(outside / "state.json")
             expected = "Refusing to use symlinked workflow run artifact 'state.json' path"
+        else:
+            runs_dir.rmdir()
+            runs_dir.symlink_to(tmp_path / "missing", target_is_directory=True)
+            expected = "Refusing to use symlinked .specify/workflows/runs path"
 
         result = self._invoke(
             project_dir,
@@ -171,7 +178,7 @@ steps:
         )
 
         assert result.exit_code == 1
-        if json_output:
+        if json_output or symlink_target == "dangling-runs-root":
             assert result.stdout == ""
             assert expected in result.stderr
         else:

@@ -31,8 +31,12 @@ _DELETE_DIR_FD_SUPPORTED = (
     and os.scandir in os.supports_fd
 )
 _DELETE_DIRECTORY_CACHE_SIZE = 8
-# Wrapping os.open or os.listdir must not change the underlying platform capability.
+# Wrapping os.open, os.rename, os.unlink, os.mkdir, or os.listdir must not
+# change the underlying platform capability.
 _POSIX_OPEN = os.open
+_POSIX_RENAME = os.rename
+_POSIX_UNLINK = os.unlink
+_POSIX_MKDIR = os.mkdir
 _POSIX_LISTDIR = os.listdir
 
 
@@ -527,11 +531,26 @@ class FileHelper:
             hasattr(os, "O_DIRECTORY")
             and hasattr(os, "O_NOFOLLOW")
             and _POSIX_OPEN in supports_dir_fd
-            and os.rename in supports_dir_fd
-            and os.unlink in supports_dir_fd
-            and os.mkdir in supports_dir_fd
+            and _POSIX_RENAME in supports_dir_fd
+            and _POSIX_UNLINK in supports_dir_fd
+            and _POSIX_MKDIR in supports_dir_fd
             and _POSIX_LISTDIR in supports_fd
         )
+
+    def _open_scoped_root(self, flags: int, root: Path) -> int:
+        """Open _canonical_root without following a link and verify _root_stat."""
+        try:
+            fd = os.open(self._canonical_root, flags)
+        except OSError as exc:
+            self._rewrite_logical_os_error(exc, root)
+            raise
+        try:
+            if not os.path.samestat(self._root_stat, os.fstat(fd)):
+                raise FileHelperError(f"Established root changed: {self.root}")
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
 
     @contextmanager
     def _open_scoped_directory(
@@ -570,7 +589,7 @@ class FileHelper:
         fd = (
             os.dup(self._root_anchor)
             if isinstance(self._root_anchor, int)
-            else os.open(root, flags & ~os.O_NOFOLLOW)
+            else self._open_scoped_root(flags, root)
         )
         path = root
         try:
