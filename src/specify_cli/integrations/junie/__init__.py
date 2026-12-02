@@ -81,6 +81,37 @@ _PROSE_CONNECTORS = frozenset(
         "call",
     }
 )
+_CORE_SPECKIT_COMMANDS = frozenset(
+    {
+        "speckit.analyze",
+        "speckit.checklist",
+        "speckit.clarify",
+        "speckit.constitution",
+        "speckit.converge",
+        "speckit.implement",
+        "speckit.plan",
+        "speckit.specify",
+        "speckit.tasks",
+        "speckit.taskstoissues",
+    }
+)
+_INVOCATION_VERBS = frozenset({"run", "use", "invoke", "execute", "call"})
+_INVOCATION_FM_KEYS = frozenset(
+    {
+        "cmd",
+        "command",
+        "commands",
+        "handoff",
+        "handoffs",
+        "prompt",
+        "summary",
+        "description",
+        "usage",
+        "example",
+        "examples",
+        "instructions",
+    }
+)
 
 
 def _is_segment_char(ch: str) -> bool:
@@ -182,7 +213,74 @@ def _is_valid_dir_component(comp: str, is_first: bool) -> bool:
     return _is_path_char(comp[-1]) or comp[-1] in ")]"
 
 
-def _is_standalone_path(text: str, start: int, end: int) -> bool:
+def _has_matching_emphasis_close(line: str, slash_idx: int, run_len: int) -> bool:
+    """Whether ``line`` closes an underscore emphasis span before another opener."""
+    delim = "_" * run_len
+    n = len(line)
+    pos = slash_idx + 1
+    while pos < n:
+        idx = line.find(delim, pos)
+        if idx < 0:
+            return False
+        after = idx + run_len
+        if (idx > 0 and line[idx - 1] == "_") or (after < n and line[after] == "_"):
+            while after < n and line[after] == "_":
+                after += 1
+            pos = after
+            continue
+        prev_ch = line[idx - 1] if idx > 0 else " "
+        next_ch = line[after] if after < n else " "
+        if (
+            idx > slash_idx + 1
+            and not prev_ch.isspace()
+            and (after == n or (not next_ch.isalnum() and next_ch != "_"))
+        ):
+            return True
+        if (
+            (idx == 0 or prev_ch.isspace() or prev_ch in _SEP_LEADING_BOUNDARY)
+            and after < n
+            and not next_ch.isspace()
+        ):
+            return False
+        pos = after
+    return False
+
+
+def _is_emphasis_underline_before_slash(line: str, slash_idx: int) -> bool:
+    """Whether underscores right before *slash_idx* open Markdown emphasis around ``/speckit.*``."""
+    if slash_idx < 1 or line[slash_idx] != "/" or line[slash_idx - 1] != "_":
+        return False
+    run_start = slash_idx - 1
+    while run_start > 0 and line[run_start - 1] == "_":
+        run_start -= 1
+    run_len = slash_idx - run_start
+    if run_len > 3:
+        return False
+    if run_start > 0 and (
+        line[run_start - 1].isalnum() or line[run_start - 1] in "/\\_"
+    ):
+        return False
+    if not line.startswith("speckit.", slash_idx + 1):
+        return False
+    return _has_matching_emphasis_close(line, slash_idx, run_len)
+
+
+def _preceding_word_is_invocation(line: str, quote_idx: int) -> bool:
+    """Whether the word right before *quote_idx* is a command invocation verb."""
+    j = quote_idx - 1
+    while j >= 0 and line[j] == " ":
+        j -= 1
+    if j < 0 or not line[j].isalpha():
+        return False
+    end = j + 1
+    while j >= 0 and line[j].isalpha():
+        j -= 1
+    return line[j + 1 : end].lower() in _INVOCATION_VERBS
+
+
+def _is_standalone_path(
+    text: str, start: int, end: int, *, context: str | None = None
+) -> bool:
     """Whether ``text[start:end]`` is a standalone single-line directory path."""
     inner = text[start:end]
     if (
@@ -192,7 +290,6 @@ def _is_standalone_path(text: str, start: int, end: int) -> bool:
         or "\n" in inner
         or "\r" in inner
         or "\t" in inner
-        or "," in inner
         or ";" in inner
         or "`" in inner
         or '"' in inner
@@ -218,6 +315,15 @@ def _is_standalone_path(text: str, start: int, end: int) -> bool:
             ):
                 return False
 
+    if inner.startswith("_"):
+        run_len = len(inner) - len(inner.lstrip("_"))
+        if (
+            1 <= run_len <= 3
+            and inner.startswith("/speckit.", run_len)
+            and _has_matching_emphasis_close(inner, run_len, run_len)
+        ):
+            return False
+
     last_sep = max(inner.rfind("/"), inner.rfind("\\"))
     if last_sep <= 0:
         return False
@@ -242,15 +348,12 @@ def _is_standalone_path(text: str, start: int, end: int) -> bool:
                 and _SPECKIT_DOTTED_REF.fullmatch(first_tok) is not None
             ):
                 first_comp_words = dir_comps[0].split()
-                first_sep = min(
-                    pos for pos in (inner.find("/"), inner.find("\\")) if pos >= 0
-                )
-                after_first_sep = inner[first_sep + 1 :]
                 if (
-                    len(first_comp_words) >= 3
+                    context == "invocation"
+                    or first_tok.lower() in _CORE_SPECKIT_COMMANDS
+                    or len(first_comp_words) >= 3
                     or (len(first_comp_words) >= 2 and first_comp_words[1][0] in ".~-")
                     or len(dir_comps) == 1
-                    or "speckit." not in after_first_sep
                 ):
                     return False
 
@@ -263,9 +366,14 @@ def _is_standalone_path(text: str, start: int, end: int) -> bool:
     words = base.split()
     if any(_has_punct_wrapped_speckit(w) for w in words):
         return False
-    if any("." in w and w.rsplit(".", 1)[-1].isalpha() for w in words[:-1]):
+    if any(
+        w.endswith(",") and "." in w[:-1] and w[:-1].rsplit(".", 1)[-1].isalpha()
+        for w in words[:-1]
+    ):
         return False
-    if len(words) >= 3 and any(w.lower() in _PROSE_CONNECTORS for w in words[1:-1]):
+    if len(words) >= 3 and any(
+        w.rstrip(",").lower() in _PROSE_CONNECTORS for w in words[1:-1]
+    ):
         return False
     return True
 
@@ -326,7 +434,14 @@ def _hyphenate_line(line: str) -> str:
                     close_idx = line.find(ch, close_idx + 1)
                 if close_idx < 0:
                     no_more_quote[ch] = True
-                elif _is_standalone_path(line, i + 1, close_idx):
+                elif _is_standalone_path(
+                    line,
+                    i + 1,
+                    close_idx,
+                    context="invocation"
+                    if _preceding_word_is_invocation(line, i)
+                    else None,
+                ):
                     since_sep_valid = False
                     last_closed_bracket_end = -1
                     last_env_var_end = -1
@@ -346,7 +461,12 @@ def _hyphenate_line(line: str) -> str:
             is_dir = False
             if i >= 1:
                 prev = line[i - 1]
-                if _is_path_char(prev) or _is_drive_prefix(line, i):
+                if (
+                    _is_path_char(prev)
+                    and not (
+                        prev == "_" and _is_emphasis_underline_before_slash(line, i)
+                    )
+                ) or _is_drive_prefix(line, i):
                     is_dir = True
                 elif (
                     last_closed_bracket_end == i - 1
@@ -503,35 +623,43 @@ def hyphenate_command_refs(text: str) -> str:
 
 
 def _hyphenate_frontmatter_refs(
-    val: Any, _memo: dict[int, Any] | None = None
+    val: Any,
+    _memo: dict[tuple[int, str | None], Any] | None = None,
+    *,
+    _context: str | None = None,
 ) -> Any:
     """Recursively hyphenate dotted ``speckit.*`` references in frontmatter values."""
     if isinstance(val, dict):
         if _memo is None:
             _memo = {}
-        obj_id = id(val)
-        if obj_id in _memo:
-            return _memo[obj_id]
+        key = (id(val), _context)
+        if key in _memo:
+            return _memo[key]
         out_dict: dict[Any, Any] = {}
-        _memo[obj_id] = out_dict
+        _memo[key] = out_dict
         for k, v in val.items():
-            out_dict[k] = _hyphenate_frontmatter_refs(v, _memo)
+            child_ctx = (
+                "invocation"
+                if isinstance(k, str) and k.lower() in _INVOCATION_FM_KEYS
+                else None
+            )
+            out_dict[k] = _hyphenate_frontmatter_refs(v, _memo, _context=child_ctx)
         return out_dict
     if isinstance(val, list):
         if _memo is None:
             _memo = {}
-        obj_id = id(val)
-        if obj_id in _memo:
-            return _memo[obj_id]
+        key = (id(val), _context)
+        if key in _memo:
+            return _memo[key]
         out_list: list[Any] = []
-        _memo[obj_id] = out_list
+        _memo[key] = out_list
         for item in val:
-            out_list.append(_hyphenate_frontmatter_refs(item, _memo))
+            out_list.append(_hyphenate_frontmatter_refs(item, _memo, _context=_context))
         return out_list
     if isinstance(val, str):
         if "speckit." not in val:
             return val
-        if _is_standalone_path(val, 0, len(val)):
+        if _is_standalone_path(val, 0, len(val), context=_context):
             return val
         return hyphenate_command_refs(val)
     return val
