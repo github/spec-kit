@@ -59,20 +59,31 @@ The task-per-issue command continues to use the GitHub MCP server.
 
 The command proposes or validates the versioned `tracking.md` alongside the
 active feature artifacts. Preserve its lowercase milestone IDs to keep issue
-identity stable. Requirements accept defined IDs such as `FR-001` or GitHub
+identity stable. The ID `tracking` is reserved for the document title. Requirements accept
+defined IDs such as `FR-001` or GitHub
 heading fragments such as `#user-scenarios--testing`. Design references use
 heading fragments in `plan.md`. Task references accept explicit IDs or
 inclusive ranges such as `T001..T004` in document order. Use comma-separated
 lists. The same task may appear in only one milestone.
 
-Commit the map and referenced artifacts and push the commit to GitHub before
-previewing. Issue links use the commit SHA. Review the proposed epic and
-milestone issues and confirm before publishing. Open and closed matches are
-reused by feature path and milestone ID, and GitHub's returned URLs are saved
-to the local map. If publishing stops partway, preview again to discover the
-issues already created. Correct a stale or mismatched URL in the map before
-retrying. A local publish lock prevents overlapping runs in the same checkout.
-Coordinate publishing across separate checkouts of the same feature.
+Commit the map and referenced artifacts and push your named branch to
+`origin` before previewing. The remote branch must point at the commit being
+previewed. Evidence links use the commit SHA. The epic and delivery issues
+link to `tracking.md` on that branch, so commit and push the updated map after
+publishing to make the returned issue URLs visible there.
+
+Review the proposed epic and delivery issues and confirm before publishing.
+The preview shows existing issue content for reuses. Matches are scoped by
+the feature path from the Git worktree root and the milestone ID. Open and
+closed matches are eligible when authored by the authenticated user, a repo
+owner or collaborator, or a member of its owning organization. Matches from
+other authors are listed for review and cannot supply tracking URLs.
+
+GitHub's returned URLs are saved to the local map. If publishing stops
+partway, preview again to discover the issues already created. Correct a
+stale or mismatched URL in the map before retrying. A local publish lock
+prevents overlapping runs in the same checkout. Coordinate publishing
+across separate checkouts of the same feature.
 
 Choose one tracking command per feature. Legacy task issues lack feature
 identity, so a matching legacy task title can block milestone publishing

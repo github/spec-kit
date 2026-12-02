@@ -58,7 +58,7 @@ def project(tmp_path, monkeypatch):
     for name, text in {**DOCS, "tracking.md": TRACKING}.items():
         (feature / name).write_text(text, encoding="utf-8")
     git = ["git", "-C", str(tmp_path)]
-    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "init", "-q", "--initial-branch=main"], check=True)
     subprocess.run([*git, "remote", "add", "origin", f"git@github.com:{REPO}.git"], check=True)
     subprocess.run([*git, "add", "."], check=True)
     subprocess.run(
@@ -73,6 +73,9 @@ class FakeGitHub:
     def __init__(self):
         self.issues = []
         self.fail_after = None
+        self.branch_sha = None
+        self.returned_url = None
+        self.after_create = None
 
     def request(self, *args, root, payload=None):
         assert args[1:4] == ("api", "--hostname", "github.com")
@@ -82,13 +85,21 @@ class FakeGitHub:
                 raise ValueError("simulated network failure")
             issue = json.loads(payload)
             issue["html_url"] = f"{ISSUES_URL}/{len(self.issues) + 1}"
+            issue["user"] = {"login": "publisher"}
             self.issues.append(issue)
-            return json.dumps(issue)
+            if self.after_create:
+                self.after_create()
+            return json.dumps({**issue, "html_url": self.returned_url or issue["html_url"]})
         if "--paginate" in args:
             assert args[-1] == f"repos/{REPO}/issues?state=all&per_page=100"
             return json.dumps([self.issues[:1], self.issues[1:]])
-        assert args[-1].startswith(f"repos/{REPO}/commits/")
-        return "{}"
+        if args[-1] == "user":
+            return json.dumps({"login": "publisher"})
+        assert args[-1].startswith(f"repos/{REPO}/branches/")
+        sha = self.branch_sha or subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
+        ).strip()
+        return json.dumps({"commit": {"sha": sha}})
 
 
 @pytest.fixture
@@ -131,7 +142,11 @@ def test_preview_publish_and_reuse(tracking_module, project, github, monkeypatch
     assert "- Epic: " + ISSUES_URL + "/1" in tracking.read_text()
     assert "- Issue: " + ISSUES_URL + "/3" in tracking.read_text()
     assert "#milestone-validation" in github.issues[1]["body"]
+    assert "/blob/main/" in github.issues[0]["body"]
     assert "#technical-context" in github.issues[1]["body"]
+    assert "plan.md#technical-context" in github.issues[1]["body"]
+    assert "spec.md?plain=1#L3" in github.issues[1]["body"]
+    assert "tasks.md?plain=1#L1" in github.issues[1]["body"]
     assert "[T001]" in github.issues[1]["body"]
     assert "Keep normative text local." not in github.issues[1]["body"]
     assert "[x]" not in github.issues[1]["body"]
@@ -139,10 +154,14 @@ def test_preview_publish_and_reuse(tracking_module, project, github, monkeypatch
     assert (feature / "spec.md").read_text() == DOCS["spec.md"]
 
     github.issues[1]["state"] = "closed"
+    github.issues[1]["title"] = "Renamed on GitHub"
+    github.issues[1]["body"] += "\nActual issue content"
     status, output = run()
     assert status == 0
     reused = json.loads(output.out)
     assert [issue["action"] for issue in reused["issues"]] == ["reuse"] * 3
+    assert reused["issues"][1]["title"] == "Renamed on GitHub"
+    assert reused["issues"][1]["body"].endswith("Actual issue content")
     assert run("--apply", reused["confirmation"])[0] == 0
     assert len(github.issues) == 3
     assert not (feature / ".tracking-publish.lock").exists()
@@ -171,6 +190,7 @@ def test_retry_recovers_partially_published_issues(tracking_module, project, git
     ("T001..T003", "T001..T003, T002", "Overlapping task references"),
     ("Tasks: T1000", "Tasks: T002", "multiple milestones"),
     ("Milestone release", "Milestone validation", "duplicate milestone heading"),
+    ("Milestone release", "Milestone tracking", "reserved"),
     ("- Epic:\n", f"- Epic: {ISSUES_URL}/42\n", "Stale or conflicting"),
 ])
 def test_bad_mapping_is_rejected(tracking_module, old, new, error):
@@ -180,14 +200,17 @@ def test_bad_mapping_is_rejected(tracking_module, old, new, error):
 
 def test_duplicate_milestone_identity_is_rejected(tracking_module):
     marker = tracking_module._marker(FEATURE, "milestone-validation")
-    issues = [{"body": marker, "html_url": f"{ISSUES_URL}/{n}"} for n in (1, 2)]
+    issues = [
+        {"body": marker, "html_url": f"{ISSUES_URL}/{n}", "author_association": "OWNER"}
+        for n in (1, 2)
+    ]
     with pytest.raises(tracking_module.TrackingError, match="Conflicting GitHub issues"):
         tracking_module._plan(REPO, FEATURE, "commit", TRACKING, DOCS, issues)
 
 
 @pytest.mark.parametrize("body", ["", f"<!-- speckit-tracking:{FEATURE}:tasks -->"])
 def test_blocks_legacy_or_same_feature_task_issues(tracking_module, body):
-    issues = [{"title": "T001: Work", "body": body, "html_url": f"{ISSUES_URL}/7"}]
+    issues = [{"title": "Follow-up: T001 Work", "body": body, "html_url": f"{ISSUES_URL}/7"}]
     with pytest.raises(tracking_module.TrackingError, match="Task-per-issue tracking"):
         tracking_module._plan(REPO, FEATURE, "commit", TRACKING, DOCS, issues)
 
@@ -209,3 +232,140 @@ def test_uncommitted_artifacts_are_rejected_before_publication(tracking_module, 
     with pytest.raises(tracking_module.TrackingError, match="Commit changes to tasks.md"):
         tracking_module._execute(root, feature, None)
     assert not github.issues
+
+
+@pytest.mark.parametrize("delimiter", ["```", "~~~", "<!--"])
+@pytest.mark.parametrize(("file", "reference", "error"), [
+    ("spec.md", "- **FR-001**: hidden requirement", "one definition"),
+    ("plan.md", "## Technical Context", "Unknown plan.md anchor"),
+    ("tasks.md", "- [ ] T002 hidden task", "Unknown task ID"),
+])
+def test_hidden_markdown_references_rejected(tracking_module, delimiter, file, reference, error):
+    closing = "-->" if delimiter == "<!--" else delimiter
+    docs = {**DOCS, file: f"{delimiter}\n{reference}\n{closing}\n"}
+    if file == "spec.md":
+        docs[file] = "## Scenarios\n" + docs[file]
+    elif file == "tasks.md":
+        docs[file] += "- [ ] T001 Start\n- [ ] T003 Finish\n- [ ] T1000 Ship\n"
+    mapping = TRACKING.replace("T001..T003", "T001, T002, T003")
+    with pytest.raises(tracking_module.TrackingError, match=error):
+        tracking_module._plan(REPO, FEATURE, "commit", mapping, docs, [])
+    docs[file] += reference + "\n"
+    assert tracking_module._plan(REPO, FEATURE, "commit", mapping, docs, [])
+
+
+def test_heading_slugs_use_rendered_link_text_and_entities(tracking_module):
+    docs = {**DOCS, "plan.md": "## Design [API](api.md) &amp; _Data_\n"}
+    mapping = TRACKING.replace("#technical-context", "#design-api--data")
+    plan = tracking_module._plan(REPO, FEATURE, "commit", mapping, docs, [])
+    assert "plan.md#design-api--data" in plan["milestone-validation"].body
+    with pytest.raises(tracking_module.TrackingError, match="Unknown plan.md anchor"):
+        tracking_module._plan(REPO, FEATURE, "commit", TRACKING, docs, [])
+
+
+def test_untrusted_marker_does_not_authorize_reuse(tracking_module, project, github):
+    root, feature = project
+    marker = tracking_module._marker(FEATURE, "milestone-validation")
+    github.issues.append({
+        "title": "Unrelated issue", "body": marker, "author_association": "NONE",
+        "user": {"login": "stranger"}, "html_url": f"{ISSUES_URL}/1",
+    })
+    preview = tracking_module._execute(root, feature, None)
+    assert preview["untrusted_matches"] == [f"{ISSUES_URL}/1"]
+    assert [issue["action"] for issue in preview["issues"]] == ["create"] * 3
+    bad_map = TRACKING.replace("- Issue:", f"- Issue: {ISSUES_URL}/1", 1)
+    with pytest.raises(tracking_module.TrackingError, match="Stale or conflicting"):
+        tracking_module._plan(REPO, FEATURE, "commit", bad_map, DOCS, github.issues)
+
+
+@pytest.mark.parametrize(("case", "error"), [
+    ("origin", "origin must point"),
+    ("map", "version 1 tracking header"),
+    ("missing-doc", "missing spec.md"),
+    ("remote-branch", "Push the current commit"),
+    ("symlink-map", "regular tracking.md"),
+])
+def test_preflight_guards_never_create_issues(tracking_module, project, github, case, error):
+    root, feature = project
+    path = feature / "tracking.md"
+    if case == "origin":
+        subprocess.run(["git", "-C", str(root), "remote", "set-url", "origin", "git@example.test:org/repo"], check=True)
+    elif case == "map":
+        path.write_text("# Invalid map\n", encoding="utf-8")
+    elif case == "missing-doc":
+        (feature / "spec.md").unlink()
+    elif case == "remote-branch":
+        github.branch_sha = "0" * 40
+    else:
+        target = path.rename(feature / "original.md")
+        try:
+            path.symlink_to(target)
+        except (OSError, NotImplementedError):
+            pytest.skip("File symlinks are unavailable")
+    with pytest.raises(tracking_module.TrackingError, match=error):
+        tracking_module._execute(root, feature, None)
+    assert not github.issues
+
+
+@pytest.mark.parametrize("sibling_feature", [False, True])
+def test_monorepo_uses_worktree_paths(tracking_module, project, github, monkeypatch, sibling_feature):
+    root, feature = project
+    nested = root / "apps/web"
+    (nested / ".specify").mkdir(parents=True)
+    if not sibling_feature:
+        target = nested / FEATURE
+        target.parent.mkdir()
+        feature = feature.rename(target)
+        git = ["git", "-C", str(root)]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run(
+            [*git, "-c", "user.name=Tester", "-c", "user.email=test@example.com",
+             "-c", "commit.gpgsign=false", "commit", "-qm", "Move feature to nested project"],
+            check=True,
+        )
+    monkeypatch.setenv("SPECIFY_FEATURE_DIRECTORY", ("../../" if sibling_feature else "") + FEATURE)
+    assert tracking_module._feature(nested) == feature.resolve()
+    preview = tracking_module._execute(nested, feature.resolve(), None)
+    worktree_path = feature.relative_to(root).as_posix()
+    assert preview["feature"] == worktree_path
+    result = tracking_module._execute(nested, feature.resolve(), preview["confirmation"])
+    assert result["issues"]["milestone-validation"] == f"{ISSUES_URL}/2"
+    assert f"/{worktree_path}/tracking.md" in github.issues[1]["body"]
+    assert tracking_module._marker(worktree_path, "milestone-validation") in github.issues[1]["body"]
+
+
+def test_publish_lock_remains_owned_by_another_run(tracking_module, project, github, monkeypatch, capsys):
+    root, feature = project
+    path = feature / ".tracking-publish.lock"
+    path.mkdir()
+    (path / "owner").touch()
+    preview = tracking_module._execute(root, feature, None)
+    monkeypatch.setattr("sys.argv", ["milestone_issues.py", "--apply", preview["confirmation"]])
+    assert tracking_module.main() == 1
+    assert "publish lock exists" in capsys.readouterr().err
+    assert (path / "owner").is_file()
+    assert not github.issues
+
+
+@pytest.mark.parametrize("failure", ["invalid-url", "changed-map"])
+def test_failed_publish_preserves_map_for_retry(
+    tracking_module, project, github, monkeypatch, capsys, failure,
+):
+    root, feature = project
+    path = feature / "tracking.md"
+    original = path.read_text()
+    expected = original
+    preview = tracking_module._execute(root, feature, None)
+    if failure == "invalid-url":
+        github.returned_url = "https://example.test/issues/1"
+        error = "did not return a valid issue URL"
+    else:
+        expected = original + "\n"
+        github.after_create = lambda: path.write_text(expected, encoding="utf-8")
+        error = "changed during publishing"
+    monkeypatch.setattr("sys.argv", ["milestone_issues.py", "--apply", preview["confirmation"]])
+    assert tracking_module.main() == 1
+    assert error in capsys.readouterr().err
+    assert len(github.issues) == 1
+    assert path.read_text() == expected
+    assert not (feature / ".tracking-publish.lock").exists()

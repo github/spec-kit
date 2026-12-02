@@ -57,8 +57,9 @@ You **MUST** consider the user input before proceeding (if not empty).
 1. From the executed script, extract the path to **tasks** (the `TASKS` value).
    If a versioned milestone `tracking.md` exists beside it, stop and tell the
    user to use `speckit.github.milestonestoissues` for this feature.
-   For remote checks, encode the project-relative `FEATURE_DIR` as a URL path
-   (percent-encode each segment and keep the slash separators).
+   For remote checks, get the Git worktree root with `git rev-parse --show-toplevel`.
+   Encode `FEATURE_DIR` relative to that root as a URL path (percent-encode each
+   segment and keep the slash separators).
    A milestone issue for this feature has an exact body line
    `<!-- speckit-tracking:<encoded feature path>:epic -->` or
    `<!-- speckit-tracking:<encoded feature path>:milestone-<id> -->`.
