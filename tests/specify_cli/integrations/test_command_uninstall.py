@@ -70,6 +70,7 @@ class TestIntegrationUninstall:
     @pytest.mark.parametrize("command", ["uninstall", "switch"])
     def test_unreadable_dispatcher_preserves_other_cleanup(self, tmp_path, monkeypatch, caplog, command):
         from specify_cli.events import install_integration_events
+        from specify_cli.file_helper import FileHelper
         from specify_cli.integrations.claude import ClaudeIntegration
         from specify_cli.integrations.manifest import IntegrationManifest
 
@@ -82,14 +83,14 @@ class TestIntegrationUninstall:
         manifest.save()
         dispatcher = project / ".specify/events.py"
         original = dispatcher.read_text(encoding="utf-8")
-        read_bytes = Path.read_bytes
+        read_bytes = FileHelper.read_bytes
 
-        def deny_dispatcher_read(path):
-            if path == dispatcher:
+        def deny_dispatcher_read(files, path):
+            if files.root / path == dispatcher:
                 raise PermissionError("dispatcher denied")
-            return read_bytes(path)
+            return read_bytes(files, path)
 
-        monkeypatch.setattr(Path, "read_bytes", deny_dispatcher_read)
+        monkeypatch.setattr(FileHelper, "read_bytes", deny_dispatcher_read)
         args = ["integration", command]
         if command == "switch":
             args += ["copilot", "--integration-options", "--events false"]
