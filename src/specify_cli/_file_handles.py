@@ -648,6 +648,7 @@ def _windows_create_private_directory(path: Path) -> None:
     list, so the empty directory is removed and the call refused.
     """
     import ctypes
+    from ctypes import wintypes
 
     kernel, advapi, attributes_type = _windows_security_api()
     descriptor = ctypes.c_void_p()
@@ -661,15 +662,26 @@ def _windows_create_private_directory(path: Path) -> None:
             raise ctypes.WinError(ctypes.get_last_error())
     finally:
         kernel.LocalFree(descriptor)
+    # Held with DELETE from the volume check through any cleanup, so a failure
+    # removes the directory this call made, never one renamed into its place.
+    handle = kernel.CreateFileW(
+        str(path), _DELETE | 0x80, 0x7, None, 3,  # FILE_READ_ATTRIBUTES, OPEN_EXISTING
+        0x02000000 | _FILE_FLAG_OPEN_REPARSE_POINT, None,  # BACKUP_SEMANTICS opens a directory
+    )
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        error = ctypes.WinError(ctypes.get_last_error())
+        error.add_note(f"Created {path} but could not check it; delete it before retrying")
+        raise error
     try:
-        with _windows_handle(path, directory=True) as handle:
-            _require_persistent_acls(kernel, handle, path)
+        _require_persistent_acls(kernel, handle, path)
     except BaseException as error:
         try:
-            os.rmdir(path)
+            _windows_delete(handle)
         except OSError as cleanup_error:
             error.add_note(f"Could not remove empty directory {path}: {cleanup_error}")
         raise
+    finally:
+        kernel.CloseHandle(handle)
 
 
 @functools.lru_cache(maxsize=1)

@@ -9,7 +9,10 @@ import pytest
 
 from specify_cli import _file_handles
 from specify_cli import file_helper
-from specify_cli.file_helper import FileHelper, PathEscapeError, UnsupportedPathError, private_mkdtemp
+from specify_cli.file_helper import (
+    FileHelper, FileHelperError, PathEscapeError, SymlinkDeniedError, UnsupportedPathError,
+    private_mkdtemp,
+)
 from tests._windows_acl import grant_everyone_inheritable_read, windows_acl
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
@@ -39,6 +42,54 @@ def test_create_private_directory_removes_a_directory_that_came_out_shared(tmp_p
     with FileHelper(tmp_path) as files, pytest.raises(PermissionError, match="owner-only"):
         files.create_private_directory("private")
     assert not (tmp_path / "private").exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX ownership")
+def test_create_private_directory_removes_a_directory_owned_by_someone_else(tmp_path, monkeypatch):
+    # A filesystem that maps ownership, simulated by a different caller uid.
+    monkeypatch.setattr(file_helper.os, "geteuid", lambda: os.getuid() + 1)
+    with FileHelper(tmp_path) as files, pytest.raises(PermissionError, match="owned by uid"):
+        files.create_private_directory("private")
+    assert not (tmp_path / "private").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory descriptors")
+def test_create_private_directory_leaves_a_directory_swapped_in_after_creation(tmp_path, monkeypatch):
+    real_open = os.open
+
+    def swap_then_open(name, flags, *args, dir_fd=None, **kwargs):
+        if name == "private" and dir_fd is not None:
+            os.rename("private", "moved", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            os.mkdir("private", 0o700, dir_fd=dir_fd)
+        return real_open(name, flags, *args, dir_fd=dir_fd, **kwargs)
+
+    monkeypatch.setattr(file_helper.os, "open", swap_then_open)
+    with FileHelper(tmp_path) as files, pytest.raises(FileHelperError, match="replaced") as raised:
+        files.create_private_directory("private")
+    # The directory now at the name is not the one created, so it is left.
+    assert (tmp_path / "private").is_dir() and (tmp_path / "moved").is_dir()
+    assert any("another process replaced" in note for note in raised.value.__notes__)
+
+
+def test_create_private_directory_refuses_a_dangling_link(tmp_path):
+    try:
+        (tmp_path / "link").symlink_to(tmp_path / "missing", target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Symlink creation unavailable: {exc}")
+    with FileHelper(tmp_path, allow_symlinks=True) as files, pytest.raises(FileExistsError):
+        files.create_private_directory("link")
+    assert not (tmp_path / "missing").exists()
+
+
+def test_create_private_directory_refuses_a_symlinked_parent_by_default(tmp_path):
+    (tmp_path / "real").mkdir()
+    try:
+        (tmp_path / "alias").symlink_to(tmp_path / "real", target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Symlink creation unavailable: {exc}")
+    with FileHelper(tmp_path) as files, pytest.raises(SymlinkDeniedError):
+        files.create_private_directory("alias/private")
+    assert not (tmp_path / "real" / "private").exists()
 
 
 def test_create_private_directory_refuses_an_existing_entry(tmp_path):
@@ -89,6 +140,44 @@ def test_private_mkdtemp_skips_a_taken_name(tmp_path, monkeypatch):
     monkeypatch.setattr(file_helper.secrets, "token_hex", lambda _size: next(names))
     (tmp_path / "speckit-test-taken").mkdir()
     assert private_mkdtemp(prefix="speckit-test-") == tmp_path / "speckit-test-free"
+
+
+def _windows_access_denied():
+    error = PermissionError(13, "Access is denied")
+    error.winerror = 5
+    return error
+
+
+def test_private_mkdtemp_retries_a_name_windows_reports_as_access_denied(tmp_path, monkeypatch):
+    # A directory pending deletion holds its name and answers access denied.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    real_create = FileHelper.create_private_directory
+    attempts = []
+
+    def create(self, path):
+        attempts.append(path)
+        if len(attempts) == 1:
+            raise _windows_access_denied()
+        return real_create(self, path)
+
+    monkeypatch.setattr(FileHelper, "create_private_directory", create)
+    created = private_mkdtemp(prefix="speckit-test-")
+    assert len(attempts) == 2 and created == tmp_path / attempts[1]
+
+
+def test_private_mkdtemp_raises_a_refusal_without_retrying(tmp_path, monkeypatch):
+    # A refusal of the volume or the new directory is not a name collision.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    attempts = []
+
+    def create(self, path):
+        attempts.append(path)
+        raise PermissionError(13, "volume does not keep access-control lists")
+
+    monkeypatch.setattr(FileHelper, "create_private_directory", create)
+    with pytest.raises(PermissionError, match="access-control lists"):
+        private_mkdtemp(prefix="speckit-test-")
+    assert len(attempts) == 1
 
 
 @pytest.mark.parametrize("prefix", ["a/b", "a\\b", "c:", "nul\0"])

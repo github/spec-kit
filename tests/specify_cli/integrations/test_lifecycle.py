@@ -1810,3 +1810,22 @@ def test_journal_snapshots_are_owner_only_under_a_shared_temp_dir(tmp_path, monk
 
     assert seen
     assert secret.read_text(encoding="utf-8") == "# private notes\n"
+
+
+def test_journal_explains_a_temp_dir_that_cannot_hold_private_snapshots(tmp_path, monkeypatch):
+    """No snapshot is copied where others could read it; the error says what to change."""
+    from specify_cli.integrations import _lifecycle, installer
+
+    def refuse(**kwargs):
+        raise PermissionError(13, "volume does not keep access-control lists")
+
+    monkeypatch.setattr(_lifecycle, "private_mkdtemp", refuse)
+    root = tmp_path / "project"
+    (root / ".specify").mkdir(parents=True)
+    ran = []
+    with pytest.raises(installer.IntegrationInstallError, match="TMPDIR") as raised:
+        with _lifecycle._journalled(root, [root / ".specify"], [], {"retained": False}):
+            ran.append(True)
+    assert not ran
+    assert "access-control lists" in str(raised.value)
+

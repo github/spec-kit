@@ -13,8 +13,10 @@ def windows_acl(path: Path) -> tuple[str, bool, list[str]]:
     # A step's PowerShell 7 puts its own module paths in PSModulePath, and Windows
     # PowerShell then fails to load Microsoft.PowerShell.Security for Get-Acl.
     env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
+    # The path travels in the environment, so no quoting can break the script.
+    env["SPECKIT_ACL_PATH"] = str(path)
     script = (
-        f"$acl = Get-Acl -LiteralPath '{path}'; "
+        "$acl = Get-Acl -LiteralPath $env:SPECKIT_ACL_PATH; "
         "$sid = [System.Security.Principal.SecurityIdentifier]; "
         "$acl.GetOwner($sid).Value; "
         "$acl.AreAccessRulesProtected; "
