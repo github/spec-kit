@@ -164,10 +164,12 @@ def windows_grants(parent: int, name: str, rights: int) -> bool:
             parent, name, directory=None, access=rights, sharing=0x7, allow_reparse=True,
             reopen=not name,
         )
-    except FileNotFoundError:
-        return False
     except OSError as error:
         code = getattr(error, "winerror", None)
+        # File or path not found: removed meanwhile. A lost share or a bad name,
+        # which Python also raises as FileNotFoundError, still raises.
+        if isinstance(error, FileNotFoundError) and code in (None, 2, 3):
+            return False
         if code in _ACCESS_REFUSALS:
             return False
         if code == _ERROR_SHARING_VIOLATION:
