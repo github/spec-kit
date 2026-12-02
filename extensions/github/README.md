@@ -46,7 +46,8 @@ specify extension remove github
 1. Resolves the active feature and loads its `tasks.md` (via this extension's own `resolve-tasks` script — see [Scripts](#scripts)).
 2. Reads the Git remote and **stops unless it points at GitHub**.
 3. Lists existing repository issues — open *and* closed — and matches their titles against the task IDs in `tasks.md` (`\bT\d{3,}\b`, so four-digit and longer IDs are handled).
-4. Creates issues titled `T001: <description>` only for task IDs that do not already have one, in the repository identified by the remote.
+4. Asks for confirmation when a task ID only matches issues opened by someone other than the signed-in user, a repository owner, a member, or a collaborator. If the match is left unresolved, that task stays pending.
+5. Creates issues titled `T001: <description>` for unmatched tasks and any pending tasks the user explicitly confirms should have a separate issue, in the repository identified by the remote.
 
 ## Delivery milestones
 
