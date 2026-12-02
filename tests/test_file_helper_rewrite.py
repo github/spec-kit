@@ -1375,7 +1375,7 @@ def test_windows_grants_answers_false_when_the_open_is_refused(monkeypatch, code
     assert _file_handles.windows_grants(7, "leaf", 0x6) is False
     assert calls == [(7, "leaf", {
         "directory": None, "access": 0x6, "sharing": 0x7, "allow_reparse": True,
-        "reopen": False,
+        "reopen": False, "synchronous": False,
     })]
 
 
@@ -1480,6 +1480,17 @@ def test_access_reports_a_directory_whose_acl_denies_creating_entries(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
+def test_access_asks_only_for_the_rights_the_mode_stands_for(tmp_path):
+    # Creating an entry needs no SYNCHRONIZE on the directory, so access() must
+    # not ask for it either.
+    directory = tmp_path / "parent"
+    directory.mkdir()
+    with FileHelper(tmp_path) as files, _denied(directory, "S"):
+        (directory / "new").write_bytes(b"x")
+        assert files.access("parent", os.W_OK | os.X_OK)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
 def test_access_reports_a_file_whose_acl_denies_writing(tmp_path):
     path = _seed(tmp_path)
     with FileHelper(tmp_path) as files, _denied(path, "WD"):
@@ -1553,9 +1564,11 @@ def _backup_and_restore_privileges():
             token, False, ctypes.byref(wanted), ctypes.sizeof(previous),
             ctypes.byref(previous), ctypes.byref(size),
         )
-        if not ok or ctypes.get_last_error() == 1300:  # ERROR_NOT_ALL_ASSIGNED
+        if not ok:
             pytest.skip("this account cannot enable backup and restore privileges")
         try:
+            if ctypes.get_last_error() == 1300:  # ERROR_NOT_ALL_ASSIGNED: only one was enabled
+                pytest.skip("this account cannot enable both backup and restore privileges")
             yield
         finally:
             advapi.AdjustTokenPrivileges(token, False, ctypes.byref(previous), 0, None, None)

@@ -57,11 +57,13 @@ class _WindowsFileIdentity(NamedTuple):
 def _open_windows_child(
     parent: int, name: str, *, directory: bool | None, access: int,
     sharing: int, allow_reparse: bool = False, reopen: bool = False,
+    synchronous: bool = True,
 ) -> int:
     """Open one component relative to an already validated directory handle.
 
     With ``reopen``, ``name`` must be empty and ``parent``'s own object is
-    opened again.
+    opened again. Without ``synchronous`` the handle is for no I/O, so it asks
+    for exactly ``access``, not also ``SYNCHRONIZE``.
     """
     if reopen:
         if name:
@@ -99,11 +101,15 @@ def _open_windows_child(
     )
     handle = wintypes.HANDLE()
     status = abi._IoStatusBlock()
-    options = 0x00200000 | 0x20  # FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT.
+    options = 0x00200000  # FILE_OPEN_REPARSE_POINT
+    if synchronous:
+        # FILE_SYNCHRONOUS_IO_NONALERT, which needs SYNCHRONIZE.
+        options |= 0x20
+        access |= 0x100000
     if directory is not None:
         options |= 0x1 if directory else 0x40
     result = create(
-        ctypes.byref(handle), access | 0x100000,  # SYNCHRONIZE is required for synchronous I/O.
+        ctypes.byref(handle), access,
         ctypes.byref(attributes), ctypes.byref(status), None, 0,
         sharing, 1, options, None, 0,
     )
@@ -162,7 +168,7 @@ def windows_grants(parent: int, name: str, rights: int) -> bool:
     try:
         handle = _open_windows_child(
             parent, name, directory=None, access=rights, sharing=0x7, allow_reparse=True,
-            reopen=not name,
+            reopen=not name, synchronous=False,
         )
     except OSError as error:
         code = getattr(error, "winerror", None)
