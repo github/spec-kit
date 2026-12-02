@@ -3253,6 +3253,37 @@ class TestRegistrarSkillOverwriteGuard:
             assert manager.remove("test-ext") is True
             assert skill_file.read_text(encoding="utf-8") == original
 
+    @pytest.mark.parametrize("extension_id", ["extension", "preset"])
+    @pytest.mark.parametrize("collision", ["primary", "alias"])
+    def test_native_registration_preserves_tagged_owner(
+        self, project_dir, temp_dir, extension_id, collision
+    ):
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        source = _create_extension_dir(temp_dir, ext_id=extension_id)
+        primary = f"speckit.{extension_id}.hello"
+        alias = f"speckit.{extension_id}.alternate"
+        manifest_path = source / "extension.yml"
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        manifest["provides"]["commands"][0]["aliases"] = [alias]
+        manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+        command = primary if collision == "primary" else alias
+        skill = project_dir / ".claude/skills" / command.replace(".", "-") / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        original = f"---\nmetadata:\n  source: {extension_id}:other\n---\nExisting skill.\n"
+        skill.write_text(original, encoding="utf-8")
+
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(source, "1.0.0")
+
+        registered = manager.registry.get(extension_id)["registered_commands"].get("claude", [])
+        assert command not in registered
+        if collision == "alias":
+            assert primary in registered
+        assert skill.read_text(encoding="utf-8") == original
+        assert manager.remove(extension_id)
+        assert skill.read_text(encoding="utf-8") == original
+
     def test_same_id_preset_keeps_its_native_skill(self, project_dir, temp_dir):
         from specify_cli.presets import PresetManager
 
@@ -3306,12 +3337,13 @@ class TestRegistrarSkillOverwriteGuard:
         skill = project_dir / ".claude/skills/speckit-test-ext-hello/SKILL.md"
         skill.parent.mkdir(parents=True)
         skill.symlink_to(target)
+        original_target = skill.readlink()
 
         manager.register_enabled_extensions_for_agent("claude")
         assert skill.is_symlink()
         assert "speckit.test-ext.hello" not in manager.registry.get("test-ext")["registered_commands"]["claude"]
         assert manager.remove("test-ext")
-        assert skill.is_symlink() and skill.readlink() == target
+        assert skill.is_symlink() and skill.readlink() == original_target
 
     def test_native_registration_leaves_linked_parent_untouched(self, project_dir, temp_dir):
         if not _can_create_symlink(project_dir):

@@ -654,6 +654,7 @@ class CommandRegistrar:
         agent_name: str,
         output_name: str,
         project_root: Path,
+        dev_source_dir: Path | None,
     ) -> bool:
         """Allow a new destination or an output owned by this extension."""
         from .extensions import ExtensionManager
@@ -674,12 +675,17 @@ class CommandRegistrar:
                 except FileNotFoundError:
                     return True
                 except SymlinkDeniedError:
-                    cache = source_dir / ".specify-dev"
-                    expected = (
-                        cache / "agent-commands" / agent_name / output_name / "SKILL.md",
-                        cache / "extension-skills" / output_name / "SKILL.md",
+                    # Older dev installs could link into the original local
+                    # source tree instead of the installed copy.
+                    roots = (source_dir, dev_source_dir) if dev_source_dir is not None else (source_dir,)
+                    return any(
+                        ExtensionManager._is_expected_dev_symlink(dest_file, candidate)
+                        for root_dir in roots
+                        for candidate in (
+                            root_dir / ".specify-dev" / "agent-commands" / agent_name / output_name / "SKILL.md",
+                            root_dir / ".specify-dev" / "extension-skills" / output_name / "SKILL.md",
+                        )
                     )
-                    return any(ExtensionManager._is_expected_dev_symlink(dest_file, path) for path in expected)
             fm, _ = cls.parse_frontmatter(content)
         except (OSError, ValueError, RuntimeError):
             return False
@@ -690,6 +696,10 @@ class CommandRegistrar:
         if not isinstance(source, str):
             return False
         owner, _, command_path = source.partition(":")
+        # A tagged component ID takes precedence over a legacy path when
+        # both formats can parse it.
+        if owner in {"extension", "preset"} and re.fullmatch(r"[a-z0-9-]+", command_path):
+            return False
         if owner != extension_id or relative_extension_path_violation(command_path):
             return False
         # Older native provenance uses the same form for presets. Preserve a
@@ -755,6 +765,8 @@ class CommandRegistrar:
         previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        *,
+        dev_source_dir: Path | None = None,
     ) -> List[str]:
         """Register commands for a specific agent.
 
@@ -1024,7 +1036,8 @@ class CommandRegistrar:
                 and agent_config["extension"] == "/SKILL.md"
                 and extension_id
                 and not self._skill_output_is_overwritable(
-                    dest_file, source_dir, extension_id, agent_name, output_name, project_root,
+                    dest_file, source_dir, extension_id, agent_name, output_name,
+                    project_root, dev_source_dir,
                 )
             ):
                 continue
@@ -1132,7 +1145,8 @@ class CommandRegistrar:
                     and agent_config["extension"] == "/SKILL.md"
                     and extension_id
                     and not self._skill_output_is_overwritable(
-                        alias_file, source_dir, extension_id, agent_name, alias_output_name, project_root,
+                        alias_file, source_dir, extension_id, agent_name, alias_output_name,
+                        project_root, dev_source_dir,
                     )
                 ):
                     continue
@@ -1297,6 +1311,8 @@ class CommandRegistrar:
         previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        *,
+        dev_source_dir: Path | None = None,
     ) -> Dict[str, List[str]]:
         """Register commands for all detected agents in the project.
 
@@ -1450,6 +1466,7 @@ class CommandRegistrar:
                     previous_resource_hashes=previous_resource_hashes,
                     resource_hashes=resource_hashes,
                     overwrite_modified=overwrite_modified,
+                    dev_source_dir=dev_source_dir,
                 )
                 if registered:
                     results[agent_name] = registered
