@@ -340,6 +340,10 @@ store. Content snapshots are created lazily before the first observed mutation,
 with an aggregate limit of 128 MiB of file content and 4,096 entries per
 transaction. Captured extended-attribute bytes count toward the same budget.
 Exceeding either limit fails before the affected write or removal.
+Snapshots are kept under a directory `private_mkdtemp` creates in the system
+temp directory before the first copy, so only the current user can open them
+even when that temp directory is shared; on Windows its protected DACL is
+inherited by every snapshot.
 A regular file the operation rewrites in place is restored in place: rollback
 writes the snapshot's bytes back through the same file, so it keeps its owner,
 hard links and Windows ACL, and sets back its mode, times, user extended

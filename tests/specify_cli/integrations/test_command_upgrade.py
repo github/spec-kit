@@ -2290,3 +2290,47 @@ def test_builtin_upgrade_rollback_removes_shared_dirs_created_before_a_planning_
     assert result.exit_code != 0
     assert not (project / ".specify" / "scripts" / "python").exists()
     assert _tree(project) == before
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows access-control lists")
+def test_builtin_upgrade_rollback_keeps_a_rewritten_file_s_access_control_list(tmp_path, monkeypatch):
+    """A file the failed upgrade rewrote in place keeps its own protected list.
+
+    Recreating it instead would give it the directory's inherited list, which
+    here also grants everyone read access.
+    """
+    import subprocess
+
+    from specify_cli import _file_handles
+    from specify_cli.integrations.claude import ClaudeIntegration
+    from tests._windows_acl import grant_everyone_inheritable_read, windows_acl
+
+    project = _init_project(tmp_path, "claude")
+    skill = project / ".claude" / "skills" / "speckit-plan" / "SKILL.md"
+    skill.write_text("# user customization\n", encoding="utf-8")
+    grant_everyone_inheritable_read(skill.parent)
+    sid = _file_handles._windows_current_user_sid()
+    result = subprocess.run(
+        ["icacls", str(skill), "/inheritance:r", "/grant:r", f"*{sid}:(F)"],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    before = windows_acl(skill)
+    assert before[1:] == (True, [f"{sid} Allow FullControl"])
+
+    real_setup = ClaudeIntegration.setup
+    rewritten = []
+
+    def setup(self, *args, **kwargs):
+        real_setup(self, *args, **kwargs)
+        rewritten.append(skill.read_text(encoding="utf-8"))
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ClaudeIntegration, "setup", setup)
+    upgraded = _run_in_project(project, ["integration", "upgrade", "claude", "--force"])
+
+    assert upgraded.exit_code != 0
+    assert "disk full" in upgraded.output
+    assert rewritten and rewritten[0] != "# user customization\n"
+    assert skill.read_text(encoding="utf-8") == "# user customization\n"
+    assert windows_acl(skill) == before

@@ -11,7 +11,6 @@ import os
 import shutil
 import stat
 import sys
-import tempfile
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from collections.abc import Callable
@@ -23,7 +22,7 @@ import typer
 from rich.markup import escape
 
 from .._console import console
-from ..file_helper import FileHelper, FileHelperError, futime
+from ..file_helper import FileHelper, FileHelperError, futime, private_mkdtemp
 from ..integration_state import (
     default_integration_key,
     installed_integration_keys,
@@ -1108,7 +1107,9 @@ def _journalled(
     """
     if initial is None:
         initial = _initial_entries(paths)
-    backup = Path(tempfile.mkdtemp(prefix="speckit-integration-rollback-"))
+    # Owner-only before any snapshot is copied in: the system temp directory
+    # can be shared, and snapshots hold the originals of the files they save.
+    backup = private_mkdtemp(prefix="speckit-integration-rollback-")
     journal = None
     try:
         journal = _FileJournal(root, paths, backup, initial, tuple(home_scopes))

@@ -6,6 +6,7 @@ import json  # noqa: F401
 import os  # noqa: F401
 import shutil  # noqa: F401
 import stat
+import tempfile
 from pathlib import Path  # noqa: F401
 
 import pytest  # noqa: F401
@@ -96,7 +97,7 @@ def test_journal_snapshot_cleanup_leaves_symlink_targets_and_temp_dir_alone(tmp_
     temp_parent = tmp_path / "temp"
     temp_parent.mkdir()
     temp_mode = temp_parent.stat().st_mode & 0o7777
-    monkeypatch.setattr(_lifecycle.tempfile, "tempdir", str(temp_parent))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_parent))
     chmodded = []
     real_chmod = os.chmod
 
@@ -136,7 +137,7 @@ def test_journal_snapshot_cleanup_survives_a_directory_open_failure(tmp_path, mo
     # A writable temp parent, so the callback reaches the retry it must skip.
     temp_parent = tmp_path / "temp"
     temp_parent.mkdir()
-    monkeypatch.setattr(_lifecycle.tempfile, "tempdir", str(temp_parent))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_parent))
     temp_mode = temp_parent.stat().st_mode & 0o7777
     root = tmp_path / "project"
     (root / ".specify").mkdir(parents=True)
@@ -155,7 +156,7 @@ def test_journal_snapshot_cleanup_removes_an_unreadable_snapshot_directory(tmp_p
         pytest.skip("POSIX permissions")
     temp_parent = tmp_path / "temp"
     temp_parent.mkdir()
-    monkeypatch.setattr(_lifecycle.tempfile, "tempdir", str(temp_parent))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_parent))
     root = tmp_path / "project"
     (root / ".specify").mkdir(parents=True)
     with _lifecycle._journalled(root, [root / ".specify"], [], {"retained": False}):
@@ -332,7 +333,7 @@ _INCOMPLETE_WARNING = "timestamps, extended attributes or file flags"
 def _record_rollback_backups(monkeypatch):
     from specify_cli.integrations import _lifecycle
 
-    original_mkdtemp = _lifecycle.tempfile.mkdtemp
+    original_mkdtemp = _lifecycle.private_mkdtemp
     backups = []
 
     def record_backup(*args, **kwargs):
@@ -341,7 +342,7 @@ def _record_rollback_backups(monkeypatch):
             backups.append(Path(path))
         return path
 
-    monkeypatch.setattr(_lifecycle.tempfile, "mkdtemp", record_backup)
+    monkeypatch.setattr(_lifecycle, "private_mkdtemp", record_backup)
     return backups
 
 
@@ -1769,3 +1770,43 @@ def test_builtin_journal_restores_in_place_when_a_handle_stat_reports_another_ct
     assert target.read_text(encoding="utf-8") == "original\n"
     assert (target.stat().st_dev, target.stat().st_ino) == identity
     assert "Recovery snapshots retained" not in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows access-control lists")
+def test_journal_snapshots_are_owner_only_under_a_shared_temp_dir(tmp_path, monkeypatch):
+    """A snapshot copied into the system temp dir is readable only by the current user.
+
+    The temp dir here hands read access to everyone, as a shared ``%TEMP%``
+    can; a backup directory that inherited it would expose the originals.
+    """
+    from specify_cli import _file_handles
+    from specify_cli.integrations import _lifecycle
+    from specify_cli.integrations._file_changes import write_text
+    from tests._windows_acl import grant_everyone_inheritable_read, windows_acl
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    grant_everyone_inheritable_read(shared)
+    monkeypatch.setattr(tempfile, "tempdir", str(shared))
+    project = tmp_path / "project"
+    secret = project / ".claude" / "skills" / "speckit-plan" / "SKILL.md"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("# private notes\n", encoding="utf-8")
+    sid = _file_handles._windows_current_user_sid()
+
+    seen = []
+    with pytest.raises(OSError, match="disk full"):
+        with _lifecycle.builtin_journal(project, "claude", {}):
+            write_text(secret, "generated\n")
+            (backup,) = shared.iterdir()
+            snapshots = [path for path in backup.rglob("*")]
+            assert any(path.read_bytes() == b"# private notes\n" for path in snapshots if path.is_file())
+            for entry in (backup, *snapshots):
+                seen.append(entry)
+                _, _, rules = windows_acl(entry)
+                assert rules == [f"{sid} Allow FullControl"], entry
+            assert windows_acl(backup)[:2] == (sid, True)
+            raise OSError("disk full")
+
+    assert seen
+    assert secret.read_text(encoding="utf-8") == "# private notes\n"

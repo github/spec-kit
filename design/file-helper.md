@@ -329,6 +329,25 @@ descriptor-relative or change their documented concurrency limitations.
   removal or the close fails, the original exception is kept and carries a note
   naming the file. A Windows close failure after a complete write leaves the
   file and says so in the note.
+- `create_private_directory(path)` exclusively creates a directory only the
+  current user can open, with existing parents, through the same policy walk,
+  no-follow preflight and anchored parent as `create_private_bytes`. POSIX
+  creates it with `0o700` relative to the anchored parent and applies the same
+  refusals as `create_private_bytes` (group or other mode bits, another owner,
+  inherited macOS allow entries), removing the still-empty directory only while
+  it has the created identity. Windows creates it with a security descriptor
+  naming the current user as owner and a protected DACL whose single entry
+  grants that user full access and is inherited by every file and directory
+  later created inside, so entries need no special creation call to stay
+  private. It refuses a stream-qualified leaf and, removing the empty
+  directory, a volume without `FILE_PERSISTENT_ACLS`.
+- `private_mkdtemp(prefix=...)` is a module function, not a method: like
+  `tempfile.mkdtemp`, it creates a new directory under
+  `tempfile.gettempdir()`, but through `create_private_directory`, so it is
+  owner-only on every supported Python. `tempfile.mkdtemp` leaves a Windows
+  directory with the temp directory's inherited DACL on older patch releases,
+  and on newer ones also grants SYSTEM and Administrators. The prefix must be a
+  name prefix.
 - `write_bytes(path, content, mode=0o644)` / `write_text(...)` atomically
   create or update files with existing parents. Text variants also accept
   `encoding="utf-8"`. Replacement files use the supplied mode; metadata and

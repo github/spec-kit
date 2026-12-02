@@ -3,6 +3,7 @@
 import codecs
 import errno
 import os
+import secrets
 import stat
 import sys
 import tempfile
@@ -16,7 +17,8 @@ from typing import TypeVar
 from weakref import finalize
 
 from specify_cli._file_handles import (
-    _WindowsFileIdentity, _has_inherited_allow_entry, _windows_create_private_fd,
+    _WindowsFileIdentity, _has_inherited_allow_entry, _windows_create_private_directory,
+    _windows_create_private_fd,
     _windows_delete, _windows_directory_names, _windows_entry, _windows_file_id,
     _windows_handle, _windows_mode, _windows_overwrite_fd, _windows_readlink,
     _windows_stat, rename_noreplace, windows_read_fd,
@@ -45,6 +47,27 @@ def futime(fd: int, *, ns: tuple[int, int]) -> None:
     if os.utime not in os.supports_fd:
         raise OSError(errno.ENOTSUP, "Setting times through a descriptor is unsupported on this platform")
     os.utime(fd, ns=ns)
+
+
+def private_mkdtemp(*, prefix: str) -> Path:
+    """Create a directory under the system temp directory only the current user can open.
+
+    Like ``tempfile.mkdtemp``, but the directory is created owner-only on every
+    supported Python, including Windows versions whose ``mkdtemp`` leaves it
+    with the temp directory's inherited access-control list.
+    """
+    if any(character in prefix for character in "/\\:\0"):
+        raise PathEscapeError(f"Temporary directory prefix must be a name prefix: {prefix!r}")
+    parent = Path(tempfile.gettempdir())
+    with FileHelper(parent) as files:
+        for _ in range(tempfile.TMP_MAX):
+            name = f"{prefix}{secrets.token_hex(8)}"
+            try:
+                files.create_private_directory(name)
+            except FileExistsError:
+                continue
+            return parent / name
+    raise FileExistsError(errno.EEXIST, "No usable temporary directory name found", str(parent))
 
 
 def _remove_created(
@@ -782,6 +805,58 @@ class FileHelper:
                 self._windows_create_private(directory / destination.name, content)
             else:
                 self._posix_create_private(directory, destination.name, content)
+
+    def create_private_directory(self, path: Path | str) -> None:
+        """Exclusively create a directory only the current user can open.
+
+        Parents must exist. On Windows its protected access-control list is
+        inherited by everything later created inside; on POSIX others cannot
+        search it, whatever modes its entries have. A directory that comes out
+        open to others is removed and refused.
+        """
+        if os.name == "nt" and ":" in Path(path).name:
+            raise UnsupportedPathError(f"Refusing to create a named stream: {path}")
+        destination = self._path(path, allow_missing=True, follow_leaf=False)
+        try:
+            self._entry_mode(destination)
+        except FileNotFoundError:
+            pass
+        else:
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination))
+        with self._creation_directory(destination.parent) as directory:
+            if isinstance(directory, Path):
+                _windows_create_private_directory(directory / destination.name)
+            else:
+                self._posix_create_private_directory(directory, destination.name)
+
+    @staticmethod
+    def _posix_create_private_directory(directory: int, name: str) -> None:
+        os.mkdir(name, 0o700, dir_fd=directory)
+        created: os.stat_result | None = None
+        fd = -1
+        try:
+            created = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+            fd = os.open(name, flags, dir_fd=directory)
+            if not os.path.samestat(os.fstat(fd), created):
+                raise FileHelperError(f"Another process replaced the new directory {name}")
+            _require_owner_only(fd, created, name)
+        except BaseException as error:
+            # Only the directory this call made is removed; rmdir refuses one
+            # that already holds entries.
+            try:
+                if created is None:
+                    error.add_note(f"Left {name}, which may be empty; delete it before retrying")
+                elif os.path.samestat(os.stat(name, dir_fd=directory, follow_symlinks=False), created):
+                    os.rmdir(name, dir_fd=directory)
+                else:
+                    error.add_note(f"Left {name}: another process replaced the new directory")
+            except OSError as cleanup_error:
+                error.add_note(f"Could not remove empty directory {name}: {cleanup_error}")
+            raise
+        finally:
+            if fd >= 0:
+                os.close(fd)
 
     @staticmethod
     def _posix_create_private(directory: int, name: str, content: bytes) -> None:
