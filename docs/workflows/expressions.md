@@ -53,6 +53,11 @@ handler, so resume is at-least-once.
 
 This is a dedicated expression language, not full Jinja2 or Python.
 
+Numeric literals accept scientific notation such as `1e3` and `-2E-3`.
+A list from a named value can be indexed repeatedly, including with negative
+indices, as in `{{ inputs.matrix[0][-1] }}`. A chain raises `IndexError` for an
+out-of-range index and `TypeError` for indexing a non-list value.
+
 ## Filters
 
 | Filter   | Example                                    | Behavior                                                                                        |

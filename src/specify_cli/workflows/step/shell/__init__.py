@@ -101,7 +101,7 @@ class ShellStep(StepBase):
         for name, template in config.get("env", {}).items():
             try:
                 value = evaluate_expression(template, context)
-            except ValueError as exc:
+            except (ValueError, IndexError, TypeError) as exc:
                 return StepResult(
                     status=StepStatus.FAILED,
                     error=f"Shell step {config.get('id', '?')!r}: env {name!r}: {exc}",
