@@ -2330,21 +2330,28 @@ class ExtensionManager:
             integration away and back, even in another process — may
             recreate the skill beside the user's files.
         """
-        from ..integrations._file_changes import unlink_in_directory
+        from ..integrations._file_changes import file_change_observer, unlink_in_directory
+        from ..integrations._lifecycle import _journalled
         from ._skill_resources import locate_skills_dir
 
         removed_owned: List[Path] = []
+        project = Path(os.path.abspath(self.project_root))
 
         def retire(skill_subdir: Path) -> None:
             located = locate_skills_dir(self.project_root, skill_subdir)
             if located is None:
                 return
             directory, root = located
-            removed, identity = unlink_in_directory(directory / "SKILL.md", root=root)
-            if removed:
-                removed_owned.append(skill_subdir)
-                if identity is not None:
-                    self._remember_retained_skill_dir(extension_id, skill_subdir, identity)
+            transaction = contextlib.nullcontext()
+            if root == project and file_change_observer.get() is None:
+                # Restore SKILL.md if recording its retained directory fails.
+                transaction = _journalled(root, [], [], {"retained": False}, initial={})
+            with transaction:
+                removed, identity = unlink_in_directory(directory / "SKILL.md", root=root)
+                if removed:
+                    if identity is not None:
+                        self._remember_retained_skill_dir(extension_id, skill_subdir, identity)
+                    removed_owned.append(skill_subdir)
 
         generic_roots = {
             Path(path).parent.parent
@@ -2424,7 +2431,9 @@ class ExtensionManager:
             if isinstance(entries, dict)
         }
 
-    def _save_retained_skill_dirs(self, data: Dict[str, Dict[str, List[int]]]) -> None:
+    def _save_retained_skill_dirs(
+        self, data: Dict[str, Dict[str, List[int]]], *, require_safe_destination: bool = False,
+    ) -> None:
         from ..file_helper import FileHelper, SymlinkDeniedError
         from ..integrations._file_changes import changing_file
         from ..shared_infra import (
@@ -2447,8 +2456,8 @@ class ExtensionManager:
                     with FileHelper(root) as files, changing_file(path, removal=True):
                         files.delete(path.relative_to(root))
         except (SymlinkedSharedPathError, SymlinkDeniedError):
-            # The record is optional provenance. Leave an unsafe path alone.
-            return
+            if require_safe_destination:
+                raise
 
     def _retained_skill_dir(self, skill_subdir: Path) -> tuple[str, tuple[int, int]] | None:
         """Identify a real project-local directory and its project-relative key."""
@@ -2486,7 +2495,7 @@ class ExtensionManager:
             entries = data.setdefault(extension_id, {})
             if entries.get(key) != list(identity):
                 entries[key] = list(identity)
-                self._save_retained_skill_dirs(data)
+                self._save_retained_skill_dirs(data, require_safe_destination=True)
 
     def _is_retained_skill_dir(self, extension_id: str, skill_subdir: Path) -> bool:
         directory = self._retained_skill_dir(skill_subdir)

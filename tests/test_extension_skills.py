@@ -3405,6 +3405,43 @@ class TestExtensionSkillUnregistration:
         assert (retained / "notes.md").read_text(encoding="utf-8") == "original notes"
         assert "speckit-test-ext-hello" not in manager.registry.get("test-ext")["registered_skills"]
 
+    @pytest.mark.parametrize("failure_stage", ["lock", "write"])
+    def test_remove_preserves_skill_when_retained_record_fails(
+        self, project_dir, temp_dir, monkeypatch, failure_stage
+    ):
+        from specify_cli import shared_infra
+
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        source = _create_extension_dir(temp_dir)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(source, "1.0.0")
+        directory = project_dir / ".augment/skills/speckit-test-ext-hello"
+        skill = directory / "SKILL.md"
+        original = skill.read_bytes()
+        notes = directory / "notes.md"
+        notes.write_text("Personal notes", encoding="utf-8")
+
+        def deny(*args, **kwargs):
+            raise OSError("retained record unavailable")
+
+        with monkeypatch.context() as patch:
+            if failure_stage == "lock":
+                patch.setattr(shared_infra, "_exclusive_project_lock", deny)
+            else:
+                patch.setattr(manager, "_save_retained_skill_dirs", deny)
+            with pytest.raises(OSError, match="retained record unavailable"):
+                manager.remove("test-ext")
+
+        assert manager.registry.is_installed("test-ext")
+        assert skill.read_bytes() == original
+        assert notes.read_text(encoding="utf-8") == "Personal notes"
+        assert manager.remove("test-ext")
+        assert not skill.exists()
+        fresh = ExtensionManager(project_dir)
+        fresh.install_from_directory(source, "1.0.0")
+        assert skill.read_bytes() == original
+        assert notes.read_text(encoding="utf-8") == "Personal notes"
+
     def test_retained_record_never_authorizes_an_unrecorded_directory(
         self, project_dir, temp_dir
     ):
