@@ -18,7 +18,7 @@ import re
 import stat
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -711,9 +711,11 @@ class RunState:
 
     @staticmethod
     def _reject_symlink(
-        path: Path, label: str, *, dir_fd: int | None = None
+        path: Path, label: str, *, dir_fd: int | None = None,
+        logical_path: Path | None = None,
     ) -> int | None:
         """Reject links and return an existing entry's mode via FileHelper."""
+        display_path = path if logical_path is None else logical_path
         try:
             mode = FileHelper._entry_mode(path, dir_fd=dir_fd)
         except (FileNotFoundError, NotADirectoryError):
@@ -721,7 +723,7 @@ class RunState:
         except UnsupportedPathError as exc:
             raise UnsupportedPathError(
                 "Unsupported Windows reparse point (including directory junctions) "
-                f"for {label} path: {path}"
+                f"for {label} path: {display_path}"
             ) from exc
         except OSError as exc:
             if (
@@ -732,7 +734,7 @@ class RunState:
             raise
         if stat.S_ISLNK(mode):
             raise SymlinkDeniedError(
-                f"Refusing to use symlinked {label} path: {path}"
+                f"Refusing to use symlinked {label} path: {display_path}"
             )
         return mode
 
@@ -755,11 +757,15 @@ class RunState:
                 pass
 
     @classmethod
-    def _validate_runs_path(cls, project_root: Path) -> None:
+    def _validate_runs_path(
+        cls, project_root: Path, *, logical_root: Path | None = None
+    ) -> None:
         path = project_root
+        display = project_root if logical_root is None else logical_root
         for name in (".specify", "workflows", "runs"):
             path = path / name
-            cls._reject_symlink(path, f"workflow storage {name!r}")
+            display = display / name
+            cls._reject_symlink(path, f"workflow storage {name!r}", logical_path=display)
 
     @classmethod
     @contextmanager
@@ -808,17 +814,29 @@ class RunState:
                     if runs.fd is None:
                         cls._validate_runs_path(project_root)
                     yield runs
-        except (SymlinkDeniedError, UnsupportedPathError):
-            if not descriptor_access:
+        except (SymlinkDeniedError, UnsupportedPathError) as exc:
+            if not descriptor_access and not getattr(exc, "_workflow_scoped_read", False):
                 cls._validate_runs_path(project_root)
             raise
 
     @classmethod
-    def _validate_fallback_path(cls, path: Path) -> None:
+    def _validate_fallback_path(
+        cls, path: Path, *, files: FileHelper | None = None
+    ) -> None:
         """Recheck persisted-run components before path-based access."""
-        cls._validate_runs_path(path.parents[4])
-        cls._reject_symlink(path.parent, "workflow run")
-        cls._reject_symlink(path, f"workflow run artifact {path.name!r}")
+        logical_root = path.parents[4]
+        root = logical_root if files is None else files._canonical_root
+        actual = root / path.relative_to(logical_root)
+        try:
+            cls._validate_runs_path(root, logical_root=logical_root)
+            cls._reject_symlink(actual.parent, "workflow run", logical_path=path.parent)
+            cls._reject_symlink(
+                actual, f"workflow run artifact {path.name!r}", logical_path=path
+            )
+        except OSError as exc:
+            if files is not None:
+                files._rewrite_logical_os_error(exc, logical_root)
+            raise
 
     @classmethod
     def _run_artifact(
@@ -844,23 +862,24 @@ class RunState:
             try:
                 with runs.open_directory(run_id, on_open_error=run_open_error) as run:
                     yield run
-            except (SymlinkDeniedError, UnsupportedPathError):
-                if runs.fd is None:
+            except (SymlinkDeniedError, UnsupportedPathError) as exc:
+                if runs.fd is None and not getattr(exc, "_workflow_scoped_read", False):
                     cls._validate_runs_path(project_root)
                     cls._reject_symlink(runs.path / run_id, "workflow run")
                 raise
 
     @staticmethod
-    def _read_with_file_helper(path: Path, **kwargs):
+    def _read_with_file_helper(path: Path, *, files: FileHelper | None = None, **kwargs):
         """Read *path* through a deny-mode FileHelper for handle-backed reads."""
         project_root = path.parents[4]
         rel_path = path.relative_to(project_root)
+        actual = path if files is None else files._canonical_root / rel_path
         try:
-            with FileHelper(project_root) as files:
-                raw = files.read_bytes(rel_path)
+            with nullcontext(files) if files is not None else FileHelper(project_root) as owner:
+                raw = owner.read_bytes(rel_path)
         except (SymlinkDeniedError, UnsupportedPathError) as exc:
-            RunState._validate_fallback_path(path)
-            if RunState._is_directory(path):
+            RunState._validate_fallback_path(path, files=files)
+            if RunState._is_directory(actual):
                 raise IsADirectoryError(
                     errno.EISDIR, os.strerror(errno.EISDIR), str(path)
                 ) from exc
@@ -874,12 +893,12 @@ class RunState:
             ) from exc
         except OSError as exc:
             if exc.errno == errno.ELOOP:
-                RunState._validate_fallback_path(path)
+                RunState._validate_fallback_path(path, files=files)
                 raise UnsupportedPathError(
                     "Unsupported Windows reparse point (including directory "
                     f"junctions) for workflow run artifact {path.name!r} path: {path}"
                 ) from exc
-            if exc.errno == errno.EINVAL and RunState._is_directory(path):
+            if exc.errno == errno.EINVAL and RunState._is_directory(actual):
                 raise IsADirectoryError(
                     errno.EISDIR, os.strerror(errno.EISDIR), str(path)
                 ) from exc
@@ -899,10 +918,18 @@ class RunState:
     ):
         """Open a run artifact relative to its safely opened run directory."""
         directory = dir_fd or _ScopedDirectory(path.parent, None)
+        directory._require_open()
         if directory.fd is None:
-            RunState._validate_fallback_path(path)
             if mode == "r" and os.name == "nt":
-                return RunState._read_with_file_helper(path, **kwargs)
+                try:
+                    RunState._validate_fallback_path(path, files=directory.files)
+                    return RunState._read_with_file_helper(path, files=directory.files, **kwargs)
+                except (SymlinkDeniedError, UnsupportedPathError) as exc:
+                    if directory.files is not None:
+                        # Outer fallback scopes must not reclassify this error through a changed alias.
+                        exc._workflow_scoped_read = True
+                    raise
+            RunState._validate_fallback_path(path)
 
         def artifact_open_error(exc, name, *, dir_fd, path):
             RunState._report_open_error(

@@ -128,6 +128,222 @@ def test_project_root_alias_remains_trusted(project_dir, tmp_path):
         RunState.load("run-1", alias)
 
 
+@pytest.mark.parametrize("retarget", [False, True])
+@pytest.mark.parametrize(
+    "alias_kind",
+    ["symlink", pytest.param("junction", marks=pytest.mark.skipif(
+        os.name != "nt", reason="Native Windows junction creation required"
+    ))],
+)
+def test_windows_read_uses_scoped_project_after_alias_change(
+    tmp_path, monkeypatch, retarget, alias_kind
+):
+    from types import SimpleNamespace
+
+    from specify_cli.workflows import engine
+    from specify_cli.workflows.engine import RunState
+
+    if alias_kind == "symlink":
+        skip_unless_symlinks_supported(tmp_path)
+    original = tmp_path / "original"
+    replacement = tmp_path / "replacement"
+    original.mkdir()
+    replacement.mkdir()
+    _state(original).save()
+    other = _state(replacement)
+    other.workflow_id = "replacement"
+    other.save()
+    alias = tmp_path / "alias"
+
+    def create_alias(target):
+        if alias_kind == "symlink":
+            alias.symlink_to(target, target_is_directory=True)
+        else:
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(alias))
+
+    try:
+        create_alias(original)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"{alias_kind} creation unavailable: {exc}")
+
+    monkeypatch.setattr(
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+    )
+    if os.name != "nt":
+        # Exercise the Windows handoff without changing os.name globally.
+        monkeypatch.setattr(engine, "os", SimpleNamespace(name="nt", strerror=os.strerror))
+
+    open_artifact = RunState._open_artifact
+    accessed = []
+
+    def swap_before_read(path, mode, **kwargs):
+        accessed.append(path.name)
+        if retarget:
+            if alias_kind == "junction":
+                os.rmdir(alias)
+            else:
+                alias.unlink()
+            create_alias(replacement)
+        return open_artifact(path, mode, **kwargs)
+
+    monkeypatch.setattr(RunState, "_open_artifact", staticmethod(swap_before_read))
+    loaded = RunState.load("run-1", alias)
+
+    assert accessed == ["state.json"]
+    assert loaded.workflow_id == "workflow"
+
+
+@pytest.mark.usefixtures("require_symlinks")
+def test_windows_read_reports_scoped_directory_artifact_after_alias_change(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from specify_cli.workflows import engine
+    from specify_cli.workflows.engine import RunState
+
+    original = tmp_path / "original"
+    replacement = tmp_path / "replacement"
+    original.mkdir()
+    replacement.mkdir()
+    _state(original).save()
+    _state(replacement).save()
+    original_state = original / ".specify/workflows/runs/run-1/state.json"
+    original_state.unlink()
+    original_state.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(original, target_is_directory=True)
+    monkeypatch.setattr(
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+    )
+    if os.name != "nt":
+        monkeypatch.setattr(engine, "os", SimpleNamespace(name="nt", strerror=os.strerror))
+
+    open_artifact = RunState._open_artifact
+
+    def swap_before_read(path, mode, **kwargs):
+        alias.unlink()
+        alias.symlink_to(replacement, target_is_directory=True)
+        return open_artifact(path, mode, **kwargs)
+
+    monkeypatch.setattr(RunState, "_open_artifact", staticmethod(swap_before_read))
+    with pytest.raises(IsADirectoryError) as exc_info:
+        RunState.load("run-1", alias)
+    assert exc_info.value.filename == str(alias / ".specify/workflows/runs/run-1/state.json")
+
+
+@pytest.mark.usefixtures("require_symlinks")
+@pytest.mark.parametrize("linked_project", ["original", "replacement", "replacement-ancestor"])
+def test_windows_read_validates_scoped_project_after_alias_change(
+    tmp_path, monkeypatch, linked_project
+):
+    from types import SimpleNamespace
+
+    from specify_cli.file_helper import SymlinkDeniedError
+    from specify_cli.workflows import engine
+    from specify_cli.workflows.engine import RunState
+
+    original = tmp_path / "original"
+    replacement = tmp_path / "replacement"
+    original.mkdir()
+    replacement.mkdir()
+    _state(original).save()
+    _state(replacement).save()
+    alias = tmp_path / "alias"
+    alias.symlink_to(original, target_is_directory=True)
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+    )
+    if os.name != "nt":
+        monkeypatch.setattr(engine, "os", SimpleNamespace(name="nt", strerror=os.strerror))
+
+    open_artifact = RunState._open_artifact
+
+    def swap_before_read(path, mode, **kwargs):
+        target = (replacement if linked_project == "replacement" else original) / (
+            ".specify/workflows/runs/run-1/state.json"
+        )
+        target.unlink()
+        target.symlink_to(outside)
+        if linked_project == "replacement-ancestor":
+            ancestor = replacement / ".specify"
+            saved = tmp_path / "saved-specify"
+            ancestor.rename(saved)
+            ancestor.symlink_to(saved, target_is_directory=True)
+        alias.unlink()
+        alias.symlink_to(replacement, target_is_directory=True)
+        return open_artifact(path, mode, **kwargs)
+
+    monkeypatch.setattr(RunState, "_open_artifact", staticmethod(swap_before_read))
+    if linked_project != "replacement":
+        with pytest.raises(SymlinkDeniedError) as exc_info:
+            RunState.load("run-1", alias)
+        assert str(alias / ".specify/workflows/runs/run-1/state.json") in str(exc_info.value)
+    else:
+        assert RunState.load("run-1", alias).workflow_id == "workflow"
+
+
+@pytest.mark.usefixtures("require_symlinks")
+def test_windows_scoped_preflight_error_preserves_logical_path(tmp_path, monkeypatch):
+    import errno
+    from types import SimpleNamespace
+
+    from specify_cli.workflows import engine
+    from specify_cli.workflows.engine import RunState
+
+    original = tmp_path / "original"
+    original.mkdir()
+    _state(original).save()
+    alias = tmp_path / "alias"
+    alias.symlink_to(original, target_is_directory=True)
+    logical_state = alias / ".specify/workflows/runs/run-1/state.json"
+    canonical_state = original.resolve() / ".specify/workflows/runs/run-1/state.json"
+    monkeypatch.setattr(
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+    )
+    if os.name != "nt":
+        monkeypatch.setattr(engine, "os", SimpleNamespace(name="nt", strerror=os.strerror))
+    open_artifact = RunState._open_artifact
+    entry_mode = FileHelper._entry_mode
+
+    def fail_before_read(path, mode, **kwargs):
+        def fail_entry(entry, *, dir_fd=None):
+            if entry == canonical_state:
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(entry))
+            return entry_mode(entry, dir_fd=dir_fd)
+
+        monkeypatch.setattr(FileHelper, "_entry_mode", staticmethod(fail_entry))
+        return open_artifact(path, mode, **kwargs)
+
+    monkeypatch.setattr(RunState, "_open_artifact", staticmethod(fail_before_read))
+    with pytest.raises(PermissionError) as exc_info:
+        RunState.load("run-1", alias)
+    assert exc_info.value.filename == str(logical_state)
+
+
+def test_windows_read_rejects_closed_scoped_directory(project_dir, monkeypatch):
+    from types import SimpleNamespace
+
+    from specify_cli.file_helper import FileHelperError
+    from specify_cli.workflows import engine
+    from specify_cli.workflows.engine import RunState
+
+    _state(project_dir).save()
+    artifact = project_dir / ".specify/workflows/runs/run-1/state.json"
+    monkeypatch.setattr(
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+    )
+    if os.name != "nt":
+        monkeypatch.setattr(engine, "os", SimpleNamespace(name="nt", strerror=os.strerror))
+    with RunState._open_run_directory(project_dir, "run-1") as directory:
+        pass
+
+    with pytest.raises(FileHelperError, match="closed"):
+        RunState._open_artifact(artifact, "r", dir_fd=directory, encoding="utf-8")
+
+
 @pytest.mark.parametrize("portable", [False, True])
 def test_relative_project_root_preserves_logical_artifact_path(tmp_path, monkeypatch, portable):
     from specify_cli.workflows.engine import RunState
@@ -187,6 +403,63 @@ steps:
     resumed = engine.resume("portable", {"verdict": "approve"})
     assert resumed.status == RunStatus.COMPLETED
     assert engine.list_runs()[0]["run_id"] == "portable"
+
+
+@pytest.mark.usefixtures("require_symlinks")
+def test_portable_listing_classifies_late_runs_symlink(project_dir, tmp_path, monkeypatch):
+    from specify_cli.file_helper import _ScopedDirectory
+    from specify_cli.workflows.engine import WorkflowEngine
+
+    _state(project_dir).save()
+    runs = project_dir / ".specify/workflows/runs"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setattr(
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+    )
+    list_names = _ScopedDirectory.list_names
+
+    def swap_before_listing(directory):
+        runs.rename(tmp_path / "saved-runs")
+        runs.symlink_to(outside, target_is_directory=True)
+        return list_names(directory)
+
+    monkeypatch.setattr(_ScopedDirectory, "list_names", swap_before_listing)
+    with pytest.raises(ValueError, match="symlinked workflow storage 'runs' path") as exc_info:
+        WorkflowEngine(project_dir).list_runs()
+    assert str(runs) in str(exc_info.value)
+
+
+@pytest.mark.usefixtures("require_symlinks")
+def test_portable_startup_classifies_late_run_symlink(project_dir, tmp_path, monkeypatch):
+    from specify_cli.workflows.engine import RunState, WorkflowDefinition
+
+    state = _state(project_dir)
+    state.save()
+    run = project_dir / ".specify/workflows/runs/run-1"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "workflow.yml").symlink_to(tmp_path / "missing")
+    monkeypatch.setattr(
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+    )
+    reject = RunState._reject_symlink
+    checked = 0
+
+    def swap_before_snapshot_check(path, label, **kwargs):
+        nonlocal checked
+        if path.name == "workflow.yml":
+            checked += 1
+            if checked == 2:
+                run.rename(tmp_path / "saved-run")
+                run.symlink_to(outside, target_is_directory=True)
+        return reject(path, label, **kwargs)
+
+    monkeypatch.setattr(RunState, "_reject_symlink", staticmethod(swap_before_snapshot_check))
+    definition = WorkflowDefinition({"workflow": {"id": "workflow", "name": "Workflow"}, "steps": []})
+    with pytest.raises(ValueError, match="symlinked workflow run path") as exc_info:
+        state._persist_startup(definition)
+    assert str(run) in str(exc_info.value)
 
 
 @pytest.mark.usefixtures("require_symlinks")
