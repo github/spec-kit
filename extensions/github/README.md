@@ -1,6 +1,6 @@
 # GitHub Integration Extension
 
-This bundled, **opt-in** extension is the home for Spec Kit's GitHub *platform* functionality. Today it provides one command, `speckit.github.taskstoissues`, which turns a feature's `tasks.md` into dependency-ordered GitHub issues.
+This bundled, **opt-in** extension is the home for Spec Kit's GitHub *platform* functionality. Choose between task-level and delivery-milestone tracking for each feature.
 
 > NOTE: `git` and `github` are deliberately separate domains. The [`git` extension](../git/README.md) owns local version-control workflow (feature branches, commits, remote detection); this extension owns interactions with the GitHub platform itself.
 
@@ -36,7 +36,8 @@ specify extension remove github
 
 | Command                        | Description                                                          |
 | ------------------------------ | -------------------------------------------------------------------- |
-| `speckit.github.taskstoissues` | Recommended: convert tasks from `tasks.md` into dependency-ordered GitHub issues. |
+| `speckit.github.taskstoissues` | Convert tasks from `tasks.md` into dependency-ordered GitHub issues. |
+| `speckit.github.milestonestoissues` | Preview and publish an epic and one GitHub issue per delivery milestone. |
 
 > NOTE: The command ID above is canonical. Invoke it using the syntax for your integration: `/speckit.github.taskstoissues` for dot-command integrations; `/speckit-github-taskstoissues` for slash-hyphen integrations (including Forge and Cline); `$speckit-github-taskstoissues` for Codex, ZCode, or Command Code in skills mode; or `/skill:speckit-github-taskstoissues` for Kimi.
 
@@ -46,6 +47,40 @@ specify extension remove github
 2. Reads the Git remote and **stops unless it points at GitHub**.
 3. Lists existing repository issues — open *and* closed — and matches their titles against the task IDs in `tasks.md` (`\bT\d{3,}\b`, so four-digit and longer IDs are handled).
 4. Creates issues titled `T001: <description>` only for task IDs that do not already have one, in the repository identified by the remote.
+
+## Delivery milestones
+
+Use `speckit.github.milestonestoissues` when GitHub issues track outcomes that
+span several tasks. It is an opt-in command in this extension. Delivery
+milestones are mapped to issues, without creating native GitHub Milestones.
+The command uses Git, Python 3.10+, and an authenticated GitHub CLI with
+`gh api --paginate --slurp` support and issue access to the GitHub.com origin.
+The task-per-issue command continues to use the GitHub MCP server.
+
+The command proposes or validates the versioned `tracking.md` alongside the
+active feature artifacts. Preserve its lowercase milestone IDs to keep issue
+identity stable. Requirements accept defined IDs such as `FR-001` or GitHub
+heading fragments such as `#user-scenarios--testing`. Design references use
+heading fragments in `plan.md`. Task references accept explicit IDs or
+inclusive ranges such as `T001..T004` in document order. Use comma-separated
+lists. The same task may appear in only one milestone.
+
+Commit the map and referenced artifacts and push the commit to GitHub before
+previewing. Issue links use the commit SHA. Review the proposed epic and
+milestone issues and confirm before publishing. Open and closed matches are
+reused by feature path and milestone ID, and GitHub's returned URLs are saved
+to the local map. If publishing stops partway, preview again to discover the
+issues already created. Correct a stale or mismatched URL in the map before
+retrying. A local publish lock prevents overlapping runs in the same checkout.
+Coordinate publishing across separate checkouts of the same feature.
+
+Choose one tracking command per feature. Legacy task issues lack feature
+identity, so a matching legacy task title can block milestone publishing
+until the ambiguity is resolved. Use `spec.md` for requirements and acceptance
+criteria, `plan.md` for design, `tasks.md` for implementation state, and issue
+threads for blockers, PR links, and acceptance evidence. Link implementation
+PRs to the delivery issue and list the task IDs they cover. Task completion
+and issue closure do not update one another.
 
 ## Hooks
 

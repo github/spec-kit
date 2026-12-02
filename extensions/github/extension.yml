@@ -3,8 +3,8 @@ schema_version: "1.0"
 extension:
   id: github
   name: "GitHub Integration"
-  version: "1.0.7"
-  description: "GitHub platform integration for Spec Kit - create GitHub issues from a feature's task list"
+  version: "1.1.0"
+  description: "GitHub platform integration for Spec Kit - track feature tasks or delivery milestones in GitHub issues"
   author: spec-kit-core
   repository: https://github.com/github/spec-kit
   license: MIT
@@ -23,12 +23,19 @@ requires:
       required: true
       description: "Provides the list_issues and issue_write tools"
       install_url: "https://github.com/github/github-mcp-server"
+    - name: gh
+      required: false
+      description: "Required by milestonestoissues for previewing and publishing GitHub issues"
+      install_url: "https://cli.github.com/"
 
 provides:
   commands:
     - name: speckit.github.taskstoissues
       file: commands/speckit.github.taskstoissues.md
       description: "Convert tasks from tasks.md into dependency-ordered GitHub issues"
+    - name: speckit.github.milestonestoissues
+      file: commands/speckit.github.milestonestoissues.md
+      description: "Preview and publish an epic and milestone issues for a feature"
 
 tags:
   - "github"
