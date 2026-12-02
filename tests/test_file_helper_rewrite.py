@@ -1579,4 +1579,3 @@ def test_access_ignores_backup_privileges_a_real_create_would_not_use(tmp_path):
         with pytest.raises(PermissionError):
             (root / "new").write_bytes(b"x")
         assert not files.access(".", os.W_OK)
-
