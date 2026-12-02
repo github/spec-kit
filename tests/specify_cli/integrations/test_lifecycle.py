@@ -1829,3 +1829,21 @@ def test_journal_explains_a_temp_dir_that_cannot_hold_private_snapshots(tmp_path
     assert not ran
     assert "access-control lists" in str(raised.value)
 
+
+def test_journal_passes_on_other_temp_dir_failures_unchanged(tmp_path, monkeypatch):
+    """Only a refusal of an owner-only directory gets the TMPDIR advice."""
+    import errno
+
+    from specify_cli.integrations import _lifecycle
+
+    def full(**kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(_lifecycle, "private_mkdtemp", full)
+    root = tmp_path / "project"
+    (root / ".specify").mkdir(parents=True)
+    with pytest.raises(OSError, match="No space left") as raised:
+        with _lifecycle._journalled(root, [root / ".specify"], [], {"retained": False}):
+            pass
+    assert "TMPDIR" not in str(raised.value)
+

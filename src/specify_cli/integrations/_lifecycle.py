@@ -1112,11 +1112,14 @@ def _journalled(
     # can be shared, and snapshots hold the originals of the files they save.
     try:
         backup = private_mkdtemp(prefix="speckit-integration-rollback-")
-    except (OSError, FileHelperError) as error:
+    except PermissionError as error:
+        # Raised when the temp directory refuses an owner-only directory: a
+        # volume without ACLs, a mount that ignores modes or maps owners.
         raise installer.IntegrationInstallError(
-            f"Could not create a private directory for rollback snapshots in "
-            f"{tempfile.gettempdir()} ({error}). Point TMPDIR (TEMP on Windows) at a "
-            "directory only you can use, on a volume that keeps permissions, and retry."
+            "Could not create a private directory for rollback snapshots in "
+            f"{tempfile.tempdir or 'the system temp directory'} ({error}). Point TMPDIR, "
+            "TEMP or TMP (the first one set is used) at a directory only you can use, "
+            "on a volume that keeps permissions, and retry."
         ) from error
     journal = None
     try:

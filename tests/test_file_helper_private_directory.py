@@ -142,29 +142,6 @@ def test_private_mkdtemp_skips_a_taken_name(tmp_path, monkeypatch):
     assert private_mkdtemp(prefix="speckit-test-") == tmp_path / "speckit-test-free"
 
 
-def _windows_access_denied():
-    error = PermissionError(13, "Access is denied")
-    error.winerror = 5
-    return error
-
-
-def test_private_mkdtemp_retries_a_name_windows_reports_as_access_denied(tmp_path, monkeypatch):
-    # A directory pending deletion holds its name and answers access denied.
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    real_create = FileHelper.create_private_directory
-    attempts = []
-
-    def create(self, path):
-        attempts.append(path)
-        if len(attempts) == 1:
-            raise _windows_access_denied()
-        return real_create(self, path)
-
-    monkeypatch.setattr(FileHelper, "create_private_directory", create)
-    created = private_mkdtemp(prefix="speckit-test-")
-    assert len(attempts) == 2 and created == tmp_path / attempts[1]
-
-
 def test_private_mkdtemp_raises_a_refusal_without_retrying(tmp_path, monkeypatch):
     # A refusal of the volume or the new directory is not a name collision.
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
@@ -172,7 +149,9 @@ def test_private_mkdtemp_raises_a_refusal_without_retrying(tmp_path, monkeypatch
 
     def create(self, path):
         attempts.append(path)
-        raise PermissionError(13, "volume does not keep access-control lists")
+        error = PermissionError(13, "volume does not keep access-control lists")
+        error.winerror = 5
+        raise error
 
     monkeypatch.setattr(FileHelper, "create_private_directory", create)
     with pytest.raises(PermissionError, match="access-control lists"):

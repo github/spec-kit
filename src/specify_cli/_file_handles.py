@@ -662,10 +662,12 @@ def _windows_create_private_directory(path: Path) -> None:
             raise ctypes.WinError(ctypes.get_last_error())
     finally:
         kernel.LocalFree(descriptor)
-    # Held with DELETE from the volume check through any cleanup, so a failure
-    # removes the directory this call made, never one renamed into its place.
+    # Held with DELETE, and without delete sharing so nothing can rename or
+    # remove it, from the checks through any cleanup: a failure removes only
+    # what this handle opened. It is opened by name after creation, so it must
+    # be a plain directory; one swapped in that quickly is not told apart.
     handle = kernel.CreateFileW(
-        str(path), _DELETE | 0x80, 0x7, None, 3,  # FILE_READ_ATTRIBUTES, OPEN_EXISTING
+        str(path), _DELETE | 0x80, 0x3, None, 3,  # FILE_READ_ATTRIBUTES, OPEN_EXISTING
         0x02000000 | _FILE_FLAG_OPEN_REPARSE_POINT, None,  # BACKUP_SEMANTICS opens a directory
     )
     if handle is None or handle == wintypes.HANDLE(-1).value:
@@ -673,13 +675,21 @@ def _windows_create_private_directory(path: Path) -> None:
         error.add_note(f"Created {path} but could not check it; delete it before retrying")
         raise error
     try:
-        _require_persistent_acls(kernel, handle, path)
-    except BaseException as error:
         try:
-            _windows_delete(handle)
-        except OSError as cleanup_error:
-            error.add_note(f"Could not remove empty directory {path}: {cleanup_error}")
-        raise
+            ours = _windows_mode(handle) == stat.S_IFDIR
+        except OSError:
+            ours = False
+        if not ours:
+            # Something else is at the name now; it is not this call's to remove.
+            raise OSError(errno.ELOOP, "The new directory was replaced by another entry", str(path))
+        try:
+            _require_persistent_acls(kernel, handle, path)
+        except BaseException as error:
+            try:
+                _windows_delete(handle)
+            except OSError as cleanup_error:
+                error.add_note(f"Could not remove empty directory {path}: {cleanup_error}")
+            raise
     finally:
         kernel.CloseHandle(handle)
 
