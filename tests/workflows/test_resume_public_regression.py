@@ -1,22 +1,30 @@
 """Public resume ownership, collected without private lock symbols.
 
-The same oracle applies to the upstream baseline and this tree. A second
-``WorkflowEngine.resume`` of one run is rejected. A different run may
-enter while that owner still holds the run.
+The same oracle applies to the upstream baseline and Revision J. The first
+``WorkflowEngine.resume`` is held after the real ``RunState.load`` returns
+and before that caller mutates or persists state. A second resume of the
+same run starts while that caller is suspended. A different run must finish
+during the suspension. Upstream lets the second caller execute the same
+run. Revision J refuses that caller with the existing ownership error.
+The first caller is released in a ``finally`` block.
 """
 
 from __future__ import annotations
 
 import sys
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from specify_cli.workflows.base import RunStatus
-from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
+from specify_cli.workflows.engine import RunState, WorkflowDefinition, WorkflowEngine
+
+# Observation waits stay inside this bound. The in-load wait is only a
+# backstop so ``finally`` releases the caller before the backstop fires.
+_OBSERVE_SECONDS = 20.0
+_HOLD_BACKSTOP_SECONDS = 45.0
 
 
 def _pause_gate(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -79,10 +87,53 @@ def _lines(path: Path) -> list[str]:
     return [line for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
+class _PausedLoadBarrier:
+    """Hold the first same-run ``RunState.load`` after the real load returns.
+
+    Later loads of that run, and every load of another run, return immediately.
+    The wrapper returns the object ``RunState.load`` produced. It does not
+    mutate that object or replace the ownership decision.
+    """
+
+    def __init__(self) -> None:
+        self.suspended = threading.Event()
+        self.release = threading.Event()
+        self._guard = threading.Lock()
+        self._holding = False
+        self.first_status: RunStatus | None = None
+        self.second_status: RunStatus | None = None
+        self._original = RunState.load.__func__
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        barrier = self
+        original = self._original
+
+        def load(cls: type[RunState], run_id: str, project_root: Path) -> RunState:
+            state = original(cls, run_id, project_root)
+            if run_id != "run-a":
+                return state
+            hold = False
+            with barrier._guard:
+                if not barrier._holding:
+                    barrier._holding = True
+                    barrier.first_status = state.status
+                    hold = True
+                else:
+                    barrier.second_status = state.status
+            if not hold:
+                return state
+            barrier.suspended.set()
+            if not barrier.release.wait(_HOLD_BACKSTOP_SECONDS):
+                raise TimeoutError("paused-load release backstop expired")
+            return state
+
+        monkeypatch.setattr(RunState, "load", classmethod(load))
+
+
 def test_public_resume_rejects_a_second_owner_and_allows_another_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One owner per run, and a different run may proceed at the same time."""
+    """One owner per run, and a different run may finish while that owner is suspended."""
     project = tmp_path / "project"
     project.mkdir()
     release = project / "release"
@@ -97,49 +148,92 @@ def test_public_resume_rejects_a_second_owner_and_allows_another_run(
         assert state.status is RunStatus.PAUSED
 
     errors: list[BaseException] = []
+    outcomes: dict[str, object] = {}
+    finished = {
+        slot: threading.Event() for slot in ("first", "second", "other")
+    }
     recorded = threading.Lock()
 
-    def resume(run_id: str) -> None:
+    def resume(slot: str, run_id: str) -> None:
         try:
-            WorkflowEngine(project).resume(run_id, {"verdict": "approve"})
+            resumed = WorkflowEngine(project).resume(run_id, {"verdict": "approve"})
+            with recorded:
+                outcomes[slot] = resumed
         except BaseException as exc:  # noqa: BLE001 - the oracle records the rejection
             with recorded:
                 errors.append(exc)
+                outcomes[slot] = exc
+        finally:
+            finished[slot].set()
 
-    threads = [
-        threading.Thread(target=resume, args=("run-a",)),
-        threading.Thread(target=resume, args=("run-a",)),
-        threading.Thread(target=resume, args=("run-b",)),
-    ]
-    for thread in threads:
-        thread.start()
+    barrier = _PausedLoadBarrier()
+    barrier.install(monkeypatch)
+    threads = {
+        "first": threading.Thread(
+            target=resume, args=("first", "run-a"), name="first-a"
+        ),
+        "second": threading.Thread(
+            target=resume, args=("second", "run-a"), name="second-a"
+        ),
+        "other": threading.Thread(
+            target=resume, args=("other", "run-b"), name="run-b"
+        ),
+    }
+    effects_while_held: list[str] = []
+    other_completed_while_held = False
     try:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            with recorded:
-                rejected = [
-                    exc for exc in errors
-                    if isinstance(exc, OSError) and "already held" in str(exc)
-                ]
-            if _lines(log_a) and _lines(log_b) and rejected:
-                break
-            time.sleep(0.02)
-        else:
-            with recorded:
-                seen = list(errors)
-            pytest.fail(
-                f"oracle not reached: a={_lines(log_a)!r} b={_lines(log_b)!r} errors={seen!r}"
-            )
-    finally:
+        threads["first"].start()
+        assert barrier.suspended.wait(_OBSERVE_SECONDS), (
+            "first resume did not return from RunState.load"
+        )
+        assert barrier.first_status is RunStatus.PAUSED
+        assert _lines(log_a) == []
         release.write_text("go", encoding="utf-8")
-        for thread in threads:
-            thread.join(20)
+        threads["second"].start()
+        threads["other"].start()
+        assert finished["second"].wait(_OBSERVE_SECONDS), (
+            "second resume did not finish"
+        )
+        assert finished["other"].wait(_OBSERVE_SECONDS), (
+            "different run did not finish"
+        )
+        other = outcomes.get("other")
+        effects_while_held = _lines(log_a)
+        other_completed_while_held = (
+            threads["first"].is_alive()
+            and not barrier.release.is_set()
+            and not threads["second"].is_alive()
+            and not threads["other"].is_alive()
+            and isinstance(other, RunState)
+            and other.status is RunStatus.COMPLETED
+            and len(_lines(log_b)) == 1
+        )
+    finally:
+        barrier.release.set()
+        if not release.exists():
+            release.write_text("go", encoding="utf-8")
+        for thread in threads.values():
+            thread.join(_OBSERVE_SECONDS)
 
-    with recorded:
-        seen = list(errors)
-    assert [type(exc).__name__ for exc in seen] == ["OSError"]
-    assert "already held" in str(seen[0])
-    assert len(_lines(log_a)) == 1
+    observed = {key: type(value).__name__ for key, value in outcomes.items()}
+    assert other_completed_while_held, (
+        "different run did not complete while the first resume stayed suspended: "
+        f"b={_lines(log_b)!r} outcomes={observed!r} errors={errors!r}"
+    )
+    effects_a = _lines(log_a)
+    assert len(effects_a) == 1, (
+        "duplicate same-run execution: "
+        f"run-a effects={effects_a!r} while_held={effects_while_held!r} "
+        f"second={type(outcomes.get('second')).__name__} "
+        f"second_status={barrier.second_status!r} errors={errors!r}"
+    )
     assert len(_lines(log_b)) == 1
-    for thread in threads:
+    second = outcomes["second"]
+    assert isinstance(second, OSError)
+    assert "already held" in str(second)
+    assert [type(exc).__name__ for exc in errors] == ["OSError"]
+    first = outcomes["first"]
+    assert isinstance(first, RunState)
+    assert first.status is RunStatus.COMPLETED
+    for thread in threads.values():
         assert not thread.is_alive()
