@@ -79,6 +79,7 @@ the site homepage. Process command references and authentication remain under
 - `how-to/local-development.md` - Developing and checking Spec Kit locally
 - `installation.md` - Installation guide
 - `quickstart.md` - Spec-Driven Development walkthrough
+- `cheat-sheet.md` - Printable Spec Kit quick reference
 - `guides/agentic-sdlc.md` - How Spec Kit applies agentic and conventional SDLC practices to itself
 - `guides/bugfix.md` - Bug-fixing walkthrough
 - `guides/assessment.md` - Idea assessment walkthrough
