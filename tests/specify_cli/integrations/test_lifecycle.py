@@ -1791,7 +1791,7 @@ def test_journal_snapshots_are_owner_only_under_a_shared_temp_dir(tmp_path, monk
     project = tmp_path / "project"
     secret = project / ".claude" / "skills" / "speckit-plan" / "SKILL.md"
     secret.parent.mkdir(parents=True)
-    secret.write_text("# private notes\n", encoding="utf-8")
+    secret.write_bytes(b"# private notes\n")
     sid = _file_handles._windows_current_user_sid()
 
     seen = []
@@ -1809,7 +1809,7 @@ def test_journal_snapshots_are_owner_only_under_a_shared_temp_dir(tmp_path, monk
             raise OSError("disk full")
 
     assert seen
-    assert secret.read_text(encoding="utf-8") == "# private notes\n"
+    assert secret.read_bytes() == b"# private notes\n"
 
 
 def test_journal_explains_a_temp_dir_that_cannot_hold_private_snapshots(tmp_path, monkeypatch):
