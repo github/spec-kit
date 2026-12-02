@@ -494,6 +494,9 @@ on PATH or one path, including paths with spaces; it is not a shell command or a
 executable plus arguments. Relative paths resolve from the project root.
 There is no project-virtualenv search, alternate executable fallback, or probe.
 An activated environment can still affect ordinary PATH lookup.
+At execution time, native Windows hooks, event handlers, and OpenCode resolve
+bare interpreter names to absolute PATH applications rather than allowing
+Windows to search the current directory implicitly. Explicit paths are unchanged.
 
 Generated hooks read the runtime environment, so changing an override does not
 require regeneration. Generated Python command and skill invocations preserve

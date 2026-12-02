@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -35,6 +36,21 @@ def interpreter_diagnostic(context: str, script_type: str, executable: str) -> s
         f"Install or repair it, or set {INTERPRETER_VARIABLES[script_type]} "
         "to one working executable name or path; then retry."
     )
+
+
+def resolve_executable(executable: str, project_root: Path, *, windows: bool | None = None) -> str:
+    """Prevent Windows' implicit current-directory search for a bare selection."""
+    windows = os.name == "nt" if windows is None else windows
+    if not windows or "/" in executable or "\\" in executable:
+        return executable
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        if not directory:
+            continue
+        candidate = os.path.abspath(project_root / directory.strip('"') / executable)
+        resolved = shutil.which(candidate)
+        if resolved:
+            return resolved
+    raise FileNotFoundError(f"Selected executable {executable!r} was not found on PATH")
 
 
 def powershell_literal(value: str) -> str:

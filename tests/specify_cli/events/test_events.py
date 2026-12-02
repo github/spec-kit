@@ -3711,6 +3711,8 @@ class TestDispatcherCleanupOwnership:
 
     @pytest.mark.parametrize("force", [False, True])
     def test_unreadable_dispatcher_does_not_block_teardown(self, tmp_path, monkeypatch, caplog, force):
+        from specify_cli.file_helper import FileHelper
+
         integration = ClaudeIntegration()
         manifest = IntegrationManifest(integration.key, tmp_path)
         generated = manifest.record_file(".claude/skills/speckit-plan/SKILL.md", "# Plan\n")
@@ -3720,16 +3722,16 @@ class TestDispatcherCleanupOwnership:
         )
         manifest.save()
         dispatcher = tmp_path / EVENTS_DISPATCHER_REL
-        read_bytes = Path.read_bytes
+        read_bytes = FileHelper.read_bytes
         read_attempts = []
 
-        def deny_dispatcher_read(path):
-            if path == dispatcher:
-                read_attempts.append(path)
+        def deny_dispatcher_read(files, path):
+            if files.root / path == dispatcher:
+                read_attempts.append(dispatcher)
                 raise PermissionError("dispatcher denied")
-            return read_bytes(path)
+            return read_bytes(files, path)
 
-        monkeypatch.setattr(Path, "read_bytes", deny_dispatcher_read)
+        monkeypatch.setattr(FileHelper, "read_bytes", deny_dispatcher_read)
 
         removed, skipped = integration.teardown(tmp_path, manifest, force=force)
 

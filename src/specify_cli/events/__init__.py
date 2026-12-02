@@ -30,7 +30,8 @@ import yaml
 import typer
 
 from ..integrations._file_changes import unlink as _unlink_file, write_text as _write_text
-from ..interpreters import interpreter_diagnostic, select_interpreter
+from ..file_helper import FileHelper, FileHelperError
+from ..interpreters import interpreter_diagnostic, resolve_executable, select_interpreter
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -178,6 +179,7 @@ if __name__ == "__main__":
 
 _TS_PLUGIN_TEMPLATE = '''import {{ execFileSync }} from 'child_process';
 import * as path from 'path';
+import {{ statSync }} from 'fs';
 
 // The dispatcher is located per-project at plugin load from
 // the `directory` OpenCode passes to the plugin factory (C8), not
@@ -193,6 +195,23 @@ function runEvent(command: string, event: string, input: any, output: any, timeo
     interpreter = path.resolve(directory, interpreter);
   }}
   try {{
+    if (process.platform === 'win32' && !path.isAbsolute(interpreter)) {{
+      const extensions = interpreter.includes('.') ? [''] : (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';');
+      let resolved = '';
+      for (const entry of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {{
+        for (const extension of extensions) {{
+          const candidate = path.resolve(directory, entry.replace(/^"|"$/g, ''), interpreter + extension);
+          try {{
+            if (statSync(candidate).isFile()) {{ resolved = candidate; break; }}
+          }} catch (error) {{
+            if (!['ENOENT', 'ENOTDIR'].includes(String(error.code))) throw error;
+          }}
+        }}
+        if (resolved) break;
+      }}
+      if (!resolved) throw Object.assign(new Error(`Selected executable ${{interpreter}} was not found on PATH`), {{code: 'ENOENT'}});
+      interpreter = resolved;
+    }}
     // execFileSync with an argv array invokes the interpreter directly — no
     // shell — so command/event strings with metacharacters can't break out
     // of the dispatcher argument (C9). The dispatcher arg is seconds; the
@@ -491,6 +510,7 @@ def resolve_and_run_event_command(
         # ``é``) would reach the handler as the wrong bytes. Pin both
         # directions to utf-8 so decode and re-encode agree.
         try:
+            argv = [resolve_executable(argv[0], project_root), *argv[1:]]
             result = subprocess.run(
                 argv,
                 input=payload,
@@ -1360,8 +1380,15 @@ def _cleanup_event_files(
     if integration.key == "opencode":
         _cleanup_event_file(integration, project_root, manifest, plugin_rel, force=force)
     # A retained plugin can still auto-load after its integration is removed.
-    plugin_path = project_root / plugin_rel
-    if plugin_path.is_symlink() or plugin_path.exists():
+    try:
+        with FileHelper(project_root) as files:
+            retained = bool(files.iterdir(".opencode/plugin", select=lambda name: name == "speckit-events.ts"))
+    except FileNotFoundError:
+        retained = False
+    except (OSError, FileHelperError) as exc:
+        logger.warning("Cannot inspect OpenCode plugin; preserving dispatcher: %s", exc)
+        retained = True
+    if retained:
         manifest.remove(EVENTS_DISPATCHER_REL)
         return
     _cleanup_event_file(integration, project_root, manifest, EVENTS_DISPATCHER_REL, force=force)
@@ -1405,11 +1432,17 @@ def _cleanup_event_file(
     if shared and _other_event_integrations_reference_dispatcher(project_root, integration.key):
         return
     path = project_root / relative
-    if path.exists():
+    with FileHelper(project_root) as files:
+        try:
+            present = bool(files.iterdir(Path(relative).parent, select=lambda name: name == Path(relative).name))
+        except FileNotFoundError:
+            return
+        if not present:
+            return
         _ensure_safe_destination(path)
         if not force:
             try:
-                content = path.read_bytes()
+                content = files.read_bytes(relative)
             except OSError as exc:
                 logger.warning("Preserving unreadable %s %s: %s", kind, path, exc)
                 return

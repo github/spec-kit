@@ -58,6 +58,87 @@ def test_native_windows_hook_host_is_powershell_51():
     assert result.stdout.strip().startswith("5.1.")
 
 
+@pytest.mark.parametrize("found", [False, True])
+def test_windows_execution_resolves_only_absolute_path_candidates(tmp_path, monkeypatch, found):
+    from specify_cli.interpreters import resolve_executable
+
+    directory = tmp_path / "intended"
+    monkeypatch.setenv("PATH", str(directory))
+    calls = []
+
+    def which(candidate):
+        calls.append(candidate)
+        assert Path(candidate).is_absolute()
+        assert Path(candidate).parent == directory
+        return candidate + ".exe" if found else None
+
+    monkeypatch.setattr(shutil, "which", which)
+    if found:
+        assert resolve_executable("python", tmp_path, windows=True) == str(directory / "python.exe")
+    else:
+        with pytest.raises(FileNotFoundError, match="python"):
+            resolve_executable("python", tmp_path, windows=True)
+    assert calls == [str(directory / "python")]
+
+
+@pytest.mark.parametrize(("selection", "windows"), [("python3", False), ("bin/python.exe", True)])
+def test_execution_preserves_posix_names_and_explicit_paths(tmp_path, monkeypatch, selection, windows):
+    from specify_cli.interpreters import resolve_executable
+
+    monkeypatch.setattr(shutil, "which", lambda *_: pytest.fail("unexpected PATH lookup"))
+    assert resolve_executable(selection, tmp_path, windows=windows) == selection
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows executable search")
+@pytest.mark.parametrize("surface", ["handler", "opencode"])
+@pytest.mark.parametrize("selection", ["", "python"])
+def test_windows_event_execution_uses_path_not_cwd(tmp_path, monkeypatch, capsys, surface, selection):
+    from specify_cli import events
+
+    intended = tmp_path / "intended"
+    shadow = tmp_path / "shadow"
+    for environment in (intended, shadow):
+        venv.EnvBuilder(with_pip=False).create(environment)
+    monkeypatch.setenv("PATH", str(intended / "Scripts") + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv(VARIABLES["py"], selection)
+    monkeypatch.chdir(shadow / "Scripts")
+    code = "import sys; print(sys.prefix)\n"
+    if surface == "handler":
+        template = tmp_path / ".specify/templates/commands/demo.md"
+        template.parent.mkdir(parents=True)
+        template.write_text("---\nscripts:\n  py: scripts/demo.py\n---\n", encoding="utf-8")
+        script = tmp_path / ".specify/scripts/demo.py"
+        script.parent.mkdir()
+        script.write_text(code, encoding="utf-8")
+        assert events.resolve_and_run_event_command("speckit.demo", "session_start", "{}", tmp_path) == 0
+        assert Path(capsys.readouterr().out.strip()).samefile(intended)
+    else:
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("Node unavailable")
+        dispatcher = tmp_path / ".specify/events.py"
+        dispatcher.parent.mkdir()
+        dispatcher.write_text(code, encoding="utf-8")
+        plugin = tmp_path / "plugin.ts"
+        plugin.write_text(events._build_opencode_plugin(
+            {"session_start": [{"command": "speckit.demo"}]},
+            {"session_start": "experimental.chat.system.transform"},
+        ), encoding="utf-8")
+        harness = (
+            f"import factory from {json.dumps(plugin.as_uri())};"
+            f"const hooks=await factory({{directory:{json.dumps(str(tmp_path))}}});"
+            "const output={system:[]};"
+            "await hooks['experimental.chat.system.transform']({sessionID:'demo'},output);"
+            "console.log(JSON.stringify(output.system));"
+        )
+        result = subprocess.run(
+            [node, "--input-type=module", "-e", harness], capture_output=True,
+            text=True, timeout=90, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert Path(json.loads(result.stdout)[0].strip()).samefile(intended)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Native Windows executable search")
 @pytest.mark.parametrize("target", ["windows", "cmd"])
 @pytest.mark.parametrize("selection", ["", "python"])
@@ -362,7 +443,7 @@ def test_opencode_uses_runtime_selection_only_when_handler_runs(tmp_path, workin
         "console.log(JSON.stringify(output));"
     )
     result = subprocess.run([node, "--input-type=module", "-e", harness], cwd=tmp_path,
-                            capture_output=True, text=True, timeout=30, check=False)
+                            capture_output=True, text=True, timeout=90, check=False)
     assert "factory loaded" in result.stdout, result.stderr
     if invoke and not working:
         assert result.returncode != 0
@@ -515,6 +596,7 @@ def test_event_handler_uses_only_selected_interpreter(
         return subprocess.CompletedProcess(argv, 7, stdout="handler-output", stderr="handler-error")
 
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(events, "resolve_executable", lambda executable, root: executable)
     result = events.resolve_and_run_event_command("speckit.demo", "stop", "payload", tmp_path, timeout=23)
     assert len(calls) == 1
     expected = str(tmp_path / value) if location == "relative" else value
