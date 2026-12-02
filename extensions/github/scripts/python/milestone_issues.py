@@ -24,6 +24,7 @@ MILESTONE = re.compile(r"## Milestone ([a-z0-9]+(?:-[a-z0-9]+)*)")
 TASK = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+(T[0-9]{3,})\b")
 TASK_TITLE_IDS = re.compile(r"\bT[0-9]{3,}\b")
 TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+MAX_ISSUE_BODY_LENGTH = 65_536
 REQUIREMENT = re.compile(r"(?:[A-Z]+-)+[0-9]+")
 TRACKING_MARKER = re.compile(
     r"<!-- speckit-tracking:[^ :]+:(?:epic|milestone-[a-z0-9-]+|tasks) -->"
@@ -324,32 +325,40 @@ def _plan(
         body_lines = (issue.get("body") or "").splitlines()
         markers_in_issue = [line for line in body_lines if TRACKING_MARKER.fullmatch(line)]
         matched = [markers[line] for line in markers_in_issue if line in markers]
-        if matched:
-            url = issue.get("html_url")
-            login = (issue.get("user") or {}).get("login", "")
-            trusted = (
-                issue.get("author_association") in TRUSTED_ASSOCIATIONS
-                or bool(actor and login.casefold() == actor.casefold())
-            )
-            if trusted:
-                if len(markers_in_issue) != 1 or matched[0] in found or not _issue_url(url, repo):
-                    raise TrackingError("Conflicting GitHub issues share a milestone identity.")
-                found[matched[0]] = Issue(issue.get("title", ""), issue.get("body") or "", url)
-            elif untrusted is not None and _issue_url(url, repo):
-                untrusted.append(url)
         task_ids = TASK_TITLE_IDS.findall(issue.get("title", ""))
-        if _marker(feature_path, "tasks") in markers_in_issue or (
+        task_conflict = _marker(feature_path, "tasks") in markers_in_issue or (
             not markers_in_issue and tasks.keys() & set(task_ids)
-        ):
+        )
+        if not matched and not task_conflict:
+            continue
+        url = issue.get("html_url")
+        login = (issue.get("user") or {}).get("login", "")
+        trusted = (
+            issue.get("author_association") in TRUSTED_ASSOCIATIONS
+            or bool(actor and login.casefold() == actor.casefold())
+        )
+        if not trusted:
+            if untrusted is not None and _issue_url(url, repo):
+                untrusted.append(url)
+            continue
+        if task_conflict:
             raise TrackingError("Task-per-issue tracking already exists or a legacy task issue is ambiguous.")
+        if len(markers_in_issue) != 1 or matched[0] in found or not _issue_url(url, repo):
+            raise TrackingError("Conflicting GitHub issues share a milestone identity.")
+        found[matched[0]] = Issue(issue.get("title", ""), issue.get("body") or "", url)
 
     for key, url in wanted.items():
         issue = found.get(key)
         if url and (issue is None or url.casefold() != issue.url.casefold()):
             raise TrackingError(f"Stale or conflicting recorded issue URL for {key}: {url}")
 
-    def issue_body(key: str, text: str) -> str:
-        return f"{_marker(feature_path, key)}\n\n{text}"
+    def new_issue(key: str, title: str, text: str) -> Issue:
+        body = f"{_marker(feature_path, key)}\n\n{text}"
+        if len(body) > MAX_ISSUE_BODY_LENGTH:
+            raise TrackingError(
+                f"Issue '{key}' exceeds GitHub's {MAX_ISSUE_BODY_LENGTH:,}-character body limit."
+            )
+        return Issue(title, body)
 
     planned: dict[str, Issue] = {}
     mapped: set[str] = set()
@@ -365,12 +374,12 @@ def _plan(
             refs.append(f"- [{label}]({base}/{file}{query}#{quote(anchor)})")
         references = "\n".join(refs)
         body = f"[Delivery mapping]({tracking_url}#{key})\n\n{references}"
-        planned[key] = found.get(key) or Issue(milestone.outcome, issue_body(key, body))
+        planned[key] = found.get(key) or new_issue(key, milestone.outcome, body)
 
     index = "\n".join(f"- [{key}]({tracking_url}#{key})" for key in planned)
     title = f"Delivery tracking: {feature_path.rsplit('/', 1)[-1]}"
     body = f"[Feature tracking map]({tracking_url})\n\n{index}"
-    return {"epic": found.get("epic") or Issue(title, issue_body("epic", body)), **planned}
+    return {"epic": found.get("epic") or new_issue("epic", title, body), **planned}
 
 
 def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, Issue]) -> dict[str, str]:

@@ -21,7 +21,7 @@ requires:
       description: "Reads the origin remote to find the target GitHub repository"
     - name: github-mcp-server
       required: true
-      description: "Provides the list_issues and issue_write tools"
+      description: "Provides the get_me, list_issues, and issue_write tools"
       install_url: "https://github.com/github/github-mcp-server"
     - name: gh
       required: false

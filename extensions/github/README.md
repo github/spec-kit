@@ -86,8 +86,10 @@ prevents overlapping runs in the same checkout. Coordinate publishing
 across separate checkouts of the same feature.
 
 Choose one tracking command per feature. Legacy task issues lack feature
-identity, so a matching legacy task title can block milestone publishing
-until the ambiguity is resolved. Use `spec.md` for requirements and acceptance
+identity, so a matching legacy task title from a trusted author can block
+milestone publishing until the ambiguity is resolved. Matches from other
+authors are visible in the preview without blocking it. If a planned new
+issue exceeds GitHub's body limit, split its mapping before publishing. Use `spec.md` for requirements and acceptance
 criteria, `plan.md` for design, `tasks.md` for implementation state, and issue
 threads for blockers, PR links, and acceptance evidence. Link implementation
 PRs to the delivery issue and list the task IDs they cover. Task completion
@@ -104,7 +106,7 @@ This extension consumes the existing `before_taskstoissues` and `after_taskstois
   until 0.12.17. Earlier releases cannot render this command correctly in every supported
   layout, so `specify extension add github` refuses to install below 0.12.17.
 - A Git remote pointing at GitHub.
-- The **GitHub MCP server** available to your coding agent, providing the `list_issues` and `issue_write` tools.
+- The **GitHub MCP server** available to your coding agent, providing the `get_me`, `list_issues`, and `issue_write` tools.
 
 > NOTE: Agents without MCP support (for example the Pi Coding Agent out of the box) cannot run this command as intended.
 

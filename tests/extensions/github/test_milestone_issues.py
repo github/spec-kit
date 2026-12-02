@@ -211,16 +211,24 @@ def test_duplicate_milestone_identity_is_rejected(tracking_module):
         tracking_module._plan(REPO, FEATURE, "commit", TRACKING, DOCS, issues)
 
 
+@pytest.mark.parametrize("author", [
+    {"author_association": "COLLABORATOR"},
+    {"author_association": "NONE", "user": {"login": "Publisher"}},
+])
 @pytest.mark.parametrize("body", ["", f"<!-- speckit-tracking:{FEATURE}:tasks -->"])
-def test_blocks_legacy_or_same_feature_task_issues(tracking_module, body):
-    issues = [{"title": "Follow-up: T001 Work", "body": body, "html_url": f"{ISSUES_URL}/7"}]
+def test_blocks_trusted_legacy_or_same_feature_task_issues(tracking_module, body, author):
+    issues = [{
+        **author, "title": "Follow-up: T001 Work", "body": body, "html_url": f"{ISSUES_URL}/7",
+        "state": "closed",
+    }]
     with pytest.raises(tracking_module.TrackingError, match="Task-per-issue tracking"):
-        tracking_module._plan(REPO, FEATURE, "commit", TRACKING, DOCS, issues)
+        tracking_module._plan(REPO, FEATURE, "commit", TRACKING, DOCS, issues, actor="publisher")
 
 
 def test_other_feature_markers_and_pull_requests_do_not_collide(tracking_module):
     issues = [
-        {"title": "T001: Work", "body": "<!-- speckit-tracking:specs/002-other:tasks -->"},
+        {"title": "T001: Work", "body": "<!-- speckit-tracking:specs/002-other:tasks -->",
+         "author_association": "OWNER"},
         {"body": "<!-- speckit-tracking:specs/002-other:milestone-validation -->"},
         {"title": "T001: Work", "pull_request": {}},
     ]
@@ -462,3 +470,32 @@ def test_failed_publish_preserves_map_for_retry(
     assert len(github.issues) == 3
     assert f"- Epic: {ISSUES_URL}/1" in path.read_text()
     assert not (feature / ".tracking-publish.lock").exists()
+
+
+@pytest.mark.parametrize("state", ["open", "closed"])
+@pytest.mark.parametrize("body", ["", f"<!-- speckit-tracking:{FEATURE}:tasks -->"])
+def test_untrusted_task_issue_warns_without_blocking_publish(tracking_module, project, github, state, body):
+    root, feature = project
+    github.issues.append({
+        "title": "T001: Unrelated issue", "body": body, "state": state,
+        "user": {"login": "stranger"}, "author_association": "NONE",
+        "html_url": f"{ISSUES_URL}/1",
+    })
+
+    preview = tracking_module._execute(root, feature, None)
+    assert preview["untrusted_matches"] == [f"{ISSUES_URL}/1"]
+    assert [issue["action"] for issue in preview["issues"]] == ["create"] * 3
+
+    result = tracking_module._execute(root, feature, preview["confirmation"])
+    assert result["issues"]["epic"] == f"{ISSUES_URL}/2"
+    assert len(github.issues) == 4
+
+
+def test_oversized_new_issue_is_rejected_before_preview_confirmation(tracking_module):
+    tasks = "".join(f"- [ ] T{index:04d} Deliver a task\n" for index in range(1, 1002))
+    docs = {**DOCS, "tasks.md": tasks}
+    tracking = (
+        TRACKING.replace("T001..T003", "T0001..T1000").replace("Tasks: T1000", "Tasks: T1001")
+    )
+    with pytest.raises(tracking_module.TrackingError, match="milestone-validation.*65,536"):
+        tracking_module._plan(REPO, FEATURE, "commit", tracking, docs, [])
