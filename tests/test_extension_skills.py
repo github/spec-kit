@@ -3439,6 +3439,70 @@ class TestExtensionSkillUnregistration:
             "a directory outside the project is never recorded"
         )
 
+    @pytest.mark.parametrize("operation", ["remember", "forget"])
+    def test_concurrent_retained_record_updates_preserve_both_changes(
+        self, project_dir, monkeypatch, operation
+    ):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import contextmanager
+        from threading import Event, current_thread
+
+        from specify_cli import shared_infra
+
+        first = ExtensionManager(project_dir)
+        second = ExtensionManager(project_dir)
+        first_dir = project_dir / "skills/first"
+        second_dir = project_dir / "skills/second"
+        for directory in (first_dir, second_dir):
+            directory.mkdir(parents=True)
+        _, first_id = first._retained_skill_dir(first_dir)
+        _, second_id = second._retained_skill_dir(second_dir)
+        if operation == "forget":
+            first._remember_retained_skill_dir("test-ext", first_dir, first_id)
+
+        first_has_snapshot = Event()
+        second_ready = Event()
+        second_thread = None
+        load = first._load_retained_skill_dirs
+        lock = shared_infra._exclusive_project_lock
+
+        def pause_after_load():
+            snapshot = load()
+            first_has_snapshot.set()
+            assert second_ready.wait(10)
+            return snapshot
+
+        @contextmanager
+        def observe_lock(*args, **kwargs):
+            if current_thread() is second_thread:
+                second_ready.set()
+            with lock(*args, **kwargs):
+                yield
+
+        def remember_second():
+            nonlocal second_thread
+            second_thread = current_thread()
+            try:
+                second._remember_retained_skill_dir("test-ext", second_dir, second_id)
+            finally:
+                # A writer without a lock has already modified the file.
+                second_ready.set()
+
+        monkeypatch.setattr(first, "_load_retained_skill_dirs", pause_after_load)
+        monkeypatch.setattr(shared_infra, "_exclusive_project_lock", observe_lock)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            if operation == "remember":
+                initial = pool.submit(first._remember_retained_skill_dir, "test-ext", first_dir, first_id)
+            else:
+                initial = pool.submit(first._forget_retained_skill_dir, "test-ext", first_dir)
+            assert first_has_snapshot.wait(10)
+            competing = pool.submit(remember_second)
+            initial.result(timeout=10)
+            competing.result(timeout=10)
+
+        assert second._is_retained_skill_dir("test-ext", second_dir)
+        assert second._is_retained_skill_dir("test-ext", first_dir) == (operation == "remember")
+
     def test_retained_record_io_preserves_a_symlink_destination(self, project_dir):
         if not _can_create_symlink(project_dir):
             pytest.skip("symlinks not supported")
@@ -3499,8 +3563,9 @@ class TestExtensionSkillUnregistration:
         assert manager._retained_skill_dir(skill_dir) == ("skills/original", (info.st_dev, info.st_ino))
         assert manager._retained_skill_dir(candidate) is None
 
+    @pytest.mark.parametrize("target_location", ["other-extension", "other-checkout", "other-output"])
     def test_fallback_preserves_user_retargeted_skill_symlink(
-        self, project_dir, temp_dir
+        self, project_dir, temp_dir, target_location
     ):
         """A SKILL.md symlink re-pointed outside the extension survives.
 
@@ -3515,7 +3580,12 @@ class TestExtensionSkillUnregistration:
         manager = ExtensionManager(project_dir)
         skill_dir = project_dir / ".augment" / "skills" / "speckit-test-ext-hello"
         skill_dir.mkdir(parents=True)
-        target = manager.extensions_dir / "other" / "file.md"
+        installed = manager.extensions_dir / "test-ext"
+        target = {
+            "other-extension": manager.extensions_dir / "other/file.md",
+            "other-checkout": temp_dir / "dev-src/.specify-dev/extension-skills/speckit-test-ext-hello/SKILL.md",
+            "other-output": installed / ".specify-dev/extension-skills/speckit-test-ext-world/SKILL.md",
+        }[target_location]
         target.parent.mkdir(parents=True)
         target.write_text(
             "---\nname: speckit-test-ext-hello\nmetadata:\n"
@@ -3536,48 +3606,23 @@ class TestExtensionSkillUnregistration:
         )
         assert link.resolve() == target.resolve()
 
-    def test_fallback_removes_dev_cache_symlink_outside_installed_dir(
-        self, project_dir, temp_dir
-    ):
-        """An expected dev-cache link is still removed, wherever the cache is.
-
-        Supplemental route (no generic hashes): a link into a
-        ``.specify-dev/extension-skills`` cache is spec-kit's own dev-mode
-        output even when that source tree lives outside the installed
-        extension directory, so removal retires it and cleans the emptied
-        directory.
-        """
+    def test_remove_retires_its_supplemental_dev_skill_symlink(self, project_dir, temp_dir):
         if not _can_create_symlink(temp_dir):
             pytest.skip("Current platform/user cannot create symlinks")
         _create_init_options(project_dir, ai="auggie", ai_skills=True)
         manager = ExtensionManager(project_dir)
-        skill_dir = project_dir / ".augment" / "skills" / "speckit-test-ext-hello"
-        skill_dir.mkdir(parents=True)
-        cache_file = (
-            project_dir
-            / "dev-src"
-            / ".specify-dev"
-            / "extension-skills"
-            / "speckit-test-ext-hello"
-            / "SKILL.md"
+        manager.install_from_directory(
+            _create_extension_dir(temp_dir), "1.0.0", register_commands=False, link_commands=True,
         )
-        cache_file.parent.mkdir(parents=True)
-        cache_file.write_text(
-            "---\nname: speckit-test-ext-hello\nmetadata:\n"
-            "  source: extension:test-ext\n---\n",
-            encoding="utf-8",
-        )
+        name = "speckit-test-ext-hello"
+        skill_dir = project_dir / ".augment/skills" / name
         link = skill_dir / "SKILL.md"
-        os.symlink(os.path.relpath(cache_file, skill_dir), link)
+        expected = manager.extensions_dir / "test-ext/.specify-dev/extension-skills" / name / "SKILL.md"
+        assert link.is_symlink() and link.resolve() == expected.resolve()
 
-        removed = manager._unregister_extension_skills(
-            ["speckit-test-ext-hello"], "test-ext"
-        )
-
-        assert removed and not link.exists() and not link.is_symlink(), (
-            "a dev-cache link is this machinery's output and must be removed"
-        )
-        assert not skill_dir.exists(), "the emptied directory is cleaned up"
+        assert manager.remove("test-ext")
+        assert not link.is_symlink()
+        assert not skill_dir.exists()
 
     def test_read_only_discovery_includes_fallback_when_target_is_missing(
         self, project_dir

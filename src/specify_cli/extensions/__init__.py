@@ -1833,7 +1833,8 @@ class ExtensionManager:
         if not skill_names:
             return []
 
-        from ._skill_resources import skill_name_parts, skill_roots
+        from ..file_helper import FileHelper
+        from ._skill_resources import locate_skills_dir, skill_name_parts, skill_roots
 
         project_root = Path(os.path.abspath(self.project_root))
         candidate_dirs = skill_roots(self.project_root, skills_dir=skills_dir)
@@ -1846,6 +1847,7 @@ class ExtensionManager:
 
         from ..shared_infra import _validate_safe_shared_directory
 
+        cache_root = Path(os.path.abspath(self.extensions_dir / extension_id / ".specify-dev/extension-skills"))
         owned_dirs: List[Path] = []
         seen_dirs: set[Path] = set()
         for skills_candidate, trusted_root in candidate_dirs.items():
@@ -1879,6 +1881,14 @@ class ExtensionManager:
                     continue
                 try:
                     from ..agents import CommandRegistrar as _Registrar
+
+                    with FileHelper(trusted_root) as files:
+                        target = files.resolve_link_target(skill_md)
+                    if target is not None:
+                        target_location = locate_skills_dir(self.project_root, target)
+                        expected = cache_root.joinpath(*name_parts, "SKILL.md")
+                        if target_location is None or target_location[0] != expected:
+                            continue
 
                     raw = skill_md.read_text(encoding="utf-8")
                     fm, _ = _Registrar.parse_frontmatter(raw)
@@ -2320,7 +2330,6 @@ class ExtensionManager:
             integration away and back, even in another process — may
             recreate the skill beside the user's files.
         """
-        from ..file_helper import FileHelper, FileHelperError
         from ..integrations._file_changes import unlink_in_directory
         from ._skill_resources import locate_skills_dir
 
@@ -2371,32 +2380,6 @@ class ExtensionManager:
             # extra references) and must survive removal (#5381) — the same
             # per-file discipline the generic branch above applies with its
             # hash check. The directory itself goes only once it is empty.
-            if skill_file.is_symlink():
-                # A symlink the user re-pointed outside this extension is not
-                # our rendered output; leave it, as the generic branch does.
-                # A dev-mode link into a ``.specify-dev/extension-skills``
-                # cache (which may live in the original --dev source tree,
-                # outside the installed directory) is still ours to remove.
-                located = locate_skills_dir(self.project_root, skill_subdir)
-                if located is None:
-                    continue
-                directory, root = located
-                try:
-                    with FileHelper(root) as files:
-                        target = files.resolve_link_target(directory / "SKILL.md")
-                except (OSError, FileHelperError):
-                    continue
-                parts = target.parts
-                is_dev_cache_link = any(
-                    parts[i] == ".specify-dev"
-                    and parts[i + 1] == "extension-skills"
-                    for i in range(len(parts) - 1)
-                )
-                if not is_dev_cache_link:
-                    target_location = locate_skills_dir(self.project_root, target)
-                    installed_root = Path(os.path.abspath(self.extensions_dir / extension_id))
-                    if target_location is None or not target_location[0].is_relative_to(installed_root):
-                        continue
             retire(skill_subdir)
         return removed_owned
 
@@ -2488,17 +2471,22 @@ class ExtensionManager:
     def _remember_retained_skill_dir(
         self, extension_id: str, skill_subdir: Path, removed_from: tuple[int, int]
     ) -> None:
+        from ..shared_infra import _exclusive_project_lock
+
         directory = self._retained_skill_dir(skill_subdir)
         if directory is None:
             return
         key, identity = directory
         if identity != removed_from:
             return
-        data = self._load_retained_skill_dirs()
-        entries = data.setdefault(extension_id, {})
-        if entries.get(key) != list(identity):
-            entries[key] = list(identity)
-            self._save_retained_skill_dirs(data)
+        with _exclusive_project_lock(
+            self.project_root, ".retained-skill-dirs.lock", context="retained skill records",
+        ):
+            data = self._load_retained_skill_dirs()
+            entries = data.setdefault(extension_id, {})
+            if entries.get(key) != list(identity):
+                entries[key] = list(identity)
+                self._save_retained_skill_dirs(data)
 
     def _is_retained_skill_dir(self, extension_id: str, skill_subdir: Path) -> bool:
         directory = self._retained_skill_dir(skill_subdir)
@@ -2510,14 +2498,19 @@ class ExtensionManager:
     def _forget_retained_skill_dir(
         self, extension_id: str, skill_subdir: Path
     ) -> None:
+        from ..shared_infra import _exclusive_project_lock
+
         directory = self._retained_skill_dir(skill_subdir)
         if directory is None:
             return
         key, _ = directory
-        data = self._load_retained_skill_dirs()
-        if key in data.get(extension_id, {}):
-            del data[extension_id][key]
-            self._save_retained_skill_dirs(data)
+        with _exclusive_project_lock(
+            self.project_root, ".retained-skill-dirs.lock", context="retained skill records",
+        ):
+            data = self._load_retained_skill_dirs()
+            if key in data.get(extension_id, {}):
+                del data[extension_id][key]
+                self._save_retained_skill_dirs(data)
 
     def _extension_owned_skill_names(
         self, skill_names: List[str], extension_id: str

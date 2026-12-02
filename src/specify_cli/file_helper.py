@@ -414,8 +414,8 @@ class FileHelper:
             raise OSError(errno.ENOTSUP, f"No usable directory identity: {directory}")
         return entry.st_dev, entry.st_ino
 
-    def resolve_link_target(self, path: Path | str) -> Path:
-        """Resolve a contained link's target for identity comparisons.
+    def resolve_link_target(self, path: Path | str) -> Path | None:
+        """Resolve a contained symlink's target, or return None for a regular entry.
 
         The target may be outside the root. This does not open its contents
         or make it available for other FileHelper operations.
@@ -425,8 +425,10 @@ class FileHelper:
             raise ValueError(f"Expected a symlink path: {original}")
         parent = self._path(original.parent)
         self._require_directory(parent)
-        target = (parent / original.name).readlink()
-        return (parent / target).resolve()
+        link = parent / original.name
+        if not stat.S_ISLNK(link.lstat().st_mode):
+            return None
+        return (parent / link.readlink()).resolve()
 
     def mkdir(
         self, path: Path | str, *, parents: bool = False, exist_ok: bool = False
