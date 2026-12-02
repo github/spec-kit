@@ -3183,33 +3183,31 @@ class TestRegisterExtensionSkillsForceFlag:
         assert "user-invocable: true" in content
         assert "native integration registration" not in content
 
-    def test_other_agents_registered_skills_do_not_overwrite_user_skill(
+    def test_native_refresh_only_forces_the_registered_subset(
         self, project_dir, temp_dir, monkeypatch
     ):
         """Only command skills written for this agent may be force-refreshed."""
         from specify_cli.agents import CommandRegistrar
 
         _create_init_options(project_dir, ai="claude", ai_skills=True)
+        skills_dir = _create_skills_dir(project_dir, ai="claude")
         ext_dir = _create_extension_dir(temp_dir)
         manager = ExtensionManager(project_dir)
-        manager.install_from_directory(ext_dir, "0.1.0")
-        metadata = manager.registry.get("test-ext")
-        assert "speckit-test-ext-hello" in metadata["registered_skills"]
-
-        _create_init_options(project_dir, ai="copilot", ai_skills=True)
-        skills_dir = _create_skills_dir(project_dir, ai="copilot")
         user_skill = skills_dir / "speckit-test-ext-hello" / "SKILL.md"
         user_skill.parent.mkdir(parents=True)
         user_skill.write_text("user-owned skill", encoding="utf-8")
+        manager.install_from_directory(ext_dir, "0.1.0", register_commands=False)
+        registered_skill = skills_dir / "speckit-test-ext-world" / "SKILL.md"
 
-        def skip_existing_commands(self, *args, **kwargs):
-            return []
+        def register_subset(self, *args, **kwargs):
+            registered_skill.write_text("native registrar output", encoding="utf-8")
+            return ["speckit.test-ext.world"]
 
-        monkeypatch.setattr(
-            CommandRegistrar, "register_commands", skip_existing_commands
-        )
-        manager.register_enabled_extensions_for_agent("copilot")
+        monkeypatch.setattr(CommandRegistrar, "register_commands", register_subset)
+        manager.register_enabled_extensions_for_agent("claude")
 
+        assert "native registrar output" not in registered_skill.read_text(encoding="utf-8")
+        assert manager.registry.get("test-ext")["registered_skills"] == ["speckit-test-ext-world"]
         assert user_skill.read_text(encoding="utf-8") == "user-owned skill"
 
     def test_force_true_with_preexisting_dir_but_no_skill_file(
@@ -3821,6 +3819,47 @@ def test_supplemental_resource_registry_refresh_and_force(project_dir, temp_dir)
     assert manager.registry.get("test-ext")["skill_resource_hashes"]["project"][key] == hashes[key]
     manager.register_enabled_extensions_for_agent("copilot", force=True, overwrite_modified=True)
     assert resource.read_text() == "reference"
+
+
+def test_native_resource_skill_keeps_registrar_preprocessing(project_dir, temp_dir, monkeypatch):
+    from specify_cli.agents import CommandRegistrar
+    from specify_cli.integrations import get_integration
+
+    _create_init_options(project_dir, ai="claude", ai_skills=True)
+    skills = _create_skills_dir(project_dir)
+    ext = _create_extension_dir_with_aliases(
+        temp_dir, "test-ext", [("hello", ["speckit.test-ext.alias"])]
+    )
+    manifest = ext / "extension.yml"
+    data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    data["provides"]["commands"][0]["resources"] = ["references/guide.md"]
+    manifest.write_text(yaml.safe_dump(data), encoding="utf-8")
+    (ext / "references").mkdir()
+    (ext / "references/guide.md").write_text("Guide", encoding="utf-8")
+    (ext / "commands/hello.md").write_text(
+        "---\ndescription: Test\n---\n\nUse $ARGUMENTS with __SPECKIT_COMMAND_TASKS__.\n",
+        encoding="utf-8",
+    )
+
+    integration = type(get_integration("claude"))
+    monkeypatch.setattr(integration, "invoke_separator_for_mode", lambda self, skills: "_")
+    monkeypatch.setattr(
+        integration, "post_process_skill_content", lambda self, content: content + "\nHOOKED\n"
+    )
+    monkeypatch.setattr(integration, "registrar_config", {**integration.registrar_config, "args": "{{args}}"})
+    monkeypatch.setattr(CommandRegistrar, "AGENT_CONFIGS", {})
+    monkeypatch.setattr(CommandRegistrar, "_configs_loaded", False)
+    manager = ExtensionManager(project_dir)
+    manager.install_from_directory(ext, "0.1.0")
+
+    for refresh in (False, True):
+        if refresh:
+            manager.register_enabled_extensions_for_agent("claude")
+        for name in ("speckit-test-ext-hello", "speckit-test-ext-alias"):
+            body = (skills / name / "SKILL.md").read_text(encoding="utf-8")
+            assert "Use {{args}} with /speckit_tasks." in body
+            assert body.count("HOOKED") == 1
+            assert (skills / name / "references/guide.md").is_file()
 
 
 def test_native_home_skill_resource_destination(project_dir, temp_dir, monkeypatch):
