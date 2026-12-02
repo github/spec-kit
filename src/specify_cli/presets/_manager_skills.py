@@ -566,14 +566,20 @@ class _PresetSkillMethods:
         if not isinstance(selected_ai, str) or not selected_ai:
             return skills_dir
 
-        agent_skills_dir = self._resolve_agent_skills_dir(selected_ai)
         if skills_dir is None:
             # Native skill agents can have an installed skills directory
-            # even when the optional skills mirror is disabled.
+            # even when the optional skills mirror is disabled. Observe the
+            # same project-local detection marker as command registration.
             config = self._command_registrar().AGENT_CONFIGS.get(selected_ai, {})
-            if config.get("extension") != "/SKILL.md" or not agent_skills_dir.is_dir():
+            detect_dir = config.get("detect_dir")
+            if config.get("extension") != "/SKILL.md" or (
+                detect_dir and not (self.project_root / detect_dir).is_dir()
+            ):
                 return None
-        elif agent_skills_dir == skills_dir:
+        agent_skills_dir = self._resolve_agent_skills_dir(selected_ai)
+        if skills_dir is None and not agent_skills_dir.is_dir():
+            return None
+        if agent_skills_dir == skills_dir:
             return skills_dir
 
         validation_root = self._skills_validation_root(agent_skills_dir)

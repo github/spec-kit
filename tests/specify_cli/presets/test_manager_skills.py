@@ -1661,6 +1661,21 @@ class TestPresetSkills(PresetArtifactTestHelpers):
             ["speckit-specify"], "some-pack", "claude"
         ) == {"claude": ["speckit-specify"]}
 
+    def test_native_skill_fallback_requires_the_project_detection_marker(
+        self, project_dir, temp_dir, monkeypatch
+    ):
+        self._write_init_options(project_dir, ai="hermes", ai_skills=False)
+        home = temp_dir / "home"
+        monkeypatch.setattr(Path, "home", lambda: home)
+        skills_dir = home / ".hermes" / "skills"
+        skills_dir.mkdir(parents=True)
+        manager = PresetManager(project_dir)
+
+        assert manager._get_skills_dir() is None
+
+        (project_dir / ".hermes" / "skills").mkdir(parents=True)
+        assert manager._get_skills_dir() == skills_dir
+
     def test_infer_legacy_skill_provenance_excludes_home_outputs(
         self, project_dir, temp_dir, monkeypatch
     ):
