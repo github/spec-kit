@@ -3378,6 +3378,33 @@ class TestExtensionSkillUnregistration:
         )
         assert (unrelated / "mine.txt").read_text(encoding="utf-8") == "user"
 
+    def test_reinstall_does_not_write_to_replacement_skill_directory(self, project_dir, temp_dir):
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        source = _create_extension_dir(temp_dir)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(source, "1.0.0")
+
+        directory = project_dir / ".augment/skills/speckit-test-ext-hello"
+        skill = directory / "SKILL.md"
+        assert skill.is_file()
+        (directory / "notes.md").write_text("original notes", encoding="utf-8")
+        assert manager.remove("test-ext")
+        assert not skill.exists()
+
+        retained = directory.with_name("retained")
+        directory.rename(retained)
+        directory.mkdir()
+        (directory / "notes.md").write_text("replacement notes", encoding="utf-8")
+
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(source, "1.0.0")
+
+        assert directory.is_dir()
+        assert not skill.exists()
+        assert (directory / "notes.md").read_text(encoding="utf-8") == "replacement notes"
+        assert (retained / "notes.md").read_text(encoding="utf-8") == "original notes"
+        assert "speckit-test-ext-hello" not in manager.registry.get("test-ext")["registered_skills"]
+
     def test_retained_record_never_authorizes_an_unrecorded_directory(
         self, project_dir, temp_dir
     ):
@@ -3396,13 +3423,18 @@ class TestExtensionSkillUnregistration:
         record.write_text("{not json", encoding="utf-8")
         assert manager._is_retained_skill_dir("test-ext", skill_dir) is False
 
-        manager._remember_retained_skill_dir("other-ext", skill_dir)
+        record.write_text('{"test-ext": [".augment/skills/speckit-test-ext-hello"]}', encoding="utf-8")
+        assert manager._is_retained_skill_dir("test-ext", skill_dir) is False
+
+        info = skill_dir.stat()
+        manager._remember_retained_skill_dir("other-ext", skill_dir, (info.st_dev, info.st_ino))
         assert manager._is_retained_skill_dir("other-ext", skill_dir) is True
         assert manager._is_retained_skill_dir("test-ext", skill_dir) is False
 
         outside = temp_dir / "outside" / "speckit-test-ext-hello"
         outside.mkdir(parents=True)
-        manager._remember_retained_skill_dir("test-ext", outside)
+        info = outside.stat()
+        manager._remember_retained_skill_dir("test-ext", outside, (info.st_dev, info.st_ino))
         assert manager._is_retained_skill_dir("test-ext", outside) is False, (
             "a directory outside the project is never recorded"
         )
@@ -3419,7 +3451,7 @@ class TestExtensionSkillUnregistration:
         record.symlink_to(other)
 
         assert manager._load_retained_skill_dirs() == {}
-        manager._save_retained_skill_dirs({"test-ext": ["skills/original"]})
+        manager._save_retained_skill_dirs({"test-ext": {"skills/original": [1, 2]}})
         assert record.is_symlink()
         assert other.read_text(encoding="utf-8") == original
 
@@ -3446,7 +3478,7 @@ class TestExtensionSkillUnregistration:
         assert stat.S_IMODE(directory.stat().st_mode) == 0o700
 
     @pytest.mark.parametrize("symlink_at_parent", [False, True])
-    def test_retained_skill_dir_key_requires_real_directories(
+    def test_retained_skill_dir_requires_real_directories(
         self, project_dir, symlink_at_parent
     ):
         if not _can_create_symlink(project_dir):
@@ -3463,8 +3495,9 @@ class TestExtensionSkillUnregistration:
         )
         candidate = alias / skill_dir.name if symlink_at_parent else alias
 
-        assert manager._retained_skill_dir_key(skill_dir) == "skills/original"
-        assert manager._retained_skill_dir_key(candidate) is None
+        info = skill_dir.stat()
+        assert manager._retained_skill_dir(skill_dir) == ("skills/original", (info.st_dev, info.st_ino))
+        assert manager._retained_skill_dir(candidate) is None
 
     def test_fallback_preserves_user_retargeted_skill_symlink(
         self, project_dir, temp_dir

@@ -402,6 +402,32 @@ class FileHelper:
         self._require_directory(directory)
         return True
 
+    def directory_identity(self, path: Path | str) -> tuple[int, int]:
+        """Get the device and inode of a real directory below this root."""
+        directory = self._path(path)
+        entry = directory.lstat()
+        if not stat.S_ISDIR(entry.st_mode) or (
+            getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise NotADirectoryError(directory)
+        if not entry.st_ino:
+            raise OSError(errno.ENOTSUP, f"No usable directory identity: {directory}")
+        return entry.st_dev, entry.st_ino
+
+    def resolve_link_target(self, path: Path | str) -> Path:
+        """Resolve a contained link's target for identity comparisons.
+
+        The target may be outside the root. This does not open its contents
+        or make it available for other FileHelper operations.
+        """
+        original = Path(path)
+        if original.name in {"", ".."}:
+            raise ValueError(f"Expected a symlink path: {original}")
+        parent = self._path(original.parent)
+        self._require_directory(parent)
+        target = (parent / original.name).readlink()
+        return (parent / target).resolve()
+
     def mkdir(
         self, path: Path | str, *, parents: bool = False, exist_ok: bool = False
     ) -> None:

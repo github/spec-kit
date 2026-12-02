@@ -125,16 +125,22 @@ def unlink(path: Path, *, missing_ok: bool = False) -> None:
         path.unlink(missing_ok=missing_ok)
 
 
-def unlink_in_directory(path: Path, *, root: Path) -> None:
-    """Remove a generated file and its empty parent beneath a trusted root."""
+def unlink_in_directory(
+    path: Path, *, root: Path,
+) -> tuple[bool, tuple[int, int] | None]:
+    """Remove a generated file and its empty parent beneath a trusted root.
+
+    Return whether a file was removed and the identity of its verified parent
+    if that same directory was retained.
+    """
     directory = path.absolute().parent
     root = root.absolute()
     try:
         relative = directory.relative_to(root)
     except ValueError:
-        return
+        return False, None
     if not relative.parts or ".." in relative.parts:
-        return
+        return False, None
     if (
         getattr(os, "O_DIRECTORY", 0)
         and getattr(os, "O_NOFOLLOW", 0)
@@ -154,12 +160,13 @@ def unlink_in_directory(path: Path, *, root: Path) -> None:
             except OSError as exc:
                 if exc.errno not in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
                     raise
-                return
+                return False, None
+            removed = True
             with changing_file(path, removal=True):
                 try:
                     os.unlink(path.name, dir_fd=directory_fd)
                 except FileNotFoundError:
-                    pass
+                    removed = False
 
             def same_directory() -> bool:
                 return os.path.samestat(
@@ -170,19 +177,26 @@ def unlink_in_directory(path: Path, *, root: Path) -> None:
             try:
                 empty = not os.listdir(directory_fd) and same_directory()
             except (FileNotFoundError, NotADirectoryError):
-                return
+                return removed, None
             if empty:
                 before_file_change(path.parent, removal=True)
                 try:
                     if not same_directory():
-                        return
+                        return removed, None
                     os.rmdir(directory.name, dir_fd=parent_fd)
                 except OSError as exc:
                     if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT, errno.ENOTDIR):
                         raise
-                    return
-                after_file_change(path.parent)
-        return
+                else:
+                    after_file_change(path.parent)
+                    return removed, None
+            try:
+                if removed and same_directory():
+                    original = os.fstat(directory_fd)
+                    return removed, (original.st_dev, original.st_ino)
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            return removed, None
 
     # Without dir_fd (notably Windows), re-check before each path-based
     # deletion. This narrows, but cannot eliminate, concurrent swap races.
@@ -205,29 +219,37 @@ def unlink_in_directory(path: Path, *, root: Path) -> None:
 
     original = safe_directory()
     if original is None:
-        return
+        return False, None
+
+    def same_directory() -> bool:
+        current = safe_directory()
+        return current is not None and os.path.samestat(original, current)
+
+    removed = True
     with changing_file(path, removal=True):
-        if safe_directory() is None:
-            return
+        if not same_directory():
+            return False, None
         try:
             path.unlink()
         except FileNotFoundError:
-            pass
+            removed = False
     try:
         empty = not any(directory.iterdir())
     except OSError as exc:
         if exc.errno not in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
             raise
-        return
+        return removed, None
     if empty:
         before_file_change(path.parent, removal=True)
-        current = safe_directory()
-        if current is None or not os.path.samestat(original, current):
-            return
+        if not same_directory():
+            return removed, None
         try:
             directory.rmdir()
         except OSError as exc:
             if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT, errno.ENOTDIR):
                 raise
-            return
-        after_file_change(path.parent)
+        else:
+            after_file_change(path.parent)
+            return removed, None
+    identity = (original.st_dev, original.st_ino) if removed and same_directory() else None
+    return removed, identity
