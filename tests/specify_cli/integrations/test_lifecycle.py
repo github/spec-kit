@@ -1846,4 +1846,3 @@ def test_journal_passes_on_other_temp_dir_failures_unchanged(tmp_path, monkeypat
         with _lifecycle._journalled(root, [root / ".specify"], [], {"retained": False}):
             pass
     assert "TMPDIR" not in str(raised.value)
-
