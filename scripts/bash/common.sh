@@ -205,6 +205,13 @@ get_feature_paths() {
             feature_dir="$_fd"
             # Normalize relative paths to absolute under repo root
             [[ "$feature_dir" != /* ]] && feature_dir="$repo_root/$feature_dir"
+            # A persisted pointer whose target is gone (renumbered or deleted specs
+            # dir) is no feature context: fail like a missing pointer instead of
+            # handing out paths under a directory that does not exist (#5566).
+            if [[ ! -d "$feature_dir" ]]; then
+                echo "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or run the specify command to create .specify/feature.json." >&2
+                return 1
+            fi
         else
             echo "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or ensure .specify/feature.json contains feature_directory." >&2
             return 1

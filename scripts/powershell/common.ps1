@@ -208,6 +208,14 @@ function Get-FeaturePathsEnv {
             if (-not [System.IO.Path]::IsPathRooted($featureDir)) {
                 $featureDir = Join-Path $repoRoot $featureDir
             }
+            # A persisted pointer whose target is gone (renumbered or deleted specs
+            # dir) is no feature context: fail like a missing pointer instead of
+            # handing out paths under a directory that does not exist (#5566).
+            if (-not (Test-Path -LiteralPath $featureDir -PathType Container)) {
+                [Console]::Error.WriteLine("ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or run the specify command to create .specify/feature.json.")
+                if ($ReturnNullOnError) { return $null }
+                exit 1
+            }
         } else {
             [Console]::Error.WriteLine("ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or ensure .specify/feature.json contains feature_directory.")
             if ($ReturnNullOnError) { return $null }
