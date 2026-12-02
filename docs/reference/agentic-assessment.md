@@ -58,10 +58,8 @@ If no slug is supplied, intake asks for one interactively; automated runs
 generate a unique slug. Later stages can reuse the slug from context when its
 directory exists.
 
-Existing artifacts are not overwritten without confirmation. In automated mode,
-commands refuse to overwrite them. For routine clarification, refine the existing
-artifact rather than rerunning its command; the verdict is then updated by
-re-running `decide` under the same overwrite rules.
+Interactive runs ask for confirmation before overwriting existing artifacts.
+Automated runs refuse to overwrite them.
 
 ## Decisions and evidence
 
@@ -78,22 +76,14 @@ Research must include evidence against the idea. Unsourced claims remain marked
 as `ASSUMPTION`; do not invent citations or present uncertain evidence as fact.
 A documented decision to stop is a useful result.
 
-## Refining an assessment
+## Revisiting an assessment stage
 
-Run each stage once in the usual flow. To resolve clarification markers or a
-`needs-clarification` verdict, edit the affected Markdown directly or ask the
-agent in free-form chat to incorporate the missing facts. Preserve sources and
-confidence tags, and review dependent wording across the affected artifacts —
-a clarification in one artifact can leave a downstream artifact stale.
-`decision.md` itself is not revised in place: once the refined artifacts answer
-the blocking questions, request reassessment by re-running the decide command,
-which rebuilds the scorecard, verdict, and handoff from the updated artifacts
-and asks for confirmation before overwriting an existing decision in interactive
-mode. In automated mode, it refuses to overwrite the decision.
-
-Rerunning a command earlier than decide is reserved for exceptions such as a
-wrong slug or discarded draft. See the
-[guided clarification example](../guides/assessment.md#resolve-unknowns-by-refining-the-artifacts).
+A `needs-clarification` verdict lists the blocking questions and identifies
+which stage to revisit in `decision.md`. Supply the missing information and
+rerun that stage with the same slug. The stage uses its standard prompts and
+preserves the evidence and citation conventions. Once the updated artifacts
+resolve the blockers, rerun `decide` to reassess the verdict under the same
+overwrite rules. See the [guided example](../guides/assessment.md#resolve-unknowns-by-revisiting-the-named-stage).
 
 ## Handoff and guardrails
 
