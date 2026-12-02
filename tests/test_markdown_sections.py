@@ -163,6 +163,35 @@ def test_fenced_headings_neither_match_nor_end_section(fence: str, close: str) -
 
 
 @pytest.mark.parametrize(
+    "comment",
+    [
+        "<!--\n## Example\n-->",
+        "   <!-- guidance\n# Example\n```\nstill a comment -->",
+        "<!-- ## Example -->",
+    ],
+)
+def test_commented_headings_do_not_end_section(comment: str) -> None:
+    assert replace_section(
+        f"## Target\nold\n{comment}\nmore\n## Next\nkeep\n", "new\n", "target",
+        preset="team", contribution="body.md", artifact="spec-template",
+    ) == "## Target\nnew\n## Next\nkeep\n"
+
+
+def test_commented_heading_does_not_match_selector() -> None:
+    assert replace_section(
+        "<!--\n## Target\nexample\n-->\n## Target\nold\n", "new\n", "target",
+        preset="team", contribution="body.md", artifact="spec-template",
+    ) == "<!--\n## Target\nexample\n-->\n## Target\nnew\n"
+
+
+def test_heading_after_comment_close_ends_section() -> None:
+    assert replace_section(
+        "## Target\nold\n<!--\nnote -->\n## Next\nkeep\n", "new\n", "target",
+        preset="team", contribution="body.md", artifact="spec-template",
+    ) == "## Target\nnew\n## Next\nkeep\n"
+
+
+@pytest.mark.parametrize(
     "content,code,count,lines",
     [
         ("# No target\n", "SECTION_NOT_FOUND", 0, []),
@@ -174,6 +203,17 @@ def test_fenced_headings_neither_match_nor_end_section(fence: str, close: str) -
         ("    ## Target\nnot ATX\n", "SECTION_NOT_FOUND", 0, []),
         ("##Target\nnot ATX\n", "SECTION_NOT_FOUND", 0, []),
         ("Target\n------\n", "SECTION_NOT_FOUND", 0, []),
+        ("<!--\n## Target\n", "SECTION_NOT_FOUND", 0, []),
+        (
+            "<!--\n## Target\n-->\n## Target\n<!-- ## Target -->\n## Target\n",
+            "SECTION_AMBIGUOUS", 2, [4, 6],
+        ),
+        ("<!-->\n## Target\n<!--->\n## Target\n", "SECTION_AMBIGUOUS", 2, [2, 4]),
+        (
+            "    <!--\n## Target\n<!-- x\n## Target\n-->\n## Target\n",
+            "SECTION_AMBIGUOUS", 2, [2, 6],
+        ),
+        ("text <!--\n## Target\n```\n<!--\n```\n## Target\n", "SECTION_AMBIGUOUS", 2, [2, 6]),
     ],
 )
 def test_selection_diagnostics(
