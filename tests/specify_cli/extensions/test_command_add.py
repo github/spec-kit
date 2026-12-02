@@ -143,6 +143,34 @@ class TestExtensionAddCLI:
         assert set(agent_dir.rglob("*")) == before
         assert ExtensionRegistry(project_dir / ".specify/extensions").get("test-ext") is None
 
+    @pytest.mark.parametrize("collision", ["primary", "alias"])
+    def test_add_warns_when_native_skill_is_preserved(
+        self, extension_dir, project_dir, valid_manifest_data, monkeypatch, collision,
+    ):
+        primary = "speckit.test-ext.hello"
+        alias = "speckit.test-ext.greet"
+        valid_manifest_data["provides"]["commands"][0]["aliases"] = [alias]
+        (extension_dir / "extension.yml").write_text(
+            yaml.safe_dump(valid_manifest_data), encoding="utf-8"
+        )
+        write_listing_project_options(project_dir, {"ai": "claude", "ai_skills": False})
+        command = primary if collision == "primary" else alias
+        skill = project_dir / ".claude/skills" / command.replace(".", "-") / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("Existing user skill", encoding="utf-8")
+
+        monkeypatch.chdir(project_dir)
+        result = CliRunner().invoke(app, ["extension", "add", "--dev", str(extension_dir)])
+        output = " ".join(strip_ansi(result.output).split())
+        assert result.exit_code == 0, output
+        assert f"Warning: Skipped native skill '{command}'" in output
+        assert str(skill.relative_to(project_dir)) in output
+        assert skill.read_text(encoding="utf-8") == "Existing user skill"
+        registered = ExtensionManager(project_dir).registry.get("test-ext")["registered_commands"]
+        assert command not in registered.get("claude", [])
+        if collision == "alias":
+            assert primary in registered["claude"]
+
     def test_add_dev_links_copilot_agent_when_supported(
         self, extension_dir, project_dir, temp_dir
     ):

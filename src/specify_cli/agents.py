@@ -714,6 +714,18 @@ class CommandRegistrar:
         )
 
     @staticmethod
+    def _warn_skipped_native_skill(command: str, dest_file: Path, project_root: Path) -> None:
+        from rich.markup import escape
+
+        from ._console import console
+
+        destination = dest_file.relative_to(project_root) if dest_file.is_relative_to(project_root) else dest_file
+        console.print(
+            f"[yellow]Warning:[/yellow] Skipped native skill '{escape(command)}' at "
+            f"{escape(str(destination))}. The existing destination was preserved."
+        )
+
+    @staticmethod
     def _same_lexical_path(left: Path, right: Path) -> bool:
         """Compare paths after lexical normalization without resolving symlinks."""
         return os.path.normcase(os.path.normpath(os.fspath(left))) == os.path.normcase(
@@ -1040,6 +1052,7 @@ class CommandRegistrar:
                     project_root, dev_source_dir,
                 )
             ):
+                self._warn_skipped_native_skill(cmd_name, dest_file, project_root)
                 continue
             dest_file.parent.mkdir(parents=True, exist_ok=True)
             self._write_registered_output(
@@ -1149,6 +1162,7 @@ class CommandRegistrar:
                         project_root, dev_source_dir,
                     )
                 ):
+                    self._warn_skipped_native_skill(alias, alias_file, project_root)
                     continue
                 alias_file.parent.mkdir(parents=True, exist_ok=True)
                 self._write_registered_output(
