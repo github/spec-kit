@@ -862,6 +862,45 @@ class TestCopilotAgentStop:
 class TestContextInjectionEnvelopes:
     """C13: context-injection envelope resolution and emission."""
 
+    @pytest.mark.parametrize("inline", [False, True], ids=["delegated", "inline"])
+    def test_plain_output_is_utf8_with_non_utf8_stdout(self, tmp_path, inline):
+        """The agent receives UTF-8 context even when Python defaults to cp1252."""
+        import subprocess
+        import sys
+
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        install_integration_events(
+            ClaudeIntegration(), tmp_path, manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        dispatcher = tmp_path / EVENTS_DISPATCHER_REL
+        cmd_dir = tmp_path / ".specify" / "templates" / "commands"
+        cmd_dir.mkdir(parents=True)
+        (cmd_dir / "boot.md").write_text(
+            "---\ndescription: Boot\nscripts:\n  py: scripts/boot.py\n---\nBody\n",
+            encoding="utf-8",
+        )
+        script_dir = tmp_path / ".specify" / "scripts"
+        script_dir.mkdir(parents=True)
+        (script_dir / "boot.py").write_text(
+            "import sys\nsys.stdout.buffer.write('Größe α'.encode('utf-8'))\n",
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "cp1252"
+        if inline:
+            fake_dir = tmp_path / "_fake"
+            (fake_dir / "specify_cli").mkdir(parents=True)
+            (fake_dir / "specify_cli" / "__init__.py").write_text("", encoding="utf-8")
+            env["PYTHONPATH"] = str(fake_dir)
+        result = subprocess.run(
+            [sys.executable, str(dispatcher), "speckit.boot", "session_start", "60"],
+            input=b"{}", capture_output=True, cwd=tmp_path, env=env,
+        )
+        assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+        assert result.stdout == "Größe α".encode("utf-8")
+
     def test_emit_event_stdout_wrapping(self, capsys):
         from specify_cli.events import _emit_event_stdout
 

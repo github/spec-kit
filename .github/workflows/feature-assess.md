@@ -39,7 +39,7 @@ checkout:
 steps:
   - name: Setup uv
     continue-on-error: true
-    uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+    uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
   - name: Set up Python
     continue-on-error: true
     uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
