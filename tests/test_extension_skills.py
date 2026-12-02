@@ -3233,19 +3233,32 @@ class TestFailedInstallRollsBackNativeOutputs:
         assert not (skill.parent.parent / "speckit-test-ext-world").exists()
         assert not manager.registry.is_installed("test-ext")
 
+    @pytest.mark.parametrize("after_write", [False, True])
     def test_registry_write_failure_removes_native_skill_outputs(
-        self, project_dir, temp_dir, monkeypatch
+        self, project_dir, temp_dir, monkeypatch, after_write
     ):
         from specify_cli.extensions import ExtensionRegistry
 
         _create_init_options(project_dir, ai="claude", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        source = _create_extension_dir(temp_dir)
+        save = ExtensionRegistry._save
 
-        def boom(self, extension_id, entry):
+        def boom(registry):
+            if after_write:
+                save(registry)
             raise RuntimeError("simulated registry-write failure")
 
-        monkeypatch.setattr(ExtensionRegistry, "add", boom)
-        manager = self._install_expecting_failure(project_dir, temp_dir)
+        with monkeypatch.context() as patch:
+            patch.setattr(ExtensionRegistry, "_save", boom)
+            with pytest.raises(RuntimeError, match="simulated registry-write failure"):
+                manager.install_from_directory(source, "1.0.0")
+
         self._assert_no_outputs(project_dir, manager)
+        assert not ExtensionManager(project_dir).registry.is_installed("test-ext")
+        manager.install_from_directory(source, "1.0.0")
+        assert manager.registry.is_installed("test-ext")
+        assert (project_dir / ".claude/skills/speckit-test-ext-hello/SKILL.md").is_file()
 
     def test_plain_retry_preserves_config_after_failed_force_reinstall(
         self, project_dir, temp_dir, monkeypatch

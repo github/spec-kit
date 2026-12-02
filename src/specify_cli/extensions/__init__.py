@@ -3306,7 +3306,15 @@ class ExtensionManager:
                 registry_entry["skill_resource_hashes"] = resource_hashes
             if generic_active:
                 registry_entry["generic_artifact_hashes"] = generic_hashes
-            self.registry.add(manifest.id, registry_entry)
+            # The native journal restores the registry file, but the
+            # manager also needs its cached state restored for a plain retry.
+            registry_snapshot = copy.deepcopy(self.registry.data) if not generic_active else None
+            try:
+                self.registry.add(manifest.id, registry_entry)
+            except BaseException:
+                if registry_snapshot is not None:
+                    self.registry.data = registry_snapshot
+                raise
 
         with output_journal, track_skill_resource_writes() as attempt_resource_writes:
             try:
