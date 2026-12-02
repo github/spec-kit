@@ -2,6 +2,31 @@
 
 <!-- insert new changelog below this comment -->
 
+## [1.4.7] - 2026-12-02
+
+### Changed
+
+- fix(scripts): emit UTF-8 from the bash feature.json readers (#5594)
+- fix: hide placeholder extension statistics (#5641) (#5642)
+- fix(workflows): escape lone surrogates in to_json output (#5637)
+- fix: emit plain hook context as UTF-8 (#5627) (#5628)
+- feat: announce PowerShell 5.1 deprecation (#5662)
+- feat(docs): generate community integrations directory (#5659)
+- fix(workflows): evaluate chained comparisons pairwise like Python (#5203)
+- feat(docs): generate community extensions directory (#5650)
+- fix(workflows): use project file mode on fresh URL installs (#5613)
+- docs: fix the Oh My Pi workflow configuration link (#5612)
+- fix(presets): tolerate trailing whitespace on the front matter end (#5609)
+- fix(init): remove a new project directory when shared infra fails (#5481)
+- Recompose or retire surviving composed skills on preset removal (#5579)
+- fix(git): keep double quotes in commit messages on PowerShell 5.1 (#5606)
+- fix(extensions): reject historical releases with an unsafe download_url (#5605)
+- fix(hermes): use --format stream-json and always pass -q in build_exec_args (#5604)
+- docs: add spec-kit-codec to community friends (#5598)
+- feat(workflows): add opt-in output_encoding for shell steps (#5542)
+- fix(integrations): accept a UTF-8 BOM when reading integration.json (#5592)
+- chore: release 1.4.6, begin 1.4.7.dev0 development (#5657)
+
 ## [1.4.6] - 2026-12-01
 
 ### Changed
