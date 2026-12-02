@@ -20,6 +20,7 @@ from tests.conftest import requires_bash
 from tests.parity_helpers import clean_env, run
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 
 HAS_PWSH = shutil.which("pwsh") is not None
 # Windows PowerShell 5.1 specifically, never pwsh: a behavioural change to
@@ -48,21 +49,24 @@ MISSING_POINTER_ERROR = (
 
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
-    """A git repository with the three check-prerequisites variants installed."""
+    """A git repository with the check-prerequisites and setup-plan variants installed."""
     repo = tmp_path / "proj"
     (repo / ".specify").mkdir(parents=True)
     ident = ["-c", "user.name=Test User", "-c", "user.email=test@example.com"]
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", *ident, "commit", "--allow-empty", "-qm", "init"], cwd=repo, check=True)
     for folder, names in (
-        ("bash", "common.sh check-prerequisites.sh"),
-        ("powershell", "common.ps1 check-prerequisites.ps1"),
-        ("python", "common.py check_prerequisites.py"),
+        ("bash", "common.sh check-prerequisites.sh setup-plan.sh"),
+        ("powershell", "common.ps1 check-prerequisites.ps1 setup-plan.ps1"),
+        ("python", "common.py check_prerequisites.py setup_plan.py"),
     ):
         target = repo / ".specify" / "scripts" / folder
         target.mkdir(parents=True)
         for name in names.split():
             shutil.copy(SCRIPTS / folder / name, target / name)
+    templates = repo / ".specify" / "templates"
+    templates.mkdir()
+    shutil.copy(TEMPLATES / "plan-template.md", templates / "plan-template.md")
     return repo
 
 
@@ -78,16 +82,37 @@ def _path(value: str) -> Path:
     return Path(value)
 
 
-def _paths_only(repo: Path, port: str, env: dict[str, str] | None = None):
+def _ps_exe(port: str) -> str | None:
+    return {"pwsh": "pwsh", "windows-powershell": _WINDOWS_POWERSHELL}.get(port)
+
+
+def _check_prereqs(repo: Path, port: str, env: dict[str, str], paths_only: bool):
     scripts = repo / ".specify" / "scripts"
-    exe = {"pwsh": "pwsh", "windows-powershell": _WINDOWS_POWERSHELL}.get(port)
+    flag = ("--json", "--paths-only") if paths_only else ("--json",)
     if port == "bash":
-        cmd = ["bash", str(scripts / "bash" / "check-prerequisites.sh"), "--json", "--paths-only"]
-    elif exe:
-        cmd = [exe, "-NoProfile", "-File", str(scripts / "powershell" / "check-prerequisites.ps1"), "-Json", "-PathsOnly"]
+        cmd = ["bash", str(scripts / "bash" / "check-prerequisites.sh"), *flag]
+    elif exe := _ps_exe(port):
+        ps_flag = ("-Json", "-PathsOnly") if paths_only else ("-Json",)
+        cmd = [exe, "-NoProfile", "-File", str(scripts / "powershell" / "check-prerequisites.ps1"), *ps_flag]
     else:
-        cmd = [sys.executable, str(scripts / "python" / "check_prerequisites.py"), "--json", "--paths-only"]
-    return run(cmd, repo, env or clean_env())
+        cmd = [sys.executable, str(scripts / "python" / "check_prerequisites.py"), *flag]
+    return run(cmd, repo, env)
+
+
+def _paths_only(repo: Path, port: str, env: dict[str, str] | None = None):
+    return _check_prereqs(repo, port, env or clean_env(), paths_only=True)
+
+
+def _setup_plan(repo: Path, port: str):
+    """Run setup-plan --json with no SPECIFY_* override in the environment."""
+    scripts = repo / ".specify" / "scripts"
+    if port == "bash":
+        cmd = ["bash", str(scripts / "bash" / "setup-plan.sh"), "--json"]
+    elif exe := _ps_exe(port):
+        cmd = [exe, "-NoProfile", "-File", str(scripts / "powershell" / "setup-plan.ps1"), "-Json"]
+    else:
+        cmd = [sys.executable, str(scripts / "python" / "setup_plan.py"), "--json"]
+    return run(cmd, repo, clean_env())
 
 
 @pytest.mark.parametrize("port", PORTS)
@@ -146,3 +171,52 @@ def test_env_var_pointing_at_missing_dir_is_kept(project: Path, port: str) -> No
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert _path(payload["FEATURE_DIR"]) == project / "specs" / "999-not-created-yet"
+
+
+def _persist_later_pointer(project: Path, port: str) -> None:
+    """Session 1: a normal (persisting) check-prerequisites whose override names
+    a directory that does not exist yet. It fails, but the pointer is on disk."""
+    env = clean_env()
+    env["SPECIFY_FEATURE_DIRECTORY"] = "specs/002-later"
+    first = _check_prereqs(project, port, env, paths_only=False)
+    assert first.returncode == 1, first.stderr + first.stdout
+    persisted = json.loads(
+        (project / ".specify" / "feature.json").read_text(encoding="utf-8")
+    )
+    assert persisted["feature_directory"] == "specs/002-later"
+
+
+@pytest.mark.parametrize("port", PORTS)
+def test_failed_check_persists_pointer_and_blocks_setup_plan(
+    project: Path, port: str
+) -> None:
+    """Session 2: without the variable, the persisted stale pointer blocks
+    setup-plan instead of silently recreating the directory. --paths-only
+    disables persistence, so only this sequence covers the cross-session case.
+    """
+    later = project / "specs" / "002-later"
+    _persist_later_pointer(project, port)
+
+    second = _setup_plan(project, port)
+
+    assert second.returncode == 1, second.stderr + second.stdout
+    assert MISSING_POINTER_ERROR in second.stderr, second.stderr
+    assert not (later / "plan.md").exists()
+
+
+@pytest.mark.parametrize("port", PORTS)
+def test_creating_the_persisted_directory_recovers_setup_plan(
+    project: Path, port: str
+) -> None:
+    """Recovery: create the directory the persisted pointer names. (Deleting
+    feature.json would only remove the feature context; making the pointer's
+    target exist keeps the session going without rewriting anything.)
+    """
+    later = project / "specs" / "002-later"
+    _persist_later_pointer(project, port)
+
+    later.mkdir(parents=True)
+    recovered = _setup_plan(project, port)
+
+    assert recovered.returncode == 0, recovered.stderr
+    assert (later / "plan.md").is_file()
