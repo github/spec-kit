@@ -412,6 +412,16 @@ class FileHelper:
             raise NotADirectoryError(directory)
         return entry
 
+    def file_stat(self, path: Path | str) -> os.stat_result:
+        """Get stat information for a regular file below this root."""
+        file = self._path(path)
+        entry = file.lstat()
+        if not stat.S_ISREG(entry.st_mode) or (
+            getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise UnsupportedPathError(f"Expected a regular file: {file}")
+        return entry
+
     def resolve_link_target(self, path: Path | str) -> Path | None:
         """Resolve a contained symlink's target, or return None for a regular entry.
 

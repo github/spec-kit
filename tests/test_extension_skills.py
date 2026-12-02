@@ -3345,18 +3345,7 @@ class TestExtensionSkillUnregistration:
         another command's name is still never written to.
         """
         if not birthtime_available:
-            from types import SimpleNamespace
-
-            identity = ExtensionManager._retained_directory_identity
-
-            def without_birthtime(entry):
-                return identity(SimpleNamespace(
-                    st_dev=entry.st_dev, st_ino=entry.st_ino, st_ctime_ns=entry.st_ctime_ns,
-                ))
-
-            monkeypatch.setattr(
-                ExtensionManager, "_retained_directory_identity", staticmethod(without_birthtime),
-            )
+            monkeypatch.setattr(ExtensionManager, "_retained_birth_time", staticmethod(lambda _: 0))
 
         _create_init_options(project_dir, ai="auggie", ai_skills=True)
         skills_root = project_dir / ".augment" / "skills"
@@ -3379,6 +3368,11 @@ class TestExtensionSkillUnregistration:
         manager.unregister_agent_artifacts("auggie")
         assert not (skill_dir / "SKILL.md").exists()
         assert (skill_dir / "my-notes.md").is_file()
+        if not birthtime_available:
+            assert len(list(skill_dir.glob(".specify-retained-*"))) == 1
+
+        extra_notes = skill_dir / "new-notes.md"
+        extra_notes.write_text("added while switched away", encoding="utf-8")
 
         ExtensionManager(project_dir).register_enabled_extensions_for_agent("auggie")
 
@@ -3388,15 +3382,24 @@ class TestExtensionSkillUnregistration:
         assert (skill_dir / "my-notes.md").read_text(
             encoding="utf-8"
         ) == "personal notes"
+        assert extra_notes.read_text(encoding="utf-8") == "added while switched away"
+        assert not list(skill_dir.glob(".specify-retained-*"))
+        assert not manager._retained_skill_dirs_file().exists()
         assert not (unrelated / "SKILL.md").exists(), (
             "an unrelated pre-existing user directory is still never written to"
         )
         assert (unrelated / "mine.txt").read_text(encoding="utf-8") == "user"
 
-    @pytest.mark.parametrize("reuse_inode", [False, True])
+    @pytest.mark.parametrize(
+        ("reuse_inode", "marker"),
+        [(False, None), (True, None), (True, "missing"), (True, "copied")],
+    )
     def test_reinstall_does_not_write_to_replacement_skill_directory(
-        self, project_dir, temp_dir, reuse_inode,
+        self, project_dir, temp_dir, monkeypatch, reuse_inode, marker,
     ):
+        if marker is not None:
+            monkeypatch.setattr(ExtensionManager, "_retained_birth_time", staticmethod(lambda _: 0))
+
         _create_init_options(project_dir, ai="auggie", ai_skills=True)
         source = _create_extension_dir(temp_dir)
         manager = ExtensionManager(project_dir)
@@ -3413,6 +3416,10 @@ class TestExtensionSkillUnregistration:
         directory.rename(retained)
         directory.mkdir()
         (directory / "notes.md").write_text("replacement notes", encoding="utf-8")
+
+        if marker == "copied":
+            retained_marker, = retained.glob(".specify-retained-*")
+            shutil.copyfile(retained_marker, directory / retained_marker.name)
 
         if reuse_inode:
             record = manager._retained_skill_dirs_file()
@@ -3438,13 +3445,17 @@ class TestExtensionSkillUnregistration:
 
     @pytest.mark.parametrize("failure_stage", ["lock", "write"])
     @pytest.mark.parametrize("tracking", [False, True], ids=["unobserved", "tracking-only"])
+    @pytest.mark.parametrize("birthtime_available", [True, False])
     def test_remove_preserves_skill_when_retained_record_fails(
-        self, project_dir, temp_dir, monkeypatch, failure_stage, tracking
+        self, project_dir, temp_dir, monkeypatch, failure_stage, tracking, birthtime_available,
     ):
         from contextlib import nullcontext
 
         from specify_cli import shared_infra
         from specify_cli.extensions._skill_resources import track_skill_resource_writes
+
+        if not birthtime_available:
+            monkeypatch.setattr(ExtensionManager, "_retained_birth_time", staticmethod(lambda _: 0))
 
         _create_init_options(project_dir, ai="auggie", ai_skills=True)
         source = _create_extension_dir(temp_dir)
@@ -3471,12 +3482,16 @@ class TestExtensionSkillUnregistration:
         assert manager.registry.is_installed("test-ext")
         assert skill.read_bytes() == original
         assert notes.read_text(encoding="utf-8") == "Personal notes"
+        assert not list(directory.glob(".specify-retained-*"))
         assert manager.remove("test-ext")
         assert not skill.exists()
+        if not birthtime_available:
+            assert len(list(directory.glob(".specify-retained-*"))) == 1
         fresh = ExtensionManager(project_dir)
         fresh.install_from_directory(source, "1.0.0")
         assert skill.read_bytes() == original
         assert notes.read_text(encoding="utf-8") == "Personal notes"
+        assert not list(directory.glob(".specify-retained-*"))
 
     def test_retained_record_never_authorizes_an_unrecorded_directory(
         self, project_dir, temp_dir
@@ -3637,9 +3652,9 @@ class TestExtensionSkillUnregistration:
         candidate = alias / skill_dir.name if symlink_at_parent else alias
 
         info = skill_dir.stat()
-        assert manager._retained_skill_dir(skill_dir) == (
-            "skills/original", manager._retained_directory_identity(info),
-        )
+        key, entry = manager._retained_skill_dir(skill_dir)
+        assert key == "skills/original"
+        assert os.path.samestat(info, entry)
         assert manager._retained_skill_dir(candidate) is None
 
     @pytest.mark.parametrize("target_location", ["other-extension", "other-checkout", "other-output"])

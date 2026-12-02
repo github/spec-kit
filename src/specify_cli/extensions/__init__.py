@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import tempfile
@@ -2406,7 +2407,7 @@ class ExtensionManager:
     def _retained_skill_dirs_file(self) -> Path:
         return self.extensions_dir / ".retained-skill-dirs.json"
 
-    def _load_retained_skill_dirs(self) -> Dict[str, Dict[str, List[int]]]:
+    def _load_retained_skill_dirs(self) -> Dict[str, Dict[str, List[int | str]]]:
         """Read the record, tolerating a missing, unreadable, or malformed file."""
         from ..file_helper import FileHelper, FileHelperError
 
@@ -2422,18 +2423,31 @@ class ExtensionManager:
             ext_id: {
                 key: identity
                 for key, identity in entries.items()
-                if isinstance(identity, list)
-                and len(identity) == 3
-                and all(type(value) is int for value in identity)
-                and identity[1] > 0
-                and identity[2] > 0
+                if self._valid_retained_record(identity)
             }
             for ext_id, entries in data.items()
             if isinstance(entries, dict)
         }
 
+    @staticmethod
+    def _valid_retained_record(identity: object) -> bool:
+        if not isinstance(identity, list) or len(identity) not in (3, 6):
+            return False
+        if not all(type(value) is int for value in identity[:2]) or identity[1] <= 0:
+            return False
+        if len(identity) == 3:
+            return type(identity[2]) is int and identity[2] > 0
+        token, device, inode, ctime = identity[2:]
+        return (
+            isinstance(token, str)
+            and re.fullmatch(r"[0-9a-f]{32}", token) is not None
+            and all(type(value) is int for value in (device, inode, ctime))
+            and inode > 0
+            and ctime > 0
+        )
+
     def _save_retained_skill_dirs(
-        self, data: Dict[str, Dict[str, List[int]]], *, require_safe_destination: bool = False,
+        self, data: Dict[str, Dict[str, List[int | str]]], *, require_safe_destination: bool = False,
     ) -> None:
         from ..file_helper import FileHelper, SymlinkDeniedError
         from ..integrations._file_changes import changing_file
@@ -2461,19 +2475,13 @@ class ExtensionManager:
                 raise
 
     @staticmethod
-    def _retained_directory_identity(entry: os.stat_result) -> tuple[int, int, int] | None:
-        # Device and inode can be reused after deletion. Prefer birth time
-        # because directory entry changes do not affect it. Where only ctime
-        # is available, a later metadata change makes retention fail closed.
+    def _retained_birth_time(entry: os.stat_result) -> int:
         stamp = getattr(entry, "st_birthtime_ns", 0)
-        if not stamp:
-            birthtime = getattr(entry, "st_birthtime", 0)
-            stamp = round(birthtime * 1_000_000_000) if birthtime > 0 else entry.st_ctime_ns
-        if entry.st_ino <= 0 or stamp <= 0:
-            return None
-        return entry.st_dev, entry.st_ino, stamp
+        if stamp:
+            return stamp
+        return round(getattr(entry, "st_birthtime", 0) * 1_000_000_000)
 
-    def _retained_skill_dir(self, skill_subdir: Path) -> tuple[str, tuple[int, int, int]] | None:
+    def _retained_skill_dir(self, skill_subdir: Path) -> tuple[str, os.stat_result] | None:
         """Identify a real project-local directory and its project-relative key."""
         from ..file_helper import FileHelper, FileHelperError
         from ._skill_resources import locate_skills_dir
@@ -2487,54 +2495,119 @@ class ExtensionManager:
         relative = directory.relative_to(root)
         try:
             with FileHelper(root) as files:
-                identity = self._retained_directory_identity(files.directory_stat(relative))
+                entry = files.directory_stat(relative)
         except (OSError, FileHelperError):
             return None
-        return (relative.as_posix(), identity) if identity is not None else None
+        return (relative.as_posix(), entry) if entry.st_ino > 0 else None
+
+    @staticmethod
+    def _retained_marker_path(key: str, token: int | str) -> Path:
+        return Path(key) / f".specify-retained-{token}"
+
+    def _retained_marker_matches(self, marker: Path, identity: List[int | str]) -> bool:
+        from ..file_helper import FileHelper, FileHelperError
+
+        try:
+            with FileHelper(self.project_root) as files:
+                entry = files.file_stat(marker)
+        except (OSError, FileHelperError):
+            return False
+        return identity == [entry.st_dev, entry.st_ino, entry.st_ctime_ns]
+
+    def _retained_record_matches(
+        self, key: str, entry: os.stat_result, record: List[int | str],
+    ) -> bool:
+        if record[:2] != [entry.st_dev, entry.st_ino]:
+            return False
+        if len(record) == 3:
+            # Older ctime-only records do not authorize a directory without
+            # birth time. They cannot establish its long-lived ownership.
+            return record[2] == self._retained_birth_time(entry)
+        return self._retained_marker_matches(self._retained_marker_path(key, record[2]), record[3:])
 
     def _remember_retained_skill_dir(
         self, extension_id: str, skill_subdir: Path, removed_from: os.stat_result
     ) -> None:
+        from ..file_helper import FileHelper
+        from ..integrations._file_changes import changing_file
         from ..shared_infra import _exclusive_project_lock
 
-        directory = self._retained_skill_dir(skill_subdir)
-        if directory is None:
-            return
-        key, identity = directory
-        if identity != self._retained_directory_identity(removed_from):
+        if self._retained_skill_dir(skill_subdir) is None:
             return
         with _exclusive_project_lock(
             self.project_root, ".retained-skill-dirs.lock", context="retained skill records",
         ):
+            directory = self._retained_skill_dir(skill_subdir)
+            if directory is None:
+                return
+            key, entry = directory
+            birth_time = self._retained_birth_time(entry)
+            # ctime can corroborate the immediate handoff from removal, but
+            # is unsuitable for a record that must survive directory edits.
+            if not os.path.samestat(entry, removed_from) or (
+                (birth_time or entry.st_ctime_ns)
+                != (self._retained_birth_time(removed_from) or removed_from.st_ctime_ns)
+            ):
+                return
             data = self._load_retained_skill_dirs()
             entries = data.setdefault(extension_id, {})
-            if entries.get(key) != list(identity):
-                entries[key] = list(identity)
-                self._save_retained_skill_dirs(data, require_safe_destination=True)
+            old_record = entries.get(key)
+            if old_record and self._retained_record_matches(key, entry, old_record):
+                return
+
+            record: List[int | str] = [entry.st_dev, entry.st_ino]
+            if birth_time > 0:
+                record.append(birth_time)
+            else:
+                token = secrets.token_hex(16)
+                marker = self._retained_marker_path(key, token)
+                # A private per-directory marker survives changes to sibling
+                # entries. Its own identity prevents a copied marker from
+                # authorizing an unrelated directory if its inode was reused.
+                with FileHelper(self.project_root) as files:
+                    with changing_file(self.project_root / marker):
+                        files.create_bytes(marker, b"", mode=0o600)
+                    marker_entry = files.file_stat(marker)
+                record.extend((token, marker_entry.st_dev, marker_entry.st_ino, marker_entry.st_ctime_ns))
+            entries[key] = record
+            self._save_retained_skill_dirs(data, require_safe_destination=True)
 
     def _is_retained_skill_dir(self, extension_id: str, skill_subdir: Path) -> bool:
         directory = self._retained_skill_dir(skill_subdir)
         if directory is None:
             return False
-        key, identity = directory
-        return self._load_retained_skill_dirs().get(extension_id, {}).get(key) == list(identity)
+        key, entry = directory
+        record = self._load_retained_skill_dirs().get(extension_id, {}).get(key)
+        return record is not None and self._retained_record_matches(key, entry, record)
 
     def _forget_retained_skill_dir(
         self, extension_id: str, skill_subdir: Path
     ) -> None:
+        from ..file_helper import FileHelper
+        from ..integrations._file_changes import changing_file
         from ..shared_infra import _exclusive_project_lock
 
         directory = self._retained_skill_dir(skill_subdir)
         if directory is None:
             return
-        key, _ = directory
+        key, entry = directory
         with _exclusive_project_lock(
             self.project_root, ".retained-skill-dirs.lock", context="retained skill records",
         ):
             data = self._load_retained_skill_dirs()
-            if key in data.get(extension_id, {}):
-                del data[extension_id][key]
-                self._save_retained_skill_dirs(data)
+            record = data.get(extension_id, {}).pop(key, None)
+            if record is None:
+                return
+            if len(record) == 6 and self._retained_record_matches(key, entry, record):
+                marker = self._retained_marker_path(key, record[2])
+                try:
+                    with FileHelper(self.project_root) as files, changing_file(
+                        self.project_root / marker, removal=True,
+                    ):
+                        files.delete(marker)
+                except FileNotFoundError:
+                    pass
+            self._save_retained_skill_dirs(data)
 
     def _extension_owned_skill_names(
         self, skill_names: List[str], extension_id: str
