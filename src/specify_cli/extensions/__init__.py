@@ -225,6 +225,29 @@ def coerce_hook_entries(hook_config: Any) -> List[Any]:
     return hook_config if isinstance(hook_config, list) else [hook_config]
 
 
+def _hooks_by_position(bindings: list[Any]) -> dict[str, list[dict[str, Any]]]:
+    """Group before/after bindings under the event keys used in extensions.yml."""
+    if not bindings:
+        raise ValidationError("Invalid hooks: a binding list must contain at least one entry")
+
+    events: dict[str, list[dict[str, Any]]] = {}
+    for binding in bindings:
+        if not isinstance(binding, dict):
+            raise ValidationError("Invalid hooks: each binding must be a mapping")
+        positions = binding.keys() & {"before", "after"}
+        if len(positions) != 1:
+            raise ValidationError("Invalid hooks: each binding needs exactly one of 'before' or 'after'")
+        position = positions.pop()
+        entry = binding.copy()
+        target = entry.pop(position)
+        if not isinstance(target, str) or not re.fullmatch(
+            r"[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)?", target
+        ):
+            raise ValidationError(f"Invalid hooks: '{position}' must name a command or command.section")
+        events.setdefault(f"{position}_{target}", []).append(entry)
+    return events
+
+
 @dataclass
 class CatalogEntry(BaseCatalogEntry):
     """Represents a single catalog entry in the catalog stack."""
@@ -398,8 +421,11 @@ class ExtensionManifest:
             raise ValidationError("Invalid provides.templates: expected a list")
         if "scripts" in provides and not isinstance(scripts, list):
             raise ValidationError("Invalid provides.scripts: expected a list")
-        if "hooks" in self.data and not isinstance(hooks, dict):
-            raise ValidationError("Invalid hooks: expected a mapping")
+        if isinstance(hooks, list):
+            hooks = _hooks_by_position(hooks)
+            self.data["hooks"] = hooks
+        elif "hooks" in self.data and not isinstance(hooks, dict):
+            raise ValidationError("Invalid hooks: expected an event mapping or a list of bindings")
         if "events" in self.data:
             from ..events import validate_events
             validate_events(self.data)
