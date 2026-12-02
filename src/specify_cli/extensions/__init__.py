@@ -1607,6 +1607,7 @@ class ExtensionManager:
                 "resource_hashes is required when registering commands with skill resources"
             )
         from .. import load_init_options
+        from .._invocation_style import get_invocation_prefix
         from ..agents import CommandRegistrar
         from ..integrations import get_integration
         from ..integrations.base import IntegrationBase
@@ -1623,6 +1624,7 @@ class ExtensionManager:
         agent_config = registrar.AGENT_CONFIGS.get(selected_ai, {})
         integration = get_integration(selected_ai)
         ai_skills_enabled = is_ai_skills_enabled(opts)
+        native_skill_layout = agent_config.get("extension") == "/SKILL.md"
 
         def _resolve_command_ref_tokens(body: str) -> str:
             """Resolve explicit command-ref tokens with the active skill style."""
@@ -1726,10 +1728,10 @@ class ExtensionManager:
                 frontmatter = registrar._adjust_script_paths(
                     frontmatter, extension_id=manifest.id
                 )
-                if integration is not None:
-                    frontmatter, body = integration.process_registered_command(
-                        frontmatter, body, source_id=manifest.id
-                    )
+            if integration is not None and (native_skill_layout or not copy_mode):
+                frontmatter, body = integration.process_registered_command(
+                    frontmatter, body, source_id=manifest.id
+                )
             # Mirror the register_commands() rewrite (#2101): resolve
             # extension-relative subdir references (agents/, knowledge-base/,
             # etc.) to their installed .specify/extensions/<id>/ location
@@ -1740,7 +1742,19 @@ class ExtensionManager:
                 selected_ai, frontmatter, body, self.project_root, extension_id=manifest.id,
                 rewrite_paths=not copy_mode,
             )
-            body = _resolve_command_ref_tokens(body)
+            if native_skill_layout:
+                body = registrar._convert_argument_placeholder(
+                    body, "$ARGUMENTS", agent_config["args"]
+                )
+                separator = (
+                    integration.invoke_separator_for_mode(True)
+                    if integration is not None else agent_config.get("invoke_separator", ".")
+                )
+                body = IntegrationBase.resolve_command_refs(
+                    body, separator, get_invocation_prefix(selected_ai, True)
+                )
+            else:
+                body = _resolve_command_ref_tokens(body)
 
             original_desc = frontmatter.get("description", "")
             description = original_desc or f"Extension command: {cmd_name}"
@@ -2595,14 +2609,14 @@ class ExtensionManager:
                 raise ExtensionError(f"Cannot register generic extension commands: {exc}") from exc
             source_root = source_dir.resolve()
             for command in manifest.commands:
-                source_file = (source_root / command["file"]).resolve()
+                relative_source = Path(command["file"])
+                source_file = (source_root / relative_source).resolve()
                 if not source_file.is_relative_to(source_root) or not source_file.is_file():
                     raise ExtensionError(
                         "Cannot register generic extension commands: missing source "
                         f"'{command['file']}'"
                     )
                 if ignore_fn is not None and not register_commands:
-                    relative_source = source_file.relative_to(source_root)
                     current_dir = source_dir
                     for part in relative_source.parts:
                         if part in ignore_fn(str(current_dir), [part]):
@@ -3334,7 +3348,7 @@ class ExtensionManager:
         except Exception as exc:
             # Any failed commit must retire outputs before the original error
             # is re-raised, including errors from hook serialization.
-            if register_commands and generic_active and manifest.commands:
+            if validate_generic_outputs and manifest.commands:
                 rollback_errors = []
                 if registry_started:
                     try:
