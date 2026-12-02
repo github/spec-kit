@@ -3336,10 +3336,43 @@ class TestOpencodePluginCleanup:
         retained = ownership != "modified" or not force
         assert plugin.exists() is retained
         assert self.PLUGIN not in manifest.files
+        assert (tmp_path / EVENTS_DISPATCHER_REL).exists() is retained
+        assert EVENTS_DISPATCHER_REL not in manifest.files
         if retained:
             assert plugin.read_bytes() == expected
         if ownership == "modified" and not force:
             assert "modified" in caplog.text
+
+    @pytest.mark.parametrize("force", [False, True])
+    def test_retained_plugin_keeps_dispatcher_after_other_integration_teardown(self, tmp_path, force):
+        opencode = OpencodeIntegration()
+        opencode_manifest = IntegrationManifest(opencode.key, tmp_path)
+        install_integration_events(
+            opencode, tmp_path, opencode_manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        opencode_manifest.save()
+        claude = ClaudeIntegration()
+        claude_manifest = IntegrationManifest(claude.key, tmp_path)
+        install_integration_events(
+            claude, tmp_path, claude_manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        plugin = tmp_path / self.PLUGIN
+        plugin.write_text("// User customization\n", encoding="utf-8")
+        dispatcher = tmp_path / EVENTS_DISPATCHER_REL
+        expected = dispatcher.read_bytes()
+
+        opencode.teardown(tmp_path, opencode_manifest)
+
+        assert dispatcher.read_bytes() == expected
+        assert not opencode_manifest.manifest_path.exists()
+
+        claude.teardown(tmp_path, claude_manifest, force=force)
+
+        assert dispatcher.read_bytes() == expected
+        assert plugin.read_text(encoding="utf-8") == "// User customization\n"
+        assert EVENTS_DISPATCHER_REL not in claude_manifest.files
 
     def test_nonempty_handler_keeps_plugin_after_empty_handler_filtered(self, tmp_path):
         integration = OpencodeIntegration()

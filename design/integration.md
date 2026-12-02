@@ -489,10 +489,21 @@ write shared templates, scripts or integration files. Override it to reject a
 setup that would fail partway, raising `ValueError` or `OSError`; the CLI then
 exits with the message and changes nothing. The default accepts every setup.
 
-Event cleanup releases only the departing integration's dispatcher claim.
+OpenCode event cleanup first considers `.opencode/plugin/speckit-events.ts`.
+It removes the plugin only with produced-copy ownership from the current or
+prior manifest and a matching hash, unless `--force` permits removal of a modified
+managed copy. Unowned, partial, or recovered plugins are retained even with
+`--force`; modified managed plugins are retained with a warning unless forced.
+A retained plugin may still auto-load, so it keeps `.specify/events.py` even after
+OpenCode is uninstalled or another integration later cleans up its events.
+
+Event cleanup releases the departing integration's dispatcher claim, including
+when a retained plugin prevents deletion, so manifest-only teardown cannot
+remove that dependency.
 It deletes `.specify/events.py` only when that integration's current or prior
-manifest records a produced copy and no other installed integration references
-it. Unowned, partial, or merely recovered files are preserved, even with `--force`;
+manifest records a produced copy, no other installed integration references it,
+and no OpenCode plugin remains. Unowned, partial, or merely recovered files are
+preserved, even with `--force`;
 modified managed dispatchers are preserved with a warning unless forced.
 An exact match with the current generated dispatcher (LF or CRLF) also permits
 last-consumer cleanup when another integration regenerated the file and left

@@ -33,6 +33,13 @@ map; Spec Kit merges its plugin reference into `opencode.json`.
 `--integration-options="--events false"` disables Spec Kit event handlers.
 See [runtime events](cli.md#runtime-events).
 
+Disabling events or uninstalling removes the plugin only when its current or
+prior manifest proves ownership. Modified managed plugins require `--force`;
+unowned, partial, or recovered plugins are always preserved. A retained plugin
+can still auto-load its handlers and keeps the shared `.specify/events.py`
+dispatcher, including during later cleanup by other integrations. Remove or
+adjust that retained plugin yourself to stop its handlers.
+
 Workflow steps use `opencode run`. Slash-prefixed prompts become
 `--command <name>` with the remaining text as the message; other prompts are
 passed as message text. The adapter forwards a configured model with `-m` and

@@ -1356,11 +1356,15 @@ def _cleanup_event_files(
     *,
     force: bool = False,
 ) -> None:
-    paths = [EVENTS_DISPATCHER_REL]
+    plugin_rel = ".opencode/plugin/speckit-events.ts"
     if integration.key == "opencode":
-        paths.append(".opencode/plugin/speckit-events.ts")
-    for relative in paths:
-        _cleanup_event_file(integration, project_root, manifest, relative, force=force)
+        _cleanup_event_file(integration, project_root, manifest, plugin_rel, force=force)
+    # A retained plugin can still auto-load after its integration is removed.
+    plugin_path = project_root / plugin_rel
+    if plugin_path.is_symlink() or plugin_path.exists():
+        manifest.remove(EVENTS_DISPATCHER_REL)
+        return
+    _cleanup_event_file(integration, project_root, manifest, EVENTS_DISPATCHER_REL, force=force)
 
 
 def _cleanup_event_file(
@@ -1428,9 +1432,11 @@ def remove_integration_events(
 ) -> None:
     """Remove Specify-authored event entries from native config.
 
-    The shared dispatcher is deleted only if this integration owns it and no
-    other installed integration references it. Modified copies require force;
-    unowned or recovered copies are always retained.
+    Clean OpenCode's plugin first, using current or prior manifest ownership.
+    Modified managed files require force; unowned, partial, or recovered files
+    are always retained. Keep the shared dispatcher while that plugin remains
+    or another installed integration references it, releasing this manifest's
+    claim so manifest-only teardown cannot delete it.
     """
     _remove_native_event_hooks(integration, project_root, manifest)
     _cleanup_event_files(integration, project_root, manifest, force=force)
