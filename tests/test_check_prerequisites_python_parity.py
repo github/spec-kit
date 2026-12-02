@@ -580,6 +580,49 @@ def test_python_repo_copy_script_file_fallback_finds_repo_root(tmp_path: Path) -
     assert Path(_json_stdout(py)["REPO_ROOT"]) == repo
 
 
+@requires_bash
+def test_python_reads_bom_prefixed_feature_json_like_bash(prereq_repo: Path) -> None:
+    """A UTF-8 BOM in feature.json must not make Python reject it.
+
+    The /speckit-specify command asks the agent to write feature.json itself;
+    on Windows PowerShell 5.1 ``Set-Content -Encoding UTF8`` (and Notepad)
+    prefix a BOM. Bash (grep/sed fallback) and PowerShell (``ReadAllText``)
+    already accept such a file; Python failed with "Feature directory not
+    found".
+    """
+    (prereq_repo / "specs" / "001-my-feature").mkdir(parents=True)
+    feature_json = prereq_repo / ".specify" / "feature.json"
+    feature_json.write_bytes(
+        b"\xef\xbb\xbf"
+        + json.dumps({"feature_directory": "specs/001-my-feature"}).encode("utf-8")
+    )
+    before = feature_json.read_bytes()
+
+    bash = _run(_bash_cmd(prereq_repo, "--json", "--paths-only"), prereq_repo)
+    py = _run(_py_cmd(prereq_repo, "--json", "--paths-only"), prereq_repo)
+
+    assert bash.returncode == 0, bash.stderr
+    assert py.returncode == 0, py.stderr
+    assert _json_stdout(py) == _json_stdout(bash)
+    assert _json_stdout(py)["FEATURE_DIR"].endswith("specs/001-my-feature")
+    assert feature_json.read_bytes() == before
+
+
+def test_python_still_rejects_bom_prefixed_invalid_feature_json(
+    prereq_repo: Path,
+) -> None:
+    """Stripping the BOM must not make an unusable feature.json acceptable."""
+    (prereq_repo / "specs" / "001-my-feature").mkdir(parents=True)
+    (prereq_repo / ".specify" / "feature.json").write_bytes(
+        b"\xef\xbb\xbf{not json"
+    )
+
+    py = _run(_py_cmd(prereq_repo, "--json", "--paths-only"), prereq_repo)
+
+    assert py.returncode == 1
+    assert "Feature directory not found" in py.stderr
+
+
 def test_python_paths_only_does_not_persist_feature_json(prereq_repo: Path) -> None:
     (prereq_repo / "specs" / "001-my-feature").mkdir(parents=True)
     (prereq_repo / "specs" / "002-other").mkdir(parents=True)
