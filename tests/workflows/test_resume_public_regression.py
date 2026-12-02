@@ -6,7 +6,10 @@ and before that caller mutates or persists state. A second resume of the
 same run starts while that caller is suspended. A different run must finish
 during the suspension. Upstream lets the second caller execute the same
 run. Revision J refuses that caller with the existing ownership error.
-The first caller is released in a ``finally`` block.
+The first caller is released in a ``finally`` block. A completion
+event is followed by a bounded join before that worker is treated as
+terminated. Only workers that started are joined, so cleanup cannot
+replace the original failure.
 """
 
 from __future__ import annotations
@@ -179,10 +182,12 @@ def test_public_resume_rejects_a_second_owner_and_allows_another_run(
             target=resume, args=("other", "run-b"), name="run-b"
         ),
     }
+    started: list[threading.Thread] = []
     effects_while_held: list[str] = []
     other_completed_while_held = False
     try:
         threads["first"].start()
+        started.append(threads["first"])
         assert barrier.suspended.wait(_OBSERVE_SECONDS), (
             "first resume did not return from RunState.load"
         )
@@ -190,13 +195,18 @@ def test_public_resume_rejects_a_second_owner_and_allows_another_run(
         assert _lines(log_a) == []
         release.write_text("go", encoding="utf-8")
         threads["second"].start()
+        started.append(threads["second"])
         threads["other"].start()
+        started.append(threads["other"])
         assert finished["second"].wait(_OBSERVE_SECONDS), (
             "second resume did not finish"
         )
         assert finished["other"].wait(_OBSERVE_SECONDS), (
             "different run did not finish"
         )
+        # The finished event is set before that worker thread terminates.
+        threads["second"].join(_OBSERVE_SECONDS)
+        threads["other"].join(_OBSERVE_SECONDS)
         other = outcomes.get("other")
         effects_while_held = _lines(log_a)
         other_completed_while_held = (
@@ -209,11 +219,20 @@ def test_public_resume_rejects_a_second_owner_and_allows_another_run(
             and len(_lines(log_b)) == 1
         )
     finally:
+        pending = sys.exc_info()[1]
         barrier.release.set()
         if not release.exists():
-            release.write_text("go", encoding="utf-8")
-        for thread in threads.values():
-            thread.join(_OBSERVE_SECONDS)
+            try:
+                release.write_text("go", encoding="utf-8")
+            except BaseException:  # noqa: BLE001 - cleanup must not mask the original failure
+                if pending is None:
+                    raise
+        for thread in started:
+            try:
+                thread.join(_OBSERVE_SECONDS)
+            except BaseException:  # noqa: BLE001 - cleanup must not mask the original failure
+                if pending is None:
+                    raise
 
     observed = {key: type(value).__name__ for key, value in outcomes.items()}
     assert other_completed_while_held, (
