@@ -43,13 +43,18 @@ def resolve_executable(executable: str, project_root: Path, *, windows: bool | N
     windows = os.name == "nt" if windows is None else windows
     if not windows or "/" in executable or "\\" in executable:
         return executable
+    # Python 3.11 does not apply PATHEXT to absolute candidates.
+    extensions = (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";")
+    if any(executable.lower().endswith(extension.lower()) for extension in extensions):
+        extensions = [""]
     for directory in os.environ.get("PATH", "").split(os.pathsep):
         if not directory:
             continue
-        candidate = os.path.abspath(project_root / directory.strip('"') / executable)
-        resolved = shutil.which(candidate)
-        if resolved:
-            return resolved
+        for extension in extensions:
+            candidate = os.path.abspath(project_root / directory.strip('"') / (executable + extension))
+            resolved = shutil.which(candidate)
+            if resolved:
+                return resolved
     raise FileNotFoundError(f"Selected executable {executable!r} was not found on PATH")
 
 

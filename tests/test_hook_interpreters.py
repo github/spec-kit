@@ -59,26 +59,29 @@ def test_native_windows_hook_host_is_powershell_51():
 
 
 @pytest.mark.parametrize("found", [False, True])
-def test_windows_execution_resolves_only_absolute_path_candidates(tmp_path, monkeypatch, found):
+@pytest.mark.parametrize("selection", ["python", "custom.python", "python.exe"])
+def test_windows_execution_resolves_only_absolute_path_candidates(tmp_path, monkeypatch, found, selection):
     from specify_cli.interpreters import resolve_executable
 
     directory = tmp_path / "intended"
     monkeypatch.setenv("PATH", str(directory))
+    monkeypatch.setenv("PATHEXT", ".EXE")
+    candidate_name = selection if selection.endswith(".exe") else selection + ".EXE"
     calls = []
 
     def which(candidate):
         calls.append(candidate)
         assert Path(candidate).is_absolute()
-        assert Path(candidate).parent == directory
-        return candidate + ".exe" if found else None
+        assert Path(candidate) == directory / candidate_name
+        return candidate if found else None
 
     monkeypatch.setattr(shutil, "which", which)
     if found:
-        assert resolve_executable("python", tmp_path, windows=True) == str(directory / "python.exe")
+        assert resolve_executable(selection, tmp_path, windows=True) == str(directory / candidate_name)
     else:
-        with pytest.raises(FileNotFoundError, match="python"):
-            resolve_executable("python", tmp_path, windows=True)
-    assert calls == [str(directory / "python")]
+        with pytest.raises(FileNotFoundError, match=selection):
+            resolve_executable(selection, tmp_path, windows=True)
+    assert calls == [str(directory / candidate_name)]
 
 
 @pytest.mark.parametrize(("selection", "windows"), [("python3", False), ("bin/python.exe", True)])
