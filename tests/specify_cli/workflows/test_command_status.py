@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import pytest
 import typer
+
+from tests.specify_cli.workflows.helpers import skip_unless_symlinks_supported
 
 
 class TestWorkflowJsonOutput:
@@ -95,7 +96,6 @@ steps:
         )
         assert any(r["run_id"] == rid for r in listing["runs"])
 
-    @pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks are unavailable")
     @pytest.mark.parametrize("json_output", [False, True])
     @pytest.mark.parametrize(
         "symlink_target", ["run-directory", "state.json", "dangling-runs-root"]
@@ -103,6 +103,7 @@ steps:
     def test_status_list_rejects_symlinked_storage(
         self, project_dir, tmp_path, symlink_target, json_output
     ):
+        skip_unless_symlinks_supported(tmp_path)
         runs_dir = project_dir / ".specify" / "workflows" / "runs"
         runs_dir.mkdir(parents=True)
         outside = tmp_path / "outside"
@@ -135,6 +136,50 @@ steps:
         else:
             assert "symlinked" in result.stdout
             assert result.stderr == ""
+
+    @pytest.mark.parametrize("json_output", [False, True])
+    @pytest.mark.parametrize("symlink_target", ["run-directory", "state.json"])
+    def test_status_single_rejects_symlinked_storage(
+        self, project_dir, tmp_path, symlink_target, json_output
+    ):
+        skip_unless_symlinks_supported(tmp_path)
+        runs_dir = project_dir / ".specify" / "workflows" / "runs"
+        runs_dir.mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "state.json").write_text(
+            json.dumps({
+                "run_id": "run-1",
+                "workflow_id": "external-secret-wf",
+                "status": "failed",
+                "error": "external-secret-error",
+            }),
+            encoding="utf-8",
+        )
+        if symlink_target == "run-directory":
+            (runs_dir / "run-1").symlink_to(outside, target_is_directory=True)
+            expected = "Refusing to use symlinked workflow run path"
+        else:
+            run_dir = runs_dir / "run-1"
+            run_dir.mkdir()
+            (run_dir / "state.json").symlink_to(outside / "state.json")
+            expected = "Refusing to use symlinked workflow run artifact 'state.json' path"
+
+        result = self._invoke(
+            project_dir,
+            ["workflow", "status", "run-1", *(["--json"] if json_output else [])],
+        )
+
+        assert result.exit_code == 1
+        if json_output:
+            assert result.stdout == ""
+            assert expected in result.stderr
+        else:
+            assert expected in result.stdout
+            assert result.stderr == ""
+        combined = result.stdout + result.stderr
+        assert "external-secret-wf" not in combined
+        assert "external-secret-error" not in combined
 
     def test_composed_gate_status_and_resume(self, project_dir):
         from specify_cli.workflows.catalog import WorkflowRegistry

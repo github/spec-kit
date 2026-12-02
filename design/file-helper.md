@@ -86,8 +86,9 @@ Persisted workflow runs under `.specify/workflows/runs` are likewise an
 always-deny managed-storage boundary. `RunState` uses `FileHelper`'s entry
 classification, internal scoped directory owner, and Windows handle-backed
 reads. On descriptor-capable platforms the scoped owner retains the opened
-directory during creation, enumeration, owner-only atomic JSON replacement,
-and append-only log writes. The run layer retains its labels, serialization,
+directory during creation, enumeration, atomic artifact replacement (owner-only
+for state and inputs, umask-filtered for workflow snapshots), and append-only
+log writes. The run layer retains its labels, serialization,
 locking, and error mapping. Descriptor-free operations validate their paths
 before accessing them, but cannot prevent concurrent pathname replacement.
 

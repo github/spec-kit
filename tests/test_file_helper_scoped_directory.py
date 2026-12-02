@@ -3,6 +3,7 @@
 import errno
 import os
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -301,3 +302,129 @@ def test_scoped_directory_rejects_mismatched_logical_root(tmp_path):
             ):
                 pass
     assert not (tmp_path / "outside").exists()
+
+
+@pytest.mark.parametrize("descriptors", [False, True])
+def test_scoped_atomic_write_text_mode_and_errors(tmp_path, descriptors):
+    if descriptors and not _supports_descriptors():
+        pytest.skip("directory descriptors are unavailable")
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "runs").mkdir()
+    target = root / "runs/workflow.yml"
+    target.write_text("original\n", encoding="utf-8")
+
+    with FileHelper(root) as files:
+        with files._open_scoped_directory(
+            ("runs",), create=False, readable=False, descriptor_access=descriptors,
+        ) as runs:
+            with pytest.raises(UnicodeEncodeError):
+                runs.atomic_write_text(
+                    "workflow.yml",
+                    lambda stream: stream.write("\ud800"),
+                    validate=lambda path: None,
+                    mode=0o666,
+                    errors="strict",
+                )
+            assert target.read_text(encoding="utf-8") == "original\n"
+            assert list((root / "runs").iterdir()) == [target]
+
+            runs.atomic_write_text(
+                "escaped.txt",
+                lambda stream: stream.write("\ud800"),
+                validate=lambda path: None,
+            )
+            assert (root / "runs/escaped.txt").read_text(encoding="utf-8") == "\\ud800"
+
+            if os.name == "posix":
+                previous = os.umask(0o022)
+                try:
+                    runs.atomic_write_text(
+                        "workflow.yml",
+                        lambda stream: stream.write("updated\n"),
+                        validate=lambda path: None,
+                        mode=0o666,
+                        errors="strict",
+                    )
+                    runs.atomic_write_text(
+                        "state.json",
+                        lambda stream: stream.write("{}"),
+                        validate=lambda path: None,
+                    )
+                finally:
+                    os.umask(previous)
+                assert stat.S_IMODE(target.stat().st_mode) == 0o644
+                assert stat.S_IMODE((root / "runs/state.json").stat().st_mode) == 0o600
+                assert target.read_text(encoding="utf-8") == "updated\n"
+
+
+@pytest.mark.parametrize("root_kind", ["alias", "relative"])
+@pytest.mark.parametrize("leaf_kind", ["file", "fifo"])
+def test_scoped_fallback_mkdir_reports_logical_root_path(
+    tmp_path, monkeypatch, root_kind, leaf_kind
+):
+    if leaf_kind == "fifo" and not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs are unavailable")
+
+    if root_kind == "alias":
+        probe = tmp_path / ".symlink-probe"
+        try:
+            probe.symlink_to(tmp_path, target_is_directory=True)
+            probe.unlink()
+        except (NotImplementedError, OSError):
+            pytest.skip("symlinks are unavailable")
+        real_root = tmp_path / "real" / "project"
+        real_root.mkdir(parents=True)
+        (tmp_path / "var").symlink_to(tmp_path / "real", target_is_directory=True)
+        logical_root = tmp_path / "var" / "project"
+    else:
+        (tmp_path / "relative-project").mkdir()
+        monkeypatch.chdir(tmp_path)
+        logical_root = Path("relative-project")
+
+    runs = logical_root / ".specify/workflows/runs"
+    runs.parent.mkdir(parents=True)
+    if leaf_kind == "fifo":
+        os.mkfifo(runs)
+    else:
+        runs.write_text("not a directory", encoding="utf-8")
+
+    with FileHelper(logical_root) as files:
+        with pytest.raises(FileExistsError) as error:
+            with files._open_scoped_directory(
+                (".specify", "workflows", "runs"),
+                create=True,
+                readable=False,
+                descriptor_access=False,
+                logical_root=logical_root,
+            ):
+                pass
+    assert error.value.errno == errno.EEXIST
+    assert error.value.filename == str(runs)
+
+
+def test_scoped_directory_open_text_allows_wrapped_os_open(tmp_path, monkeypatch):
+    if not _supports_descriptors():
+        pytest.skip("directory descriptors are unavailable")
+    root = tmp_path / "project"
+    (root / "runs").mkdir(parents=True)
+    original_open = os.open
+    recorded_opens = []
+
+    def recording_open(*args, **kwargs):
+        recorded_opens.append((args, kwargs.get("dir_fd")))
+        return original_open(*args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording_open)
+
+    with FileHelper(root) as files:
+        with files._open_scoped_directory(
+            ("runs",), create=False, readable=False, descriptor_access=True,
+        ) as runs:
+            with runs.open_text("log.jsonl", "a", encoding="utf-8") as stream:
+                stream.write("entry\n")
+            with runs.open_text("log.jsonl", "r", encoding="utf-8") as stream:
+                content = stream.read()
+
+    assert content == "entry\n"
+    assert any(dir_fd is not None for _, dir_fd in recorded_opens)

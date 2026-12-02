@@ -27,7 +27,8 @@ from typing import Any
 import yaml
 
 from ..file_helper import (
-    FileHelper, SymlinkDeniedError, UnsupportedPathError, _ScopedDirectory,
+    _POSIX_OPEN, FileHelper, SymlinkDeniedError, UnsupportedPathError,
+    _ScopedDirectory,
 )
 from ..integration_state import (
     default_integration_key,
@@ -653,6 +654,7 @@ class RunState:
     _RUN_ARTIFACTS = frozenset(
         {"state.json", "inputs.json", "workflow.yml", "log.jsonl"}
     )
+    _STARTUP_ARTIFACTS = ("workflow.yml", "state.json", "inputs.json")
 
     # ``run_id`` is interpolated into a filesystem path (``runs/<run_id>``)
     # by both ``save()`` and ``load()``. Constrain it to a charset that
@@ -741,14 +743,14 @@ class RunState:
 
         FileHelper provides entry classification and Windows handle-backed
         reads, while persisted runs use descriptor-anchored directory creation,
-        run enumeration, 0600 atomic JSON replacement, and log appends when the
-        platform supports those dir_fd operations.
+        run enumeration, atomic snapshot and 0600 JSON replacement, and log
+        appends when the platform supports those dir_fd operations.
         """
         supports_dir_fd = getattr(os, "supports_dir_fd", ())
         return (
             hasattr(os, "O_DIRECTORY")
             and hasattr(os, "O_NOFOLLOW")
-            and os.open in supports_dir_fd
+            and _POSIX_OPEN in supports_dir_fd
             and os.rename in supports_dir_fd
             and os.unlink in supports_dir_fd
             and os.mkdir in supports_dir_fd
@@ -1014,6 +1016,9 @@ class RunState:
         self.step_results: dict[str, dict[str, Any]] = {}
         self.execution: dict[str, Any] | None = None
         self._checkpoint_failed = False
+        # Scoped run directory currently retained during startup persistence
+        # so the initial save() shares the same directory descriptor under _lock.
+        self._active_run_dir: _ScopedDirectory | None = None
         # The exception this process just recorded as the run's failure (never
         # persisted), so the CLI can tell it apart from an older failure.
         self._recorded_exception: BaseException | None = None
@@ -1094,6 +1099,96 @@ class RunState:
             )
         return scopes
 
+    def _state_payload(self) -> dict[str, Any]:
+        """Build the serialized ``state.json`` payload under ``self._lock``."""
+        # Stamp updated_at inside the lock so the timestamp matches the
+        # snapshot this thread serializes (concurrent savers don't race it).
+        self.updated_at = datetime.now(timezone.utc).isoformat()
+        state_data: dict[str, Any] = {
+            "run_id": self.run_id,
+            "workflow_id": self.workflow_id,
+            "installed_workflow_id": self.installed_workflow_id,
+            "installed_registry_root": self.installed_registry_root,
+            "status": self.status.value,
+            "current_step_index": self.current_step_index,
+            "current_step_id": self.current_step_id,
+            "step_results": self.step_results,
+            "workflow_dir": self.workflow_dir,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "error": self.error,
+            "inputs": self.inputs,
+        }
+        if self.execution is not None:
+            state_data["execution"] = self.execution
+        return state_data
+
+    def _write_checkpoint(
+        self,
+        run_fd: _ScopedDirectory,
+        state_data: dict[str, Any],
+        *,
+        state_path: Path | None = None,
+        inputs_path: Path | None = None,
+    ) -> None:
+        self._atomic_write_json(
+            state_path or (run_fd.path / "state.json"),
+            state_data,
+            dir_fd=run_fd,
+        )
+        self._atomic_write_json(
+            inputs_path or (run_fd.path / "inputs.json"),
+            {"inputs": self.inputs},
+            dir_fd=run_fd,
+        )
+
+    def _persist_startup(self, definition: WorkflowDefinition) -> None:
+        """Preflight and persist startup artifacts for a workflow run.
+
+        Storage contract (see ``definition_path``): ``workflow.yml`` is read by
+        ``resume`` and ``specify workflow definition``. All three startup
+        artifacts (``workflow.yml``, ``state.json``, ``inputs.json``) are
+        preflighted before creating directories or mutating any file so a
+        symlinked ``state.json`` or ``inputs.json`` cannot leave an updated
+        ``workflow.yml`` paired with stale state.
+        """
+        with self._lock:
+            if self._checkpoint_failed:
+                from ._execution import CheckpointError
+
+                raise CheckpointError("A previous checkpoint failed; reload the run")
+
+            run_dir = self._run_directory(
+                self.project_root, self.run_id, create=False
+            )
+            for name in self._STARTUP_ARTIFACTS:
+                self._reject_symlink(
+                    run_dir / name, f"workflow run artifact {name!r}"
+                )
+
+            with self._open_run_directory(
+                self.project_root, self.run_id, create=True
+            ) as run_fd:
+                for name in self._STARTUP_ARTIFACTS:
+                    self._reject_symlink(
+                        run_fd.path / name,
+                        f"workflow run artifact {name!r}",
+                        dir_fd=run_fd.fd,
+                    )
+
+                self._atomic_write_yaml(
+                    run_fd.path / "workflow.yml",
+                    definition.data,
+                    dir_fd=run_fd,
+                )
+
+                previous_run_dir = self._active_run_dir
+                self._active_run_dir = run_fd
+                try:
+                    self.save()
+                finally:
+                    self._active_run_dir = previous_run_dir
+
     def save(self) -> None:
         """Persist current state to disk.
 
@@ -1107,40 +1202,26 @@ class RunState:
                 from ._execution import CheckpointError
 
                 raise CheckpointError("A previous checkpoint failed; reload the run")
-            # Stamp updated_at inside the lock so the timestamp matches the
-            # snapshot this thread serializes (concurrent savers don't race it).
-            self.updated_at = datetime.now(timezone.utc).isoformat()
-            state_data = {
-                "run_id": self.run_id,
-                "workflow_id": self.workflow_id,
-                "installed_workflow_id": self.installed_workflow_id,
-                "installed_registry_root": self.installed_registry_root,
-                "status": self.status.value,
-                "current_step_index": self.current_step_index,
-                "current_step_id": self.current_step_id,
-                "step_results": self.step_results,
-                "workflow_dir": self.workflow_dir,
-                "created_at": self.created_at,
-                "updated_at": self.updated_at,
-                "error": self.error,
-                "inputs": self.inputs,
-            }
-            if self.execution is not None:
-                state_data["execution"] = self.execution
+            state_data = self._state_payload()
             try:
-                state_path = self._run_artifact(
-                    self.project_root, self.run_id, "state.json", create=True
-                )
-                inputs_path = self._run_artifact(
-                    self.project_root, self.run_id, "inputs.json", create=True
-                )
-                with self._open_run_directory(
-                    self.project_root, self.run_id, create=True
-                ) as run_fd:
-                    self._atomic_write_json(state_path, state_data, dir_fd=run_fd)
-                    self._atomic_write_json(
-                        inputs_path, {"inputs": self.inputs}, dir_fd=run_fd
+                if self._active_run_dir is not None:
+                    self._write_checkpoint(self._active_run_dir, state_data)
+                else:
+                    state_path = self._run_artifact(
+                        self.project_root, self.run_id, "state.json"
                     )
+                    inputs_path = self._run_artifact(
+                        self.project_root, self.run_id, "inputs.json"
+                    )
+                    with self._open_run_directory(
+                        self.project_root, self.run_id, create=True
+                    ) as run_fd:
+                        self._write_checkpoint(
+                            run_fd,
+                            state_data,
+                            state_path=state_path,
+                            inputs_path=inputs_path,
+                        )
             except Exception as exc:
                 # Only write failures poison the instance. A graceful interrupt
                 # (KeyboardInterrupt) propagates unchanged: during step
@@ -1163,6 +1244,22 @@ class RunState:
             path.name,
             lambda stream: json.dump(data, stream, indent=2, ensure_ascii=False),
             validate=RunState._validate_fallback_path,
+        )
+
+    @staticmethod
+    def _atomic_write_yaml(
+        path: Path, data: dict[str, Any], *, dir_fd: _ScopedDirectory | None = None
+    ) -> None:
+        """Write *data* as YAML to *path* atomically with standard umask mode."""
+        directory = dir_fd or _ScopedDirectory(path.parent, None)
+        directory.atomic_write_text(
+            path.name,
+            lambda stream: yaml.safe_dump(
+                data, stream, sort_keys=False, allow_unicode=True
+            ),
+            validate=RunState._validate_fallback_path,
+            mode=0o666,
+            errors="strict",
         )
 
     @classmethod
@@ -1331,7 +1428,7 @@ class RunState:
             with self._log_lock:
                 self.log_entries.append(entry)
                 log_path = self._run_artifact(
-                    self.project_root, self.run_id, "log.jsonl", create=True
+                    self.project_root, self.run_id, "log.jsonl"
                 )
                 with self._open_run_directory(
                     self.project_root, self.run_id, create=True
@@ -1487,25 +1584,13 @@ class WorkflowEngine:
         # Validate inputs before creating or replacing any run artifacts.
         resolved_inputs = self._resolve_inputs(definition, inputs or {})
 
-        # Persist the definition the run was started with. Storage contract
-        # (see RunState.definition_path): read by resume and by
-        # `specify workflow definition`; do not change location or content.
-        workflow_copy = RunState._run_artifact(
-            self.project_root, state.run_id, "workflow.yml", create=True
-        )
-        with RunState._open_run_directory(
-            self.project_root, state.run_id, create=True
-        ) as run_fd:
-            with RunState._open_artifact(
-                workflow_copy, "w", dir_fd=run_fd, encoding="utf-8"
-            ) as f:
-                yaml.safe_dump(definition.data, f, sort_keys=False, allow_unicode=True)
-
-        state.inputs = resolved_inputs
+        # Persist the definition snapshot and initial run state together so
+        # policy checks validate all startup artifacts before mutating any file.
         workflow_dir = workflow_dir_for(definition)
+        state.inputs = resolved_inputs
         state.workflow_dir = workflow_dir
         state.status = RunStatus.RUNNING
-        state.save()
+        state._persist_startup(definition)
 
         context = StepContext(
             inputs=resolved_inputs,
@@ -1890,12 +1975,12 @@ class WorkflowEngine:
                         # The engine never creates such entries, so they cannot be runs.
                         continue
                     run_dir = runs_dir / name
-                    mode = RunState._reject_symlink(
-                        run_dir, "workflow run", dir_fd=runs.fd
-                    )
-                    if mode is None or not stat.S_ISDIR(mode):
-                        continue
                     try:
+                        mode = RunState._reject_symlink(
+                            run_dir, "workflow run", dir_fd=runs.fd
+                        )
+                        if mode is None or not stat.S_ISDIR(mode):
+                            continue
                         if runs.fd is None:
                             state_path = RunState._run_artifact(
                                 self.project_root, name, "state.json"

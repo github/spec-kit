@@ -299,7 +299,7 @@ class _ScopedDirectory:
         if self.fd is None:
             return open(path, mode, **kwargs)
         nofollow = getattr(os, "O_NOFOLLOW", None)
-        if nofollow is None or os.open not in os.supports_dir_fd:
+        if nofollow is None or _POSIX_OPEN not in os.supports_dir_fd:
             raise OSError("Secure scoped file access is unavailable")
         fd = self._open(name, flags, mode=0o666, on_open_error=on_open_error)
         try:
@@ -311,8 +311,16 @@ class _ScopedDirectory:
             os.close(fd)
             raise
 
-    def atomic_write_text(self, name: str, write, *, validate) -> None:
-        """Write UTF-8 text atomically with owner-only, umask-filtered mode."""
+    def atomic_write_text(
+        self,
+        name: str,
+        write,
+        *,
+        validate,
+        mode: int = 0o600,
+        errors: str = "backslashreplace",
+    ) -> None:
+        """Write UTF-8 text atomically with a umask-filtered creation mode."""
         self._require_open()
         self._component(name)
         path = self.path / name
@@ -323,9 +331,9 @@ class _ScopedDirectory:
             validate(path)
             self._validate_fallback(path, on_policy_error=validate)
             try:
-                fd = os.open(tmp_path, flags, 0o600)
+                fd = os.open(tmp_path, flags, mode)
                 try:
-                    stream = os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace")
+                    stream = os.fdopen(fd, "w", encoding="utf-8", errors=errors)
                 except BaseException:
                     os.close(fd)
                     raise
@@ -354,10 +362,10 @@ class _ScopedDirectory:
                 raise
             return
 
-        fd = os.open(temporary, flags, 0o600, dir_fd=self.fd)
+        fd = os.open(temporary, flags, mode, dir_fd=self.fd)
         try:
             try:
-                stream = os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace")
+                stream = os.fdopen(fd, "w", encoding="utf-8", errors=errors)
             except BaseException:
                 os.close(fd)
                 raise
@@ -472,6 +480,25 @@ class FileHelper:
         """Create an explicitly supplied root using legacy caller semantics."""
         root.mkdir(parents=True, exist_ok=True)
 
+    def _rewrite_logical_os_error(self, exc: OSError, root: Path) -> None:
+        """Translate canonical OSError filenames beneath _canonical_root back to *root*."""
+        canonical = self._canonical_root
+        if isinstance(canonical, PureWindowsPath):
+            canonical = _strip_extended_length_prefix(canonical)
+        for attr in ("filename", "filename2"):
+            value = getattr(exc, attr, None)
+            if not isinstance(value, (str, os.PathLike)):
+                continue
+            candidate = Path(value)
+            if isinstance(candidate, PureWindowsPath):
+                candidate = _strip_extended_length_prefix(candidate)
+            try:
+                suffix = candidate.relative_to(canonical)
+            except ValueError:
+                continue
+            logical = root if suffix == Path(".") else root / suffix
+            setattr(exc, attr, str(logical))
+
     @contextmanager
     def _open_scoped_directory(
         self, parts: tuple[str, ...], *, create: bool, readable: bool,
@@ -494,7 +521,11 @@ class FileHelper:
                 Path(*parts), logical_path=root.joinpath(*parts), allow_missing=create
             )
             if create:
-                destination.mkdir(parents=True, exist_ok=True)
+                try:
+                    destination.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    self._rewrite_logical_os_error(exc, root)
+                    raise
             try:
                 yield _ScopedDirectory(root.joinpath(*parts), None, self, lifetime)
             finally:
@@ -535,6 +566,12 @@ class FileHelper:
         self, path: Path, *, logical_path: Path, allow_missing: bool
     ) -> Path:
         """Preserve native non-directory errors for scoped pathname access."""
+        parts = self._parts(path)
+        logical_root = (
+            logical_path.parents[len(parts) - 1]
+            if parts and len(logical_path.parents) >= len(parts)
+            else None
+        )
         try:
             return self._path(path, allow_missing=allow_missing, allow_special_leaf=True)
         except _SpecialFileError as exc:
@@ -543,10 +580,16 @@ class FileHelper:
             ) from exc
         except NotADirectoryError as exc:
             if exc.errno is not None:
+                if logical_root is not None:
+                    self._rewrite_logical_os_error(exc, logical_root)
                 raise
             raise NotADirectoryError(
                 errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(logical_path)
             ) from exc
+        except OSError as exc:
+            if logical_root is not None:
+                self._rewrite_logical_os_error(exc, logical_root)
+            raise
 
     @staticmethod
     def _entry_mode(path: Path, *, dir_fd: int | None = None) -> int:

@@ -285,23 +285,28 @@ entry classification and scoped directory owner before reading or writing
 also use no-follow flags and directory descriptors where supported.
 The descriptor-backed path opens the project root and walks `.specify`,
 `workflows`, and `runs` one component at a time with no-follow directory opens.
-Directory creation, run enumeration, atomic JSON replacement, and log appends
-use the retained scoped directory, preventing an ancestor replacement from
-redirecting those operations outside the project.
+Directory creation, run enumeration, atomic snapshot and JSON replacement, and
+log appends use the retained scoped directory, preventing an ancestor
+replacement from redirecting those operations outside the project. Run startup
+preflights `workflow.yml`, `state.json`, and `inputs.json` before creating
+directories or mutating any file, so a symlinked startup artifact cannot leave
+an updated snapshot paired with stale state.
 A symlink encountered by one of those no-follow opens after the pre-access
 checks is reported with the same policy error as one that existed beforehand;
 once a directory descriptor is open, descriptor-relative accesses continue
 against that directory even if its path is replaced. Run listing keeps the
-opened `runs` directory through entry validation and reads, and atomic JSON
-writes replace a late artifact symlink in that directory without following it.
+opened `runs` directory through entry validation and reads, and atomic snapshot
+and JSON writes replace a late artifact symlink in that directory without
+following it.
 On Windows, artifact reads delegate to a deny-mode `FileHelper(project_root)`
 for parent-relative handle-backed reads; other descriptor-free operations
 recheck path components with `lstat()` before access and use atomic replacement
-for state writes, rejecting existing symlinks and Windows reparse points
-(including directory junctions) though pathname writes and listings cannot
-prevent concurrent path replacement.
+for snapshot and state writes, rejecting existing symlinks and Windows reparse
+points (including directory junctions) though pathname writes and listings
+cannot prevent concurrent path replacement.
 Both write paths create state and input temporary files with owner-only
-permissions (`0600` on POSIX), retained when atomically replacing the artifacts.
+permissions (`0600` on POSIX), retained when atomically replacing the artifacts,
+while `workflow.yml` snapshots use the standard umask-filtered creation mode.
 
 ## See also
 

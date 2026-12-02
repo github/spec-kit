@@ -7,10 +7,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.specify_cli.workflows.helpers import skip_unless_symlinks_supported
 
-pytestmark = pytest.mark.skipif(
-    not hasattr(os, "symlink"), reason="symlinks are unavailable"
-)
+
+@pytest.fixture
+def require_symlinks(tmp_path):
+    skip_unless_symlinks_supported(tmp_path)
 
 
 def _run_dir(project_dir, run_id="run-1"):
@@ -108,6 +110,7 @@ def test_missing_project_root_reads_do_not_create_it(project_dir, monkeypatch, p
     assert RunState.load("run-1", root).run_id == "run-1"
 
 
+@pytest.mark.usefixtures("require_symlinks")
 def test_project_root_alias_remains_trusted(project_dir, tmp_path):
     from specify_cli.workflows.engine import RunState, WorkflowEngine
 
@@ -141,7 +144,8 @@ def test_relative_project_root_preserves_logical_artifact_path(tmp_path, monkeyp
     log_path = root / ".specify/workflows/runs/run-1/log.jsonl"
     log_path.mkdir()
 
-    with pytest.raises(IsADirectoryError) as error:
+    expected_error = PermissionError if os.name == "nt" else IsADirectoryError
+    with pytest.raises(expected_error) as error:
         state.append_log({"event": "test"})
     assert error.value.filename == str(log_path)
     assert RunState.load("run-1", root).run_id == "run-1"
@@ -187,6 +191,7 @@ steps:
     assert engine.list_runs()[0]["run_id"] == "portable"
 
 
+@pytest.mark.usefixtures("require_symlinks")
 def test_portable_storage_fallback_rechecks_artifact_symlinks(
     project_dir, tmp_path, monkeypatch
 ):
@@ -213,6 +218,7 @@ def test_portable_storage_fallback_rechecks_artifact_symlinks(
     assert external.read_text(encoding="utf-8") == "external state"
 
 
+@pytest.mark.usefixtures("require_symlinks")
 def test_portable_late_artifact_symlink_keeps_workflow_error_label(
     project_dir, tmp_path, monkeypatch
 ):
@@ -244,6 +250,7 @@ def test_portable_late_artifact_symlink_keeps_workflow_error_label(
     assert outside.read_text(encoding="utf-8") == "unchanged"
 
 
+@pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("target", ["runs", "run-directory", "created-run"])
 def test_portable_late_directory_symlink_keeps_workflow_error_label(
     project_dir, tmp_path, monkeypatch, target
@@ -289,6 +296,7 @@ def test_portable_late_directory_symlink_keeps_workflow_error_label(
     assert list(outside.iterdir()) == []
 
 
+@pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("artifact", ["state.json", "inputs.json"])
 def test_portable_late_checkpoint_symlink_keeps_workflow_error_label(
     project_dir, tmp_path, monkeypatch, artifact
@@ -326,6 +334,7 @@ def test_portable_late_checkpoint_symlink_keeps_workflow_error_label(
     assert outside.read_text(encoding="utf-8") == "unchanged"
 
 
+@pytest.mark.usefixtures("require_symlinks")
 def test_portable_late_checkpoint_temp_symlink_keeps_workflow_error_label(
     project_dir, tmp_path, monkeypatch
 ):
@@ -362,6 +371,7 @@ def test_portable_late_checkpoint_temp_symlink_keeps_workflow_error_label(
     assert outside.read_text(encoding="utf-8") == "unchanged"
 
 
+@pytest.mark.usefixtures("require_symlinks")
 def test_load_rejects_symlinked_run_directory(project_dir, tmp_path):
     from specify_cli.workflows.engine import RunState
 
@@ -379,6 +389,7 @@ def test_load_rejects_symlinked_run_directory(project_dir, tmp_path):
         RunState.load("run-1", project_dir)
 
 
+@pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("portable", [False, True])
 def test_load_keeps_open_run_directory_when_path_is_replaced(
     project_dir, tmp_path, monkeypatch, portable
@@ -431,6 +442,7 @@ def test_load_keeps_open_run_directory_when_path_is_replaced(
     assert json.loads(outside_state.read_text(encoding="utf-8"))["workflow_id"] == "external"
 
 
+@pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("portable", [False, True])
 def test_save_keeps_open_run_directory_when_path_is_replaced(
     project_dir, tmp_path, monkeypatch, portable
@@ -488,6 +500,7 @@ def test_save_keeps_open_run_directory_when_path_is_replaced(
     ] == expected_inputs
 
 
+@pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("artifact", ["state.json", "inputs.json"])
 def test_run_state_rejects_symlinked_persisted_artifacts(
     project_dir, tmp_path, artifact
@@ -512,6 +525,7 @@ def test_run_state_rejects_symlinked_persisted_artifacts(
             type(state).load("run-1", project_dir)
 
 
+@pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("artifact, operation", [
     ("state.json", "save"),
     ("inputs.json", "save"),
@@ -553,6 +567,7 @@ def test_append_log_reports_full_path_when_artifact_is_directory(project_dir):
     assert exc_info.value.filename == str(log_path)
 
 
+@pytest.mark.usefixtures("require_symlinks")
 def test_workflow_snapshot_artifact_is_checked(project_dir, tmp_path):
     from specify_cli.workflows.engine import RunState
 
@@ -565,6 +580,7 @@ def test_workflow_snapshot_artifact_is_checked(project_dir, tmp_path):
         RunState._run_artifact(project_dir, "run-1", "workflow.yml")
 
 
+@pytest.mark.usefixtures("require_symlinks")
 def test_execute_rejects_symlinked_workflow_snapshot(project_dir, tmp_path):
     from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
 
@@ -583,6 +599,7 @@ def test_execute_rejects_symlinked_workflow_snapshot(project_dir, tmp_path):
     assert target.read_text(encoding="utf-8") == "external workflow"
 
 
+@pytest.mark.usefixtures("require_symlinks")
 def test_resume_rejects_symlinked_workflow_snapshot(project_dir, tmp_path):
     from specify_cli.workflows.engine import WorkflowEngine
 
@@ -603,6 +620,7 @@ def test_resume_rejects_symlinked_workflow_snapshot(project_dir, tmp_path):
     assert target.read_text(encoding="utf-8").startswith("workflow:")
 
 
+@pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("ancestor", [".specify", "workflows"])
 @pytest.mark.parametrize("operation", ["load", "save", "list"])
 def test_ancestor_replacement_never_accesses_external_storage(
@@ -680,6 +698,7 @@ def test_ancestor_replacement_never_accesses_external_storage(
     assert sorted(path.name for path in outside_run.iterdir()) == ["state.json"]
 
 
+@pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("portable", [False, True])
 def test_list_rejects_dangling_runs_root(project_dir, tmp_path, monkeypatch, portable):
     from specify_cli.workflows.engine import RunState, WorkflowEngine
@@ -762,6 +781,36 @@ def test_fifo_runs_root_preserves_os_error(project_dir, monkeypatch, portable, o
         assert error.value.filename == str(expected)
 
 
+@pytest.mark.usefixtures("require_symlinks")
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are unavailable")
+@pytest.mark.parametrize("portable", [False, True])
+def test_aliased_project_root_fifo_runs_preserves_logical_path(
+    tmp_path, monkeypatch, portable
+):
+    import errno
+    from specify_cli.workflows._execution import CheckpointError
+    from specify_cli.workflows.engine import RunState
+
+    if portable:
+        monkeypatch.setattr(
+            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        )
+    real_project = tmp_path / "real" / "project"
+    real_project.mkdir(parents=True)
+    (tmp_path / "var").symlink_to(tmp_path / "real", target_is_directory=True)
+    aliased_project = tmp_path / "var" / "project"
+
+    runs = aliased_project / ".specify/workflows/runs"
+    runs.parent.mkdir(parents=True)
+    os.mkfifo(runs)
+
+    with pytest.raises(CheckpointError) as error:
+        _state(aliased_project).save()
+    cause = error.value.__cause__
+    assert cause.errno == (errno.EEXIST if portable else errno.ENOTDIR)
+    assert cause.filename == str(runs)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX error semantics are required")
 @pytest.mark.parametrize("ancestor", [".specify", ".specify/workflows"])
 @pytest.mark.parametrize("kind", ["file", "fifo"])
@@ -831,6 +880,7 @@ def test_file_in_place_of_run_directory(project_dir, monkeypatch, portable):
     assert [run["run_id"] for run in WorkflowEngine(project_dir).list_runs()] == ["good-run"]
 
 
+@pytest.mark.usefixtures("require_symlinks")
 def test_list_keeps_open_runs_directory_after_ancestor_swap(
     project_dir, tmp_path, monkeypatch
 ):
@@ -863,6 +913,7 @@ def test_list_keeps_open_runs_directory_after_ancestor_swap(
     assert list(outside.iterdir()) == []
 
 
+@pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("target", ["run-directory", "state.json"])
 def test_list_rejects_late_symlinks_inside_open_runs_directory(
     project_dir, tmp_path, monkeypatch, target
@@ -901,6 +952,7 @@ def test_list_rejects_late_symlinks_inside_open_runs_directory(
     assert list(outside.iterdir()) == []
 
 
+@pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("portable", [False, True])
 def test_list_ignores_entries_that_cannot_be_runs(
     project_dir, tmp_path, monkeypatch, portable
@@ -922,6 +974,7 @@ def test_list_ignores_entries_that_cannot_be_runs(
     assert [run["run_id"] for run in runs] == ["run-1"]
 
 
+@pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("replaced", ["run-directory", "state.json"])
 def test_descriptor_open_reports_policy_for_late_symlink(
     project_dir, tmp_path, monkeypatch, replaced
@@ -1124,6 +1177,7 @@ def test_portable_storage_rejects_windows_reparse_points(
     assert state._checkpoint_failed
 
 
+@pytest.mark.usefixtures("require_symlinks")
 def test_windows_symlink_reparse_attributes_still_report_symlink_policy(
     project_dir, tmp_path, monkeypatch
 ):
@@ -1253,6 +1307,7 @@ def test_open_artifact_closes_descriptor_when_fdopen_fails(
     assert exc_info.value.errno == errno.EBADF
 
 
+@pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("target", ["runs-ancestor", "run-directory"])
 def test_save_wraps_symlinked_storage_in_checkpoint_error(
     project_dir, tmp_path, target
@@ -1299,6 +1354,7 @@ def test_load_legacy_inputs_sidecar_rejects_null_and_allows_missing(project_dir)
         RunState.load("run-1", project_dir)
 
 
+@pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("portable", [False, True])
 def test_dangling_run_directory_symlink_reports_policy_error(
     project_dir, tmp_path, monkeypatch, portable
@@ -1334,6 +1390,7 @@ def test_dangling_run_directory_symlink_reports_policy_error(
         state.save()
 
 
+@pytest.mark.usefixtures("require_symlinks")
 def test_read_with_file_helper_enforces_deny_policy_and_directory_errors(
     project_dir, tmp_path, monkeypatch
 ):
@@ -1436,3 +1493,386 @@ def test_list_runs_skips_unsearchable_run_directory(
         assert [run["run_id"] for run in runs] == ["run-2"]
     finally:
         blocked_dir.chmod(0o755)
+
+
+@pytest.mark.usefixtures("require_symlinks")
+@pytest.mark.parametrize("artifact", ["state.json", "inputs.json"])
+@pytest.mark.parametrize("portable", [False, True])
+def test_execute_rejects_symlinked_startup_artifact_without_clobbering_workflow_snapshot(
+    project_dir, tmp_path, monkeypatch, artifact, portable
+):
+    from specify_cli.file_helper import SymlinkDeniedError
+    from specify_cli.workflows.base import RunStatus
+    from specify_cli.workflows.engine import (
+        RunState,
+        WorkflowDefinition,
+        WorkflowEngine,
+    )
+
+    if portable:
+        monkeypatch.setattr(
+            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        )
+
+    original = WorkflowDefinition.from_string(
+        """
+schema_version: "1.0"
+workflow:
+  id: original-workflow
+  name: Original Workflow
+inputs:
+  verdict:
+    type: string
+    default: ""
+steps:
+  - id: review
+    type: gate
+    message: Review original
+    verdict_input: verdict
+  - id: finish
+    type: shell
+    run: "echo original-done"
+"""
+    )
+    replacement = WorkflowDefinition.from_string(
+        """
+schema_version: "1.0"
+workflow:
+  id: replacement-workflow
+  name: Replacement Workflow
+steps:
+  - id: only-step
+    type: shell
+    run: "echo replacement"
+"""
+    )
+
+    engine = WorkflowEngine(project_dir)
+    paused = engine.execute(original, run_id="paused-run")
+    assert paused.status == RunStatus.PAUSED
+
+    run_dir = paused.runs_dir
+    for name in ("workflow.yml", "state.json", "inputs.json", "log.jsonl"):
+        assert (run_dir / name).is_file()
+
+    original_workflow_bytes = (run_dir / "workflow.yml").read_bytes()
+    saved_artifact_bytes = (run_dir / artifact).read_bytes()
+
+    external = tmp_path / f"external-{artifact}"
+    external.write_text("external-sentinel", encoding="utf-8")
+    (run_dir / artifact).unlink()
+    (run_dir / artifact).symlink_to(external)
+
+    with pytest.raises(
+        SymlinkDeniedError,
+        match=f"symlinked workflow run artifact '{artifact}' path",
+    ) as exc_info:
+        engine.execute(replacement, run_id="paused-run")
+    assert isinstance(exc_info.value, ValueError)
+
+    assert (run_dir / "workflow.yml").read_bytes() == original_workflow_bytes
+    assert external.read_text(encoding="utf-8") == "external-sentinel"
+    assert not [p for p in run_dir.iterdir() if p.name.endswith(".tmp")]
+
+    (run_dir / artifact).unlink()
+    if artifact == "state.json":
+        (run_dir / "state.json").write_bytes(saved_artifact_bytes)
+
+    loaded = RunState.load("paused-run", project_dir)
+    assert loaded.load_definition().id == "original-workflow"
+    resumed = engine.resume("paused-run", {"verdict": "approve"})
+    assert resumed.status == RunStatus.COMPLETED
+    assert resumed.workflow_id == "original-workflow"
+    assert "finish" in resumed.step_results
+
+
+@pytest.mark.parametrize("portable", [False, True])
+def test_execute_reusing_paused_run_updates_startup_artifacts_atomically(
+    project_dir, monkeypatch, portable
+):
+    from specify_cli.workflows.base import RunStatus
+    from specify_cli.workflows.engine import (
+        RunState,
+        WorkflowDefinition,
+        WorkflowEngine,
+    )
+
+    if portable:
+        monkeypatch.setattr(
+            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        )
+
+    original = WorkflowDefinition.from_string(
+        """
+schema_version: "1.0"
+workflow:
+  id: original-workflow
+  name: Original Workflow
+inputs:
+  verdict:
+    type: string
+    default: ""
+steps:
+  - id: review
+    type: gate
+    message: Review original
+    verdict_input: verdict
+"""
+    )
+    replacement = WorkflowDefinition.from_string(
+        """
+schema_version: "1.0"
+workflow:
+  id: replacement-workflow
+  name: Replacement Workflow
+inputs:
+  label:
+    type: string
+    default: "updated"
+steps:
+  - id: review
+    type: gate
+    message: Review replacement
+"""
+    )
+
+    engine = WorkflowEngine(project_dir)
+    first = engine.execute(original, run_id="reused-run")
+    assert first.status == RunStatus.PAUSED
+
+    open_calls_in_startup = 0
+    in_startup = False
+    original_persist_startup = RunState._persist_startup
+    original_open_run_dir = RunState._open_run_directory
+
+    def tracked_persist_startup(self, definition):
+        nonlocal in_startup
+        in_startup = True
+        try:
+            return original_persist_startup(self, definition)
+        finally:
+            in_startup = False
+
+    def tracked_open_run_dir(cls, project_root, run_id, *, create=False):
+        nonlocal open_calls_in_startup
+        if in_startup:
+            open_calls_in_startup += 1
+        return original_open_run_dir(project_root, run_id, create=create)
+
+    monkeypatch.setattr(RunState, "_persist_startup", tracked_persist_startup)
+    monkeypatch.setattr(
+        RunState, "_open_run_directory", classmethod(tracked_open_run_dir)
+    )
+
+    previous_umask = os.umask(0o022) if os.name == "posix" else None
+    try:
+        second = engine.execute(
+            replacement, inputs={"label": "fresh"}, run_id="reused-run"
+        )
+    finally:
+        if previous_umask is not None:
+            os.umask(previous_umask)
+
+    assert second.status == RunStatus.PAUSED
+    assert open_calls_in_startup == 1
+
+    run_dir = second.runs_dir
+    assert not [p for p in run_dir.iterdir() if p.name.endswith(".tmp")]
+    loaded = RunState.load("reused-run", project_dir)
+    assert loaded.workflow_id == "replacement-workflow"
+    assert loaded.inputs == {"label": "fresh"}
+    assert loaded.load_definition().id == "replacement-workflow"
+    assert json.loads((run_dir / "inputs.json").read_text(encoding="utf-8")) == {
+        "inputs": {"label": "fresh"}
+    }
+    if os.name == "posix":
+        assert stat.S_IMODE((run_dir / "workflow.yml").stat().st_mode) == 0o644
+        assert stat.S_IMODE((run_dir / "state.json").stat().st_mode) == 0o600
+        assert stat.S_IMODE((run_dir / "inputs.json").stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("portable", [False, True])
+def test_execute_yaml_serialization_failure_preserves_existing_workflow_snapshot(
+    project_dir, monkeypatch, portable
+):
+    import yaml
+
+    from specify_cli.workflows.base import RunStatus
+    from specify_cli.workflows.engine import (
+        RunState,
+        WorkflowDefinition,
+        WorkflowEngine,
+    )
+
+    if portable:
+        monkeypatch.setattr(
+            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        )
+
+    original = WorkflowDefinition.from_string(
+        """
+schema_version: "1.0"
+workflow:
+  id: original-workflow
+  name: Original Workflow
+steps:
+  - id: review
+    type: gate
+    message: Review original
+"""
+    )
+    replacement = WorkflowDefinition.from_string(
+        """
+schema_version: "1.0"
+workflow:
+  id: replacement-workflow
+  name: Replacement Workflow
+steps:
+  - id: review
+    type: gate
+    message: Review replacement
+"""
+    )
+
+    engine = WorkflowEngine(project_dir)
+    paused = engine.execute(original, run_id="yaml-fail-run")
+    assert paused.status == RunStatus.PAUSED
+
+    run_dir = paused.runs_dir
+    original_workflow = (run_dir / "workflow.yml").read_bytes()
+    original_state = (run_dir / "state.json").read_bytes()
+    original_inputs = (run_dir / "inputs.json").read_bytes()
+
+    def failing_safe_dump(data, stream, **kwargs):
+        stream.write("workflow:\n  id: partial")
+        raise yaml.YAMLError("simulated yaml dump failure")
+
+    monkeypatch.setattr(yaml, "safe_dump", failing_safe_dump)
+
+    with pytest.raises(yaml.YAMLError, match="simulated yaml dump failure"):
+        engine.execute(replacement, run_id="yaml-fail-run")
+
+    assert (run_dir / "workflow.yml").read_bytes() == original_workflow
+    assert (run_dir / "state.json").read_bytes() == original_state
+    assert (run_dir / "inputs.json").read_bytes() == original_inputs
+    assert not [p for p in run_dir.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_skip_unless_symlinks_supported_skips_on_unprivileged_oserror(
+    tmp_path, monkeypatch
+):
+    if not hasattr(os, "symlink"):
+        monkeypatch.setattr(os, "symlink", lambda *args, **kwargs: None, raising=False)
+    assert hasattr(os, "symlink")
+
+    def fail_symlink(*args, **kwargs):
+        raise OSError(13, "A required privilege is not held by the client")
+
+    monkeypatch.setattr(Path, "symlink_to", fail_symlink)
+    with pytest.raises(pytest.skip.Exception, match="Symlink creation unavailable"):
+        skip_unless_symlinks_supported(tmp_path)
+
+
+def test_wrapped_os_open_preserves_descriptor_backed_run_storage(
+    project_dir, monkeypatch
+):
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    if not RunState._supports_descriptor_access():
+        pytest.skip("directory descriptors are unavailable")
+
+    original_open = os.open
+    recorded_opens = []
+
+    def recording_open(*args, **kwargs):
+        recorded_opens.append((args, kwargs.get("dir_fd")))
+        return original_open(*args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    assert RunState._supports_descriptor_access() is True
+
+    state = _state(project_dir)
+    state.save()
+    state.append_log({"event": "wrapped"})
+    loaded = RunState.load("run-1", project_dir)
+    runs = WorkflowEngine(project_dir).list_runs()
+
+    assert loaded.run_id == "run-1"
+    assert [r["run_id"] for r in runs] == ["run-1"]
+    assert any(dir_fd is not None for _, dir_fd in recorded_opens)
+
+
+def test_save_and_append_log_preflights_avoid_redundant_directory_creation(
+    project_dir, monkeypatch
+):
+    from specify_cli.workflows.engine import RunState
+
+    original = RunState._run_artifact
+    recorded = []
+
+    def spy_run_artifact(cls, project_root, run_id, name, *, create=False):
+        recorded.append((name, create))
+        return original(project_root, run_id, name, create=create)
+
+    monkeypatch.setattr(RunState, "_run_artifact", classmethod(spy_run_artifact))
+    state = _state(project_dir, "fresh-run")
+    state.save()
+    state.append_log({"event": "logged"})
+
+    assert recorded == [
+        ("state.json", False),
+        ("inputs.json", False),
+        ("log.jsonl", False),
+    ]
+    assert RunState.load("fresh-run", project_dir).run_id == "fresh-run"
+    assert (state.runs_dir / "log.jsonl").is_file()
+
+
+@pytest.mark.parametrize("portable", [False, True])
+def test_list_runs_skips_entry_mode_os_error_and_propagates_policy_errors(
+    project_dir, monkeypatch, portable
+):
+    import errno
+
+    from specify_cli.file_helper import (
+        FileHelper,
+        SymlinkDeniedError,
+        UnsupportedPathError,
+    )
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    if portable:
+        monkeypatch.setattr(
+            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        )
+
+    _state(project_dir, "run-1").save()
+    _state(project_dir, "run-2").save()
+
+    original = FileHelper._entry_mode
+
+    def raise_permission_error(path, *, dir_fd=None):
+        if path.name == "run-1":
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return original(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(FileHelper, "_entry_mode", staticmethod(raise_permission_error))
+    assert [r["run_id"] for r in WorkflowEngine(project_dir).list_runs()] == ["run-2"]
+
+    def return_symlink_mode(path, *, dir_fd=None):
+        if path.name == "run-1":
+            return stat.S_IFLNK | 0o777
+        return original(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(FileHelper, "_entry_mode", staticmethod(return_symlink_mode))
+    with pytest.raises(SymlinkDeniedError, match="symlinked workflow run path"):
+        WorkflowEngine(project_dir).list_runs()
+
+    def raise_reparse_error(path, *, dir_fd=None):
+        if path.name == "run-1":
+            raise UnsupportedPathError("reparse")
+        return original(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(FileHelper, "_entry_mode", staticmethod(raise_reparse_error))
+    with pytest.raises(UnsupportedPathError, match="Windows reparse point"):
+        WorkflowEngine(project_dir).list_runs()
