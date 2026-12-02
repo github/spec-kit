@@ -190,9 +190,10 @@ parent directories throughout link resolution, before classifying child entries
 or reading link targets. Each child is opened relative to its native parent
 handle, not by reconstructing an absolute pathname. Metadata and symbolic-link
 targets are read from opened leaf handles; directory names are enumerated from
-the directory handle. Relative native opens request both
+the directory handle. Relative native opens that do I/O request both
 `FILE_SYNCHRONOUS_IO_NONALERT` and `SYNCHRONIZE`, including directories, so
-enumeration cannot consume a buffer before a pending directory query completes.
+enumeration cannot consume a buffer before a pending directory query completes;
+`access()`'s DACL probe does no I/O and requests neither.
 These accessed directories also require
 directory-list/read-attribute access. The resolution handles are released after
 selection; native mutation parents and root ancestry remain retained during
@@ -276,7 +277,8 @@ descriptor-relative or change their documented concurrency limitations.
   so the entry's DACL is also asked: the leaf is opened with `NtCreateFile`
   relative to its pinned parent (the root reopened through its own pinned
   handle), as itself rather than through a link, without backup intent, and
-  with the rights `mode` stands for, the same bits for files and directories:
+  with exactly the rights `mode` stands for (no `SYNCHRONIZE`), the same bits
+  for files and directories:
   `R_OK` read data or list, `W_OK` write and append data or add file and
   subdirectory, `X_OK` execute or traverse. `W_OK` therefore needs both add
   rights on a directory, since callers create files and subdirectories alike.
