@@ -553,6 +553,15 @@ class TestResolvePythonInterpreter:
         monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", "tools/python")
         assert IntegrationBase.resolve_python_interpreter(tmp_path) == str(tmp_path / "tools/python")
 
+    @pytest.mark.parametrize("selection", ["tools/python", "tools with spaces/python"])
+    def test_rendered_relative_override_survives_relocation(self, monkeypatch, tmp_path, selection):
+        monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", selection)
+        invocation = IntegrationBase.build_python_invocation("script.py --json", tmp_path / "original")
+        relocated = IntegrationBase.build_python_invocation("script.py --json", tmp_path / "relocated")
+        assert invocation == relocated
+        assert selection in invocation
+        assert str(tmp_path) not in invocation
+
     def test_does_not_spawn_run_check(self, monkeypatch):
         monkeypatch.setenv("SPEC_KIT_INTERPRETER_PYTHON", "chosen-python")
 

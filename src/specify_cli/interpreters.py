@@ -39,7 +39,7 @@ def interpreter_diagnostic(context: str, script_type: str, executable: str) -> s
 
 def powershell_literal(value: str) -> str:
     """Keep typographic PowerShell delimiters and native arguments literal."""
-    if any(char in value for char in "\u2018\u2019\u201c\u201d"):
+    if any(char in value for char in "\u2018\u2019\u201a\u201b\u201c\u201d"):
         encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
         return (
             "([Text.Encoding]::UTF8.GetString("
@@ -79,7 +79,7 @@ def render_hook_command(
             "$exe = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($exe) }; "
             "$hook = New-Object System.Diagnostics.Process; "
             "$hook.StartInfo.FileName = $exe; "
-            "$hook.StartInfo.WorkingDirectory = (Get-Location).Path; "
+            "$hook.StartInfo.WorkingDirectory = (Get-Location).ProviderPath; "
             "$hook.StartInfo.UseShellExecute = $false; "
             f"$hook.StartInfo.Arguments = {quote(subprocess.list2cmdline(arguments))}; "
             "try { $null = $hook.Start(); $hook.WaitForExit(); $code = $hook.ExitCode } "

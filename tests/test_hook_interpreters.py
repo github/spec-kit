@@ -156,6 +156,43 @@ def test_native_launch_preserves_selection_arguments_input_and_exit(
     assert (root / "runs").read_text().splitlines() == ["once"]
 
 
+def test_powershell_launch_uses_native_provider_working_directory(tmp_path, monkeypatch):
+    from specify_cli.interpreters import powershell_literal
+
+    monkeypatch.setenv(VARIABLES["py"], sys.executable)
+    command = render(
+        ["-c", "import os; print(os.getcwd())"],
+        target_os="windows", project_root="HookProject:\\",
+    )
+    script = (
+        "New-PSDrive -Name HookProject -PSProvider FileSystem "
+        f"-Root {powershell_literal(str(tmp_path))} | Out-Null; {command}"
+    )
+    result = subprocess.run(
+        shell_command("windows", script), capture_output=True, text=True,
+        timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.strip()).samefile(tmp_path)
+
+
+@pytest.mark.parametrize("target", ["windows", "cmd"])
+@pytest.mark.parametrize("delimiter", ["\u201a", "\u201b"])
+def test_powershell_quote_lookalikes_stay_literal(tmp_path, monkeypatch, target, delimiter):
+    monkeypatch.setenv(VARIABLES["py"], sys.executable)
+    argument = f"before{delimiter}; throw 'escaped literal'; #after"
+    command = render(
+        ["-c", "import json,sys; print(json.dumps(sys.argv[1:]))", argument],
+        target_os=target, project_root=str(tmp_path),
+    )
+    result = subprocess.run(
+        shell_command(target, command), capture_output=True, text=True,
+        timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [argument]
+
+
 @pytest.mark.parametrize("target", ["posix", "windows", "cmd"])
 @pytest.mark.parametrize("selection", ["missing", "python -I", "directory", "not-executable"])
 def test_invalid_override_never_falls_back_and_can_be_repaired(tmp_path, monkeypatch, target, selection):
@@ -268,6 +305,46 @@ def test_opencode_uses_runtime_selection_only_when_handler_runs(tmp_path, workin
     else:
         assert result.returncode == 0, result.stderr
         assert ("context-from-hook" in result.stdout) == invoke
+
+
+@pytest.mark.parametrize("failure", ["launch", "exit", "timeout"])
+def test_opencode_reports_launch_exit_and_timeout_distinctly(tmp_path, failure):
+    from specify_cli.events import _build_opencode_plugin
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node unavailable")
+    dispatcher = tmp_path / ".specify/events.py"
+    dispatcher.parent.mkdir()
+    dispatcher.write_text(
+        "import sys,time\n"
+        + ("time.sleep(30)\n" if failure == "timeout" else "sys.exit(7)\n"),
+        encoding="utf-8",
+    )
+    plugin = tmp_path / "plugin.ts"
+    plugin.write_text(_build_opencode_plugin(
+        {"session_start": [{"command": "speckit.demo", "timeout": 1}]},
+        {"session_start": "experimental.chat.system.transform"},
+    ), encoding="utf-8")
+    harness = (
+        f"import factory from {json.dumps(plugin.as_uri())};"
+        f"const hooks=await factory({{directory:{json.dumps(str(tmp_path))}}});"
+        "try { await hooks['experimental.chat.system.transform']("
+        "{sessionID:'demo'},{system:[]}); process.exitCode=1; }"
+        "catch(e) { console.log(e.message); }"
+    )
+    result = subprocess.run(
+        [node, "--input-type=module", "-e", harness], cwd=tmp_path,
+        env={**os.environ, VARIABLES["py"]: "missing-runtime-python" if failure == "launch" else sys.executable},
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "speckit.demo" in result.stdout and "session_start" in result.stdout
+    if failure == "launch":
+        assert VARIABLES["py"] in result.stdout and "Repair" in result.stdout
+    else:
+        assert VARIABLES["py"] not in result.stdout and "Repair" not in result.stdout
+        assert ("exit status 7" if failure == "exit" else "timed out") in result.stdout
 
 
 @pytest.mark.parametrize("package", ["missing", "incompatible", "syntax-error"])

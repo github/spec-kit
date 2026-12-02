@@ -496,7 +496,9 @@ There is no project-virtualenv search, alternate executable fallback, or probe.
 An activated environment can still affect ordinary PATH lookup.
 
 Generated hooks read the runtime environment, so changing an override does not
-require regeneration. For example, select a persistent project environment:
+require regeneration. Generated Python command and skill invocations preserve
+relative overrides rather than embedding the original checkout path; regenerate
+those files after changing the override. For example, select a persistent project environment:
 
 ```bash
 export SPEC_KIT_INTERPRETER_PYTHON=".venv/bin/python"
@@ -512,6 +514,8 @@ A one-time `uvx` initialization does not provide a permanent hook runtime.
 Missing executables or packages fail at execution with repair/override guidance;
 they never trigger a retry in another environment. Setup/refresh and workflow
 start/resume do not probe or preflight interpreters.
+OpenCode reports handler exit failures and timeouts separately from interpreter
+launch errors; only launch errors recommend repairing the interpreter.
 
 These settings control interpreters launched by Specify, not the native hook-host
 shell selected by an external agent. Cmd-based hooks use `powershell.exe` as their

@@ -207,7 +207,19 @@ function runEvent(command: string, event: string, input: any, output: any, timeo
   }} catch (e) {{
     // Propagate to OpenCode's hook machinery so only this hook is rejected,
     // not the entire host process. process.exit() would kill the agent.
-    throw new Error(`specify event ${{command}} (${{event}}) failed using interpreter ${{interpreter}}: ${{(e as Error).message}}. Repair its installation or set SPEC_KIT_INTERPRETER_PYTHON to one working executable; then retry.`);
+    const context = `specify event ${{command}} (${{event}})`;
+    const message = e instanceof Error ? e.message : String(e);
+    if (e instanceof Error && 'code' in e && e.code === 'ETIMEDOUT') {{
+      throw new Error(`${{context}} timed out after ${{timeoutSec + {buffer}}} seconds: ${{message}}`);
+    }}
+    if (e instanceof Error && 'status' in e && typeof e.status === 'number') {{
+      throw new Error(`${{context}} failed with exit status ${{e.status}}: ${{message}}`);
+    }}
+    if (e instanceof Error && 'code' in e &&
+        ['ENOENT', 'EACCES', 'ENOEXEC', 'ENOTDIR', 'EISDIR', 'EPERM', 'EINVAL'].includes(String(e.code))) {{
+      throw new Error(`${{context}} cannot launch interpreter ${{interpreter}}: ${{message}}. Repair its installation or set SPEC_KIT_INTERPRETER_PYTHON to one working executable; then retry.`);
+    }}
+    throw new Error(`${{context}} failed: ${{message}}`);
   }}
 }}
 

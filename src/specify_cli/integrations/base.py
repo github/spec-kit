@@ -1099,7 +1099,8 @@ class IntegrationBase(ABC):
         script_command: str, project_root: Path | None = None
     ) -> str:
         """Build a Python script command for the current platform shell."""
-        interpreter = IntegrationBase.resolve_python_interpreter(project_root)
+        # Render paths as configured so generated commands survive relocation.
+        interpreter = IntegrationBase.resolve_python_interpreter()
         if os.name == "nt" and not re.fullmatch(r"[A-Za-z0-9_./:\\-]+", interpreter):
             from ..interpreters import powershell_literal
 
