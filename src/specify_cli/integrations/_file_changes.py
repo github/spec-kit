@@ -127,11 +127,11 @@ def unlink(path: Path, *, missing_ok: bool = False) -> None:
 
 def unlink_in_directory(
     path: Path, *, root: Path,
-) -> tuple[bool, tuple[int, int] | None]:
+) -> tuple[bool, os.stat_result | None]:
     """Remove a generated file and its empty parent beneath a trusted root.
 
-    Return whether a file was removed and the identity of its verified parent
-    if that same directory was retained.
+    Return whether a file was removed and the post-removal stat of its
+    verified parent if that same directory was retained.
     """
     directory = path.absolute().parent
     root = root.absolute()
@@ -192,8 +192,7 @@ def unlink_in_directory(
                     return removed, None
             try:
                 if removed and same_directory():
-                    original = os.fstat(directory_fd)
-                    return removed, (original.st_dev, original.st_ino)
+                    return removed, os.fstat(directory_fd)
             except (FileNotFoundError, NotADirectoryError):
                 pass
             return removed, None
@@ -251,5 +250,7 @@ def unlink_in_directory(
         else:
             after_file_change(path.parent)
             return removed, None
-    identity = (original.st_dev, original.st_ino) if removed and same_directory() else None
-    return removed, identity
+    current = safe_directory() if removed else None
+    if current is not None and os.path.samestat(original, current):
+        return removed, current
+    return removed, None

@@ -3331,8 +3331,9 @@ class TestExtensionSkillUnregistration:
             "the record is dropped once the directory carries its marker again"
         )
 
+    @pytest.mark.parametrize("birthtime_available", [True, False])
     def test_switch_round_trip_recreates_skill_and_keeps_user_dir_guard(
-        self, project_dir, temp_dir
+        self, project_dir, temp_dir, monkeypatch, birthtime_available,
     ):
         """Deactivating and reactivating an agent keeps the skill and the guard.
 
@@ -3343,6 +3344,20 @@ class TestExtensionSkillUnregistration:
         is recreated on return; an unrelated pre-existing user directory of
         another command's name is still never written to.
         """
+        if not birthtime_available:
+            from types import SimpleNamespace
+
+            identity = ExtensionManager._retained_directory_identity
+
+            def without_birthtime(entry):
+                return identity(SimpleNamespace(
+                    st_dev=entry.st_dev, st_ino=entry.st_ino, st_ctime_ns=entry.st_ctime_ns,
+                ))
+
+            monkeypatch.setattr(
+                ExtensionManager, "_retained_directory_identity", staticmethod(without_birthtime),
+            )
+
         _create_init_options(project_dir, ai="auggie", ai_skills=True)
         skills_root = project_dir / ".augment" / "skills"
         unrelated = skills_root / "speckit-test-ext-world"
@@ -3378,7 +3393,10 @@ class TestExtensionSkillUnregistration:
         )
         assert (unrelated / "mine.txt").read_text(encoding="utf-8") == "user"
 
-    def test_reinstall_does_not_write_to_replacement_skill_directory(self, project_dir, temp_dir):
+    @pytest.mark.parametrize("reuse_inode", [False, True])
+    def test_reinstall_does_not_write_to_replacement_skill_directory(
+        self, project_dir, temp_dir, reuse_inode,
+    ):
         _create_init_options(project_dir, ai="auggie", ai_skills=True)
         source = _create_extension_dir(temp_dir)
         manager = ExtensionManager(project_dir)
@@ -3395,6 +3413,19 @@ class TestExtensionSkillUnregistration:
         directory.rename(retained)
         directory.mkdir()
         (directory / "notes.md").write_text("replacement notes", encoding="utf-8")
+
+        if reuse_inode:
+            record = manager._retained_skill_dirs_file()
+            data = json.loads(record.read_text(encoding="utf-8"))
+            identity = data["test-ext"][directory.relative_to(project_dir).as_posix()]
+            replacement = directory.stat()
+            # Simulate the filesystem recycling the old device/inode pair.
+            # Use an independently known old timestamp to avoid depending on
+            # the filesystem's timestamp resolution in this regression.
+            identity[:2] = [replacement.st_dev, replacement.st_ino]
+            if len(identity) == 3:
+                identity[2] = 1
+            record.write_text(json.dumps(data), encoding="utf-8")
 
         manager = ExtensionManager(project_dir)
         manager.install_from_directory(source, "1.0.0")
@@ -3469,14 +3500,18 @@ class TestExtensionSkillUnregistration:
         assert manager._is_retained_skill_dir("test-ext", skill_dir) is False
 
         info = skill_dir.stat()
-        manager._remember_retained_skill_dir("other-ext", skill_dir, (info.st_dev, info.st_ino))
+        key = skill_dir.relative_to(project_dir).as_posix()
+        record.write_text(json.dumps({"test-ext": {key: [info.st_dev, info.st_ino]}}), encoding="utf-8")
+        assert manager._is_retained_skill_dir("test-ext", skill_dir) is False
+
+        manager._remember_retained_skill_dir("other-ext", skill_dir, info)
         assert manager._is_retained_skill_dir("other-ext", skill_dir) is True
         assert manager._is_retained_skill_dir("test-ext", skill_dir) is False
 
         outside = temp_dir / "outside" / "speckit-test-ext-hello"
         outside.mkdir(parents=True)
         info = outside.stat()
-        manager._remember_retained_skill_dir("test-ext", outside, (info.st_dev, info.st_ino))
+        manager._remember_retained_skill_dir("test-ext", outside, info)
         assert manager._is_retained_skill_dir("test-ext", outside) is False, (
             "a directory outside the project is never recorded"
         )
@@ -3497,8 +3532,8 @@ class TestExtensionSkillUnregistration:
         second_dir = project_dir / "skills/second"
         for directory in (first_dir, second_dir):
             directory.mkdir(parents=True)
-        _, first_id = first._retained_skill_dir(first_dir)
-        _, second_id = second._retained_skill_dir(second_dir)
+        first_id = first_dir.stat()
+        second_id = second_dir.stat()
         if operation == "forget":
             first._remember_retained_skill_dir("test-ext", first_dir, first_id)
 
@@ -3602,7 +3637,9 @@ class TestExtensionSkillUnregistration:
         candidate = alias / skill_dir.name if symlink_at_parent else alias
 
         info = skill_dir.stat()
-        assert manager._retained_skill_dir(skill_dir) == ("skills/original", (info.st_dev, info.st_ino))
+        assert manager._retained_skill_dir(skill_dir) == (
+            "skills/original", manager._retained_directory_identity(info),
+        )
         assert manager._retained_skill_dir(candidate) is None
 
     @pytest.mark.parametrize("target_location", ["other-extension", "other-checkout", "other-output"])

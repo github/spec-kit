@@ -2347,10 +2347,10 @@ class ExtensionManager:
                 # Restore SKILL.md if recording its retained directory fails.
                 transaction = _journalled(root, [], [], {"retained": False}, initial={})
             with transaction:
-                removed, identity = unlink_in_directory(directory / "SKILL.md", root=root)
+                removed, retained_stat = unlink_in_directory(directory / "SKILL.md", root=root)
                 if removed:
-                    if identity is not None:
-                        self._remember_retained_skill_dir(extension_id, skill_subdir, identity)
+                    if retained_stat is not None:
+                        self._remember_retained_skill_dir(extension_id, skill_subdir, retained_stat)
                     removed_owned.append(skill_subdir)
 
         generic_roots = {
@@ -2423,9 +2423,10 @@ class ExtensionManager:
                 key: identity
                 for key, identity in entries.items()
                 if isinstance(identity, list)
-                and len(identity) == 2
+                and len(identity) == 3
                 and all(type(value) is int for value in identity)
                 and identity[1] > 0
+                and identity[2] > 0
             }
             for ext_id, entries in data.items()
             if isinstance(entries, dict)
@@ -2459,7 +2460,20 @@ class ExtensionManager:
             if require_safe_destination:
                 raise
 
-    def _retained_skill_dir(self, skill_subdir: Path) -> tuple[str, tuple[int, int]] | None:
+    @staticmethod
+    def _retained_directory_identity(entry: os.stat_result) -> tuple[int, int, int] | None:
+        # Device and inode can be reused after deletion. Prefer birth time
+        # because directory entry changes do not affect it. Where only ctime
+        # is available, a later metadata change makes retention fail closed.
+        stamp = getattr(entry, "st_birthtime_ns", 0)
+        if not stamp:
+            birthtime = getattr(entry, "st_birthtime", 0)
+            stamp = round(birthtime * 1_000_000_000) if birthtime > 0 else entry.st_ctime_ns
+        if entry.st_ino <= 0 or stamp <= 0:
+            return None
+        return entry.st_dev, entry.st_ino, stamp
+
+    def _retained_skill_dir(self, skill_subdir: Path) -> tuple[str, tuple[int, int, int]] | None:
         """Identify a real project-local directory and its project-relative key."""
         from ..file_helper import FileHelper, FileHelperError
         from ._skill_resources import locate_skills_dir
@@ -2473,12 +2487,13 @@ class ExtensionManager:
         relative = directory.relative_to(root)
         try:
             with FileHelper(root) as files:
-                return relative.as_posix(), files.directory_identity(relative)
+                identity = self._retained_directory_identity(files.directory_stat(relative))
         except (OSError, FileHelperError):
             return None
+        return (relative.as_posix(), identity) if identity is not None else None
 
     def _remember_retained_skill_dir(
-        self, extension_id: str, skill_subdir: Path, removed_from: tuple[int, int]
+        self, extension_id: str, skill_subdir: Path, removed_from: os.stat_result
     ) -> None:
         from ..shared_infra import _exclusive_project_lock
 
@@ -2486,7 +2501,7 @@ class ExtensionManager:
         if directory is None:
             return
         key, identity = directory
-        if identity != removed_from:
+        if identity != self._retained_directory_identity(removed_from):
             return
         with _exclusive_project_lock(
             self.project_root, ".retained-skill-dirs.lock", context="retained skill records",

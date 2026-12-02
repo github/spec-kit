@@ -402,17 +402,15 @@ class FileHelper:
         self._require_directory(directory)
         return True
 
-    def directory_identity(self, path: Path | str) -> tuple[int, int]:
-        """Get the device and inode of a real directory below this root."""
+    def directory_stat(self, path: Path | str) -> os.stat_result:
+        """Get stat information for a real directory below this root."""
         directory = self._path(path)
         entry = directory.lstat()
         if not stat.S_ISDIR(entry.st_mode) or (
             getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
         ):
             raise NotADirectoryError(directory)
-        if not entry.st_ino:
-            raise OSError(errno.ENOTSUP, f"No usable directory identity: {directory}")
-        return entry.st_dev, entry.st_ino
+        return entry
 
     def resolve_link_target(self, path: Path | str) -> Path | None:
         """Resolve a contained symlink's target, or return None for a regular entry.
