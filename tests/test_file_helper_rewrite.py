@@ -1350,6 +1350,77 @@ def test_windows_access_rights_map_each_mode_bit():
     assert _file_handles.windows_access_rights(os.R_OK | os.W_OK | os.X_OK) == 0x27
 
 
+def _windows_open_failing(monkeypatch, error):
+    """Make the DACL probe's open raise ``error``, recording what it was asked."""
+    calls = []
+
+    def open_child(parent, name, **kwargs):
+        calls.append((parent, name, kwargs))
+        raise error
+
+    monkeypatch.setattr(_file_handles, "_open_windows_child", open_child)
+    return calls
+
+
+def _winerror(exc_type, code):
+    error = exc_type(errno.EACCES, "refused")
+    error.winerror = code
+    return error
+
+
+@pytest.mark.parametrize("code", [5, 19, 65])
+def test_windows_grants_answers_false_when_the_open_is_refused(monkeypatch, code):
+    # 5: access denied, 19: write-protected medium, 65: share denies the access.
+    calls = _windows_open_failing(monkeypatch, _winerror(PermissionError, code))
+    assert _file_handles.windows_grants(7, "leaf", 0x6) is False
+    assert calls == [(7, "leaf", {
+        "directory": None, "access": 0x6, "sharing": 0x7, "allow_reparse": True,
+        "reopen": False,
+    })]
+
+
+def test_windows_grants_answers_true_for_a_sharing_violation(monkeypatch):
+    _windows_open_failing(monkeypatch, _winerror(PermissionError, 32))
+    assert _file_handles.windows_grants(7, "leaf", 0x6) is True
+
+
+def test_windows_grants_answers_false_for_an_entry_removed_meanwhile(monkeypatch):
+    _windows_open_failing(monkeypatch, FileNotFoundError(errno.ENOENT, "gone"))
+    assert _file_handles.windows_grants(7, "leaf", 0x1) is False
+
+
+def test_windows_grants_raises_any_other_failure(monkeypatch):
+    error = _winerror(OSError, 1450)  # ERROR_NO_SYSTEM_RESOURCES
+    _windows_open_failing(monkeypatch, error)
+    with pytest.raises(OSError) as raised:
+        _file_handles.windows_grants(7, "leaf", 0x1)
+    assert raised.value is error
+
+
+def test_windows_grants_closes_the_probe_handle(monkeypatch):
+    closed = []
+    monkeypatch.setattr(_file_handles, "_open_windows_child", lambda *args, **kwargs: 99)
+    monkeypatch.setattr(
+        _file_handles, "_windows_api",
+        lambda: types.SimpleNamespace(CloseHandle=closed.append),
+    )
+    assert _file_handles.windows_grants(7, "", 0x20) is True
+    assert closed == [99]
+
+
+def test_windows_grants_reopens_the_parent_for_an_empty_name(monkeypatch):
+    calls = _windows_open_failing(monkeypatch, _winerror(PermissionError, 5))
+    assert _file_handles.windows_grants(7, "", 0x6) is False
+    assert calls[0][1] == "" and calls[0][2]["reopen"] is True
+
+
+def test_open_windows_child_reopen_takes_no_name():
+    with pytest.raises(ValueError, match="takes no name"):
+        _file_handles._open_windows_child(
+            7, "leaf", directory=None, access=0x80, sharing=0x7, reopen=True,
+        )
+
+
 def _current_sid() -> str:
     return _file_handles._windows_current_user_sid()
 
@@ -1369,7 +1440,8 @@ def _denied(path, rights):
     try:
         yield
     finally:
-        icacls("/remove:d", f"*{sid}")
+        # Not asserted: a failed cleanup must not hide the test's own failure.
+        subprocess.run(["icacls", str(path), "/remove:d", f"*{sid}"], capture_output=True, check=False)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")

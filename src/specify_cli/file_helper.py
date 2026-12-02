@@ -485,10 +485,11 @@ class FileHelper:
 
         The entry is found and anchored as ``stat`` finds it, so a leaf link is
         refused or resolved by the normal policy walk; a leaf swapped for a link
-        after that walk is followed. Like ``os.access``, the answer uses the
-        real user and group ids on POSIX. On Windows it also asks the entry's
-        DACL, by opening it with the rights ``mode`` stands for, since
-        ``os.access`` there reads only existence and the read-only attribute.
+        after that walk is followed (on Windows, the DACL asked is the link's
+        own). Like ``os.access``, the answer uses the real user and group ids
+        on POSIX. On Windows it also asks the entry's DACL, by opening it with
+        the rights ``mode`` stands for, since ``os.access`` there reads only
+        existence and the read-only attribute.
         It is advisory: act through a
         descriptor and handle its errors. On POSIX the root is checked by path
         after confirming it is still the established root, so a root swapped for
@@ -500,7 +501,7 @@ class FileHelper:
             # The root's own handle refuses a root since replaced by a reparse point.
             parts = destination.relative_to(self._canonical_root).parts
             with ExitStack() as stack:
-                root = parent = stack.enter_context(_windows_handle(
+                parent = stack.enter_context(_windows_handle(
                     self._canonical_root, directory=True, traverse=True,
                 ))
                 for part in parts[:-1]:
@@ -512,9 +513,8 @@ class FileHelper:
                 rights = windows_access_rights(mode)
                 if not rights:
                     return True
-                if not parts:
-                    return windows_grants(rights, path=destination, expected=root)
-                return windows_grants(rights, parent=parent, name=parts[-1])
+                # An empty name asks about the pinned root itself.
+                return windows_grants(parent, parts[-1] if parts else "", rights)
         unsupported = "Anchored access check is unsupported on this platform"
         if os.access not in os.supports_dir_fd:
             raise OSError(errno.ENOTSUP, unsupported)

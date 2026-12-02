@@ -56,10 +56,17 @@ class _WindowsFileIdentity(NamedTuple):
 
 def _open_windows_child(
     parent: int, name: str, *, directory: bool | None, access: int,
-    sharing: int, allow_reparse: bool = False,
+    sharing: int, allow_reparse: bool = False, reopen: bool = False,
 ) -> int:
-    """Open one component relative to an already validated directory handle."""
-    if PureWindowsPath(name).parts != (name,) or PureWindowsPath(name).anchor or name == ".." or "\0" in name:
+    """Open one component relative to an already validated directory handle.
+
+    With ``reopen``, ``name`` must be empty and ``parent``'s own object is
+    opened again.
+    """
+    if reopen:
+        if name:
+            raise ValueError(f"A reopen takes no name: {name!r}")
+    elif PureWindowsPath(name).parts != (name,) or PureWindowsPath(name).anchor or name == ".." or "\0" in name:
         raise ValueError(f"Expected a single relative Windows path component: {name!r}")
     encoded_length = len(name.encode("utf-16-le", errors="surrogatepass"))
     if encoded_length > 65532:
@@ -120,7 +127,9 @@ def _windows_entry(parent: int, name: str, *, deleting: bool = False) -> Iterato
         _windows_api().CloseHandle(handle)
 
 
-_ERROR_ACCESS_DENIED = 5
+# Open failures that mean the rights are not available: access denied, a
+# write-protected medium, a share that denies the access.
+_ACCESS_REFUSALS = {5, 19, 65}
 _ERROR_SHARING_VIOLATION = 32
 
 
@@ -139,50 +148,32 @@ def windows_access_rights(mode: int) -> int:
     return rights
 
 
-def windows_grants(
-    rights: int, *, parent: int | None = None, name: str | None = None,
-    path: Path | None = None, expected: int | None = None,
-) -> bool:
-    """Whether the access-control list of an entry grants ``rights`` to this process.
+def windows_grants(parent: int, name: str, rights: int) -> bool:
+    """Whether ``name`` under the ``parent`` handle can be opened with ``rights``.
 
-    The entry is ``name`` opened relative to the ``parent`` handle, or ``path``
-    opened by name, which must have the same identity as the ``expected``
-    handle. Opening with exactly those rights is the check Windows makes for a
-    real open, so it covers deny entries, groups and privileges that a reading
-    of the mode bits or the read-only attribute misses. Another program holding
-    the entry open is not a denial: Windows checks sharing only after access.
+    An empty ``name`` asks about ``parent`` itself. The entry is opened as
+    itself, not followed if it is a link, and without backup intent, so the
+    answer is the one Windows gives a real open: deny entries, group entries
+    and privileges count, which a reading of the read-only attribute misses.
+    Another program holding the entry open is not a refusal, since Windows
+    checks sharing only after access; nor is an entry removed meanwhile, which
+    answers ``False`` like ``os.access``.
     """
-    kernel = _windows_api()
     try:
-        if name is not None and parent is not None:
-            handle = _open_windows_child(
-                parent, name, directory=None, access=rights, sharing=0x7, allow_reparse=True,
-            )
-        elif path is not None and expected is not None:
-            import ctypes
-            from ctypes import wintypes
-
-            # FILE_READ_ATTRIBUTES, for the identity check below.
-            handle = kernel.CreateFileW(
-                str(path), rights | 0x80, 0x7, None, 3,  # OPEN_EXISTING
-                0x00200000 | 0x02000000, None,  # OPEN_REPARSE_POINT | BACKUP_SEMANTICS
-            )
-            if handle == wintypes.HANDLE(-1).value:
-                raise ctypes.WinError(ctypes.get_last_error())
-        else:
-            raise ValueError("Pass parent and name, or path and expected")
+        handle = _open_windows_child(
+            parent, name, directory=None, access=rights, sharing=0x7, allow_reparse=True,
+            reopen=not name,
+        )
+    except FileNotFoundError:
+        return False
     except OSError as error:
         code = getattr(error, "winerror", None)
-        if code == _ERROR_ACCESS_DENIED:
+        if code in _ACCESS_REFUSALS:
             return False
         if code == _ERROR_SHARING_VIOLATION:
             return True
         raise
-    try:
-        if path is not None and _windows_file_id(handle) != _windows_file_id(expected):
-            raise OSError(errno.ESTALE, "The entry was replaced during the access check", str(path))
-    finally:
-        kernel.CloseHandle(handle)
+    _windows_api().CloseHandle(handle)
     return True
 
 
