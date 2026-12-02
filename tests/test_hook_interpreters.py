@@ -85,7 +85,12 @@ def test_windows_bare_interpreter_uses_path_not_parent_cwd(tmp_path, target, sel
     assert Path(result.stdout.strip()).samefile(intended)
 
 
-def test_gemini_generated_hook_executes_in_native_shell(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("event", "envelope"), [
+    ("session_start", ["hookSpecificOutput", "SessionStart"]),
+    ("user_prompt_submit", ["hookSpecificOutput", "BeforeAgent"]),
+    ("pre_tool_use", ["suppress"]),
+])
+def test_gemini_generated_hook_executes_in_native_shell(tmp_path, monkeypatch, event, envelope):
     from specify_cli.events import EVENTS_DISPATCHER_REL, install_integration_events
     from specify_cli.integrations.gemini import GeminiIntegration
     from specify_cli.integrations.manifest import IntegrationManifest
@@ -94,10 +99,10 @@ def test_gemini_generated_hook_executes_in_native_shell(tmp_path, monkeypatch):
     manifest = IntegrationManifest(integration.key, tmp_path)
     install_integration_events(
         integration, tmp_path, manifest,
-        {"session_start": [{"command": "speckit.demo"}]},
+        {event: [{"command": "speckit.demo"}]},
     )
     config = json.loads((tmp_path / integration.events_config_file).read_text(encoding="utf-8"))
-    command = config["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    command = config["hooks"][integration.CANONICAL_TO_NATIVE[event]][0]["hooks"][0]["command"]
     (tmp_path / EVENTS_DISPATCHER_REL).write_text(
         "import json,sys\nprint(json.dumps([sys.argv[1:], sys.stdin.read()]))\n",
         encoding="utf-8",
@@ -110,7 +115,7 @@ def test_gemini_generated_hook_executes_in_native_shell(tmp_path, monkeypatch):
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == [
-        ["speckit.demo", "session_start", "60", "hookSpecificOutput", "SessionStart"],
+        ["speckit.demo", event, "60", *envelope],
         '{"native":true}',
     ]
 

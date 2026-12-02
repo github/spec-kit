@@ -983,13 +983,13 @@ class TestContextInjectionEnvelopes:
         # argument so the dispatcher can populate hookEventName. The default
         # timeout (60s) is always emitted as the 4th arg to keep positional
         # alignment (R3).
-        cmd_gemini_start = _dispatcher_command(gemini, Path("/proj"), "speckit.boot", "session_start")
+        cmd_gemini_start = _dispatcher_command(gemini, Path("/proj"), "speckit.boot", "session_start", target_os="posix")
         assert cmd_gemini_start.endswith(" 60 hookSpecificOutput SessionStart")
 
-        cmd_gemini_prompt = _dispatcher_command(gemini, Path("/proj"), "speckit.prompt", "user_prompt_submit")
+        cmd_gemini_prompt = _dispatcher_command(gemini, Path("/proj"), "speckit.prompt", "user_prompt_submit", target_os="posix")
         assert cmd_gemini_prompt.endswith(" 60 hookSpecificOutput BeforeAgent")
 
-        cmd_gemini_tool = _dispatcher_command(gemini, Path("/proj"), "speckit.guard", "pre_tool_use")
+        cmd_gemini_tool = _dispatcher_command(gemini, Path("/proj"), "speckit.guard", "pre_tool_use", target_os="posix")
         assert cmd_gemini_tool.endswith(" 60 suppress")
 
         # Qwen uses the same hookSpecificOutput protocol with its own native
