@@ -60,18 +60,18 @@ You **MUST** consider the user input before proceeding (if not empty).
     ## Extension Hooks
 
     **Optional Pre-Hook**: {extension}
-    Command: `/{command}`
+    Command: `__SPECKIT_COMMAND_{command}__`
     Description: {description}
 
     Prompt: {prompt}
-    To execute: `/{command}`
+    To execute: `__SPECKIT_COMMAND_{command}__`
     ```
   - **Mandatory hook** (`optional: false`):
     ```
     ## Extension Hooks
 
     **Automatic Pre-Hook**: {extension}
-    Executing: `/{command}`
+    Executing: `__SPECKIT_COMMAND_{command}__`
     EXECUTE_COMMAND: {command}
 
     Wait for the result of the hook command before proceeding to the Execution Steps.
@@ -361,18 +361,18 @@ Check if `.specify/extensions.yml` exists in the project root.
     ## Extension Hooks
 
     **Optional Hook**: {extension}
-    Command: `/{command}`
+    Command: `__SPECKIT_COMMAND_{command}__`
     Description: {description}
 
     Prompt: {prompt}
-    To execute: `/{command}`
+    To execute: `__SPECKIT_COMMAND_{command}__`
     ```
   - **Mandatory hook** (`optional: false`):
     ```
     ## Extension Hooks
 
     **Automatic Hook**: {extension}
-    Executing: `/{command}`
+    Executing: `__SPECKIT_COMMAND_{command}__`
     EXECUTE_COMMAND: {command}
     ```
     After emitting the block above you MUST actually invoke the hook and wait for it to finish before continuing. Run it the same way you would run the command yourself in this agent/session (the invocation may differ from the literal `{command}` id shown above, e.g. a skills-mode agent runs it as `/skill:speckit-...` or `$speckit-...`). Emitting the block alone does not run the hook.

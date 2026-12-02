@@ -356,7 +356,7 @@ class TestCodexHookInvocationPrefix:
         from typer.testing import CliRunner
 
         from specify_cli import app
-        from specify_cli.integrations.base import SkillsIntegration
+        from specify_cli.integrations.base import IntegrationBase, SkillsIntegration
         from specify_cli.integrations.codex import CodexIntegration
 
         project = tmp_path / "project"
@@ -365,12 +365,22 @@ class TestCodexHookInvocationPrefix:
         runner = CliRunner()
         skill = project / ".agents/skills/speckit-specify/SKILL.md"
 
-        # Install the way Codex rendered skills before this fix.
+        # Install the way Codex rendered skills before this fix: the hook
+        # blocks carried a slash, and nothing rewrote it for Codex.
         with monkeypatch.context() as before_fix:
             before_fix.setattr(
                 CodexIntegration,
                 "post_process_skill_content",
                 SkillsIntegration.post_process_skill_content,
+            )
+            before_fix.setattr(
+                IntegrationBase,
+                "resolve_runtime_command_ref",
+                staticmethod(
+                    lambda content, prefix="/": content.replace(
+                        IntegrationBase.RUNTIME_COMMAND_REF, "/{command}"
+                    )
+                ),
             )
             result = runner.invoke(
                 app,
