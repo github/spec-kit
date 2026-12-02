@@ -74,6 +74,7 @@ class FakeGitHub:
         self.issues = []
         self.fail_after = None
         self.branch_sha = None
+        self.branch_exists = True
         self.returned_url = None
         self.after_create = None
 
@@ -96,6 +97,8 @@ class FakeGitHub:
         if args[-1] == "user":
             return json.dumps({"login": "publisher"})
         assert args[-1].startswith(f"repos/{REPO}/branches/")
+        if not self.branch_exists:
+            raise ValueError("gh failed: HTTP 404 branch not found")
         sha = self.branch_sha or subprocess.check_output(
             ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
         ).strip()
@@ -236,11 +239,11 @@ def test_uncommitted_artifacts_are_rejected_before_publication(tracking_module, 
 
 @pytest.mark.parametrize("delimiter", ["```", "~~~", "<!--"])
 @pytest.mark.parametrize(("file", "reference", "error"), [
-    ("spec.md", "- **FR-001**: hidden requirement", "one definition"),
+    ("spec.md", "- **FR-001**: Example requirement", "one definition"),
     ("plan.md", "## Technical Context", "Unknown plan.md anchor"),
-    ("tasks.md", "- [ ] T002 hidden task", "Unknown task ID"),
+    ("tasks.md", "- [ ] T002 Example task", "Unknown task ID"),
 ])
-def test_hidden_markdown_references_rejected(tracking_module, delimiter, file, reference, error):
+def test_fenced_or_commented_markdown_references(tracking_module, delimiter, file, reference, error):
     closing = "-->" if delimiter == "<!--" else delimiter
     docs = {**DOCS, file: f"{delimiter}\n{reference}\n{closing}\n"}
     if file == "spec.md":
@@ -251,7 +254,12 @@ def test_hidden_markdown_references_rejected(tracking_module, delimiter, file, r
     with pytest.raises(tracking_module.TrackingError, match=error):
         tracking_module._plan(REPO, FEATURE, "commit", mapping, docs, [])
     docs[file] += reference + "\n"
-    assert tracking_module._plan(REPO, FEATURE, "commit", mapping, docs, [])
+    plan = tracking_module._plan(REPO, FEATURE, "commit", mapping, docs, [])
+    fragment = (
+        "#technical-context" if file == "plan.md"
+        else f"?plain=1#L{len(docs[file].splitlines())}"
+    )
+    assert f"/{FEATURE}/{file}{fragment})" in plan["milestone-validation"].body
 
 
 def test_heading_slugs_use_rendered_link_text_and_entities(tracking_module):
@@ -278,16 +286,24 @@ def test_untrusted_marker_does_not_authorize_reuse(tracking_module, project, git
         tracking_module._plan(REPO, FEATURE, "commit", bad_map, DOCS, github.issues)
 
 
+@pytest.mark.parametrize("apply", [False, True], ids=["preview", "confirmed-apply"])
 @pytest.mark.parametrize(("case", "error"), [
     ("origin", "origin must point"),
     ("map", "version 1 tracking header"),
     ("missing-doc", "missing spec.md"),
     ("remote-branch", "Push the current commit"),
+    ("missing-remote-branch", "HTTP 404 branch not found"),
     ("symlink-map", "regular tracking.md"),
 ])
-def test_preflight_guards_never_create_issues(tracking_module, project, github, case, error):
+def test_preflight_guards_never_create_issues(
+    tracking_module, project, github, monkeypatch, capsys, apply, case, error,
+):
     root, feature = project
     path = feature / "tracking.md"
+    args = ["milestone_issues.py"]
+    if apply:
+        preview = tracking_module._execute(root, feature, None)
+        args.extend(("--apply", preview["confirmation"]))
     if case == "origin":
         subprocess.run(["git", "-C", str(root), "remote", "set-url", "origin", "git@example.test:org/repo"], check=True)
     elif case == "map":
@@ -296,15 +312,19 @@ def test_preflight_guards_never_create_issues(tracking_module, project, github, 
         (feature / "spec.md").unlink()
     elif case == "remote-branch":
         github.branch_sha = "0" * 40
+    elif case == "missing-remote-branch":
+        github.branch_exists = False
     else:
         target = path.rename(feature / "original.md")
         try:
             path.symlink_to(target)
         except (OSError, NotImplementedError):
             pytest.skip("File symlinks are unavailable")
-    with pytest.raises(tracking_module.TrackingError, match=error):
-        tracking_module._execute(root, feature, None)
+    monkeypatch.setattr("sys.argv", args)
+    assert tracking_module.main() == 1
+    assert error in capsys.readouterr().err
     assert not github.issues
+    assert not (feature / ".tracking-publish.lock").exists()
 
 
 @pytest.mark.parametrize("sibling_feature", [False, True])
@@ -368,4 +388,22 @@ def test_failed_publish_preserves_map_for_retry(
     assert error in capsys.readouterr().err
     assert len(github.issues) == 1
     assert path.read_text() == expected
+    assert not (feature / ".tracking-publish.lock").exists()
+
+
+    # Restore the approved local map after the simulated edit. The server
+    # already created the epic, even when the response had an invalid URL.
+    github.returned_url = None
+    github.after_create = None
+    if failure == "changed-map":
+        path.write_text(original, encoding="utf-8")
+    retry = tracking_module._execute(root, feature, None)
+    assert [issue["action"] for issue in retry["issues"]] == ["reuse", "create", "create"]
+    assert retry["issues"][0]["url"] == f"{ISSUES_URL}/1"
+    monkeypatch.setattr("sys.argv", ["milestone_issues.py", "--apply", retry["confirmation"]])
+    assert tracking_module.main() == 0
+    urls = json.loads(capsys.readouterr().out)["issues"]
+    assert urls["epic"] == f"{ISSUES_URL}/1"
+    assert len(github.issues) == 3
+    assert f"- Epic: {ISSUES_URL}/1" in path.read_text()
     assert not (feature / ".tracking-publish.lock").exists()
