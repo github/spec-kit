@@ -13,6 +13,7 @@ import pytest
 
 from tests.conftest import requires_bash
 from tests.parity_helpers import (
+    _bash_posix_path,
     clean_env,
     install_composition_stack,
     ps_legacy_stdout_cmd,
@@ -603,8 +604,22 @@ def test_python_reads_bom_prefixed_feature_json_like_bash(prereq_repo: Path) -> 
 
     assert bash.returncode == 0, bash.stderr
     assert py.returncode == 0, py.stderr
-    assert _json_stdout(py) == _json_stdout(bash)
-    assert _json_stdout(py)["FEATURE_DIR"].endswith("specs/001-my-feature")
+    py_payload = _json_stdout(py)
+    bash_payload = _json_stdout(bash)
+    assert isinstance(py_payload, dict) and isinstance(bash_payload, dict)
+    assert py_payload.keys() == bash_payload.keys()
+    for key, py_value in py_payload.items():
+        bash_value = bash_payload[key]
+        # Git Bash on Windows prints MSYS paths (/c/Users/...) where Python
+        # prints native ones (C:\\Users\\...); compare in Bash's path shape.
+        assert py_value == bash_value or _bash_posix_path(Path(py_value)) == bash_value, (
+            key,
+            py_value,
+            bash_value,
+        )
+    assert Path(py_payload["FEATURE_DIR"]).resolve() == (
+        prereq_repo / "specs" / "001-my-feature"
+    ).resolve()
     assert feature_json.read_bytes() == before
 
 
