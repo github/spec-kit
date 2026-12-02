@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,15 +22,20 @@ from tests.parity_helpers import clean_env, run
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
 HAS_PWSH = shutil.which("pwsh") is not None
+# Windows PowerShell 5.1 specifically, never pwsh: a behavioural change to
+# PowerShell functionality needs evidence from it (CONTRIBUTING.md).
 _WINDOWS_POWERSHELL = (
     shutil.which("powershell.exe") or shutil.which("powershell")
 ) if os.name == "nt" else None
-requires_pwsh = pytest.mark.skipif(
-    not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available"
+requires_pwsh = pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+requires_windows_powershell = pytest.mark.skipif(
+    _WINDOWS_POWERSHELL is None, reason="Windows PowerShell 5.1 not available"
 )
+# Each host runs the full set of cases.
 PORTS = [
     pytest.param("bash", marks=requires_bash),
-    pytest.param("powershell", marks=requires_pwsh),
+    pytest.param("pwsh", marks=requires_pwsh),
+    pytest.param("windows-powershell", marks=requires_windows_powershell),
     pytest.param("python"),
 ]
 
@@ -65,12 +71,19 @@ def _point_at(repo: Path, feature_directory: str) -> None:
     (repo / ".specify" / "feature.json").write_text(body + "\n", encoding="utf-8")
 
 
+def _path(value: str) -> Path:
+    # Git for Windows Bash prints drives as /c/..., which Path() does not equate with C:\...
+    if os.name == "nt" and re.match(r"^/[A-Za-z]/", value):
+        value = f"{value[1].upper()}:{value[2:]}"
+    return Path(value)
+
+
 def _paths_only(repo: Path, port: str, env: dict[str, str] | None = None):
     scripts = repo / ".specify" / "scripts"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
+    exe = {"pwsh": "pwsh", "windows-powershell": _WINDOWS_POWERSHELL}.get(port)
     if port == "bash":
         cmd = ["bash", str(scripts / "bash" / "check-prerequisites.sh"), "--json", "--paths-only"]
-    elif port == "powershell":
+    elif exe:
         cmd = [exe, "-NoProfile", "-File", str(scripts / "powershell" / "check-prerequisites.ps1"), "-Json", "-PathsOnly"]
     else:
         cmd = [sys.executable, str(scripts / "python" / "check_prerequisites.py"), "--json", "--paths-only"]
@@ -110,8 +123,8 @@ def test_valid_pointer_still_resolves(project: Path, port: str) -> None:
 
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
-    assert Path(payload["FEATURE_DIR"]) == feature
-    assert Path(payload["IMPL_PLAN"]) == feature / "plan.md"
+    assert _path(payload["FEATURE_DIR"]) == feature
+    assert _path(payload["IMPL_PLAN"]) == feature / "plan.md"
 
 
 @pytest.mark.parametrize("port", PORTS)
@@ -132,4 +145,4 @@ def test_env_var_pointing_at_missing_dir_is_kept(project: Path, port: str) -> No
 
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
-    assert Path(payload["FEATURE_DIR"]) == project / "specs" / "999-not-created-yet"
+    assert _path(payload["FEATURE_DIR"]) == project / "specs" / "999-not-created-yet"
