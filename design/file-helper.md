@@ -174,7 +174,8 @@ does not reopen the root pathname, so replacement followed by restoration cannot
 substitute a different retained object. The metadata query uses a temporary
 non-inheritable duplicate and leaves the original reference open.
 If that reference or identity query is unavailable, the native capability error
-is deferred to `delete()` rather than preventing ordinary read/write operations.
+is deferred to `delete()` and `rmdir()` rather than preventing ordinary
+read/write operations.
 The cached error remains traceback-free; each failed deletion raises an
 independent shallow copy retaining the native error type and filesystem details.
 
@@ -219,6 +220,7 @@ descriptor-relative or change their documented concurrency limitations.
 | Non-atomic text overwrite/upsert | Reject accessed links | Update the resolved regular-file target in place and preserve every link |
 | Delete leaf link | Reject without mutation | Unlink the link, including dangling, cyclic, or external-target links |
 | Delete through linked parent | Reject without mutation | Delete the contained target entry, leaving the parent link intact |
+| Remove empty directory (`rmdir`) | Reject accessed links without mutation | Resolve contained parent links; reject leaf links with `NotADirectoryError` without unlinking or following them |
 | Recursive delete | Preflight all descendants and reject any link before mutation | Preflight all descendants; unlink links without traversing their targets |
 | Create symlink | Reject | Require an existing contained file/directory target |
 
@@ -377,6 +379,15 @@ descriptor-relative or change their documented concurrency limitations.
   being unconditionally linear in the directory count. Windows retains its
   native-handle traversal instead of evicting handles needed for child-relative
   operations. The complete plan is still preflighted before any removal.
+- `rmdir(path)` removes an empty directory using the same retained-root and
+  anchored-parent machinery as `delete()`, while enforcing directory-only
+  removal at mutation time. Regular files raise `NotADirectoryError`, denied
+  links raise `SymlinkDeniedError`, allowed leaf links raise
+  `NotADirectoryError` without unlinking or following the link, and special
+  files or unsupported reparse points raise `UnsupportedPathError`. POSIX
+  removes the entry with descriptor-relative `rmdir`; Windows validates that the
+  opened leaf handle is a non-reparse directory before marking that handle for
+  deletion. The established root cannot be removed.
 - `symlink(target, path)` creates a link exclusively. Relative targets are
   interpreted relative to the link parent, not the helper root.
 

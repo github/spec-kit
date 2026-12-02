@@ -115,9 +115,9 @@ def _prune_empty_parents(root: Path, parent: Path, stop_dirs: set[Path]) -> None
             while current not in stop:
                 try:
                     relative = current.relative_to(root_abs)
-                    if not relative.parts or ".." in relative.parts or not files.directory_exists(relative):
+                    if not relative.parts or ".." in relative.parts:
                         break
-                    files.delete(relative, recursive=False)
+                    files.rmdir(relative)
                 except (ValueError, OSError, RuntimeError):
                     break
                 current = current.parent

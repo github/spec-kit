@@ -98,6 +98,52 @@ class TestPruneEmptyParents:
         _prune_empty_parents(tmp_path, leaf, set())
         assert leaf.is_dir()
 
+    @pytest.mark.parametrize("replacement", ["file", "symlink"])
+    def test_preserves_directory_replaced_before_removal(self, tmp_path, monkeypatch, replacement):
+        from specify_cli.file_helper import FileHelper
+
+        root = tmp_path / "project"
+        outer = root / "outer"
+        leaf = outer / "leaf"
+        leaf.mkdir(parents=True)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        if replacement == "symlink":
+            probe = tmp_path / "probe-link"
+            try:
+                probe.symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                pytest.skip("Directory links are unavailable")
+            probe.unlink()
+
+        original_path = FileHelper._path
+        swapped = False
+
+        def swap_before_mutation(self, path, *args, **kwargs):
+            nonlocal swapped
+            resolved = original_path(self, path, *args, **kwargs)
+            if not swapped and kwargs.get("root_handle") is not None and resolved.name == "leaf":
+                swapped = True
+                resolved.rmdir()
+                if replacement == "file":
+                    resolved.write_text("user content", encoding="utf-8")
+                else:
+                    resolved.symlink_to(outside, target_is_directory=True)
+            return resolved
+
+        monkeypatch.setattr(FileHelper, "_path", swap_before_mutation)
+
+        _prune_empty_parents(root, leaf, set())
+
+        assert swapped
+        if replacement == "file":
+            assert leaf.is_file()
+            assert leaf.read_text(encoding="utf-8") == "user content"
+        else:
+            assert leaf.is_symlink()
+            assert outside.is_dir()
+        assert outer.is_dir()
+
 
 class TestManifestRecordFile:
     def test_record_file_writes_and_hashes(self, tmp_path):
