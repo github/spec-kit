@@ -96,7 +96,8 @@ Update .specify/assessments/offline-mode/problem.md with these confirmed success
 Do not automatically regenerate the entire stage. Once the refined artifacts
 answer the blocking questions, request reassessment by re-running
 `/speckit-assess-decide`: it rebuilds the scorecard, verdict, and handoff from
-the updated artifacts, and asks before overwriting the existing `decision.md`.
+the updated artifacts. In interactive mode, it asks before overwriting the
+existing `decision.md`. In automated mode, it refuses to overwrite the file.
 Rerunning an earlier command is an exception, such as replacing a discarded
 draft, and existing artifacts must not be overwritten without confirmation.
 

@@ -61,7 +61,7 @@ directory exists.
 Existing artifacts are not overwritten without confirmation. In automated mode,
 commands refuse to overwrite them. For routine clarification, refine the existing
 artifact rather than rerunning its command; the verdict is then updated by
-re-running `decide`, which asks before overwriting the previous `decision.md`.
+re-running `decide` under the same overwrite rules.
 
 ## Decisions and evidence
 
@@ -88,7 +88,8 @@ a clarification in one artifact can leave a downstream artifact stale.
 `decision.md` itself is not revised in place: once the refined artifacts answer
 the blocking questions, request reassessment by re-running the decide command,
 which rebuilds the scorecard, verdict, and handoff from the updated artifacts
-and asks before overwriting the previous decision.
+and asks for confirmation before overwriting an existing decision in interactive
+mode. In automated mode, it refuses to overwrite the decision.
 
 Rerunning a command earlier than decide is reserved for exceptions such as a
 wrong slug or discarded draft. See the
