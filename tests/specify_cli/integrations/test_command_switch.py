@@ -2012,6 +2012,43 @@ def test_switch_with_preset_still_refuses_an_edited_core_skill(tmp_path):
     assert _project_file_state(project) == before
 
 
+@pytest.mark.parametrize("alias", ["hardlink", "symlink", "none"])
+def test_switch_guard_sees_preset_command_the_target_registers(tmp_path, alias):
+    """Preset registration after setup writes the target's custom preset commands too."""
+    from tests.specify_cli.presets._helpers import PresetArtifactTestHelpers
+
+    project = _init_project(tmp_path, "codex")
+    preset_dir = PresetArtifactTestHelpers()._create_multi_command_preset(
+        tmp_path, "team-preset", ["speckit.team-review"]
+    )
+    added = _run_in_project(project, ["preset", "add", "--dev", str(preset_dir)])
+    assert added.exit_code == 0, added.output
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    content = skill.read_bytes() + b"\nUser's planning instructions\n"
+    skill.write_bytes(content)
+    target = project / ".claude/skills/speckit-team-review/SKILL.md"
+    target.parent.mkdir(parents=True)
+    try:
+        if alias == "hardlink":
+            target.hardlink_to(skill)
+        elif alias == "symlink":
+            target.symlink_to(skill)
+    except OSError as exc:
+        pytest.skip(f"{alias} unavailable: {exc}")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert skill.read_bytes() == content
+    if alias == "none":
+        assert result.exit_code == 0, result.output
+        assert b"speckit.team-review body" in target.read_bytes()
+    else:
+        assert result.exit_code == 1, result.output
+        assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+        assert _project_file_state(project) == before
+
+
 @pytest.mark.skipif(os.name == "nt", reason="directory symlinks need extra privileges on Windows")
 @pytest.mark.parametrize("force", [False, True], ids=["unforced", "force"])
 def test_switch_to_kimi_refuses_a_symlinked_skills_directory_before_teardown(tmp_path, force):

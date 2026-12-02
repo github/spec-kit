@@ -38,8 +38,10 @@ def _setup_output_matcher(
 ):
     """Return a predicate for the project paths ``setup()`` writes to.
 
-    Queries ``integration.planned_setup_outputs()`` plus the event files
-    ``setup()`` rewrites for *events* (``planned_event_outputs()``) and
+    Queries ``integration.planned_setup_outputs()``, the event files
+    ``setup()`` rewrites for *events* (``planned_event_outputs()``) and the
+    command files enabled presets register for the target afterwards
+    (``PresetManager.planned_register_agent_outputs()``), and
     matches any project path whose real path equals a planned file's real
     path or that refers to the same existing file (device and inode), so
     symlinks (including through not-yet-created ``..`` components), hard
@@ -47,6 +49,7 @@ def _setup_output_matcher(
     through match too.
     """
     from ..events import planned_event_outputs
+    from ..presets import PresetManager
 
     opts = {"raw_options": raw_options}
     if script_type is not None:
@@ -59,6 +62,12 @@ def _setup_output_matcher(
         )
     )
     raw_planned.extend(planned_event_outputs(integration, events or {}))
+    raw_planned.extend(
+        PresetManager(project_root).planned_register_agent_outputs(
+            integration.key,
+            skills_mode=integration.is_skills_mode(parsed_options, project_root),
+        )
+    )
 
     planned = [_real_path(project_root / Path(item)) for item in raw_planned]
     paths = {os.path.normcase(path) for path in planned}
@@ -358,7 +367,8 @@ def integration_switch(
             # old agent count as modified (the manifest keeps the core hashes)
             # but are removed after teardown either way, so exact paths preset
             # cleanup will unlink don't count while they still hold preset
-            # output. The target's event files count too.
+            # output. The target's event files and the preset commands
+            # registered for it after setup count too.
             if not force:
                 _exit_if_setup_overwrites_modified(
                     target,

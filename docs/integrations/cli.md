@@ -235,13 +235,14 @@ integration's edited files; only `--refresh-shared-infra` permits overwriting
 shared customizations. For an installed target, either flag permits that shared
 overwrite. Symlinked shared paths remain protected with either flag.
 
-When the target is not installed and its setup would write over a modified
-tracked file of the current integration (for example, two integrations that
-share `.agents/skills/`, `generic` with `--commands-dir` pointing into the
-current integration's directory, or an edited `.specify/events.py` when the
-target has events configured), an unforced `switch` stops before removing
-anything, lists the files, and exits 1. A preset skill you replaced counts as
-modified. Pass `--force` to overwrite them.
+When the target is not installed and its setup, or the preset commands
+registered for it afterwards, would write over a modified tracked file of the
+current integration (for example, two integrations that share
+`.agents/skills/`, `generic` with `--commands-dir` pointing into the current
+integration's directory, or an edited `.specify/events.py` when the target has
+events configured), an unforced `switch` stops before removing anything, lists
+the files, and exits 1. A preset skill you replaced counts as modified. Pass
+`--force` to overwrite them.
 
 When switching to an external adapter that must be downloaded and installed,
 use `--trust-integration` only after reviewing its code:

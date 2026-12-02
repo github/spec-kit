@@ -3367,3 +3367,82 @@ class TestPlannedUnregisterAgentArtifacts(PresetArtifactTestHelpers):
                 Path(".github/prompts/speckit.plan.prompt.md"),
             },
         )
+
+
+def _integration_mode_cases():
+    from specify_cli.integrations import INTEGRATION_REGISTRY
+
+    cases = []
+    for key, integration in sorted(INTEGRATION_REGISTRY.items()):
+        if key == "none":
+            continue
+        names = {option.name for option in integration.options()}
+        base = "--commands-dir .myagent/out" if key == "generic" else ""
+        cases.append((key, base or None))
+        for flag in ("--skills", "--commands", "--legacy-commands"):
+            if flag in names:
+                cases.append((key, f"{base} {flag}".strip()))
+    return cases
+
+
+class TestPlannedRegisterAgentOutputs(PresetArtifactTestHelpers):
+    """Contract tests for ``PresetManager.planned_register_agent_outputs()``."""
+
+    @pytest.mark.parametrize(("key", "options"), _integration_mode_cases())
+    def test_plan_covers_every_file_registration_writes(
+        self, tmp_path, monkeypatch, key, options
+    ):
+        """Every file registration writes is planned; no planned path hits a file spec-kit didn't write."""
+        import json
+
+        from specify_cli.integrations import get_integration
+        from tests.specify_cli.integrations._helpers import _init_project
+
+        home = tmp_path / "home"
+        monkeypatch.setattr(Path, "home", lambda: home)
+        project = _init_project(tmp_path, key, options)
+        state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+        parsed = state.get("integration_settings", {}).get(key, {}).get("parsed_options")
+        manifest_files = set(
+            json.loads(
+                (project / f".specify/integrations/{key}.manifest.json").read_text(encoding="utf-8")
+            )["files"]
+        )
+
+        def outputs():
+            return {
+                path: path.read_bytes()
+                for path in tmp_path.rglob("*")
+                if path.is_file() and not path.is_relative_to(project / ".specify")
+            }
+
+        before = outputs()
+        preset_dir = self._create_multi_command_preset(
+            tmp_path, "plan-register-preset",
+            ["speckit.specify", "speckit.team-review", "speckit.myext.run"],
+        )
+        manager = PresetManager(project)
+        before = {path: data for path, data in before.items() if not path.is_relative_to(preset_dir)}
+        manager.install_from_directory(preset_dir, "0.1.5")
+        after = {path: data for path, data in outputs().items() if not path.is_relative_to(preset_dir)}
+
+        planned = set(
+            manager.planned_register_agent_outputs(
+                key, skills_mode=get_integration(key).is_skills_mode(parsed, project)
+            )
+        )
+        assert {
+            path: data for path, data in outputs().items() if not path.is_relative_to(preset_dir)
+        } == after, "planning must not change any file"
+        written = {path for path, data in after.items() if before.get(path) != data}
+        # generic has no preset delivery; Hermes writes under the home directory.
+        assert written or key == "generic"
+        assert written <= planned
+        existing = {
+            path for path in planned if path.is_file() and path.is_relative_to(project)
+        }
+        assert {
+            path for path in existing
+            if path not in written
+            and path.relative_to(project).as_posix() not in manifest_files
+        } == set()

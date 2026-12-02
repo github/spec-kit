@@ -499,9 +499,12 @@ If it raises `ValueError` or `OSError`, an unforced switch stops before
 teardown with that message. The switch also counts the event files the
 target's `setup()` rewrites in full (`planned_event_outputs()`: the shared
 `.specify/events.py` dispatcher and OpenCode's plugin); merged native config
-files don't count. Files the old agent's preset cleanup unlinks don't count
-while their `SKILL.md` frontmatter still names a preset as `metadata.source`,
-so a preset skill the user replaced keeps the guard.
+files don't count. It counts the command files enabled presets register for
+the target after `setup()` too (`PresetManager.planned_register_agent_outputs()`,
+with the registrar's naming), custom preset commands included. Files the old
+agent's preset cleanup unlinks don't count while their `SKILL.md` frontmatter
+still names a preset as `metadata.source`, so a preset skill the user replaced
+keeps the guard.
 
 Event cleanup releases only the departing integration's dispatcher claim.
 It deletes `.specify/events.py` only when that integration's current or prior
