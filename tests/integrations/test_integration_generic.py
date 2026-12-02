@@ -1346,6 +1346,48 @@ def test_generic_failed_registration_preserves_reinstall_config(
     assert manager.remove("sample")
 
 
+def test_skills_only_reinstall_preflights_ignored_command_symlink(tmp_path, generic_extension):
+    project = generic_project(tmp_path, skills=True)
+    manager = ExtensionManager(project)
+    manager.install_from_directory(generic_extension, "1.0.0", register_commands=False)
+    skill = project / ".custom/commands/speckit-sample-run/SKILL.md"
+    original = skill.read_bytes()
+    command = generic_extension / "commands/run.md"
+    target = command.with_name("target.md")
+    command.rename(target)
+    try:
+        command.symlink_to(target.name)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    (generic_extension / ".extensionignore").write_text("commands/run.md\n", encoding="utf-8")
+
+    with pytest.raises(ExtensionError, match="ignored source"):
+        manager.install_from_directory(
+            generic_extension, "1.0.0", register_commands=False, force=True
+        )
+
+    assert manager.registry.is_installed("sample")
+    assert skill.read_bytes() == original
+
+
+def test_skills_only_install_rolls_back_after_hook_failure(tmp_path, generic_extension, monkeypatch):
+    project = generic_project(tmp_path, skills=True)
+    manager = ExtensionManager(project)
+    skill = project / ".custom/commands/speckit-sample-run/SKILL.md"
+
+    def fail_hook(*args, **kwargs):
+        assert skill.is_file()
+        raise OSError("simulated hook failure")
+
+    monkeypatch.setattr(HookExecutor, "register_hooks", fail_hook)
+    with pytest.raises(OSError, match="simulated hook failure"):
+        manager.install_from_directory(generic_extension, "1.0.0", register_commands=False)
+
+    assert not skill.exists()
+    assert not (manager.extensions_dir / "sample").exists()
+    assert not manager.registry.is_installed("sample")
+
+
 def test_generic_extension_skills_accepts_project_alias(tmp_path, generic_extension):
     project = generic_project(tmp_path, skills=True)
     alias = tmp_path / "project-alias"
