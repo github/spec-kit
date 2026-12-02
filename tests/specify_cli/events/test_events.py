@@ -2775,6 +2775,42 @@ class TestSafeWriteDestination:
         with pytest.raises(ValueError, match="(?i)symlink"):
             _ensure_safe_destination(root / ".github/hooks/speckit.json", root)
 
+    @pytest.mark.parametrize("kind", ["dangling-root", "dangling-parent", "file-root"])
+    def test_invalid_linked_project_root_is_rejected(self, tmp_path, kind):
+        from specify_cli.events import _ensure_safe_destination
+
+        target = tmp_path / "target"
+        if kind == "file-root":
+            target.write_text("data")
+        link = tmp_path / "link"
+        try:
+            link.symlink_to(target, target_is_directory=kind != "file-root")
+        except (OSError, NotImplementedError):
+            pytest.skip("Links are unavailable")
+        root = link / "project" if kind == "dangling-parent" else link
+        with pytest.raises(ValueError, match="(?i)symlink"):
+            _ensure_safe_destination(root / "config.json", root)
+
+    def test_missing_project_root_is_allowed(self, tmp_path):
+        from specify_cli.events import _ensure_safe_destination
+
+        root = tmp_path / "missing" / "project"
+        _ensure_safe_destination(root / "config.json", root)
+        assert not root.exists()
+
+    def test_filesystem_root_is_allowed(self, tmp_path):
+        from specify_cli.events import _ensure_safe_destination
+
+        root = Path(tmp_path.anchor)
+        _ensure_safe_destination(root / "speckit-nonexistent-root-probe.json", root)
+
+    def test_noncanonical_project_root_is_rejected(self, tmp_path):
+        from specify_cli.events import _ensure_safe_destination
+
+        root = tmp_path / "sub" / ".."
+        with pytest.raises(ValueError, match="(?i)canonical"):
+            _ensure_safe_destination(root / "config.json", root)
+
     @pytest.mark.parametrize("directory", [".github", ".specify"])
     def test_symlink_inside_project_is_rejected(self, tmp_path, directory):
         outside = tmp_path / "outside"

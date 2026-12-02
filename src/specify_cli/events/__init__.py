@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Callable
 import yaml
 import typer
 
+from ..file_helper import FileHelper, FileHelperError, SymlinkDeniedError
 from ..integrations._context import ADDITIONAL_CONTEXT_ENV
 from ..integrations._file_changes import unlink as _unlink_file, write_text as _write_text
 
@@ -1134,8 +1135,9 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
                         reason = "the integration cannot report installed handlers"
                     else:
                         try:
-                            current = _dispatcher_matches_template((project_root / EVENTS_DISPATCHER_REL).read_bytes())
-                        except OSError:
+                            with FileHelper(project_root) as files:
+                                current = _dispatcher_matches_template(files.read_bytes(EVENTS_DISPATCHER_REL))
+                        except (OSError, FileHelperError, RuntimeError):
                             current = False
                         installed = handlers.get(event) if isinstance(handlers, dict) else None
                         if not isinstance(installed, list) or ADDITIONAL_CONTEXT_HANDLER not in installed:
@@ -2715,8 +2717,23 @@ def _ensure_safe_destination(dst: Path, project_root: Path) -> None:
 
     root = project_root.absolute()
     dst = dst.absolute()
-    if root.is_symlink():
-        raise ValueError(f"Refusing event config through a symlinked project root: {root}")
+    if ".." in root.parts:
+        raise ValueError(f"Event project root must be canonical: {root}")
+    try:
+        if root != root.parent:
+            ancestor = root.parent
+            while True:
+                try:
+                    files = FileHelper(ancestor)
+                    break
+                except FileNotFoundError:
+                    if ancestor == ancestor.parent:
+                        raise
+                    ancestor = ancestor.parent
+            with files:
+                files.directory_exists(root.relative_to(ancestor))
+    except (SymlinkDeniedError, RuntimeError):
+        raise ValueError(f"Refusing event config through a symlinked project root: {root}") from None
     try:
         relative = dst.relative_to(root)
     except ValueError:

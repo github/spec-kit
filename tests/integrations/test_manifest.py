@@ -3,10 +3,100 @@
 import hashlib
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
-from specify_cli.integrations.manifest import IntegrationManifest, _sha256
+from specify_cli.integrations.manifest import IntegrationManifest, _prune_empty_parents, _sha256
+
+
+class TestPruneEmptyParents:
+    @pytest.mark.parametrize("relative,stop_at_child", [(False, False), (True, False), (False, True)])
+    def test_prunes_empty_directories(self, tmp_path, monkeypatch, relative, stop_at_child):
+        root = tmp_path / "project"
+        leaf = root / "a" / "b"
+        leaf.mkdir(parents=True)
+        monkeypatch.chdir(tmp_path)
+        used_root = Path("project") if relative else root
+        used_leaf = used_root / "a" / "b"
+        stop = {used_root / "a"} if stop_at_child else set()
+
+        _prune_empty_parents(used_root, used_leaf, stop)
+
+        assert root.is_dir()
+        assert not leaf.exists()
+        assert (root / "a").exists() == stop_at_child
+
+    def test_prunes_under_linked_parent(self, tmp_path):
+        project = tmp_path / "real" / "project"
+        leaf = project / "a" / "b"
+        leaf.mkdir(parents=True)
+        alias = tmp_path / "alias"
+        try:
+            alias.symlink_to(project.parent, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("Directory links are unavailable")
+        root = alias / "project"
+        _prune_empty_parents(root, root / "a" / "b", set())
+        assert project.is_dir()
+        assert not (project / "a").exists()
+        assert alias.is_symlink()
+
+    def test_stops_at_nonempty_directory(self, tmp_path):
+        leaf = tmp_path / "a" / "b"
+        leaf.mkdir(parents=True)
+        (tmp_path / "a" / "keep").write_text("keep")
+        _prune_empty_parents(tmp_path, leaf, set())
+        assert not leaf.exists()
+        assert (tmp_path / "a" / "keep").read_text() == "keep"
+
+    def test_does_not_remove_file(self, tmp_path):
+        file = tmp_path / "keep"
+        file.write_text("keep")
+        _prune_empty_parents(tmp_path, file, set())
+        assert file.read_text() == "keep"
+
+    @pytest.mark.parametrize("kind", ["leaf", "intermediate", "root"])
+    def test_does_not_follow_links(self, tmp_path, kind):
+        outside = tmp_path / "outside"
+        (outside / "child").mkdir(parents=True)
+        project = tmp_path / "project"
+        link = project if kind == "root" else project / "link"
+        if kind != "root":
+            project.mkdir()
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("Directory links are unavailable")
+        parent = link if kind == "leaf" else link / "child"
+        _prune_empty_parents(project, parent, set())
+        assert link.is_symlink()
+        assert (outside / "child").is_dir()
+
+    def test_outside_and_missing_paths_are_ignored(self, tmp_path):
+        root = tmp_path / "project"
+        root.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        _prune_empty_parents(root, outside, set())
+        _prune_empty_parents(root, root / "missing", set())
+        _prune_empty_parents(root / "missing", root / "missing" / "child", set())
+        _prune_empty_parents(root, root / ".." / "outside", set())
+        assert outside.is_dir()
+        assert root.is_dir()
+
+    def test_unavailable_helper_preserves_directories(self, tmp_path, monkeypatch):
+        import specify_cli.integrations.manifest as manifest
+
+        leaf = tmp_path / "a"
+        leaf.mkdir()
+
+        def fail(root):
+            raise RuntimeError("unavailable")
+
+        monkeypatch.setattr(manifest, "FileHelper", fail)
+        _prune_empty_parents(tmp_path, leaf, set())
+        assert leaf.is_dir()
 
 
 class TestManifestRecordFile:

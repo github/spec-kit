@@ -20,6 +20,7 @@ from specify_cli.events import (
     resolve_and_run_event_command,
     resolve_events,
 )
+from specify_cli.file_helper import FileHelperError
 from specify_cli.integrations import INTEGRATION_REGISTRY, get_integration
 from specify_cli.integrations._context import ADDITIONAL_CONTEXT_ENV
 from specify_cli.integrations.base import IntegrationBase, supports_context_delivery
@@ -228,6 +229,76 @@ def test_installation_check(tmp_path, installed):
     assert "specify integration upgrade fake-context" in context_delivery_error(
         installed, tmp_path
     )
+
+
+def test_dispatcher_symlink_is_not_trusted(tmp_path, installed):
+    dispatcher = tmp_path / ".specify/events.py"
+    external = tmp_path / "external.py"
+    content = _EVENTS_DISPATCHER_TEMPLATE.encode("utf-8")
+    external.write_bytes(content)
+    dispatcher.unlink()
+    try:
+        dispatcher.symlink_to(external)
+    except (OSError, NotImplementedError):
+        pytest.skip("File links are unavailable")
+
+    error = context_delivery_error(installed, tmp_path)
+    assert error is not None and "outdated" in error
+    assert dispatcher.is_symlink()
+    assert external.read_bytes() == content
+
+
+def test_context_delivery_allows_linked_parent(tmp_path, monkeypatch):
+    integration = FakeContextIntegration()
+    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    project = tmp_path / "real" / "project"
+    state_dir = project / ".specify"
+    state_dir.mkdir(parents=True)
+    (state_dir / "integration.json").write_text(
+        json.dumps(
+            {"default_integration": "fake-context", "installed_integrations": ["fake-context"]}
+        ),
+        encoding="utf-8",
+    )
+    alias = tmp_path / "parent-alias"
+    try:
+        alias.symlink_to(project.parent, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Directory links are unavailable")
+    linked_project = alias / "project"
+    manifest = IntegrationManifest("fake-context", linked_project, version="test")
+    install_integration_events(
+        integration,
+        linked_project,
+        manifest,
+        resolve_events("fake-context", integration.config, linked_project, None),
+    )
+    assert context_delivery_error(integration, linked_project) is None
+
+
+@pytest.mark.parametrize("error", [RuntimeError, FileHelperError])
+def test_dispatcher_read_policy_failures_are_reported(tmp_path, installed, monkeypatch, error):
+    import specify_cli.events as events
+
+    closed = []
+
+    class FailingFiles:
+        def __init__(self, root):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            closed.append(True)
+
+        def read_bytes(self, path):
+            raise error("unavailable")
+
+    monkeypatch.setattr(events, "FileHelper", FailingFiles)
+    result = context_delivery_error(installed, tmp_path)
+    assert result is not None and "outdated" in result
+    assert closed == [True]
 
 
 def test_disabled_and_override_check(tmp_path, installed):

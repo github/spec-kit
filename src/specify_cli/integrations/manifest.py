@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..file_helper import FileHelper, FileHelperError
 from ._file_changes import after_file_change, atomic_write_bytes, before_file_change
 
 OWNERSHIP_MODES = frozenset({"whole", "partial", "shared"})
@@ -100,15 +101,28 @@ def _ensure_safe_manifest_removal(root: Path, path: Path) -> None:
 
 def _prune_empty_parents(root: Path, parent: Path, stop_dirs: set[Path]) -> None:
     """Remove empty parents without following links, stopping at a boundary."""
-    while parent not in stop_dirs:
-        try:
-            _ensure_safe_manifest_removal(root, parent)
-            if parent.is_symlink():
-                break
-            parent.rmdir()
-        except (ValueError, OSError):
-            break
-        parent = parent.parent
+    root_abs = root.absolute()
+    stop = {Path(d).absolute() for d in stop_dirs} | {root_abs}
+    current = parent.absolute()
+    if current in stop or ".." in root_abs.parts:
+        return
+    try:
+        if root_abs != root_abs.parent:
+            with FileHelper(root_abs.parent) as parent_files:
+                if not parent_files.directory_exists(root_abs.relative_to(root_abs.parent)):
+                    return
+        with FileHelper(root_abs) as files:
+            while current not in stop:
+                try:
+                    relative = current.relative_to(root_abs)
+                    if not relative.parts or ".." in relative.parts or not files.directory_exists(relative):
+                        break
+                    files.delete(relative, recursive=False)
+                except (ValueError, OSError, RuntimeError):
+                    break
+                current = current.parent
+    except (OSError, FileHelperError, RuntimeError):
+        return
 
 
 def _ensure_safe_manifest_directory(root: Path, directory: Path) -> None:
