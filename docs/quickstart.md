@@ -4,6 +4,8 @@
 
 This guide will help you get started with Spec-Driven Development using Spec Kit. Throughout, we illustrate each step with a running example: **Taskify**, a small team productivity platform.
 
+For a printable overview, see the [Spec Kit cheat sheet](cheat-sheet.md).
+
 Use SDD to build a feature or application from a specification. For a repair,
 follow the [bug-fixing quickstart](guides/bugfix.md); to decide whether an idea
 deserves investment, follow the [idea assessment quickstart](guides/assessment.md).

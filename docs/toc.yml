@@ -24,6 +24,8 @@
       href: guides/agentic-sdlc.md
     - name: Spec-Driven Development
       href: quickstart.md
+    - name: Cheat Sheet
+      href: cheat-sheet.md
     - name: SDD Command Reference
       href: reference/agentic-sdd.md
     - name: Bug Fixing
