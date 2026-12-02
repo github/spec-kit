@@ -5,10 +5,13 @@ rebuilt on top of the shared ``__SPECKIT_COMMAND_<NAME>__`` resolution.
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
 from specify_cli.extensions import HookExecutor
+from specify_cli.integrations import get_integration
+from specify_cli.integrations.manifest import IntegrationManifest
 
 # (ai, ai_skills, hook command, expected invocation)
 CASES = [
@@ -78,3 +81,49 @@ def test_hook_message_lines_use_the_rendered_invocation(
     assert f"Executing: `{invocation}`" in mandatory
     assert "EXECUTE_COMMAND: speckit.git.commit" in mandatory
     assert f"EXECUTE_COMMAND_INVOCATION: {invocation}" in mandatory
+
+
+# --- the marker in first-party hook blocks -------------------------------
+
+MARKER = "__SPECKIT_COMMAND_{command}__"
+HOOK_LABELS = ("Command", "To execute", "Executing")
+CORE_TEMPLATES = sorted((Path(__file__).parent.parent / "templates" / "commands").glob("*.md"))
+HOOK_TEMPLATES = [p for p in CORE_TEMPLATES if "Executing: `" in p.read_text(encoding="utf-8")]
+
+
+@pytest.mark.parametrize("template", HOOK_TEMPLATES, ids=lambda p: p.stem)
+def test_core_hook_blocks_use_the_marker(template):
+    text = template.read_text(encoding="utf-8")
+    for label in HOOK_LABELS:
+        assert f"{label}: `{MARKER}`" in text
+    assert "`/{command}`" not in text
+
+
+def test_core_templates_with_hook_blocks_are_found():
+    assert len(HOOK_TEMPLATES) == 9
+
+
+# install-time prefix of the marker -> the prefix HookExecutor renders for
+# the same agent: the timing differs, the marker is the same.
+@pytest.mark.parametrize(
+    ("ai", "prefix"),
+    [
+        ("claude", "/"),
+        ("codex", "$"),
+        ("zcode", "$"),
+        ("command-code", "$"),
+        ("kimi", "/skill:"),
+    ],
+)
+def test_installed_hook_blocks_and_runtime_rendering_agree(tmp_path, ai, prefix):
+    integration = get_integration(ai)
+    integration.setup(tmp_path, IntegrationManifest(ai, tmp_path), script_type="sh")
+
+    skill = next(tmp_path.rglob("speckit-specify/SKILL.md"))
+    text = skill.read_text(encoding="utf-8")
+    assert MARKER not in text
+    for label in HOOK_LABELS:
+        assert f"{label}: `{prefix}{{command}}`" in text
+
+    runtime = _executor(tmp_path, ai, True)._render_hook_invocation("speckit.git.commit")
+    assert runtime.startswith(prefix)

@@ -403,6 +403,7 @@ Use standard Markdown with special placeholders:
 - `$ARGUMENTS`: User-provided arguments
 - `{SCRIPT}`: Replaced with script path during registration
 - `__SPECKIT_COMMAND_<NAME>__`: Replaced with the invocation of another command, rendered using the active integration's separator (see [Referencing other commands](#referencing-other-commands))
+- `__SPECKIT_COMMAND_{command}__`: Used in hook blocks, where the command is only known at run time. Replaced with the active integration's invocation prefix followed by `{command}`, which the agent fills in from `extensions.yml`
 
 **Example**:
 

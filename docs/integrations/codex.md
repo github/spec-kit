@@ -27,7 +27,9 @@ Other integrations also target `.agents/skills/`; review
 before installing another agent that shares this directory.
 
 In the hook blocks of generated skills, the `Command:`, `To execute:`, and
-`Executing:` lines use the same dollar prefix. `EXECUTE_COMMAND:` keeps the
+`Executing:` lines use the same dollar prefix. Core command templates write them
+with `__SPECKIT_COMMAND_{command}__`; Codex also converts a plain `/{command}`
+left by content written before that marker. `EXECUTE_COMMAND:` keeps the
 dotted command ID. To update skills in a project set up with an earlier version
 that shows a slash on those lines, run `specify integration upgrade codex`.
 See [integration management](cli.md) for how upgrades treat modified files.

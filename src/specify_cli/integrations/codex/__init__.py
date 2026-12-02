@@ -56,11 +56,13 @@ class CodexIntegration(SkillsIntegration):
     events_format = "toml"
 
     def post_process_skill_content(self, content: str) -> str:
-        """Use Codex's ``$`` prefix in hook invocation lines.
+        """Use Codex's ``$`` prefix in legacy hook invocation lines.
 
-        ``{command}`` is filled in at run time from ``extensions.yml``, so a
-        ``__SPECKIT_COMMAND_<NAME>__`` token cannot name it at install time.
-        Only the exact backtick-wrapped literal is replaced.
+        First-party hook blocks use ``__SPECKIT_COMMAND_{command}__``, which
+        already resolves to ``${command}``. This keeps content written before
+        that marker (installed extensions, presets, third-party commands)
+        working. Only the exact backtick-wrapped ``/{command}`` literal is
+        replaced.
         """
         content = super().post_process_skill_content(content)
         return content.replace("`/{command}`", "`${command}`")

@@ -788,6 +788,15 @@ Executing: `/{command}`
 EXECUTE_COMMAND: {command}
 ```
 
+The `/` above is the slash invocation. Core command templates write these lines
+with `__SPECKIT_COMMAND_{command}__`, which Spec Kit resolves when it generates
+the command or skill into the active integration's invocation prefix followed by
+`{command}` (`/` for most integrations, `$` for Codex, `/skill:` for Kimi). The
+agent fills in `{command}` from `extensions.yml`. For skill invocations,
+`HookExecutor.format_hook_message()` resolves the same marker for the hook's
+actual command, for example `__SPECKIT_COMMAND_GIT_COMMIT__`; other invocation
+styles keep their existing rendering.
+
 ---
 
 ## Extension Runtime Events
