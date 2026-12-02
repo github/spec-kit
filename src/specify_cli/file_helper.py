@@ -66,6 +66,13 @@ def private_mkdtemp(*, prefix: str) -> Path:
                 files.create_private_directory(name)
             except FileExistsError:
                 continue
+            except PermissionError as error:
+                # As tempfile.mkdtemp does: Windows reports a name still held by a
+                # directory pending deletion as access denied. A refusal of the
+                # volume or of the new directory has no winerror.
+                if getattr(error, "winerror", None) == 5 and os.access(parent, os.W_OK):
+                    continue
+                raise
             return parent / name
     raise FileExistsError(errno.EEXIST, "No usable temporary directory name found", str(parent))
 

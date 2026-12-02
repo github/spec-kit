@@ -11,6 +11,7 @@ import os
 import shutil
 import stat
 import sys
+import tempfile
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from collections.abc import Callable
@@ -1109,7 +1110,14 @@ def _journalled(
         initial = _initial_entries(paths)
     # Owner-only before any snapshot is copied in: the system temp directory
     # can be shared, and snapshots hold the originals of the files they save.
-    backup = private_mkdtemp(prefix="speckit-integration-rollback-")
+    try:
+        backup = private_mkdtemp(prefix="speckit-integration-rollback-")
+    except (OSError, FileHelperError) as error:
+        raise installer.IntegrationInstallError(
+            f"Could not create a private directory for rollback snapshots in "
+            f"{tempfile.gettempdir()} ({error}). Point TMPDIR (TEMP on Windows) at a "
+            "directory only you can use, on a volume that keeps permissions, and retry."
+        ) from error
     journal = None
     try:
         journal = _FileJournal(root, paths, backup, initial, tuple(home_scopes))
