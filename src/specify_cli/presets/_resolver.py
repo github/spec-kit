@@ -677,6 +677,9 @@ class PresetResolver:
                     "strategy": "replace",
                     "extension_id": ext_id,
                     "extension_dir": ext_dir,
+                    **({"skill_copy_mode": True} if (
+                        template_type == "command" and entry and entry.get("resources")
+                    ) else {}),
                 })
 
         # Priority 4: Core templates (always "replace")
@@ -793,6 +796,26 @@ class PresetResolver:
             Composed content string, or None if not found
         """
         layers = self.collect_all_layers(template_name, template_type)
+        return self._compose_layers(template_name, template_type, layers)
+
+    def resolve_copy_mode_skill(self, command_name: str, preset_dir: Path) -> Optional[str]:
+        """Resolve a preset skill whose effective base ships skill-local resources."""
+        layers = self.collect_all_layers(command_name, "command")
+        if not layers or not layers[0]["path"].is_relative_to(preset_dir):
+            return None
+        base = next((layer for layer in layers if layer["strategy"] == "replace"), {})
+        if not base.get("skill_copy_mode"):
+            return None
+        return self._compose_layers(command_name, "command", layers, skill_copy_mode=True)
+
+    def _compose_layers(
+        self,
+        template_name: str,
+        template_type: str,
+        layers: List[Dict[str, Any]],
+        *,
+        skill_copy_mode: bool = False,
+    ) -> Optional[str]:
         if not layers:
             return None
 
@@ -803,23 +826,7 @@ class PresetResolver:
             section_composition |= layer["strategy"] == "replace-section"
 
         def _read_layer_content(layer: Dict[str, Any]) -> Optional[str]:
-            """Read a layer's raw text, rewriting extension-relative subdir
-            references (agents/, knowledge-base/, etc.) to their installed
-            location when the layer is extension-provided (#2101).
-
-            Extension layers are always inserted with strategy "replace"
-            (see collect_all_layers), so a layer only ever needs this
-            rewrite when it wins outright above or serves as the
-            composition base below — never as a mid-stack composing
-            (append/prepend/wrap) layer.
-
-            Returns None when the layer cannot be read or decoded:
-            collect_all_layers deliberately keeps a non-UTF-8 legacy layer
-            (with its "replace" default) so unrelated commands still
-            resolve, so the same tolerance must apply here — the documented
-            contract is "Composed content string, or None if not found",
-            not a raw UnicodeDecodeError at composition time.
-            """
+            """Read the layer and apply the path rules for the target output."""
             try:
                 text = (
                     layer["path"].read_bytes().decode("utf-8") if section_composition
@@ -833,6 +840,15 @@ class PresetResolver:
                 return None
             extension_id = layer.get("extension_id")
             extension_dir = layer.get("extension_dir")
+            if skill_copy_mode:
+                # The extension skill base already uses skill-relative
+                # paths. Normalize the preset fragments separately so they
+                # retain the usual project-relative references.
+                if extension_id:
+                    return text
+                from ..agents import CommandRegistrar
+
+                return CommandRegistrar.rewrite_project_relative_paths(text)
             if extension_id and extension_dir:
                 from ..agents import CommandRegistrar
 
@@ -944,18 +960,8 @@ class PresetResolver:
 
         # Apply composition layers from bottom to top
         for layer in reversed_layers[start_idx:]:
-            try:
-                layer_content = (
-                    layer["path"].read_bytes().decode("utf-8") if section_composition
-                    else layer["path"].read_text(encoding="utf-8")
-                )
-            except (OSError, UnicodeDecodeError) as exc:
-                if section_composition:
-                    raise PresetSectionValidationError(
-                        f"Could not read section composition layer {layer['path']}: {exc}"
-                    ) from exc
-                # Same tolerance as _read_layer_content: an unreadable layer
-                # means the composed result cannot be produced.
+            layer_content = _read_layer_content(layer)
+            if layer_content is None:
                 return None
             strategy = layer["strategy"]
 

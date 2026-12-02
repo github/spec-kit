@@ -562,15 +562,18 @@ class _PresetSkillMethods:
                 continuing="Continuing without skill registration.",
             )
             return None
-        if skills_dir is None:
-            return None
-
         selected_ai = opts.get("ai") if isinstance(opts, dict) else None
         if not isinstance(selected_ai, str) or not selected_ai:
             return skills_dir
 
         agent_skills_dir = self._resolve_agent_skills_dir(selected_ai)
-        if agent_skills_dir == skills_dir:
+        if skills_dir is None:
+            # Native skill agents can have an installed skills directory
+            # even when the optional skills mirror is disabled.
+            config = self._command_registrar().AGENT_CONFIGS.get(selected_ai, {})
+            if config.get("extension") != "/SKILL.md" or not agent_skills_dir.is_dir():
+                return None
+        elif agent_skills_dir == skills_dir:
             return skills_dir
 
         validation_root = self._skills_validation_root(agent_skills_dir)
@@ -587,6 +590,7 @@ class _PresetSkillMethods:
             _ensure_safe_shared_directory(
                 validation_root,
                 agent_skills_dir,
+                create=skills_dir is not None,
                 context="preset skills directory",
             )
         except (ValueError, OSError) as exc:
@@ -844,8 +848,13 @@ class _PresetSkillMethods:
             if not target_skill_names:
                 continue
 
-            # Parse the command file
-            content = source_file.read_text(encoding="utf-8")
+            # Command mode caches its own rendering under .composed. For
+            # copy-mode skills, compose from the sources so paths in the
+            # extension base still refer to the files copied beside SKILL.md.
+            content = resolver.resolve_copy_mode_skill(cmd_name, preset_dir)
+            copy_mode = content is not None
+            if content is None:
+                content = source_file.read_text(encoding="utf-8")
             frontmatter, body = registrar.parse_frontmatter(content)
 
             # A composition-strategy command (wrap/prepend/append) needs a
@@ -867,6 +876,7 @@ class _PresetSkillMethods:
             if (
                 effective_strategy != "replace"
                 and not composed_file.exists()
+                and not copy_mode
                 and resolver.resolve_content(cmd_name, "command") is None
             ):
                 continue
@@ -886,7 +896,7 @@ class _PresetSkillMethods:
             frontmatter = dict(frontmatter)
             frontmatter["description"] = enhanced_desc
             body = registrar.resolve_skill_placeholders(
-                selected_ai, frontmatter, body, self.project_root
+                selected_ai, frontmatter, body, self.project_root, rewrite_paths=not copy_mode
             )
             body = self._resolve_skill_command_refs(body, registrar, selected_ai, self.project_root)
 

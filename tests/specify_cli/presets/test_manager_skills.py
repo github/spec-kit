@@ -1,5 +1,6 @@
 """Tests for preset skill artifacts in specify_cli.presets._manager_skills."""
 
+import json
 import os
 import shutil
 import warnings
@@ -3300,6 +3301,80 @@ class TestWrapStrategy:
 
         # Preset's scripts must not be overwritten by core
         assert preset_fm["scripts"] == {"sh": "preset-run.sh"}
+
+
+@pytest.mark.parametrize("strategy", ["append", "prepend", "wrap"])
+@pytest.mark.parametrize(
+    ("agent", "mode", "artifact"),
+    [
+        ("claude", True, ".claude/skills/speckit-res-run/SKILL.md"),
+        ("codex", False, ".agents/skills/speckit-res-run/SKILL.md"),
+        ("copilot", False, ".github/agents/speckit.res.run.agent.md"),
+    ],
+)
+def test_preset_composes_extension_copy_mode_command(
+    project_dir, temp_dir, agent, mode, artifact, strategy,
+):
+    from specify_cli.extensions import ExtensionManager
+
+    (project_dir / ".specify/init-options.json").write_text(
+        json.dumps({"ai": agent, "ai_skills": mode, "script": "sh"})
+    )
+    output = project_dir / artifact
+    output.parent.mkdir(parents=True, exist_ok=True)
+    ext = temp_dir / "resource-ext"
+    for folder in ("commands", "references", "scripts"):
+        (ext / folder).mkdir(parents=True)
+    (ext / "references/r.md").write_text("resource")
+    (ext / "scripts/run.sh").write_text("#!/bin/sh\n")
+    (ext / "commands/run.md").write_text(
+        "---\ndescription: Resource\nscripts:\n  sh: scripts/run.sh --json\n---\n\n"
+        "Read references/r.md and run {SCRIPT}.\n"
+    )
+    (ext / "extension.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0",
+        "extension": {"id": "res", "name": "Res", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"commands": [{
+            "name": "speckit.res.run", "file": "commands/run.md",
+            "resources": ["references/r.md", "scripts/run.sh"],
+        }]},
+    }))
+    ExtensionManager(project_dir).install_from_directory(ext, "0.1.0")
+    assert output.is_file()
+
+    preset = temp_dir / "overlay"
+    (preset / "commands").mkdir(parents=True)
+    fragment = "{CORE_TEMPLATE}\n\n" if strategy == "wrap" else ""
+    (preset / "commands/run.md").write_text(
+        f"---\ndescription: Overlay\n---\n\n{fragment}Overlay text. See scripts/project.sh.\n"
+    )
+    (preset / "preset.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0",
+        "preset": {"id": "overlay", "name": "Overlay", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"templates": [{
+            "type": "command", "name": "speckit.res.run",
+            "file": "commands/run.md", "strategy": strategy,
+        }]},
+    }))
+    manager = PresetManager(project_dir)
+    manager.install_from_directory(preset, "0.1.0")
+
+    content = output.read_text()
+    assert "Overlay text." in content
+    assert "See .specify/scripts/project.sh." in content
+    assert (content.index("Overlay text.") < content.index("Read ")) == (strategy == "prepend")
+    if output.name == "SKILL.md":
+        assert "Read references/r.md and run scripts/run.sh --json." in content
+        assert (output.parent / "references/r.md").read_text() == "resource"
+        assert (output.parent / "scripts/run.sh").read_text() == "#!/bin/sh\n"
+    else:
+        assert "Read .specify/extensions/res/references/r.md" in content
+        assert "run .specify/extensions/res/scripts/run.sh --json." in content
+
+    manager.remove("overlay")
+    assert "Overlay text." not in output.read_text()
 
 
 def test_preset_remove_restores_extension_copy_mode_resources(project_dir, temp_dir):
