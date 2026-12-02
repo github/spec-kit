@@ -3382,6 +3382,7 @@ class TestFailedInstallRollsBackNativeOutputs:
         saved_settings = project_dir / "settings.yml"
         saved_settings.write_text("setting: custom\n", encoding="utf-8")
         config.symlink_to(saved_settings)
+        original_target = config.readlink()
         installed = manager.registry.get("test-ext")
         hooks = HookExecutor(project_dir).get_project_config()
         skill = project_dir / ".claude/skills/speckit-test-ext-hello/SKILL.md"
@@ -3393,7 +3394,9 @@ class TestFailedInstallRollsBackNativeOutputs:
         assert manager.registry.get("test-ext") == installed
         assert HookExecutor(project_dir).get_project_config() == hooks
         assert skill.read_bytes() == original
-        assert config.is_symlink() and config.readlink() == saved_settings
+        assert config.is_symlink()
+        assert config.readlink() == original_target
+        assert config.samefile(saved_settings)
         assert saved_settings.read_text(encoding="utf-8") == "setting: custom\n"
         assert "Cannot preserve config" in str(failure.value)
 
