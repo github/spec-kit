@@ -1337,3 +1337,93 @@ def test_create_private_bytes_removes_its_file_after_a_short_write_then_an_error
             helper.create_private_bytes("backup", b"private content\n")
     monkeypatch.undo()
     assert not (tmp_path / "backup").exists()
+
+
+# Windows access-control lists in access()
+
+
+def test_windows_access_rights_map_each_mode_bit():
+    assert _file_handles.windows_access_rights(os.F_OK) == 0
+    assert _file_handles.windows_access_rights(os.R_OK) == 0x1
+    assert _file_handles.windows_access_rights(os.W_OK) == 0x2 | 0x4
+    assert _file_handles.windows_access_rights(os.X_OK) == 0x20
+    assert _file_handles.windows_access_rights(os.R_OK | os.W_OK | os.X_OK) == 0x27
+
+
+def _current_sid() -> str:
+    return _file_handles._windows_current_user_sid()
+
+
+@contextmanager
+def _denied(path, rights):
+    """Deny the current user ``rights`` (icacls letters) on ``path`` for the block."""
+    sid = _current_sid()
+
+    def icacls(*args):
+        result = subprocess.run(
+            ["icacls", str(path), *args], capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    icacls("/deny", f"*{sid}:({rights})")
+    try:
+        yield
+    finally:
+        icacls("/remove:d", f"*{sid}")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
+def test_access_reports_a_directory_whose_acl_denies_creating_entries(tmp_path):
+    directory = tmp_path / "parent"
+    directory.mkdir()
+    with FileHelper(tmp_path) as files:
+        assert files.access("parent", os.W_OK | os.X_OK)
+        with _denied(directory, "WD,AD"):
+            # The deny entry bites even for the elevated CI user.
+            with pytest.raises(PermissionError):
+                (directory / "new").write_bytes(b"x")
+            with pytest.raises(PermissionError):
+                (directory / "sub").mkdir()
+            assert os.access(directory, os.W_OK)  # what access() used to answer
+            assert not files.access("parent", os.W_OK)
+            assert not files.access("parent", os.W_OK | os.X_OK)
+            assert files.access("parent", os.R_OK | os.X_OK)
+            assert files.access("parent", os.F_OK)
+        assert files.access("parent", os.W_OK)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
+def test_access_reports_a_file_whose_acl_denies_writing(tmp_path):
+    path = _seed(tmp_path)
+    with FileHelper(tmp_path) as files, _denied(path, "WD"):
+        with pytest.raises(PermissionError):
+            path.open("r+b").close()
+        assert not files.access(REL, os.W_OK)
+        assert files.access(REL, os.R_OK)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
+def test_access_reports_a_root_whose_acl_denies_creating_entries(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    with FileHelper(root) as files:
+        assert files.access(".", os.W_OK)
+        with _denied(root, "WD,AD"):
+            assert not files.access(".", os.W_OK)
+            assert files.access(".", os.R_OK)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing modes")
+def test_access_does_not_report_a_file_another_program_holds_open_as_denied(tmp_path):
+    import _winapi
+
+    path = _seed(tmp_path)
+    # No sharing at all, as an editor or scanner holding the file can.
+    handle = _winapi.CreateFile(
+        str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0,
+    )
+    try:
+        with FileHelper(tmp_path) as files:
+            assert files.access(REL, os.W_OK)
+    finally:
+        _winapi.CloseHandle(handle)

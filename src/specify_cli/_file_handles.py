@@ -120,6 +120,72 @@ def _windows_entry(parent: int, name: str, *, deleting: bool = False) -> Iterato
         _windows_api().CloseHandle(handle)
 
 
+_ERROR_ACCESS_DENIED = 5
+_ERROR_SHARING_VIOLATION = 32
+
+
+def windows_access_rights(mode: int) -> int:
+    """The file or directory rights an ``os.access`` mode asks for.
+
+    ``R_OK`` is read data or list directory, ``W_OK`` write and append data or
+    add file and subdirectory, ``X_OK`` execute or traverse: the bits are the
+    same for both kinds.
+    """
+    rights = 0x1 if mode & os.R_OK else 0
+    if mode & os.W_OK:
+        rights |= 0x2 | 0x4
+    if mode & os.X_OK:
+        rights |= 0x20
+    return rights
+
+
+def windows_grants(
+    rights: int, *, parent: int | None = None, name: str | None = None,
+    path: Path | None = None, expected: int | None = None,
+) -> bool:
+    """Whether the access-control list of an entry grants ``rights`` to this process.
+
+    The entry is ``name`` opened relative to the ``parent`` handle, or ``path``
+    opened by name, which must have the same identity as the ``expected``
+    handle. Opening with exactly those rights is the check Windows makes for a
+    real open, so it covers deny entries, groups and privileges that a reading
+    of the mode bits or the read-only attribute misses. Another program holding
+    the entry open is not a denial: Windows checks sharing only after access.
+    """
+    kernel = _windows_api()
+    try:
+        if name is not None and parent is not None:
+            handle = _open_windows_child(
+                parent, name, directory=None, access=rights, sharing=0x7, allow_reparse=True,
+            )
+        elif path is not None and expected is not None:
+            import ctypes
+            from ctypes import wintypes
+
+            # FILE_READ_ATTRIBUTES, for the identity check below.
+            handle = kernel.CreateFileW(
+                str(path), rights | 0x80, 0x7, None, 3,  # OPEN_EXISTING
+                0x00200000 | 0x02000000, None,  # OPEN_REPARSE_POINT | BACKUP_SEMANTICS
+            )
+            if handle == wintypes.HANDLE(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+        else:
+            raise ValueError("Pass parent and name, or path and expected")
+    except OSError as error:
+        code = getattr(error, "winerror", None)
+        if code == _ERROR_ACCESS_DENIED:
+            return False
+        if code == _ERROR_SHARING_VIOLATION:
+            return True
+        raise
+    try:
+        if path is not None and _windows_file_id(handle) != _windows_file_id(expected):
+            raise OSError(errno.ESTALE, "The entry was replaced during the access check", str(path))
+    finally:
+        kernel.CloseHandle(handle)
+    return True
+
+
 def _windows_mode(handle: int) -> int:
     import ctypes
 

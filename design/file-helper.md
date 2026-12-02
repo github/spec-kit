@@ -273,8 +273,14 @@ descriptor-relative or change their documented concurrency limitations.
   target. On POSIX it uses the real user and group ids, so it also reports a
   read-only filesystem or a file owned by someone else, which mode bits miss.
   On Windows, `os.access` checks only existence and the read-only attribute,
-  not the DACL, so `W_OK` can be granted where the DACL denies writing. It is
-  advisory, like `stat`.
+  so the entry's DACL is also asked: the leaf is opened relative to its pinned
+  parent (the root by path, then checked to be the established root) with the
+  rights `mode` stands for, the same bits for files and directories: `R_OK`
+  read data or list, `W_OK` write and append data or add file and
+  subdirectory, `X_OK` execute or traverse. A denied open answers `False`; a
+  sharing violation means another program holds the entry open, after access
+  was granted, so it answers `True`. This covers deny entries, group entries
+  and privileges as a real open would. It is advisory, like `stat`.
 - `canonical_root` is the root with OS and link aliases resolved, fixed on
   construction; it is the base that resolved operation paths share.
 - `create_bytes(path, content, mode=0o644)` / `create_text(...)` exclusively
