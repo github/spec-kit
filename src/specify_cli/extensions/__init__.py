@@ -2583,14 +2583,13 @@ class ExtensionManager:
     def _forget_retained_skill_dir(
         self, extension_id: str, skill_subdir: Path
     ) -> None:
-        from ..file_helper import FileHelper
-        from ..integrations._file_changes import changing_file
+        from ..integrations._lifecycle import after_lifecycle_commit
         from ..shared_infra import _exclusive_project_lock
 
         directory = self._retained_skill_dir(skill_subdir)
         if directory is None:
             return
-        key, entry = directory
+        key, _ = directory
         with _exclusive_project_lock(
             self.project_root, ".retained-skill-dirs.lock", context="retained skill records",
         ):
@@ -2598,16 +2597,40 @@ class ExtensionManager:
             record = data.get(extension_id, {}).pop(key, None)
             if record is None:
                 return
-            if len(record) == 6 and self._retained_record_matches(key, entry, record):
-                marker = self._retained_marker_path(key, record[2])
-                try:
-                    with FileHelper(self.project_root) as files, changing_file(
-                        self.project_root / marker, removal=True,
-                    ):
-                        files.delete(marker)
-                except FileNotFoundError:
-                    pass
             self._save_retained_skill_dirs(data)
+        if len(record) == 6:
+            # Rollback can restore the record, but recreating a deleted
+            # marker would change its identity and invalidate that record.
+            after_lifecycle_commit(
+                lambda: self._delete_retained_marker(extension_id, skill_subdir, key, record)
+            )
+
+    def _delete_retained_marker(
+        self, extension_id: str, skill_subdir: Path, key: str, record: List[int | str],
+    ) -> None:
+        import warnings
+
+        from ..file_helper import FileHelper, FileHelperError
+        from ..shared_infra import _exclusive_project_lock
+
+        try:
+            with _exclusive_project_lock(
+                self.project_root, ".retained-skill-dirs.lock", context="retained skill records",
+            ):
+                if self._load_retained_skill_dirs().get(extension_id, {}).get(key) == record:
+                    # A later removal still needs this marker.
+                    return
+                directory = self._retained_skill_dir(skill_subdir)
+                if directory is None or directory[0] != key or not self._retained_record_matches(
+                    key, directory[1], record,
+                ):
+                    return
+                with FileHelper(self.project_root) as files:
+                    files.delete(self._retained_marker_path(key, record[2]))
+        except FileNotFoundError:
+            pass
+        except (OSError, FileHelperError) as exc:
+            warnings.warn(f"Could not remove retained skill marker for '{key}': {exc}", stacklevel=2)
 
     def _extension_owned_skill_names(
         self, skill_names: List[str], extension_id: str

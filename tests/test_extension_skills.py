@@ -3390,6 +3390,44 @@ class TestExtensionSkillUnregistration:
         )
         assert (unrelated / "mine.txt").read_text(encoding="utf-8") == "user"
 
+    def test_failed_reactivation_preserves_retained_marker_for_retry(
+        self, project_dir, temp_dir, monkeypatch,
+    ):
+        from specify_cli.integrations._lifecycle import _journalled
+
+        monkeypatch.setattr(ExtensionManager, "_retained_birth_time", staticmethod(lambda _: 0))
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+        directory = project_dir / ".augment/skills/speckit-test-ext-hello"
+        skill = directory / "SKILL.md"
+        expected = skill.read_bytes()
+        notes = directory / "notes.md"
+        notes.write_text("Personal notes", encoding="utf-8")
+        manager.unregister_agent_artifacts("auggie")
+        marker, = directory.glob(".specify-retained-*")
+        record = manager._retained_skill_dirs_file()
+        saved_record = record.read_bytes()
+        original_marker = marker.stat()
+
+        with pytest.raises(RuntimeError, match="reactivation failed"):
+            with _journalled(project_dir, [], [], {"retained": False}):
+                ExtensionManager(project_dir).register_enabled_extensions_for_agent("auggie")
+                assert skill.read_bytes() == expected
+                raise RuntimeError("reactivation failed")
+
+        assert not skill.exists()
+        assert record.read_bytes() == saved_record
+        assert os.path.samestat(marker.stat(), original_marker)
+        assert ExtensionManager(project_dir)._is_retained_skill_dir("test-ext", directory)
+        with _journalled(project_dir, [], [], {"retained": False}):
+            ExtensionManager(project_dir).register_enabled_extensions_for_agent("auggie")
+            assert marker.is_file()
+        assert skill.read_bytes() == expected
+        assert notes.read_text(encoding="utf-8") == "Personal notes"
+        assert not marker.exists()
+        assert not record.exists()
+
     @pytest.mark.parametrize(
         ("reuse_inode", "marker"),
         [(False, None), (True, None), (True, "missing"), (True, "copied")],
