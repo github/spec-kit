@@ -3406,10 +3406,14 @@ class TestExtensionSkillUnregistration:
         assert "speckit-test-ext-hello" not in manager.registry.get("test-ext")["registered_skills"]
 
     @pytest.mark.parametrize("failure_stage", ["lock", "write"])
+    @pytest.mark.parametrize("tracking", [False, True], ids=["unobserved", "tracking-only"])
     def test_remove_preserves_skill_when_retained_record_fails(
-        self, project_dir, temp_dir, monkeypatch, failure_stage
+        self, project_dir, temp_dir, monkeypatch, failure_stage, tracking
     ):
+        from contextlib import nullcontext
+
         from specify_cli import shared_infra
+        from specify_cli.extensions._skill_resources import track_skill_resource_writes
 
         _create_init_options(project_dir, ai="auggie", ai_skills=True)
         source = _create_extension_dir(temp_dir)
@@ -3429,7 +3433,8 @@ class TestExtensionSkillUnregistration:
                 patch.setattr(shared_infra, "_exclusive_project_lock", deny)
             else:
                 patch.setattr(manager, "_save_retained_skill_dirs", deny)
-            with pytest.raises(OSError, match="retained record unavailable"):
+            observer = track_skill_resource_writes() if tracking else nullcontext()
+            with observer, pytest.raises(OSError, match="retained record unavailable"):
                 manager.remove("test-ext")
 
         assert manager.registry.is_installed("test-ext")

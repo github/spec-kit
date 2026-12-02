@@ -2330,8 +2330,8 @@ class ExtensionManager:
             integration away and back, even in another process — may
             recreate the skill beside the user's files.
         """
-        from ..integrations._file_changes import file_change_observer, unlink_in_directory
-        from ..integrations._lifecycle import _journalled
+        from ..integrations._file_changes import unlink_in_directory
+        from ..integrations._lifecycle import _journalled, lifecycle_owns_rollback
         from ._skill_resources import locate_skills_dir
 
         removed_owned: List[Path] = []
@@ -2343,7 +2343,7 @@ class ExtensionManager:
                 return
             directory, root = located
             transaction = contextlib.nullcontext()
-            if root == project and file_change_observer.get() is None:
+            if root == project and not lifecycle_owns_rollback():
                 # Restore SKILL.md if recording its retained directory fails.
                 transaction = _journalled(root, [], [], {"retained": False}, initial={})
             with transaction:
