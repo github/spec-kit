@@ -518,6 +518,16 @@ def test_unreadable_handler_report_and_unknown_format(tmp_path, installed, monke
     assert "upgrade" not in error
 
 
+def test_unreadable_registered_native_config_reports_repair(tmp_path, installed, monkeypatch):
+    monkeypatch.setattr(type(installed), "installed_event_handlers", IntegrationBase.installed_event_handlers)
+    monkeypatch.setitem(_EVENT_HANDLER_READERS, installed.events_format, lambda *_: None)
+
+    error = context_delivery_error(installed, tmp_path)
+
+    assert "native events config '.fake/hooks.json' could not be read" in error
+    assert "Fix '.fake/hooks.json' or move it aside, then run 'specify integration upgrade fake-context'." in error
+
+
 def test_installed_handlers_must_be_a_list(tmp_path, installed, monkeypatch):
     monkeypatch.setattr(installed, "installed_event_handlers", lambda root: {"session_start": ADDITIONAL_CONTEXT_HANDLER})
     assert "outdated" in context_delivery_error(installed, tmp_path)

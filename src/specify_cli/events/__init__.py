@@ -1132,7 +1132,15 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
                 else:
                     handlers = integration.installed_event_handlers(project_root)
                     if handlers is None:
-                        reason = "the integration cannot report installed handlers"
+                        config_file = getattr(integration, "events_config_file", None)
+                        if config_file and getattr(integration, "events_format", None) in _EVENT_HANDLER_READERS:
+                            reason = f"the native events config {config_file!r} could not be read"
+                            remedy = (
+                                f"Fix {config_file!r} or move it aside, then run "
+                                f"'specify integration upgrade {integration.key}'."
+                            )
+                        else:
+                            reason = "the integration cannot report installed handlers"
                     else:
                         try:
                             with FileHelper(project_root) as files:
@@ -2674,10 +2682,9 @@ def _drop_marked_entries(entries: list) -> list:
 def _load_user_json(path: Path) -> dict | None:
     """Load a user-owned JSON file, aborting (None) on read/parse failure (#22/#23).
 
-    Returns the parsed dict, or ``None`` when the file is missing or cannot be
-    read or parsed (e.g. JSONC with comments, a temporarily malformed JSON
-    document, or an unreadable path). Callers must skip the merge rather than
-    resetting user content to ``{}``.
+    Returns the parsed dict, ``{}`` when the file is missing, or ``None`` when
+    the file cannot be read or parsed as a JSON object. On ``None``, callers
+    must skip the merge rather than resetting user content to ``{}``.
     """
     if not path.exists():
         return {}
