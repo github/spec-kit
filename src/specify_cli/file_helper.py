@@ -8,7 +8,6 @@ import stat
 import sys
 import tempfile
 import time
-import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
@@ -32,8 +31,9 @@ _DELETE_DIR_FD_SUPPORTED = (
     and os.scandir in os.supports_fd
 )
 _DELETE_DIRECTORY_CACHE_SIZE = 8
-# Wrapping os.open must not change the underlying platform capability.
+# Wrapping os.open or os.listdir must not change the underlying platform capability.
 _POSIX_OPEN = os.open
+_POSIX_LISTDIR = os.listdir
 
 
 def _strip_extended_length_prefix(path: _PathType) -> _PathType:
@@ -324,14 +324,23 @@ class _ScopedDirectory:
         self._require_open()
         self._component(name)
         path = self.path / name
-        temporary = f".{name}.{uuid.uuid4().hex}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         if self.fd is None:
-            tmp_path = self.path / temporary
             validate(path)
             self._validate_fallback(path, on_policy_error=validate)
+            for _ in range(10):
+                temporary = f".{name}.{secrets.token_hex(4)}.tmp"
+                tmp_path = self.path / temporary
+                try:
+                    fd = os.open(tmp_path, flags, mode)
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise FileExistsError(
+                    errno.EEXIST, "Could not allocate a staging file", str(path)
+                )
             try:
-                fd = os.open(tmp_path, flags, mode)
                 try:
                     stream = os.fdopen(fd, "w", encoding="utf-8", errors=errors)
                 except BaseException:
@@ -362,7 +371,17 @@ class _ScopedDirectory:
                 raise
             return
 
-        fd = os.open(temporary, flags, mode, dir_fd=self.fd)
+        for _ in range(10):
+            temporary = f".{name}.{secrets.token_hex(4)}.tmp"
+            try:
+                fd = os.open(temporary, flags, mode, dir_fd=self.fd)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise FileExistsError(
+                errno.EEXIST, "Could not allocate a staging file", str(path)
+            )
         try:
             try:
                 stream = os.fdopen(fd, "w", encoding="utf-8", errors=errors)
@@ -499,10 +518,25 @@ class FileHelper:
             logical = root if suffix == Path(".") else root / suffix
             setattr(exc, attr, str(logical))
 
+    @staticmethod
+    def _supports_scoped_descriptors() -> bool:
+        """Return whether POSIX dir_fd primitives needed by _ScopedDirectory exist."""
+        supports_dir_fd = getattr(os, "supports_dir_fd", ())
+        supports_fd = getattr(os, "supports_fd", ())
+        return (
+            hasattr(os, "O_DIRECTORY")
+            and hasattr(os, "O_NOFOLLOW")
+            and _POSIX_OPEN in supports_dir_fd
+            and os.rename in supports_dir_fd
+            and os.unlink in supports_dir_fd
+            and os.mkdir in supports_dir_fd
+            and _POSIX_LISTDIR in supports_fd
+        )
+
     @contextmanager
     def _open_scoped_directory(
         self, parts: tuple[str, ...], *, create: bool, readable: bool,
-        descriptor_access: bool, on_open_error=None, logical_root: Path | None = None,
+        on_open_error=None, logical_root: Path | None = None,
     ) -> Iterator[_ScopedDirectory]:
         """Open a deny-mode directory, retaining its descriptor when available."""
         self._require_open()
@@ -516,7 +550,7 @@ class FileHelper:
         if root.absolute() != self.root:
             raise PathEscapeError(f"Scoped directory root does not match {self.root}: {root}")
         lifetime = _DirectoryLifetime()
-        if not descriptor_access:
+        if not self._supports_scoped_descriptors():
             destination = self._scoped_path(
                 Path(*parts), logical_path=root.joinpath(*parts), allow_missing=create
             )

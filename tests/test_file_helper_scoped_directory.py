@@ -7,32 +7,33 @@ from pathlib import Path
 
 import pytest
 
+from specify_cli import file_helper
 from specify_cli.file_helper import (
     FileHelper, FileHelperError, PathEscapeError, SymlinkDeniedError,
     UnsupportedPathError, _ScopedDirectory,
 )
 
 
-def _supports_descriptors():
-    return (
-        hasattr(os, "O_DIRECTORY")
-        and hasattr(os, "O_NOFOLLOW")
-        and {os.open, os.rename, os.unlink, os.mkdir} <= os.supports_dir_fd
-        and os.listdir in os.supports_fd
-    )
+def _configure_descriptors(monkeypatch, descriptors: bool) -> None:
+    if descriptors:
+        if not FileHelper._supports_scoped_descriptors():
+            pytest.skip("directory descriptors are unavailable")
+    else:
+        monkeypatch.setattr(
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+        )
 
 
 @pytest.mark.parametrize("descriptors", [False, True])
-def test_scoped_directory_operations_and_handle_lifetime(tmp_path, descriptors):
-    if descriptors and not _supports_descriptors():
-        pytest.skip("directory descriptors are unavailable")
+def test_scoped_directory_operations_and_handle_lifetime(tmp_path, monkeypatch, descriptors):
+    _configure_descriptors(monkeypatch, descriptors)
     root = tmp_path / "project"
     root.mkdir()
     validations = []
     with FileHelper(root) as files:
         anchor = files._root_anchor
         with files._open_scoped_directory(
-            ("runs",), create=True, readable=True, descriptor_access=descriptors,
+            ("runs",), create=True, readable=True,
         ) as runs:
             runs_fd = runs.fd
             runs.mkdir("run-1")
@@ -77,7 +78,7 @@ def test_scoped_directory_rejects_non_components(tmp_path, name):
     with FileHelper(tmp_path) as files:
         with pytest.raises(PathEscapeError):
             with files._open_scoped_directory(
-                (name,), create=True, readable=False, descriptor_access=False,
+                (name,), create=True, readable=False,
             ):
                 pass
 
@@ -86,7 +87,7 @@ def test_scoped_directory_requires_nonempty_path(tmp_path):
     with FileHelper(tmp_path) as files:
         with pytest.raises(FileHelperError, match="path below the root"):
             with files._open_scoped_directory(
-                (), create=False, readable=True, descriptor_access=False,
+                (), create=False, readable=True,
             ):
                 pass
 
@@ -94,7 +95,7 @@ def test_scoped_directory_requires_nonempty_path(tmp_path):
 def test_scoped_directory_cannot_outlive_file_helper(tmp_path):
     with FileHelper(tmp_path) as files:
         with files._open_scoped_directory(
-            ("runs",), create=True, readable=True, descriptor_access=False,
+            ("runs",), create=True, readable=True,
         ) as runs:
             files.close()
             with pytest.raises(FileHelperError, match="FileHelper is closed"):
@@ -105,13 +106,13 @@ def test_scoped_directory_requires_deny_policy(tmp_path):
     with FileHelper(tmp_path, allow_symlinks=True) as files:
         with pytest.raises(FileHelperError, match="deny mode"):
             with files._open_scoped_directory(
-                ("runs",), create=True, readable=False, descriptor_access=False,
+                ("runs",), create=True, readable=False,
             ):
                 pass
     assert not (tmp_path / "runs").exists()
 
 
-@pytest.mark.skipif(not _supports_descriptors(), reason="directory descriptors are unavailable")
+@pytest.mark.skipif(not FileHelper._supports_scoped_descriptors(), reason="directory descriptors are unavailable")
 def test_scoped_directory_closes_traversal_descriptor_on_open_failure(tmp_path, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()
@@ -125,7 +126,7 @@ def test_scoped_directory_closes_traversal_descriptor_on_open_failure(tmp_path, 
         monkeypatch.setattr(_ScopedDirectory, "_open", fail)
         with pytest.raises(OSError, match="open failed"):
             with files._open_scoped_directory(
-                ("missing",), create=False, readable=False, descriptor_access=True,
+                ("missing",), create=False, readable=False,
             ):
                 pass
         assert len(opened) == 1
@@ -134,7 +135,7 @@ def test_scoped_directory_closes_traversal_descriptor_on_open_failure(tmp_path, 
         assert exc.value.errno == errno.EBADF
 
 
-@pytest.mark.skipif(not _supports_descriptors(), reason="directory descriptors are unavailable")
+@pytest.mark.skipif(not FileHelper._supports_scoped_descriptors(), reason="directory descriptors are unavailable")
 def test_scoped_directory_reuses_retained_root(tmp_path, monkeypatch):
     root = tmp_path / "project"
     (root / "runs").mkdir(parents=True)
@@ -150,14 +151,14 @@ def test_scoped_directory_reuses_retained_root(tmp_path, monkeypatch):
 
         monkeypatch.setattr(os, "dup", record_dup)
         with files._open_scoped_directory(
-            ("runs",), create=False, readable=True, descriptor_access=True,
+            ("runs",), create=False, readable=True,
         ) as runs:
             assert runs.list_names() == []
         assert duplicated == [files._root_anchor]
         os.fstat(files._root_anchor)
 
 
-@pytest.mark.skipif(not _supports_descriptors(), reason="directory descriptors are unavailable")
+@pytest.mark.skipif(not FileHelper._supports_scoped_descriptors(), reason="directory descriptors are unavailable")
 def test_scoped_open_cannot_follow_link_even_with_unsafe_flags(tmp_path):
     root = tmp_path / "project"
     (root / "runs").mkdir(parents=True)
@@ -170,7 +171,7 @@ def test_scoped_open_cannot_follow_link_even_with_unsafe_flags(tmp_path):
 
     with FileHelper(root) as files:
         with files._open_scoped_directory(
-            ("runs",), create=False, readable=False, descriptor_access=True,
+            ("runs",), create=False, readable=False,
         ) as runs:
             with pytest.raises(OSError):
                 runs._open("linked", os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
@@ -178,14 +179,15 @@ def test_scoped_open_cannot_follow_link_even_with_unsafe_flags(tmp_path):
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are unavailable")
-def test_scoped_fallback_preflight_keeps_existing_special_file_behavior(tmp_path):
+def test_scoped_fallback_preflight_keeps_existing_special_file_behavior(tmp_path, monkeypatch):
+    _configure_descriptors(monkeypatch, False)
     root = tmp_path / "project"
     (root / "runs").mkdir(parents=True)
     fifo = root / "runs/fifo"
     os.mkfifo(fifo)
     with FileHelper(root) as files:
         with files._open_scoped_directory(
-            ("runs",), create=False, readable=True, descriptor_access=False,
+            ("runs",), create=False, readable=True,
         ) as runs:
             runs._validate_fallback(fifo)
         with pytest.raises(UnsupportedPathError, match="Unsupported filesystem object"):
@@ -193,15 +195,16 @@ def test_scoped_fallback_preflight_keeps_existing_special_file_behavior(tmp_path
 
 
 @pytest.mark.parametrize("kind", ["file", "fifo"])
-def test_scoped_fallback_reports_logical_path_for_non_directory_parent(tmp_path, kind):
+def test_scoped_fallback_reports_logical_path_for_non_directory_parent(tmp_path, monkeypatch, kind):
     if kind == "fifo" and not hasattr(os, "mkfifo"):
         pytest.skip("FIFOs are unavailable")
+    _configure_descriptors(monkeypatch, False)
     root = tmp_path / "project"
     runs_path = root / "runs"
     runs_path.mkdir(parents=True)
     with FileHelper(root) as files:
         with files._open_scoped_directory(
-            ("runs",), create=False, readable=True, descriptor_access=False,
+            ("runs",), create=False, readable=True,
         ) as runs:
             runs_path.rename(root / "detached-runs")
             if kind == "fifo":
@@ -215,9 +218,8 @@ def test_scoped_fallback_reports_logical_path_for_non_directory_parent(tmp_path,
 
 
 @pytest.mark.parametrize("descriptors", [False, True])
-def test_scoped_directory_atomic_failure_closes_and_cleans(tmp_path, descriptors):
-    if descriptors and not _supports_descriptors():
-        pytest.skip("directory descriptors are unavailable")
+def test_scoped_directory_atomic_failure_closes_and_cleans(tmp_path, monkeypatch, descriptors):
+    _configure_descriptors(monkeypatch, descriptors)
     root = tmp_path / "project"
     root.mkdir()
     (root / "runs").mkdir()
@@ -230,7 +232,7 @@ def test_scoped_directory_atomic_failure_closes_and_cleans(tmp_path, descriptors
 
     with FileHelper(root) as files:
         with files._open_scoped_directory(
-            ("runs",), create=False, readable=False, descriptor_access=descriptors,
+            ("runs",), create=False, readable=False,
         ) as runs:
             with pytest.raises(OSError, match="write failed"):
                 runs.atomic_write_text("state.json", fail, validate=lambda path: None)
@@ -240,15 +242,14 @@ def test_scoped_directory_atomic_failure_closes_and_cleans(tmp_path, descriptors
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits are required")
 @pytest.mark.parametrize("descriptors", [False, True])
-def test_scoped_atomic_mode_respects_umask(tmp_path, descriptors):
-    if descriptors and not _supports_descriptors():
-        pytest.skip("directory descriptors are unavailable")
+def test_scoped_atomic_mode_respects_umask(tmp_path, monkeypatch, descriptors):
+    _configure_descriptors(monkeypatch, descriptors)
     root = tmp_path / "project"
     root.mkdir()
     (root / "runs").mkdir()
     with FileHelper(root) as files:
         with files._open_scoped_directory(
-            ("runs",), create=False, readable=False, descriptor_access=descriptors,
+            ("runs",), create=False, readable=False,
         ) as runs:
             previous = os.umask(0o400)
             try:
@@ -258,7 +259,8 @@ def test_scoped_atomic_mode_respects_umask(tmp_path, descriptors):
     assert stat.S_IMODE((root / "runs/state.json").stat().st_mode) == 0o200
 
 
-def test_fallback_scoped_directory_rejects_symlinked_entries(tmp_path):
+def test_fallback_scoped_directory_rejects_symlinked_entries(tmp_path, monkeypatch):
+    _configure_descriptors(monkeypatch, False)
     root = tmp_path / "project"
     runs_path = root / "runs"
     runs_path.mkdir(parents=True)
@@ -274,7 +276,7 @@ def test_fallback_scoped_directory_rejects_symlinked_entries(tmp_path):
 
     with FileHelper(root) as files:
         with files._open_scoped_directory(
-            ("runs",), create=False, readable=True, descriptor_access=False,
+            ("runs",), create=False, readable=True,
         ) as runs:
             with pytest.raises(SymlinkDeniedError):
                 runs.open_text("state.json", "w", encoding="utf-8")
@@ -297,7 +299,7 @@ def test_scoped_directory_rejects_mismatched_logical_root(tmp_path):
     with FileHelper(root) as files:
         with pytest.raises(PathEscapeError, match="does not match"):
             with files._open_scoped_directory(
-                ("runs",), create=True, readable=False, descriptor_access=False,
+                ("runs",), create=True, readable=False,
                 logical_root=tmp_path / "outside",
             ):
                 pass
@@ -305,9 +307,8 @@ def test_scoped_directory_rejects_mismatched_logical_root(tmp_path):
 
 
 @pytest.mark.parametrize("descriptors", [False, True])
-def test_scoped_atomic_write_text_mode_and_errors(tmp_path, descriptors):
-    if descriptors and not _supports_descriptors():
-        pytest.skip("directory descriptors are unavailable")
+def test_scoped_atomic_write_text_mode_and_errors(tmp_path, monkeypatch, descriptors):
+    _configure_descriptors(monkeypatch, descriptors)
     root = tmp_path / "project"
     root.mkdir()
     (root / "runs").mkdir()
@@ -316,7 +317,7 @@ def test_scoped_atomic_write_text_mode_and_errors(tmp_path, descriptors):
 
     with FileHelper(root) as files:
         with files._open_scoped_directory(
-            ("runs",), create=False, readable=False, descriptor_access=descriptors,
+            ("runs",), create=False, readable=False,
         ) as runs:
             with pytest.raises(UnicodeEncodeError):
                 runs.atomic_write_text(
@@ -365,6 +366,7 @@ def test_scoped_fallback_mkdir_reports_logical_root_path(
 ):
     if leaf_kind == "fifo" and not hasattr(os, "mkfifo"):
         pytest.skip("FIFOs are unavailable")
+    _configure_descriptors(monkeypatch, False)
 
     if root_kind == "alias":
         probe = tmp_path / ".symlink-probe"
@@ -395,7 +397,6 @@ def test_scoped_fallback_mkdir_reports_logical_root_path(
                 (".specify", "workflows", "runs"),
                 create=True,
                 readable=False,
-                descriptor_access=False,
                 logical_root=logical_root,
             ):
                 pass
@@ -404,7 +405,7 @@ def test_scoped_fallback_mkdir_reports_logical_root_path(
 
 
 def test_scoped_directory_open_text_allows_wrapped_os_open(tmp_path, monkeypatch):
-    if not _supports_descriptors():
+    if not FileHelper._supports_scoped_descriptors():
         pytest.skip("directory descriptors are unavailable")
     root = tmp_path / "project"
     (root / "runs").mkdir(parents=True)
@@ -416,10 +417,11 @@ def test_scoped_directory_open_text_allows_wrapped_os_open(tmp_path, monkeypatch
         return original_open(*args, **kwargs)
 
     monkeypatch.setattr(os, "open", recording_open)
+    assert FileHelper._supports_scoped_descriptors() is True
 
     with FileHelper(root) as files:
         with files._open_scoped_directory(
-            ("runs",), create=False, readable=False, descriptor_access=True,
+            ("runs",), create=False, readable=False,
         ) as runs:
             with runs.open_text("log.jsonl", "a", encoding="utf-8") as stream:
                 stream.write("entry\n")
@@ -428,3 +430,112 @@ def test_scoped_directory_open_text_allows_wrapped_os_open(tmp_path, monkeypatch
 
     assert content == "entry\n"
     assert any(dir_fd is not None for _, dir_fd in recorded_opens)
+
+
+@pytest.mark.parametrize("descriptors", [False, True])
+def test_scoped_atomic_write_text_uses_short_staging_names_and_retries_collisions(
+    tmp_path, monkeypatch, descriptors
+):
+    _configure_descriptors(monkeypatch, descriptors)
+    root = tmp_path / "project"
+    (root / "runs").mkdir(parents=True)
+    existing = root / "runs/.inputs.json.00000000.tmp"
+    existing.write_text("keep", encoding="utf-8")
+
+    sizes = []
+    tokens = iter(["00000000", "11111111"])
+
+    def fake_token_hex(nbytes):
+        sizes.append(nbytes)
+        return next(tokens)
+
+    monkeypatch.setattr(file_helper.secrets, "token_hex", fake_token_hex)
+
+    original_open = os.open
+    staged_names = []
+
+    def recording_open(path, *args, **kwargs):
+        if str(path).endswith(".tmp"):
+            staged_names.append(Path(path).name)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording_open)
+
+    with FileHelper(root) as files:
+        with files._open_scoped_directory(
+            ("runs",), create=False, readable=False,
+        ) as runs:
+            runs.atomic_write_text(
+                "inputs.json",
+                lambda stream: stream.write('{"ok": true}'),
+                validate=lambda path: None,
+            )
+
+    assert sizes == [4, 4]
+    assert staged_names == [
+        ".inputs.json.00000000.tmp",
+        ".inputs.json.11111111.tmp",
+    ]
+    assert len(staged_names[-1]) == 25
+    assert 220 + 1 + len(staged_names[-1]) < 260
+    assert existing.read_text(encoding="utf-8") == "keep"
+    assert (root / "runs/inputs.json").read_text(encoding="utf-8") == '{"ok": true}'
+    assert set((root / "runs").iterdir()) == {existing, root / "runs/inputs.json"}
+
+
+@pytest.mark.parametrize("descriptors", [False, True])
+def test_scoped_atomic_write_text_collision_exhaustion_preserves_entries(
+    tmp_path, monkeypatch, descriptors
+):
+    _configure_descriptors(monkeypatch, descriptors)
+    root = tmp_path / "project"
+    (root / "runs").mkdir(parents=True)
+    existing = root / "runs/.state.json.00000000.tmp"
+    existing.write_text("keep", encoding="utf-8")
+    target = root / "runs/state.json"
+    target.write_text("old", encoding="utf-8")
+
+    monkeypatch.setattr(file_helper.secrets, "token_hex", lambda _: "00000000")
+
+    with FileHelper(root) as files:
+        with files._open_scoped_directory(
+            ("runs",), create=False, readable=False,
+        ) as runs:
+            with pytest.raises(FileExistsError) as exc:
+                runs.atomic_write_text(
+                    "state.json",
+                    lambda stream: stream.write("new"),
+                    validate=lambda path: None,
+                )
+
+    assert exc.value.errno == errno.EEXIST
+    assert existing.read_text(encoding="utf-8") == "keep"
+    assert target.read_text(encoding="utf-8") == "old"
+    assert set((root / "runs").iterdir()) == {existing, target}
+
+
+def test_scoped_directory_owns_descriptor_capability_probe(tmp_path, monkeypatch):
+    import inspect
+    from specify_cli.workflows.engine import RunState
+
+    assert "descriptor_access" not in inspect.signature(
+        FileHelper._open_scoped_directory
+    ).parameters
+    assert not hasattr(RunState, "_supports_descriptor_access")
+
+    root = tmp_path / "project"
+    root.mkdir()
+    if FileHelper._supports_scoped_descriptors():
+        with FileHelper(root) as files:
+            with files._open_scoped_directory(
+                ("runs",), create=True, readable=True
+            ) as runs:
+                assert runs.fd is not None
+
+    monkeypatch.setattr(os, "supports_dir_fd", set())
+    assert FileHelper._supports_scoped_descriptors() is False
+    with FileHelper(root) as files:
+        with files._open_scoped_directory(
+            ("runs",), create=True, readable=True
+        ) as runs:
+            assert runs.fd is None

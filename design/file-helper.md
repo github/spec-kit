@@ -86,9 +86,9 @@ Persisted workflow runs under `.specify/workflows/runs` are likewise an
 always-deny managed-storage boundary. `RunState` uses `FileHelper`'s entry
 classification, internal scoped directory owner, and Windows handle-backed
 reads. On descriptor-capable platforms the scoped owner retains the opened
-directory during creation, enumeration, atomic artifact replacement (owner-only
-for state and inputs, umask-filtered for workflow snapshots), and append-only
-log writes. The run layer retains its labels, serialization,
+directory during creation, enumeration, in-place workflow snapshot writes,
+owner-only atomic JSON replacement, and append-only log writes. The run layer
+retains its labels, serialization,
 locking, and error mapping. Descriptor-free operations validate their paths
 before accessing them, but cannot prevent concurrent pathname replacement.
 
@@ -238,9 +238,11 @@ descriptor-relative or change their documented concurrency limitations.
   on an explicitly closed helper raise `FileHelperError`.
 - The internal deny-only scoped directory owner supports run-storage directory
   creation, enumeration, child opens, text opens, and atomic text replacement.
-  On POSIX it duplicates the helper's retained root descriptor when available,
-  and opens each child without following links. The caller maps open failures
-  to domain errors but does not choose how the filesystem open is performed.
+  On POSIX platforms supporting the required directory-descriptor primitives,
+  it duplicates the helper's retained root descriptor when available and opens
+  each child without following links. `FileHelper` probes descriptor capability
+  internally; the caller maps open failures to domain errors without choosing
+  how the filesystem open is performed.
   Its pathname fallback rechecks policy but is not race-free. Owners become
   unusable on context exit. This internal boundary does not change the existing
   public `mkdir`, `iterdir`, or `write_bytes` contracts below.

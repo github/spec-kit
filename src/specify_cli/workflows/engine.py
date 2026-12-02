@@ -27,8 +27,7 @@ from typing import Any
 import yaml
 
 from ..file_helper import (
-    _POSIX_OPEN, FileHelper, SymlinkDeniedError, UnsupportedPathError,
-    _ScopedDirectory,
+    FileHelper, SymlinkDeniedError, UnsupportedPathError, _ScopedDirectory,
 )
 from ..integration_state import (
     default_integration_key,
@@ -738,26 +737,6 @@ class RunState:
         return mode
 
     @staticmethod
-    def _supports_descriptor_access() -> bool:
-        """Return whether POSIX dir_fd primitives needed beyond FileHelper exist.
-
-        FileHelper provides entry classification and Windows handle-backed
-        reads, while persisted runs use descriptor-anchored directory creation,
-        run enumeration, atomic snapshot and 0600 JSON replacement, and log
-        appends when the platform supports those dir_fd operations.
-        """
-        supports_dir_fd = getattr(os, "supports_dir_fd", ())
-        return (
-            hasattr(os, "O_DIRECTORY")
-            and hasattr(os, "O_NOFOLLOW")
-            and _POSIX_OPEN in supports_dir_fd
-            and os.rename in supports_dir_fd
-            and os.unlink in supports_dir_fd
-            and os.mkdir in supports_dir_fd
-            and os.listdir in os.supports_fd
-        )
-
-    @staticmethod
     def _report_open_error(
         exc: OSError, *, dir_fd: int, label: str, path: Path
     ) -> None:
@@ -789,7 +768,7 @@ class RunState:
     ):
         """Walk storage ancestors relative to the trusted project directory."""
         cls._validate_runs_path(project_root)
-        descriptor_access = cls._supports_descriptor_access()
+        descriptor_access = FileHelper._supports_scoped_descriptors()
         runs_path = project_root / ".specify" / "workflows" / "runs"
         if create:
             try:
@@ -823,10 +802,10 @@ class RunState:
             with files:
                 with files._open_scoped_directory(
                     (".specify", "workflows", "runs"), create=create,
-                    readable=readable, descriptor_access=descriptor_access,
-                    on_open_error=storage_open_error, logical_root=project_root,
+                    readable=readable, on_open_error=storage_open_error,
+                    logical_root=project_root,
                 ) as runs:
-                    if not descriptor_access:
+                    if runs.fd is None:
                         cls._validate_runs_path(project_root)
                     yield runs
         except (SymlinkDeniedError, UnsupportedPathError):
@@ -1150,7 +1129,10 @@ class RunState:
         artifacts (``workflow.yml``, ``state.json``, ``inputs.json``) are
         preflighted before creating directories or mutating any file so a
         symlinked ``state.json`` or ``inputs.json`` cannot leave an updated
-        ``workflow.yml`` paired with stale state.
+        ``workflow.yml`` paired with stale state. The snapshot is serialized
+        before the existing file is opened and then rewritten in place, so
+        serialization errors leave it untouched and an existing snapshot keeps
+        its permissions.
         """
         with self._lock:
             if self._checkpoint_failed:
@@ -1176,11 +1158,16 @@ class RunState:
                         dir_fd=run_fd.fd,
                     )
 
-                self._atomic_write_yaml(
-                    run_fd.path / "workflow.yml",
-                    definition.data,
-                    dir_fd=run_fd,
+                snapshot = yaml.safe_dump(
+                    definition.data, sort_keys=False, allow_unicode=True
                 )
+                with self._open_artifact(
+                    run_fd.path / "workflow.yml",
+                    "w",
+                    dir_fd=run_fd,
+                    encoding="utf-8",
+                ) as f:
+                    f.write(snapshot)
 
                 previous_run_dir = self._active_run_dir
                 self._active_run_dir = run_fd
@@ -1246,22 +1233,6 @@ class RunState:
             validate=RunState._validate_fallback_path,
         )
 
-    @staticmethod
-    def _atomic_write_yaml(
-        path: Path, data: dict[str, Any], *, dir_fd: _ScopedDirectory | None = None
-    ) -> None:
-        """Write *data* as YAML to *path* atomically with standard umask mode."""
-        directory = dir_fd or _ScopedDirectory(path.parent, None)
-        directory.atomic_write_text(
-            path.name,
-            lambda stream: yaml.safe_dump(
-                data, stream, sort_keys=False, allow_unicode=True
-            ),
-            validate=RunState._validate_fallback_path,
-            mode=0o666,
-            errors="strict",
-        )
-
     @classmethod
     def load(cls, run_id: str, project_root: Path) -> RunState:
         """Load a run state from disk.
@@ -1289,7 +1260,7 @@ class RunState:
             msg = f"Run state not found: {state_path}"
             raise FileNotFoundError(msg)
         except NotADirectoryError as exc:
-            if not cls._supports_descriptor_access():
+            if not FileHelper._supports_scoped_descriptors():
                 raise NotADirectoryError(
                     errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(state_path)
                 ) from exc

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from specify_cli.file_helper import FileHelper
 from tests.specify_cli.workflows.helpers import skip_unless_symlinks_supported
 
 
@@ -33,11 +34,10 @@ def _state(project_dir, run_id="run-1"):
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits are required")
 @pytest.mark.parametrize("portable", [False, True])
 def test_state_and_input_writes_are_owner_only(project_dir, monkeypatch, portable):
-    from specify_cli.workflows.engine import RunState
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
     original_dump = json.dump
     temporary_modes = []
@@ -72,11 +72,10 @@ def test_state_and_input_writes_are_owner_only(project_dir, monkeypatch, portabl
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits are required")
 @pytest.mark.parametrize("portable", [False, True])
 def test_checkpoint_creation_respects_restrictive_umask(project_dir, monkeypatch, portable):
-    from specify_cli.workflows.engine import RunState
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
     run_dir = _run_dir(project_dir)
     previous_umask = os.umask(0o400)
@@ -95,7 +94,7 @@ def test_missing_project_root_reads_do_not_create_it(project_dir, monkeypatch, p
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
     root = project_dir / "missing" / "project"
     state = _state(root)
@@ -135,7 +134,7 @@ def test_relative_project_root_preserves_logical_artifact_path(tmp_path, monkeyp
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
     monkeypatch.chdir(tmp_path)
     root = Path("relative-project")
@@ -156,13 +155,12 @@ def test_workflow_operations_use_portable_storage_fallback(
 ):
     from specify_cli.workflows.base import RunStatus
     from specify_cli.workflows.engine import (
-        RunState,
         WorkflowDefinition,
         WorkflowEngine,
     )
 
     monkeypatch.setattr(
-        RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
     )
     definition = WorkflowDefinition.from_string(
         """
@@ -198,7 +196,7 @@ def test_portable_storage_fallback_rechecks_artifact_symlinks(
     from specify_cli.workflows.engine import RunState
 
     monkeypatch.setattr(
-        RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
     )
     state = _state(project_dir)
     state.save()
@@ -222,11 +220,8 @@ def test_portable_storage_fallback_rechecks_artifact_symlinks(
 def test_portable_late_artifact_symlink_keeps_workflow_error_label(
     project_dir, tmp_path, monkeypatch
 ):
-    from specify_cli.file_helper import FileHelper
-    from specify_cli.workflows.engine import RunState
-
     monkeypatch.setattr(
-        RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
     )
     state = _state(project_dir)
     state.save()
@@ -255,11 +250,10 @@ def test_portable_late_artifact_symlink_keeps_workflow_error_label(
 def test_portable_late_directory_symlink_keeps_workflow_error_label(
     project_dir, tmp_path, monkeypatch, target
 ):
-    from specify_cli.file_helper import FileHelper
     from specify_cli.workflows.engine import RunState, WorkflowEngine
 
     monkeypatch.setattr(
-        RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
     )
     _state(project_dir).save()
     runs = project_dir / ".specify/workflows/runs"
@@ -301,12 +295,10 @@ def test_portable_late_directory_symlink_keeps_workflow_error_label(
 def test_portable_late_checkpoint_symlink_keeps_workflow_error_label(
     project_dir, tmp_path, monkeypatch, artifact
 ):
-    from specify_cli.file_helper import FileHelper
     from specify_cli.workflows._execution import CheckpointError
-    from specify_cli.workflows.engine import RunState
 
     monkeypatch.setattr(
-        RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
     )
     state = _state(project_dir)
     state.save()
@@ -338,12 +330,10 @@ def test_portable_late_checkpoint_symlink_keeps_workflow_error_label(
 def test_portable_late_checkpoint_temp_symlink_keeps_workflow_error_label(
     project_dir, tmp_path, monkeypatch
 ):
-    from specify_cli.file_helper import FileHelper
     from specify_cli.workflows._execution import CheckpointError
-    from specify_cli.workflows.engine import RunState
 
     monkeypatch.setattr(
-        RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
     )
     state = _state(project_dir)
     state.save()
@@ -398,9 +388,9 @@ def test_load_keeps_open_run_directory_when_path_is_replaced(
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
-    descriptor_access = RunState._supports_descriptor_access()
+    descriptor_access = FileHelper._supports_scoped_descriptors()
     state = _state(project_dir)
     state.save()
     run_dir = project_dir / ".specify" / "workflows" / "runs" / "run-1"
@@ -452,9 +442,9 @@ def test_save_keeps_open_run_directory_when_path_is_replaced(
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
-    descriptor_access = RunState._supports_descriptor_access()
+    descriptor_access = FileHelper._supports_scoped_descriptors()
     state = _state(project_dir)
     state.save()
     run_dir = project_dir / ".specify" / "workflows" / "runs" / "run-1"
@@ -552,9 +542,8 @@ def test_run_state_rejects_symlinked_artifact_writes(
 
 def test_append_log_reports_full_path_when_artifact_is_directory(project_dir):
     import errno
-    from specify_cli.workflows.engine import RunState
 
-    if not RunState._supports_descriptor_access():
+    if not FileHelper._supports_scoped_descriptors():
         pytest.skip("directory descriptors are unavailable")
 
     log_path = _run_dir(project_dir) / "log.jsonl"
@@ -621,22 +610,30 @@ def test_resume_rejects_symlinked_workflow_snapshot(project_dir, tmp_path):
 
 
 @pytest.mark.usefixtures("require_symlinks")
+@pytest.mark.parametrize("aliased_root", [False, True])
 @pytest.mark.parametrize("ancestor", [".specify", "workflows"])
 @pytest.mark.parametrize("operation", ["load", "save", "list"])
 def test_ancestor_replacement_never_accesses_external_storage(
-    project_dir, tmp_path, monkeypatch, ancestor, operation
+    project_dir, tmp_path, monkeypatch, aliased_root, ancestor, operation
 ):
     from specify_cli.workflows._execution import CheckpointError
     from specify_cli.workflows.engine import RunState, WorkflowEngine
 
-    if not RunState._supports_descriptor_access():
+    if not FileHelper._supports_scoped_descriptors():
         pytest.skip("directory descriptors are unavailable")
 
-    state = _state(project_dir)
+    if aliased_root:
+        alias_parent = tmp_path / "var"
+        alias_parent.symlink_to(project_dir.parent, target_is_directory=True)
+        project_root = alias_parent / project_dir.name
+    else:
+        project_root = project_dir
+
+    state = _state(project_root)
     state.save()
-    runs_root = project_dir / ".specify" / "workflows" / "runs"
+    runs_root = project_root / ".specify" / "workflows" / "runs"
     ancestor_path = (
-        project_dir / ".specify" if ancestor == ".specify" else runs_root.parent
+        project_root / ".specify" if ancestor == ".specify" else runs_root.parent
     )
     outside = tmp_path / "outside"
     outside_run = (
@@ -661,9 +658,16 @@ def test_ancestor_replacement_never_accesses_external_storage(
     artifact_attempts = []
     swapped = False
 
+    trigger_paths = {
+        project_root,
+        project_root.resolve(),
+        runs_root,
+        runs_root.resolve(),
+    }
+
     def replace_ancestor(path, flags, *args, **kwargs):
         nonlocal swapped
-        if not swapped and path in (project_dir, runs_root):
+        if not swapped and Path(os.fsdecode(path)) in trigger_paths:
             swapped = True
             ancestor_path.rename(tmp_path / "detached")
             ancestor_path.symlink_to(outside, target_is_directory=True)
@@ -674,7 +678,7 @@ def test_ancestor_replacement_never_accesses_external_storage(
         return original_artifact_open(*args, **kwargs)
 
     monkeypatch.setattr(
-        RunState, "_supports_descriptor_access", staticmethod(lambda: True)
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: True)
     )
     monkeypatch.setattr(os, "open", replace_ancestor)
     monkeypatch.setattr(
@@ -683,11 +687,11 @@ def test_ancestor_replacement_never_accesses_external_storage(
     expected = CheckpointError if operation == "save" else ValueError
     with pytest.raises(expected, match="symlinked workflow storage"):
         if operation == "load":
-            RunState.load("run-1", project_dir)
+            RunState.load("run-1", project_root)
         elif operation == "save":
             state.save()
         else:
-            WorkflowEngine(project_dir).list_runs()
+            WorkflowEngine(project_root).list_runs()
 
     if operation == "save":
         assert state._checkpoint_failed
@@ -701,11 +705,11 @@ def test_ancestor_replacement_never_accesses_external_storage(
 @pytest.mark.usefixtures("require_symlinks")
 @pytest.mark.parametrize("portable", [False, True])
 def test_list_rejects_dangling_runs_root(project_dir, tmp_path, monkeypatch, portable):
-    from specify_cli.workflows.engine import RunState, WorkflowEngine
+    from specify_cli.workflows.engine import WorkflowEngine
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
     runs_root = project_dir / ".specify" / "workflows" / "runs"
     runs_root.parent.mkdir(parents=True, exist_ok=True)
@@ -725,7 +729,7 @@ def test_non_directory_project_root_preserves_os_error(tmp_path, monkeypatch, po
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
     root = tmp_path / "project-file"
     root.write_text("not a directory", encoding="utf-8")
@@ -759,7 +763,7 @@ def test_fifo_runs_root_preserves_os_error(project_dir, monkeypatch, portable, o
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
     runs = project_dir / ".specify/workflows/runs"
     runs.parent.mkdir(parents=True, exist_ok=True)
@@ -789,11 +793,10 @@ def test_aliased_project_root_fifo_runs_preserves_logical_path(
 ):
     import errno
     from specify_cli.workflows._execution import CheckpointError
-    from specify_cli.workflows.engine import RunState
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
     real_project = tmp_path / "real" / "project"
     real_project.mkdir(parents=True)
@@ -829,7 +832,7 @@ def test_non_directory_storage_ancestor_preserves_os_error(
         pytest.skip("FIFOs are unavailable")
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
     path = project_dir / ancestor
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -865,7 +868,7 @@ def test_file_in_place_of_run_directory(project_dir, monkeypatch, portable):
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
     _state(project_dir, "good-run").save()
     runs = project_dir / ".specify" / "workflows" / "runs"
@@ -884,9 +887,9 @@ def test_file_in_place_of_run_directory(project_dir, monkeypatch, portable):
 def test_list_keeps_open_runs_directory_after_ancestor_swap(
     project_dir, tmp_path, monkeypatch
 ):
-    from specify_cli.workflows.engine import RunState, WorkflowEngine
+    from specify_cli.workflows.engine import WorkflowEngine
 
-    if not RunState._supports_descriptor_access():
+    if not FileHelper._supports_scoped_descriptors():
         pytest.skip("directory descriptors are unavailable")
     _state(project_dir).save()
     runs = project_dir / ".specify" / "workflows" / "runs"
@@ -905,7 +908,7 @@ def test_list_keeps_open_runs_directory_after_ancestor_swap(
             runs.symlink_to(outside, target_is_directory=True)
         return names
 
-    monkeypatch.setattr(RunState, "_supports_descriptor_access", staticmethod(lambda: True))
+    monkeypatch.setattr(FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: True))
     monkeypatch.setattr(os, "listdir", list_then_swap)
 
     assert [run["run_id"] for run in WorkflowEngine(project_dir).list_runs()] == ["run-1"]
@@ -918,9 +921,9 @@ def test_list_keeps_open_runs_directory_after_ancestor_swap(
 def test_list_rejects_late_symlinks_inside_open_runs_directory(
     project_dir, tmp_path, monkeypatch, target
 ):
-    from specify_cli.workflows.engine import RunState, WorkflowEngine
+    from specify_cli.workflows.engine import WorkflowEngine
 
-    if not RunState._supports_descriptor_access():
+    if not FileHelper._supports_scoped_descriptors():
         pytest.skip("directory descriptors are unavailable")
     _state(project_dir).save()
     runs = project_dir / ".specify" / "workflows" / "runs"
@@ -943,7 +946,7 @@ def test_list_rejects_late_symlinks_inside_open_runs_directory(
                 (run_dir / "state.json").symlink_to(outside / "state.json")
         return names
 
-    monkeypatch.setattr(RunState, "_supports_descriptor_access", staticmethod(lambda: True))
+    monkeypatch.setattr(FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: True))
     monkeypatch.setattr(os, "listdir", list_then_swap)
 
     with pytest.raises(ValueError, match="symlinked workflow run"):
@@ -957,11 +960,11 @@ def test_list_rejects_late_symlinks_inside_open_runs_directory(
 def test_list_ignores_entries_that_cannot_be_runs(
     project_dir, tmp_path, monkeypatch, portable
 ):
-    from specify_cli.workflows.engine import RunState, WorkflowEngine
+    from specify_cli.workflows.engine import WorkflowEngine
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
     _state(project_dir).save()
     runs_root = project_dir / ".specify" / "workflows" / "runs"
@@ -982,7 +985,7 @@ def test_descriptor_open_reports_policy_for_late_symlink(
     from specify_cli.file_helper import _ScopedDirectory
     from specify_cli.workflows.engine import RunState
 
-    if not RunState._supports_descriptor_access():
+    if not FileHelper._supports_scoped_descriptors():
         pytest.skip("directory descriptors are unavailable")
     state = _state(project_dir)
     state.save()
@@ -1023,13 +1026,12 @@ def test_descriptor_open_reports_policy_for_late_symlink(
 def test_atomic_json_writes_request_binary_descriptors(
     project_dir, monkeypatch, portable
 ):
-    from specify_cli.workflows.engine import RunState
 
-    supports_descriptors = RunState._supports_descriptor_access()
+    supports_descriptors = FileHelper._supports_scoped_descriptors()
     if not portable and not supports_descriptors:
         pytest.skip("directory descriptors are unavailable")
     monkeypatch.setattr(
-        RunState, "_supports_descriptor_access", staticmethod(lambda: not portable)
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: not portable)
     )
     binary_flag = 1 << 30
     monkeypatch.setattr(os, "O_BINARY", binary_flag, raising=False)
@@ -1062,7 +1064,7 @@ def test_checkpoint_retries_only_windows_replace_contention(
     from specify_cli.workflows.engine import RunState
 
     monkeypatch.setattr(
-        RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
     )
     state = _state(project_dir)
     state.save()
@@ -1147,7 +1149,7 @@ def test_portable_storage_rejects_windows_reparse_points(
     from specify_cli.workflows.engine import RunState, WorkflowEngine
 
     monkeypatch.setattr(
-        RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
     )
     state = _state(project_dir)
     state.save()
@@ -1275,7 +1277,7 @@ def test_open_artifact_closes_descriptor_when_fdopen_fails(
     from specify_cli.file_helper import _ScopedDirectory
     from specify_cli.workflows.engine import RunState, WorkflowEngine
 
-    if not RunState._supports_descriptor_access():
+    if not FileHelper._supports_scoped_descriptors():
         pytest.skip("directory descriptors are unavailable")
 
     state_path = _run_dir(project_dir) / "state.json"
@@ -1361,14 +1363,13 @@ def test_dangling_run_directory_symlink_reports_policy_error(
 ):
     from specify_cli.workflows._execution import CheckpointError
     from specify_cli.workflows.engine import (
-        RunState,
         WorkflowDefinition,
         WorkflowEngine,
     )
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
     runs_root = project_dir / ".specify" / "workflows" / "runs"
     runs_root.mkdir(parents=True, exist_ok=True)
@@ -1396,7 +1397,6 @@ def test_read_with_file_helper_enforces_deny_policy_and_directory_errors(
 ):
     import errno
     from specify_cli.file_helper import (
-        FileHelper,
         SymlinkDeniedError,
         UnsupportedPathError,
     )
@@ -1478,11 +1478,11 @@ def test_search_only_storage_directories_allow_run_access_and_listing(project_di
 def test_list_runs_skips_unsearchable_run_directory(
     project_dir, monkeypatch, portable
 ):
-    from specify_cli.workflows.engine import RunState, WorkflowEngine
+    from specify_cli.workflows.engine import WorkflowEngine
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
     _state(project_dir, "run-1").save()
     _state(project_dir, "run-2").save()
@@ -1511,7 +1511,7 @@ def test_execute_rejects_symlinked_startup_artifact_without_clobbering_workflow_
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
 
     original = WorkflowDefinition.from_string(
@@ -1587,7 +1587,7 @@ steps:
 
 
 @pytest.mark.parametrize("portable", [False, True])
-def test_execute_reusing_paused_run_updates_startup_artifacts_atomically(
+def test_execute_reusing_paused_run_updates_startup_artifacts(
     project_dir, monkeypatch, portable
 ):
     from specify_cli.workflows.base import RunStatus
@@ -1599,7 +1599,7 @@ def test_execute_reusing_paused_run_updates_startup_artifacts_atomically(
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
 
     original = WorkflowDefinition.from_string(
@@ -1637,8 +1637,6 @@ steps:
     )
 
     engine = WorkflowEngine(project_dir)
-    first = engine.execute(original, run_id="reused-run")
-    assert first.status == RunStatus.PAUSED
 
     open_calls_in_startup = 0
     in_startup = False
@@ -1666,6 +1664,10 @@ steps:
 
     previous_umask = os.umask(0o022) if os.name == "posix" else None
     try:
+        first = engine.execute(original, run_id="reused-run")
+        assert first.status == RunStatus.PAUSED
+        open_calls_in_startup = 0
+
         second = engine.execute(
             replacement, inputs={"label": "fresh"}, run_id="reused-run"
         )
@@ -1691,12 +1693,11 @@ steps:
         assert stat.S_IMODE((run_dir / "inputs.json").stat().st_mode) == 0o600
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
 @pytest.mark.parametrize("portable", [False, True])
-def test_execute_yaml_serialization_failure_preserves_existing_workflow_snapshot(
+def test_execute_reusing_run_preserves_existing_workflow_snapshot_mode(
     project_dir, monkeypatch, portable
 ):
-    import yaml
-
     from specify_cli.workflows.base import RunStatus
     from specify_cli.workflows.engine import (
         RunState,
@@ -1706,7 +1707,79 @@ def test_execute_yaml_serialization_failure_preserves_existing_workflow_snapshot
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+        )
+
+    original = WorkflowDefinition.from_string(
+        """
+schema_version: "1.0"
+workflow:
+  id: original-workflow
+  name: Original Workflow
+inputs:
+  verdict:
+    type: string
+    default: ""
+steps:
+  - id: review
+    type: gate
+    message: Review original
+    verdict_input: verdict
+"""
+    )
+    replacement = WorkflowDefinition.from_string(
+        """
+schema_version: "1.0"
+workflow:
+  id: replacement-workflow
+  name: Replacement Workflow
+inputs:
+  label:
+    type: string
+    default: "updated"
+steps:
+  - id: review
+    type: gate
+    message: Review replacement
+"""
+    )
+
+    engine = WorkflowEngine(project_dir)
+    previous_umask = os.umask(0o022)
+    try:
+        first = engine.execute(original, run_id="mode-run")
+        assert first.status == RunStatus.PAUSED
+
+        run_dir = first.runs_dir
+        os.chmod(run_dir / "workflow.yml", 0o600)
+
+        second = engine.execute(
+            replacement, inputs={"label": "fresh"}, run_id="mode-run"
+        )
+        assert second.status == RunStatus.PAUSED
+    finally:
+        os.umask(previous_umask)
+
+    assert stat.S_IMODE((run_dir / "workflow.yml").stat().st_mode) == 0o600
+    assert RunState.load("mode-run", project_dir).load_definition().id == "replacement-workflow"
+    assert not [p for p in run_dir.iterdir() if p.name.endswith(".tmp")]
+
+
+@pytest.mark.parametrize("portable", [False, True])
+def test_execute_yaml_serialization_failure_preserves_existing_workflow_snapshot(
+    project_dir, monkeypatch, portable
+):
+    import yaml
+
+    from specify_cli.workflows.base import RunStatus
+    from specify_cli.workflows.engine import (
+        WorkflowDefinition,
+        WorkflowEngine,
+    )
+
+    if portable:
+        monkeypatch.setattr(
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
 
     original = WorkflowDefinition.from_string(
@@ -1743,8 +1816,9 @@ steps:
     original_state = (run_dir / "state.json").read_bytes()
     original_inputs = (run_dir / "inputs.json").read_bytes()
 
-    def failing_safe_dump(data, stream, **kwargs):
-        stream.write("workflow:\n  id: partial")
+    def failing_safe_dump(data, stream=None, **kwargs):
+        if stream is not None:
+            stream.write("workflow:\n  id: partial")
         raise yaml.YAMLError("simulated yaml dump failure")
 
     monkeypatch.setattr(yaml, "safe_dump", failing_safe_dump)
@@ -1778,7 +1852,7 @@ def test_wrapped_os_open_preserves_descriptor_backed_run_storage(
 ):
     from specify_cli.workflows.engine import RunState, WorkflowEngine
 
-    if not RunState._supports_descriptor_access():
+    if not FileHelper._supports_scoped_descriptors():
         pytest.skip("directory descriptors are unavailable")
 
     original_open = os.open
@@ -1789,7 +1863,7 @@ def test_wrapped_os_open_preserves_descriptor_backed_run_storage(
         return original_open(*args, **kwargs)
 
     monkeypatch.setattr(os, "open", recording_open)
-    assert RunState._supports_descriptor_access() is True
+    assert FileHelper._supports_scoped_descriptors() is True
 
     state = _state(project_dir)
     state.save()
@@ -1835,15 +1909,14 @@ def test_list_runs_skips_entry_mode_os_error_and_propagates_policy_errors(
     import errno
 
     from specify_cli.file_helper import (
-        FileHelper,
         SymlinkDeniedError,
         UnsupportedPathError,
     )
-    from specify_cli.workflows.engine import RunState, WorkflowEngine
+    from specify_cli.workflows.engine import WorkflowEngine
 
     if portable:
         monkeypatch.setattr(
-            RunState, "_supports_descriptor_access", staticmethod(lambda: False)
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
         )
 
     _state(project_dir, "run-1").save()
