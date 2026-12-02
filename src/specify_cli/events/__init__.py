@@ -196,7 +196,8 @@ function runEvent(command: string, event: string, input: any, output: any, timeo
   }}
   try {{
     if (process.platform === 'win32' && !path.isAbsolute(interpreter)) {{
-      const extensions = interpreter.includes('.') ? [''] : (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';');
+      const extensions = (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';');
+      if (extensions.some(extension => interpreter.toLowerCase().endsWith(extension.toLowerCase()))) extensions.unshift('');
       let resolved = '';
       for (const entry of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {{
         for (const extension of extensions) {{

@@ -91,7 +91,7 @@ def test_execution_preserves_posix_names_and_explicit_paths(tmp_path, monkeypatc
 
 @pytest.mark.skipif(os.name != "nt", reason="Native Windows executable search")
 @pytest.mark.parametrize("surface", ["handler", "opencode"])
-@pytest.mark.parametrize("selection", ["", "python"])
+@pytest.mark.parametrize("selection", ["", "python", "custom.python"])
 def test_windows_event_execution_uses_path_not_cwd(tmp_path, monkeypatch, capsys, surface, selection):
     from specify_cli import events
 
@@ -99,6 +99,8 @@ def test_windows_event_execution_uses_path_not_cwd(tmp_path, monkeypatch, capsys
     shadow = tmp_path / "shadow"
     for environment in (intended, shadow):
         venv.EnvBuilder(with_pip=False).create(environment)
+        if selection == "custom.python":
+            shutil.copyfile(environment / "Scripts/python.exe", environment / "Scripts/custom.python.exe")
     monkeypatch.setenv("PATH", str(intended / "Scripts") + os.pathsep + os.environ.get("PATH", ""))
     monkeypatch.setenv(VARIABLES["py"], selection)
     monkeypatch.chdir(shadow / "Scripts")
@@ -451,6 +453,50 @@ def test_opencode_uses_runtime_selection_only_when_handler_runs(tmp_path, workin
     else:
         assert result.returncode == 0, result.stderr
         assert ("context-from-hook" in result.stdout) == invoke
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX harness for Windows PATH candidate selection")
+@pytest.mark.parametrize(("selection", "on_path"), [
+    ("custom.python", True), ("custom.python.EXE", True), ("custom.python", False),
+])
+def test_opencode_windows_path_candidates(tmp_path, selection, on_path):
+    from specify_cli.events import _build_opencode_plugin
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node unavailable")
+    directory = tmp_path / "intended path"
+    directory.mkdir()
+    executable = (directory if on_path else tmp_path) / "custom.python.EXE"
+    executable.symlink_to(sys.executable)
+    dispatcher = tmp_path / ".specify/events.py"
+    dispatcher.parent.mkdir()
+    dispatcher.write_text("print('selected-from-path')\n", encoding="utf-8")
+    plugin = tmp_path / "plugin.ts"
+    plugin.write_text(_build_opencode_plugin(
+        {"session_start": [{"command": "speckit.demo"}]},
+        {"session_start": "experimental.chat.system.transform"},
+    ), encoding="utf-8")
+    harness = (
+        f"import factory from {json.dumps(plugin.as_uri())};"
+        "Object.defineProperty(process,'platform',{value:'win32'});"
+        f"const hooks=await factory({{directory:{json.dumps(str(tmp_path))}}});"
+        "const output={system:[]};"
+        "await hooks['experimental.chat.system.transform']({sessionID:'demo'},output);"
+        "console.log(JSON.stringify(output.system));"
+    )
+    result = subprocess.run(
+        [node, "--input-type=module", "-e", harness], cwd=tmp_path,
+        env={**os.environ, "PATH": str(directory), "PATHEXT": ".EXE", VARIABLES["py"]: selection},
+        capture_output=True, text=True, timeout=90, check=False,
+    )
+    if on_path:
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == ["selected-from-path\n"]
+    else:
+        assert result.returncode != 0
+        assert not result.stdout
+        assert VARIABLES["py"] in result.stderr and "retry" in result.stderr
 
 
 @pytest.mark.parametrize("failure", ["launch", "exit", "timeout"])
