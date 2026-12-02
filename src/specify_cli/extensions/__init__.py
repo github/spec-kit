@@ -45,7 +45,11 @@ from .._download_security import (
 )
 from .._init_options import is_ai_skills_enabled
 from .._install_ignore import load_install_ignore
-from .._invocation_style import is_dollar_skills_agent, is_slash_skills_agent
+from .._invocation_style import (
+    get_invocation_prefix,
+    is_dollar_skills_agent,
+    is_slash_skills_agent,
+)
 from .._utils import dump_frontmatter, relative_extension_path_violation, version_satisfies
 from ..catalogs import CatalogEntry as BaseCatalogEntry
 from ..catalogs import CatalogStackBase
@@ -1641,6 +1645,9 @@ class ExtensionManager:
                     match.group(0), agent_config.get("invoke_separator", ".")
                 )
 
+            body = IntegrationBase.resolve_dynamic_command_ref(
+                body, get_invocation_prefix(selected_ai, ai_skills_enabled)
+            )
             return re.sub(
                 r"__SPECKIT_COMMAND_([A-Z][A-Z0-9_-]*)__", _replacement, body
             )

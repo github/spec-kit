@@ -1058,6 +1058,15 @@ class IntegrationBase(ABC):
 
         return created
 
+    DYNAMIC_COMMAND_REF = "__SPECKIT_COMMAND_<NAME>__"
+
+    @staticmethod
+    def resolve_dynamic_command_ref(content: str, prefix: str = "/") -> str:
+        """Render the run-time form of the command marker as ``<prefix>{command}``."""
+        return content.replace(
+            IntegrationBase.DYNAMIC_COMMAND_REF, prefix + "{command}"
+        )
+
     @staticmethod
     def resolve_command_refs(
         content: str, separator: str = ".", prefix: str = "/"
@@ -1078,7 +1087,13 @@ class IntegrationBase(ABC):
 
         *prefix* defaults to ``"/"`` but may be ``"$"`` for agents whose
         native skills invocation uses dollar-prefixed chat commands.
+
+        The marker ``__SPECKIT_COMMAND_<NAME>__`` written literally, with
+        ``<NAME>`` unfilled, stands for a command that is only known at run
+        time (for example the command of a hook read from ``extensions.yml``).
+        It becomes *prefix* followed by ``{command}``, which the agent fills in.
         """
+        content = IntegrationBase.resolve_dynamic_command_ref(content, prefix)
         return re.sub(
             r"__SPECKIT_COMMAND_([A-Z][A-Z0-9_-]*)__",
             lambda m: prefix
