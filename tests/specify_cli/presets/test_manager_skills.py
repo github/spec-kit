@@ -3357,6 +3357,10 @@ def test_preset_composes_extension_copy_mode_command(
     }))
     ExtensionManager(project_dir).install_from_directory(ext, "0.1.0")
     assert output.is_file()
+    legacy = output.parent.parent / "speckit.res.run" / "SKILL.md"
+    if output.name == "SKILL.md":
+        legacy.parent.mkdir()
+        legacy.write_text("---\ndescription: Legacy skill\n---\n\nLegacy content.\n")
 
     preset = temp_dir / "overlay"
     (preset / "commands").mkdir(parents=True)
@@ -3384,6 +3388,11 @@ def test_preset_composes_extension_copy_mode_command(
         assert "Read references/r.md and run scripts/run.sh --json." in content
         assert (output.parent / "references/r.md").read_text() == "resource"
         assert (output.parent / "scripts/run.sh").read_text() == "#!/bin/sh\n"
+        legacy_content = legacy.read_text()
+        assert "Overlay text." in legacy_content
+        assert "Read .specify/extensions/res/references/r.md" in legacy_content
+        assert "run .specify/extensions/res/scripts/run.sh --json." in legacy_content
+        assert not (legacy.parent / "references/r.md").exists()
     else:
         assert "Read .specify/extensions/res/references/r.md" in content
         assert "run .specify/extensions/res/scripts/run.sh --json." in content

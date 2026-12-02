@@ -887,24 +887,11 @@ class _PresetSkillMethods:
             ):
                 continue
 
-            if frontmatter.get("strategy") == "wrap":
-                body, core_frontmatter = _substitute_core_template(body, cmd_name, self.project_root, registrar)
-                frontmatter = dict(frontmatter)
-                for key in ("scripts", "agent_scripts", "argument-hint"):
-                    if key not in frontmatter and key in core_frontmatter:
-                        frontmatter[key] = core_frontmatter[key]
-
-            original_desc = frontmatter.get("description", "")
-            enhanced_desc = original_desc or SKILL_DESCRIPTIONS.get(
-                short_name,
-                f"Spec-kit workflow command: {short_name}",
-            )
-            frontmatter = dict(frontmatter)
-            frontmatter["description"] = enhanced_desc
-            body = registrar.resolve_skill_placeholders(
-                selected_ai, frontmatter, body, self.project_root, rewrite_paths=not copy_mode
-            )
-            body = self._resolve_skill_command_refs(body, registrar, selected_ai, self.project_root)
+            default_template = (frontmatter, body)
+            legacy_content = None
+            if copy_mode and legacy_skill_name in target_skill_names:
+                # Extensions copy resources only to the modern skill directory.
+                legacy_content = resolver.resolve_content(cmd_name, "command")
 
             for target_skill_name in target_skill_names:
                 skill_subdir = skills_dir / target_skill_name
@@ -919,6 +906,32 @@ class _PresetSkillMethods:
                     skill_subdir, create=True, skills_root=skills_dir
                 ):
                     continue
+                copy_target = copy_mode and target_skill_name == skill_name
+                if copy_mode and not copy_target:
+                    if legacy_content is None:
+                        continue
+                    frontmatter, body = registrar.parse_frontmatter(legacy_content)
+                else:
+                    frontmatter, body = default_template
+                if frontmatter.get("strategy") == "wrap":
+                    body, core_frontmatter = _substitute_core_template(body, cmd_name, self.project_root, registrar)
+                    frontmatter = dict(frontmatter)
+                    for key in ("scripts", "agent_scripts", "argument-hint"):
+                        if key not in frontmatter and key in core_frontmatter:
+                            frontmatter[key] = core_frontmatter[key]
+
+                original_desc = frontmatter.get("description", "")
+                enhanced_desc = original_desc or SKILL_DESCRIPTIONS.get(
+                    short_name,
+                    f"Spec-kit workflow command: {short_name}",
+                )
+                frontmatter = dict(frontmatter)
+                frontmatter["description"] = enhanced_desc
+                body = registrar.resolve_skill_placeholders(
+                    selected_ai, frontmatter, body, self.project_root, rewrite_paths=not copy_target
+                )
+                body = self._resolve_skill_command_refs(body, registrar, selected_ai, self.project_root)
+
                 frontmatter_data = registrar.build_skill_frontmatter(
                     selected_ai,
                     target_skill_name,
