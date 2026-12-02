@@ -28,7 +28,8 @@ Invoke them in the agent's chat using dotted notation, for example
 Native events use `.gemini/settings.json`. The integration maps prompt-submit
 and stop events to `BeforeAgent` and `AfterAgent`, and converts hook timeouts
 to milliseconds. `--integration-options="--events false"` disables Spec Kit
-event handlers. See [runtime events](cli.md#runtime-events).
+event handlers. Generated hook commands use PowerShell on native Windows and a
+POSIX shell elsewhere. See [runtime events](cli.md#runtime-events).
 
 Workflow steps use `gemini -p <prompt>`, with `-m` when a model is configured
 and `--output-format json` when structured output is requested.

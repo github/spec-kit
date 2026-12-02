@@ -48,10 +48,11 @@ event_app = typer.Typer(
 
 # -- Constants -------------------------------------------------------------
 
-# Generated hook dispatchers require this compatibility marker to be True.
+# Generated hook dispatchers require these compatibility markers to be True.
 # An older installed specify_cli.events (uvx-init plus a stale global
 # install) would otherwise run unconfined script tokens.
 EVENT_SCRIPT_PATH_CONFINEMENT = True
+EVENT_EXPLICIT_INTERPRETERS = True
 
 EVENTS_DISPATCHER_DIR = Path(".specify")
 EVENTS_DISPATCHER_FILENAME = "events.py"
@@ -146,10 +147,13 @@ def main():
     try:
         from specify_cli.events import (
             EVENT_SCRIPT_PATH_CONFINEMENT as _confine_ok,
+            EVENT_EXPLICIT_INTERPRETERS as _interpreters_ok,
             resolve_and_run_event_command,
         )
         if _confine_ok is not True:
             raise ImportError("specify_cli.events lacks script path confinement")
+        if _interpreters_ok is not True:
+            raise ImportError("specify_cli.events lacks explicit interpreter overrides")
     except (ImportError, TypeError, SyntaxError) as exc:
         print(
             f"Cannot load Specify for hook {command_name} using {sys.executable!r}: {exc}. "
@@ -157,7 +161,7 @@ def main():
             "or set SPEC_KIT_INTERPRETER_PYTHON to a compatible Python 3.11+ environment; then retry.",
             file=sys.stderr,
         )
-        sys.exit(2)
+        sys.exit(1)
     sys.exit(
         resolve_and_run_event_command(
             command_name, _event_name, payload, project_root, timeout=timeout,
@@ -501,7 +505,7 @@ def resolve_and_run_event_command(
                 interpreter_diagnostic(f"event command {command_name}", script_type, argv[0])
                 + f" {exc}\n"
             )
-            return 2
+            return 1
         if result.stdout:
             _emit_event_stdout(result.stdout, envelope, native_event)
         if result.returncode != 0:
@@ -922,7 +926,7 @@ def _dispatcher_command(
 
     ``target_os`` selects an OS-appropriate interpreter for adapters that emit
     both POSIX and Windows variants into one checked-in file (Copilot): ``host``
-    uses a POSIX shell and runtime platform default, while ``posix``/``windows``
+    uses the adapter's ``events_shell`` (POSIX by default), while ``posix``/``windows``
     render independent target-shell commands. ``cmd`` wraps PowerShell 5.1.
 
     Each component is shell-quoted for the target shell (R2) so an interpreter
@@ -972,6 +976,8 @@ def _dispatcher_command(
             native_event = getattr(integration, "CANONICAL_TO_NATIVE", {}).get(event_name, "")
             if native_event:
                 arguments.append(native_event)
+    if target_os == "host":
+        target_os = getattr(integration, "events_shell", "host")
     command = render_hook_command(
         arguments, target_os=target_os,
         project_root=".",
@@ -1033,7 +1039,7 @@ def install_integration_events(
     # new manifest no longer claims it and stale cleanup excludes it).
     if not filtered:
         _remove_native_event_hooks(integration, project_root, manifest)
-        _cleanup_shared_dispatcher(integration, project_root, manifest, force=force)
+        _cleanup_event_files(integration, project_root, manifest, force=force)
         return []
 
     created: list[Path] = []
@@ -1345,60 +1351,74 @@ def _other_event_integrations_reference_dispatcher(
     return False
 
 
-def _cleanup_shared_dispatcher(
+def _cleanup_event_files(
     integration: IntegrationBase, project_root: Path, manifest: IntegrationManifest,
     *,
     force: bool = False,
 ) -> None:
-    """Release this integration's claim; delete only its last managed copy."""
+    paths = [EVENTS_DISPATCHER_REL]
+    if integration.key == "opencode":
+        paths.append(".opencode/plugin/speckit-events.ts")
+    for relative in paths:
+        _cleanup_event_file(integration, project_root, manifest, relative, force=force)
+
+
+def _cleanup_event_file(
+    integration: IntegrationBase, project_root: Path, manifest: IntegrationManifest,
+    relative: str,
+    *,
+    force: bool = False,
+) -> None:
+    """Release a generated event file's claim; delete only an owned copy."""
     from ..integrations.manifest import IntegrationManifest
 
-    dispatcher_rel = EVENTS_DISPATCHER_REL
+    shared = relative == EVENTS_DISPATCHER_REL
+    kind = "dispatcher" if shared else "event plugin"
     owner = manifest
     # Upgrades emit into a fresh manifest before replacing the installed one.
     # Only this integration's prior manifest can supply its missing claim.
-    if dispatcher_rel not in owner.files:
+    if relative not in owner.files:
         try:
             owner = IntegrationManifest.load(integration.key, project_root)
         except FileNotFoundError:
             owner = manifest
         except (OSError, ValueError) as exc:
             logger.warning(
-                "Could not read prior dispatcher manifest for '%s'; preserving %s: %s",
-                integration.key, project_root / dispatcher_rel, exc,
+                "Could not read prior %s manifest for '%s'; preserving %s: %s",
+                kind, integration.key, project_root / relative, exc,
             )
             return
-    expected_hash = owner.files.get(dispatcher_rel)
-    recovered = owner.is_recovered(dispatcher_rel)
-    partial = owner.ownership_modes.get(dispatcher_rel) == "partial"
+    expected_hash = owner.files.get(relative)
+    recovered = owner.is_recovered(relative)
+    partial = owner.ownership_modes.get(relative) == "partial"
 
     # Release even retained claims so manifest-only teardown cannot delete a
     # user-owned copy or a dispatcher still used by another integration.
-    if dispatcher_rel in manifest.files:
-        manifest.remove(dispatcher_rel)
+    if relative in manifest.files:
+        manifest.remove(relative)
     if not expected_hash or recovered or partial:
         return
-    if _other_event_integrations_reference_dispatcher(project_root, integration.key):
+    if shared and _other_event_integrations_reference_dispatcher(project_root, integration.key):
         return
-    dispatcher_path = project_root / dispatcher_rel
-    if dispatcher_path.exists():
-        _ensure_safe_destination(dispatcher_path)
+    path = project_root / relative
+    if path.exists():
+        _ensure_safe_destination(path)
         if not force:
             try:
-                content = dispatcher_path.read_bytes()
+                content = path.read_bytes()
             except OSError as exc:
-                logger.warning("Preserving unreadable dispatcher %s: %s", dispatcher_path, exc)
+                logger.warning("Preserving unreadable %s %s: %s", kind, path, exc)
                 return
             # Another integration may have regenerated the shared file since
             # this manifest recorded it. Accept only exact generated LF/CRLF.
-            matches = hashlib.sha256(content).hexdigest() == expected_hash or content in (
+            matches = hashlib.sha256(content).hexdigest() == expected_hash or shared and content in (
                 _EVENTS_DISPATCHER_TEMPLATE.encode("utf-8"),
                 _EVENTS_DISPATCHER_TEMPLATE.replace("\n", "\r\n").encode("utf-8"),
             )
             if not matches:
-                logger.warning("Preserving modified dispatcher: %s", dispatcher_path)
+                logger.warning("Preserving modified %s: %s", kind, path)
                 return
-        _unlink_file(dispatcher_path, missing_ok=True)
+        _unlink_file(path, missing_ok=True)
 
 
 def remove_integration_events(
@@ -1413,17 +1433,7 @@ def remove_integration_events(
     unowned or recovered copies are always retained.
     """
     _remove_native_event_hooks(integration, project_root, manifest)
-    _cleanup_shared_dispatcher(integration, project_root, manifest, force=force)
-
-    # Clean up opencode TS plugin (owned solely by the opencode integration).
-    if integration.key == "opencode":
-        plugin_rel = ".opencode/plugin/speckit-events.ts"
-        if plugin_rel in manifest.files:
-            plugin_path = project_root / plugin_rel
-            if plugin_path.exists():
-                _ensure_safe_destination(plugin_path)
-                _unlink_file(plugin_path, missing_ok=True)
-            manifest.remove(plugin_rel)
+    _cleanup_event_files(integration, project_root, manifest, force=force)
 
 
 def events_stale_exclusions(integration_key: str) -> set[str]:

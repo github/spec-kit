@@ -58,6 +58,63 @@ def test_native_windows_hook_host_is_powershell_51():
     assert result.stdout.strip().startswith("5.1.")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows executable search")
+@pytest.mark.parametrize("target", ["windows", "cmd"])
+@pytest.mark.parametrize("selection", ["", "python"])
+def test_windows_bare_interpreter_uses_path_not_parent_cwd(tmp_path, target, selection):
+    intended = tmp_path / "intended"
+    shadow = tmp_path / "shadow"
+    for environment in (intended, shadow):
+        venv.EnvBuilder(with_pip=False).create(environment)
+    root = tmp_path / "project"
+    root.mkdir()
+    command = render(
+        ["-c", "import sys; print(sys.prefix)"],
+        target_os=target, project_root=str(root),
+    )
+    result = subprocess.run(
+        shell_command(target, command), cwd=shadow / "Scripts",
+        env={
+            **os.environ,
+            "PATH": str(intended / "Scripts") + os.pathsep + os.environ.get("PATH", ""),
+            VARIABLES["py"]: selection,
+        },
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.strip()).samefile(intended)
+
+
+def test_gemini_generated_hook_executes_in_native_shell(tmp_path, monkeypatch):
+    from specify_cli.events import EVENTS_DISPATCHER_REL, install_integration_events
+    from specify_cli.integrations.gemini import GeminiIntegration
+    from specify_cli.integrations.manifest import IntegrationManifest
+
+    integration = GeminiIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path)
+    install_integration_events(
+        integration, tmp_path, manifest,
+        {"session_start": [{"command": "speckit.demo"}]},
+    )
+    config = json.loads((tmp_path / integration.events_config_file).read_text(encoding="utf-8"))
+    command = config["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    (tmp_path / EVENTS_DISPATCHER_REL).write_text(
+        "import json,sys\nprint(json.dumps([sys.argv[1:], sys.stdin.read()]))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(VARIABLES["py"], sys.executable)
+    result = subprocess.run(
+        shell_command("windows" if os.name == "nt" else "posix", command),
+        cwd=tmp_path, input='{"native":true}', capture_output=True, text=True,
+        timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [
+        ["speckit.demo", "session_start", "60", "hookSpecificOutput", "SessionStart"],
+        '{"native":true}',
+    ]
+
+
 @pytest.mark.parametrize("selection", ["custom-python", "python -I", " "])
 def test_python_api_honors_one_override_without_lookup(monkeypatch, selection):
     monkeypatch.setenv(VARIABLES["py"], selection)
@@ -194,7 +251,10 @@ def test_powershell_quote_lookalikes_stay_literal(tmp_path, monkeypatch, target,
 
 
 @pytest.mark.parametrize("target", ["posix", "windows", "cmd"])
-@pytest.mark.parametrize("selection", ["missing", "python -I", "directory", "not-executable"])
+@pytest.mark.parametrize("selection", [
+    "missing", "python -I", "directory", "not-executable",
+    "SpecKitAbsentDrive:/python.exe", "python*",
+])
 def test_invalid_override_never_falls_back_and_can_be_repaired(tmp_path, monkeypatch, target, selection):
     command = render(["-c", "print('repaired')"], target_os=target, project_root=str(tmp_path))
     if selection in {"directory", "not-executable"}:
@@ -347,7 +407,7 @@ def test_opencode_reports_launch_exit_and_timeout_distinctly(tmp_path, failure):
         assert ("exit status 7" if failure == "exit" else "timed out") in result.stdout
 
 
-@pytest.mark.parametrize("package", ["missing", "incompatible", "syntax-error"])
+@pytest.mark.parametrize("package", ["missing", "incompatible", "syntax-error", "legacy", "disabled-override-marker"])
 def test_dispatcher_requires_selected_environment_package_and_can_be_repaired(tmp_path, package):
     from specify_cli.events import _EVENTS_DISPATCHER_TEMPLATE
 
@@ -363,12 +423,18 @@ def test_dispatcher_requires_selected_environment_package_and_can_be_repaired(tm
         (package_dir / "__init__.py").write_text("", encoding="utf-8")
         (package_dir / "events.py").write_text(
             "not valid Python !\n" if package == "syntax-error"
-            else "EVENT_SCRIPT_PATH_CONFINEMENT = False\n", encoding="utf-8",
+            else (
+                f"EVENT_SCRIPT_PATH_CONFINEMENT = {package != 'incompatible'}\n"
+                + ("EVENT_EXPLICIT_INTERPRETERS = False\n" if package == "disabled-override-marker" else "")
+                + "def resolve_and_run_event_command(*args, **kwargs):\n"
+                "    print('legacy resolver'); return 0\n"
+            ), encoding="utf-8",
         )
     argv = [str(interpreter), str(dispatcher), "speckit.demo", "stop"]
-    env = {**os.environ, "PYTHONPATH": ""}
+    env = {**os.environ, "PYTHONPATH": "", "PYTHONDONTWRITEBYTECODE": "1"}
     bad = subprocess.run(argv, env=env, input="{}", capture_output=True, text=True, timeout=30, check=False)
-    assert bad.returncode != 0
+    assert bad.returncode == 1
+    assert not bad.stdout
     assert "Specify" in bad.stderr and VARIABLES["py"] in bad.stderr
     assert "install" in bad.stderr.lower()
     assert "Traceback" not in bad.stderr
@@ -376,6 +442,7 @@ def test_dispatcher_requires_selected_environment_package_and_can_be_repaired(tm
     (package_dir / "__init__.py").write_text("", encoding="utf-8")
     (package_dir / "events.py").write_text(
         "EVENT_SCRIPT_PATH_CONFINEMENT = True\n"
+        "EVENT_EXPLICIT_INTERPRETERS = True\n"
         "def resolve_and_run_event_command(*args, **kwargs):\n"
         "    print('repaired package'); return 0\n", encoding="utf-8",
     )
@@ -453,13 +520,13 @@ def test_event_handler_uses_only_selected_interpreter(
         assert result == 7
         assert captured.out == "handler-output" and captured.err == "handler-error"
     else:
-        assert result == 2 and not captured.out
+        assert result == 1 and not captured.out
         assert expected in captured.err and VARIABLES[kind] in captured.err
         assert "speckit.demo" in captured.err and "retry" in captured.err
 
 
 @pytest.mark.parametrize("kind", [pytest.param("sh", marks=requires_bash), "py", "ps"])
-@pytest.mark.parametrize("exit_code", [0, 7])
+@pytest.mark.parametrize("exit_code", [0, 2, 7])
 @pytest.mark.parametrize("selection", ["default", "override"])
 def test_real_event_handler_keeps_input_and_result(tmp_path, monkeypatch, capsys, kind, exit_code, selection):
     from specify_cli import events

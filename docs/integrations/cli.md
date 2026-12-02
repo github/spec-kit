@@ -514,6 +514,8 @@ A one-time `uvx` initialization does not provide a permanent hook runtime.
 Missing executables or packages fail at execution with repair/override guidance;
 they never trigger a retry in another environment. Setup/refresh and workflow
 start/resume do not probe or preflight interpreters.
+Dependency and interpreter-launch failures use non-blocking hook error statuses;
+handler exit codes, including blocking decisions, remain unchanged.
 OpenCode reports handler exit failures and timeouts separately from interpreter
 launch errors; only launch errors recommend repairing the interpreter.
 

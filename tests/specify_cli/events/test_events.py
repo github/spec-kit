@@ -919,7 +919,7 @@ class TestContextInjectionEnvelopes:
             assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
             assert result.stdout == "Größe α".encode("utf-8")
         else:
-            assert result.returncode == 2
+            assert result.returncode == 1
             assert not result.stdout
             diagnostic = result.stderr.decode("utf-8")
             assert "SPEC_KIT_INTERPRETER_PYTHON" in diagnostic
@@ -1921,7 +1921,7 @@ class TestCommandRunner:
             env=env,
             cwd=str(tmp_path),
         )
-        assert result.returncode == 2
+        assert result.returncode == 1
         assert not out_file.exists()
         assert "SPEC_KIT_INTERPRETER_PYTHON" in result.stderr
         assert "Install or repair" in result.stderr
@@ -2148,7 +2148,7 @@ class TestCommandRunner:
             env=env,
             cwd=str(tmp_path),
         )
-        assert result.returncode == 2
+        assert result.returncode == 1
         assert "speckit.caf\u00e9" in result.stderr
         assert "SPEC_KIT_INTERPRETER_PYTHON" in result.stderr
         assert not out_file.exists()
@@ -2816,7 +2816,7 @@ class TestSafeWriteDestination:
     def test_plugin_remover_rejects_symlinked_plugin(self, tmp_path):
         """OpenCode plugin cleanup validates destination before unlinking."""
         integration = OpencodeIntegration()
-        manifest = _claude_manifest(tmp_path)
+        manifest = IntegrationManifest(integration.key, tmp_path)
         install_integration_events(
             integration, tmp_path, manifest,
             {"session_start": [{"command": "speckit.boot"}]},
@@ -2829,7 +2829,6 @@ class TestSafeWriteDestination:
         plugin_path.unlink()
         os.symlink(outside, plugin_path)
 
-        manifest.files[".opencode/plugin/speckit-events.ts"] = "hash"
         with pytest.raises(ValueError, match="(?i)symlink|escapes|outside"):
             remove_integration_events(integration, tmp_path, manifest)
         assert outside.read_text() == "// external"
@@ -3277,6 +3276,84 @@ class TestSkippedMergeNotTracked:
 
 
 # -- Dispatcher manifest claim dropped on retain (S1) ------------------------
+
+class TestOpencodePluginCleanup:
+    PLUGIN = ".opencode/plugin/speckit-events.ts"
+
+    @pytest.mark.parametrize("fresh", [False, True])
+    @pytest.mark.parametrize("operation", ["empty-map", "empty-handlers", "teardown"])
+    def test_removes_owned_plugin_when_events_disabled(self, tmp_path, fresh, operation):
+        integration = OpencodeIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        install_integration_events(
+            integration, tmp_path, manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        manifest.save()
+        if fresh:
+            manifest = IntegrationManifest(integration.key, tmp_path)
+
+        if operation == "teardown":
+            integration.teardown(tmp_path, manifest)
+        else:
+            events = {} if operation == "empty-map" else {"session_start": []}
+            install_integration_events(integration, tmp_path, manifest, events)
+
+        assert not (tmp_path / self.PLUGIN).exists()
+        assert self.PLUGIN not in manifest.files
+        assert not (tmp_path / EVENTS_DISPATCHER_REL).exists()
+
+    @pytest.mark.parametrize("force", [False, True])
+    @pytest.mark.parametrize("operation", ["disable", "teardown"])
+    @pytest.mark.parametrize("ownership", ["modified", "unowned", "recovered", "partial"])
+    def test_retains_user_plugin_without_deletion_authority(
+        self, tmp_path, force, operation, ownership, caplog,
+    ):
+        integration = OpencodeIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        install_integration_events(
+            integration, tmp_path, manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        plugin = tmp_path / self.PLUGIN
+        if ownership == "modified":
+            plugin.write_text("// User customization\n", encoding="utf-8")
+        elif ownership == "unowned":
+            manifest.remove(self.PLUGIN)
+        else:
+            manifest.record_existing(
+                self.PLUGIN, recovered=ownership == "recovered",
+                ownership="partial" if ownership == "partial" else "whole",
+            )
+        expected = plugin.read_bytes()
+        manifest.save()
+        if operation == "disable":
+            manifest = IntegrationManifest(integration.key, tmp_path)
+            install_integration_events(integration, tmp_path, manifest, {}, force=force)
+        else:
+            integration.teardown(tmp_path, manifest, force=force)
+
+        retained = ownership != "modified" or not force
+        assert plugin.exists() is retained
+        assert self.PLUGIN not in manifest.files
+        if retained:
+            assert plugin.read_bytes() == expected
+        if ownership == "modified" and not force:
+            assert "modified" in caplog.text
+
+    def test_nonempty_handler_keeps_plugin_after_empty_handler_filtered(self, tmp_path):
+        integration = OpencodeIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        install_integration_events(
+            integration, tmp_path, manifest,
+            {"session_start": [], "pre_tool_use": [{"command": "speckit.check"}]},
+        )
+        plugin = tmp_path / self.PLUGIN
+        assert plugin.is_file()
+        assert self.PLUGIN in manifest.files
+        assert "speckit.check" in plugin.read_text(encoding="utf-8")
+        assert (tmp_path / EVENTS_DISPATCHER_REL).is_file()
+
 
 class TestDispatcherManifestClaimDroppedOnRetain:
     """S1: when the dispatcher is retained (another integration references

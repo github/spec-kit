@@ -1,5 +1,7 @@
 """Gemini CLI integration."""
 
+import os
+
 from ..base import TomlIntegration
 
 
@@ -33,6 +35,7 @@ class GeminiIntegration(TomlIntegration):
     }
     events_config_file = ".gemini/settings.json"
     events_format = "json-nested"
+
     # Gemini mandates JSON-only hook stdout ("silence is mandatory"): plain
     # text becomes a user-facing systemMessage, never context. Inject via
     # hookSpecificOutput.additionalContext on the two context events and
@@ -47,3 +50,7 @@ class GeminiIntegration(TomlIntegration):
     # so the default 60s becomes 60000ms instead of terminating the dispatcher
     # after 60ms.
     events_timeout_unit = "ms"
+
+    @property
+    def events_shell(self) -> str:
+        return "windows" if os.name == "nt" else "host"

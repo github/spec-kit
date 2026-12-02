@@ -358,6 +358,11 @@ another project's installed package. For native event support, preserve the
 host's event ownership when extending `emit_events()` or `remove_events()`;
 see [runtime events](cli.md#runtime-events) for supported events and options.
 
+Shared native-hook rendering honors the adapter's `events_shell` attribute or
+property: `host` (default) uses POSIX syntax with runtime platform defaults,
+`posix` fixes the POSIX target, `windows` uses PowerShell, and `cmd` wraps
+PowerShell for cmd. Explicit per-hook targets take precedence.
+
 ## See also
 
 - [Developing and publishing integrations](contributing.md)

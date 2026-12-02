@@ -46,7 +46,9 @@ integration behavior. If the agent supports non-interactive workflows, implement
 an untranslated one only to reject it through `check_dispatch_settings()` (see
 [Per-step dispatch settings](#per-step-dispatch-settings)). `options()`
 declares install-time `--integration-options`, not per-workflow runtime options.
-Agent-specific native events can be declared on the integration. Set
+Agent-specific native events can be declared on the integration. `events_shell`
+selects its native hook renderer (`host` by default, or `posix`, `windows`, `cmd`);
+the integration owns host-shell selection. Set
 `multi_install_safe = True` only when the integration emits no files or uses a
 static, non-overlapping agent root and command directory; shared dynamic paths
 are not safe by default.
