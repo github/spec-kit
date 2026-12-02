@@ -629,6 +629,49 @@ def _windows_owner_only_sddl() -> str:
     return f"O:{sid}D:P(A;;FA;;;{sid})"
 
 
+def _windows_private_directory_sddl() -> str:
+    """The security descriptor, as SDDL, private directories are created with.
+
+    Its one entry is inherited by every file and directory created inside, so
+    they are as private as the directory without being created specially.
+    """
+    sid = _windows_current_user_sid()
+    return f"O:{sid}D:P(A;OICI;FA;;;{sid})"
+
+
+def _windows_create_private_directory(path: Path) -> None:
+    """Create directory ``path`` owned by, and only accessible to, the current user.
+
+    The owner and protected, inheritable access-control list are set by the
+    call that creates it, so nothing is ever created inside under an inherited
+    list. A volume that does not persist access-control lists would drop that
+    list, so the empty directory is removed and the call refused.
+    """
+    import ctypes
+
+    kernel, advapi, attributes_type = _windows_security_api()
+    descriptor = ctypes.c_void_p()
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        _windows_private_directory_sddl(), _SDDL_REVISION_1, ctypes.byref(descriptor), None,
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        attributes = attributes_type(ctypes.sizeof(attributes_type), descriptor, False)
+        if not kernel.CreateDirectoryW(str(path), ctypes.byref(attributes)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.LocalFree(descriptor)
+    try:
+        with _windows_handle(path, directory=True) as handle:
+            _require_persistent_acls(kernel, handle, path)
+    except BaseException as error:
+        try:
+            os.rmdir(path)
+        except OSError as cleanup_error:
+            error.add_note(f"Could not remove empty directory {path}: {cleanup_error}")
+        raise
+
+
 @functools.lru_cache(maxsize=1)
 def _windows_current_user_sid() -> str:
     import ctypes
@@ -691,6 +734,8 @@ def _windows_security_api():
         ctypes.POINTER(SecurityAttributes), wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
     ]
     kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(SecurityAttributes)]
+    kernel.CreateDirectoryW.restype = wintypes.BOOL
     kernel.SetFileInformationByHandle.argtypes = [
         wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
     ]
