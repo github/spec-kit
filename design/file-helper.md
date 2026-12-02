@@ -252,11 +252,13 @@ descriptor-relative or change their documented concurrency limitations.
 - `read_bytes(path)` / `read_text(path, encoding="utf-8")` read regular files.
 - `stat(path)` returns the metadata of an existing entry after the normal policy
   walk: allowed contained links, including a leaf link, are resolved, and the
-  resolved entry itself is not followed. The entry is queried relative to the
-  anchored parent hierarchy, so a parent swapped after resolution cannot
-  redirect it. The root itself is queried without following a link, so a root
-  replaced by a link after construction is not followed. Missing entries raise
-  `FileNotFoundError`. It is a
+  resolved entry itself is not followed. On POSIX the entry is queried relative
+  to the anchored parent hierarchy, so a parent swapped after resolution cannot
+  redirect it. On Windows the parent hierarchy is pinned but the leaf is still
+  queried by absolute pathname, so that protection does not apply there (see
+  Safety limits and migration). The root itself is queried without following a
+  link, so a root replaced by a link after construction is not followed.
+  Missing entries raise `FileNotFoundError`. It is a
   point-in-time query, not an anchor: callers that act on the result must
   re-check identity on the descriptor they act through.
 - `create_bytes(path, content, mode=0o644)` / `create_text(...)` exclusively

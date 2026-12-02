@@ -405,11 +405,17 @@ class FileHelper:
             raise NotADirectoryError(path)
 
     def stat(self, path: Path | str) -> os.stat_result:
-        """Return the metadata of an existing entry, resolving only allowed links."""
+        """Return the metadata of an existing entry, resolving only allowed links.
+
+        On POSIX the leaf is queried relative to the anchored parent, so a
+        parent swapped after resolution cannot redirect it. On Windows the
+        parent hierarchy is pinned but the leaf is queried by absolute
+        pathname, so that protection does not apply there.
+        """
         destination = self._path(path)
         if destination == self._canonical_root:
             return os.stat(destination, follow_symlinks=False)
-        # Stat through the anchored parent so a swapped ancestor cannot redirect it.
+        # Pin the parent hierarchy; only the POSIX path below queries the leaf through it.
         if os.name == "nt":
             parts = destination.relative_to(self._canonical_root).parts
             with ExitStack() as stack:
