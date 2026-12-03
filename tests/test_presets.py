@@ -170,6 +170,41 @@ class TestSelfTestPreset:
         assert "preset:self-test" in content
 
 
+class TestCommunityPresetCatalog:
+    """Community catalog entries reflect their latest validated submission."""
+
+    def test_secure_development_assurance_governance_is_current_release(self):
+        """The catalog advertises v0.1.11 and no removed script contributions."""
+        catalog_path = (
+            Path(__file__).parent.parent / "presets" / "catalog.community.json"
+        )
+        entry = json.loads(catalog_path.read_text())["presets"][
+            "secure-development-assurance-governance"
+        ]
+        repository = (
+            "https://github.com/hindermath/"
+            "spec-kit-preset-secure-development-assurance-governance"
+        )
+        assert entry["version"] == "0.1.11"
+        assert entry["download_url"] == (
+            f"{repository}/archive/refs/tags/v0.1.11.zip"
+        )
+        assert entry["documentation"] == f"{repository}/blob/v0.1.11/README.md"
+        assert entry["sha256"] == (
+            "63a96da44f3095267e662b7ef37c9d407089c4b28242506c2308959f26837142"
+        )
+        assert entry["requires"] == {"speckit_version": ">=0.8.3"}
+        assert entry["provides"] == {"templates": 2, "commands": 2}
+        assert entry["tags"] == [
+            "secure-development",
+            "assurance",
+            "governance",
+            "evidence",
+            "gsdb",
+        ]
+        assert entry["created_at"] == "2026-09-10T00:00:00Z"
+
+
 class TestInitOptions:
     """Tests for save_init_options / load_init_options helpers."""
 
