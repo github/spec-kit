@@ -33,6 +33,12 @@ def test_converge_reports_artifact_derived_coverage_denominators():
     ):
         assert metric in content
 
+    # Every category must carry a denominator; no category may opt out of it.
+    assert "skipped — template" not in content
+    assert "(or `skipped" not in content
+    assert "`0/0 (not applicable)` when the" in content
+    assert "unfilled template or has no MUST principles" in content
+
     assert "does not block convergence. Do not derive" in content
     assert "denominator from model memory." in content
 
