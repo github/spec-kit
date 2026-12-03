@@ -1434,6 +1434,42 @@ def test_open_windows_child_reopen_takes_no_name():
         )
 
 
+@pytest.mark.parametrize(
+    ("name", "reopen"), [("leaf", False), ("", True)], ids=["named-entry", "empty-name-reopen"],
+)
+def test_windows_grants_asks_the_native_open_for_exactly_the_rights(monkeypatch, name, reopen):
+    import ctypes
+
+    seen = {}
+    closed = []
+
+    def create(output, access, attributes, status, allocation, file_attributes,
+               sharing, disposition, options, ea, ea_length):
+        seen.update(
+            access=access, root=attributes._obj.RootDirectory,
+            attributes=attributes._obj.Attributes,
+            name=attributes._obj.ObjectName.contents.Buffer,
+            sharing=sharing, disposition=disposition, options=options,
+        )
+        output._obj.value = 88
+        return 0
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args: types.SimpleNamespace(
+        NtCreateFile=create, RtlNtStatusToDosError=lambda status: pytest.fail("unexpected error"),
+    ), raising=False)
+    monkeypatch.setattr(
+        _file_handles, "_windows_api", lambda: types.SimpleNamespace(CloseHandle=closed.append),
+    )
+    assert _file_handles.windows_grants(51, name, 0x2 | 0x4) is True
+    # No SYNCHRONIZE (0x100000) and no synchronous I/O option (0x20): exactly the
+    # rights, the entry itself (reparse point opened, not followed), shared fully.
+    assert seen == {
+        "access": 0x6, "root": 51, "attributes": 0x40, "name": name,
+        "sharing": 0x7, "disposition": 1, "options": 0x00200000,
+    }
+    assert closed == [88]
+
+
 def _current_sid() -> str:
     return _file_handles._windows_current_user_sid()
 
@@ -1498,6 +1534,48 @@ def test_access_reports_a_file_whose_acl_denies_writing(tmp_path):
             path.open("r+b").close()
         assert not files.access(REL, os.W_OK)
         assert files.access(REL, os.R_OK)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
+@pytest.mark.parametrize(
+    ("denied", "refused"),
+    [
+        ("WD", os.W_OK), ("AD", os.W_OK), ("RD", os.R_OK), ("X", os.X_OK),
+    ],
+)
+def test_access_reports_a_directory_denying_a_single_right(tmp_path, denied, refused):
+    directory = tmp_path / "parent"
+    directory.mkdir()
+    with FileHelper(tmp_path) as files, _denied(directory, denied):
+        for mode in (os.R_OK, os.W_OK, os.X_OK):
+            assert files.access("parent", mode) is (not mode & refused), (denied, mode)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
+def test_access_reports_a_file_whose_acl_denies_reading(tmp_path):
+    path = _seed(tmp_path)
+    with FileHelper(tmp_path) as files, _denied(path, "RD"):
+        assert not files.access(REL, os.R_OK)
+        assert files.access(REL, os.W_OK)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing modes")
+def test_access_reports_a_held_file_whose_acl_denies_writing(tmp_path):
+    import _winapi
+
+    path = _seed(tmp_path)
+    with _denied(path, "WD"):
+        # Held with no sharing at all, so a probe reaching the sharing check
+        # would wrongly answer True; the DACL refusal must win.
+        handle = _winapi.CreateFile(
+            str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0,
+        )
+        try:
+            with FileHelper(tmp_path) as files:
+                assert not files.access(REL, os.W_OK)
+                assert files.access(REL, os.R_OK)
+        finally:
+            _winapi.CloseHandle(handle)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
