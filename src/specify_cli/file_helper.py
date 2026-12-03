@@ -836,8 +836,9 @@ class FileHelper:
         fd = -1
         try:
             created = os.stat(name, dir_fd=directory, follow_symlinks=False)
-            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-            fd = os.open(name, flags, dir_fd=directory)
+            # Search or path-only access, so a umask that strips read from the
+            # new directory (a private ``0300``) does not fail the check.
+            fd = os.open(name, FileHelper._directory_flags(), dir_fd=directory)
             if not os.path.samestat(os.fstat(fd), created):
                 raise FileHelperError(f"Another process replaced the new directory {name}")
             _require_owner_only(fd, created, name)

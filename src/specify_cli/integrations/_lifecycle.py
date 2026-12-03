@@ -1218,7 +1218,9 @@ def builtin_journal(root: Path, key: str, manifest_files, discover_folders=lambd
     journal already covers the operation. It takes no project lock and reads
     no other integration's state. If the journal cannot cover the operation
     (a symlinked or unsafe scope, an unreadable directory), it runs
-    unjournalled, as it did before, rather than failing. ``manifest_files``
+    unjournalled, as it did before. Failing to create the private snapshot
+    directory is different: it raises ``IntegrationInstallError`` rather than
+    run with snapshots anyone could read. ``manifest_files``
     are the integration's currently recorded files. ``discover_folders``
     returns its ``upgrade_output_folders()``, which its config cannot name;
     it is called outside an external transaction only, and if it fails the
