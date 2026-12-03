@@ -862,6 +862,261 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         assert '"Read docs/setup.md — speckit-plan".' in text
         assert "note: Read docs/setup.md — speckit-plan" in text
 
+    def test_repeated_dash_tokens_scale_linearly(self):
+        """Repeated ``--`` tokens after a path must scale linearly in O(n)."""
+        import time
+
+        t0 = time.monotonic()
+        preserved = '"speckit.demo/files/readme' + " --" * 15_000 + '"'
+        assert hyphenate_command_refs(preserved) == preserved
+        assert _hyphenate_frontmatter_refs({"note": preserved.strip('"')}) == {
+            "note": preserved.strip('"')
+        }
+
+        prose = '"speckit.demo/files/readme' + " --" * 15_000 + ' speckit.plan"'
+        expected_prose = (
+            '"speckit.demo/files/readme' + " --" * 15_000 + ' speckit-plan"'
+        )
+        assert hyphenate_command_refs(prose) == expected_prose
+        elapsed = time.monotonic() - t0
+        assert elapsed < 2.0, f"repeated dash scan took too long: {elapsed:.2f}s"
+
+    def test_bare_underscore_emphasis_commands_and_identifiers(self, tmp_path):
+        """Normalize _speckit.*_ / __speckit.*__ emphasis while preserving identifiers."""
+        import time
+
+        assert (
+            hyphenate_command_refs("Run _speckit.plan_ next.")
+            == "Run _speckit-plan_ next."
+        )
+        assert (
+            hyphenate_command_refs("Run __speckit.git.status__ next.")
+            == "Run __speckit-git-status__ next."
+        )
+        assert (
+            hyphenate_command_refs("Run ___speckit.plan___ next.")
+            == "Run ___speckit-plan___ next."
+        )
+        assert (
+            hyphenate_command_refs("(_speckit.git.commit_).")
+            == "(_speckit-git-commit_)."
+        )
+        assert (
+            hyphenate_command_refs("Run _speckit.plan_. Next.")
+            == "Run _speckit-plan_. Next."
+        )
+        assert (
+            hyphenate_command_refs("Run _speckit.plan now_.")
+            == "Run _speckit-plan now_."
+        )
+        assert (
+            hyphenate_command_refs('"_speckit.plan docs/design.md_"')
+            == '"_speckit-plan docs/design.md_"'
+        )
+
+        fm_out = _hyphenate_frontmatter_refs(
+            {
+                "note": "Run _speckit.plan_ next.",
+                "bold": "Run __speckit.git.status__ next.",
+                "cmd": "_speckit.plan docs/design.md_",
+            }
+        )
+        assert fm_out == {
+            "note": "Run _speckit-plan_ next.",
+            "bold": "Run __speckit-git-status__ next.",
+            "cmd": "_speckit-plan docs/design.md_",
+        }
+
+        for preserved in (
+            "foo_speckit.plan",
+            "foo_speckit.plan_",
+            "_speckit.plan",
+            "__speckit.git.status",
+            "_speckit.git.commit_v2",
+            "____speckit.plan____",
+            "_speckit.demo_/commands/speckit.git.commit.md",
+            '"_speckit.demo_/commands/speckit.git.commit.md"',
+        ):
+            assert hyphenate_command_refs(preserved) == preserved
+
+        t0 = time.monotonic()
+        comma_openers = ",_speckit.x" * 10_000
+        assert hyphenate_command_refs(comma_openers) == comma_openers
+        space_openers = " _speckit.x" * 10_000
+        assert hyphenate_command_refs(space_openers) == space_openers
+        assert time.monotonic() - t0 < 2.0
+
+        text = self._register_junie_command(
+            tmp_path,
+            "git",
+            "Run _speckit.plan_ and __speckit.git.status__, keep foo_speckit.plan.\n",
+            frontmatter=(
+                "note: Run _speckit.plan_ next.\n"
+                "bold: Run __speckit.git.status__ next.\n"
+            ),
+        )
+        assert "Run _speckit-plan_ and __speckit-git-status__, keep foo_speckit.plan." in text
+        assert "note: Run _speckit-plan_ next." in text
+        assert "bold: Run __speckit-git-status__ next." in text
+
+    def test_quoted_and_frontmatter_unc_paths(self, tmp_path):
+        """Quoted and frontmatter UNC paths keep dots while UNC-like prose hyphenates."""
+        for preserved in (
+            '"\\\\server\\share\\my speckit.git.commit.md"',
+            '"\\\\server\\my share\\sub\\my speckit.git.commit.md"',
+            '"//server/share/my speckit.git.commit.md"',
+        ):
+            assert hyphenate_command_refs(preserved) == preserved
+
+        assert (
+            hyphenate_command_refs('"// Run speckit.plan and edit docs/a.md"')
+            == '"// Run speckit-plan and edit docs/a.md"'
+        )
+        assert (
+            hyphenate_command_refs('"//server/my speckit.plan"')
+            == '"//server/my speckit-plan"'
+        )
+        assert (
+            hyphenate_command_refs(
+                '"\\\\server\\share\\docs\\setup.md then run speckit.plan"'
+            )
+            == '"\\\\server\\share\\docs\\setup.md then run speckit-plan"'
+        )
+
+        fm_out = _hyphenate_frontmatter_refs(
+            {"unc": "\\\\server\\share\\my speckit.git.commit.md"}
+        )
+        assert fm_out == {"unc": "\\\\server\\share\\my speckit.git.commit.md"}
+
+        text = self._register_junie_command(
+            tmp_path,
+            "git",
+            '"\\\\server\\share\\my speckit.git.commit.md" and '
+            '"// Run speckit.plan and edit docs/a.md".\n',
+            frontmatter="unc: '\\\\server\\share\\my speckit.git.commit.md'\n",
+        )
+        assert '"\\\\server\\share\\my speckit.git.commit.md"' in text
+        assert '"// Run speckit-plan and edit docs/a.md"' in text
+        assert "unc: \\\\server\\share\\my speckit.git.commit.md" in text
+
+    def test_quoted_and_frontmatter_bang_and_semicolon_filenames_vs_prose(
+        self, tmp_path
+    ):
+        """Filenames containing ! or ; stay intact while prose and shell chains hyphenate."""
+        for preserved in (
+            '"scripts/my! speckit.git.commit.sh"',
+            '"scripts/my; speckit.git.commit.sh"',
+            '"scripts/a;b speckit.git.commit.sh"',
+            '"scripts/v1!/my speckit.git.commit.sh"',
+        ):
+            assert hyphenate_command_refs(preserved) == preserved
+
+        assert _hyphenate_frontmatter_refs(
+            {
+                "file": "scripts/my! speckit.git.commit.sh",
+                "semi": "scripts/my; speckit.git.commit.sh",
+            }
+        ) == {
+            "file": "scripts/my! speckit.git.commit.sh",
+            "semi": "scripts/my; speckit.git.commit.sh",
+        }
+
+        assert (
+            hyphenate_command_refs('"docs/setup.md! speckit.plan"')
+            == '"docs/setup.md! speckit-plan"'
+        )
+        assert (
+            hyphenate_command_refs('"docs/setup.md; speckit.git.status"')
+            == '"docs/setup.md; speckit-git-status"'
+        )
+        assert (
+            hyphenate_command_refs('"scripts/run.sh;speckit.plan"')
+            == '"scripts/run.sh;speckit-plan"'
+        )
+        assert (
+            hyphenate_command_refs('"docs/readme! Run speckit.plan"')
+            == '"docs/readme! Run speckit-plan"'
+        )
+        assert (
+            hyphenate_command_refs('"cd scripts/foo; speckit.git.status"')
+            == '"cd scripts/foo; speckit-git-status"'
+        )
+        assert (
+            hyphenate_command_refs('"docs/readme; speckit.plan"')
+            == '"docs/readme; speckit-plan"'
+        )
+        assert _hyphenate_frontmatter_refs(
+            {"description": "Read docs/readme; speckit.git.status"}
+        ) == {"description": "Read docs/readme; speckit-git-status"}
+
+        text = self._register_junie_command(
+            tmp_path,
+            "git",
+            '"scripts/my! speckit.git.commit.sh" and "docs/readme! Run speckit.plan".\n',
+            frontmatter=(
+                'file: "scripts/my! speckit.git.commit.sh"\n'
+                'semi: "scripts/my; speckit.git.commit.sh"\n'
+                'description: "Read docs/readme; speckit.git.status"\n'
+            ),
+        )
+        assert '".specify/scripts/my! speckit.git.commit.sh"' in text
+        assert '"docs/readme! Run speckit-plan"' in text
+        assert "file: scripts/my! speckit.git.commit.sh" in text
+        assert "semi: scripts/my; speckit.git.commit.sh" in text
+        assert "description: Read docs/readme; speckit-git-status" in text
+
+    def test_using_and_invocation_prose_after_paths(self, tmp_path):
+        """Connector prose with ``using``/``via``/``with`` hyphenates while spaced paths stay intact."""
+        assert (
+            hyphenate_command_refs('"Read docs/setup.md using speckit.plan"')
+            == '"Read docs/setup.md using speckit-plan"'
+        )
+        assert (
+            hyphenate_command_refs('"docs/setup.md using speckit.plan"')
+            == '"docs/setup.md using speckit-plan"'
+        )
+        assert (
+            hyphenate_command_refs('"docs/setup.md via speckit.plan"')
+            == '"docs/setup.md via speckit-plan"'
+        )
+        assert (
+            hyphenate_command_refs('"Read docs/setup.md with speckit.plan"')
+            == '"Read docs/setup.md with speckit-plan"'
+        )
+
+        assert (
+            hyphenate_command_refs('"scripts/release.old speckit.git.commit.sh"')
+            == '"scripts/release.old speckit.git.commit.sh"'
+        )
+        assert (
+            hyphenate_command_refs('"docs/notes for speckit.git.commit.md"')
+            == '"docs/notes for speckit.git.commit.md"'
+        )
+
+        fm_out = _hyphenate_frontmatter_refs(
+            {
+                "description": "Read docs/setup.md using speckit.plan",
+                "note": "Read docs/setup.md using speckit.plan",
+                "kept": "scripts/release.old speckit.git.commit.sh",
+            }
+        )
+        assert fm_out == {
+            "description": "Read docs/setup.md using speckit-plan",
+            "note": "Read docs/setup.md using speckit-plan",
+            "kept": "scripts/release.old speckit.git.commit.sh",
+        }
+
+        text = self._register_junie_command(
+            tmp_path,
+            "git",
+            '"Read docs/setup.md using speckit.plan" and '
+            '"docs/notes for speckit.git.commit.md".\n',
+            frontmatter='description: "Read docs/setup.md using speckit.plan"\n',
+        )
+        assert '"Read docs/setup.md using speckit-plan"' in text
+        assert '"docs/notes for speckit.git.commit.md"' in text
+        assert "description: Read docs/setup.md using speckit-plan" in text
+
     def test_junie_hook_instruction_injection(self):
         """Verify junie injects the dot-to-hyphen note for hooks."""
         junie = get_integration("junie")

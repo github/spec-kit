@@ -51,6 +51,9 @@ def format_junie_command_name(cmd_name: str) -> str:
 
 # Dotted ``speckit.*`` references in extension and preset command content.
 _SPECKIT_DOTTED_REF = re.compile(r"\bspeckit\.[A-Za-z0-9-_]+(?:\.[A-Za-z0-9-_]+)*\b")
+_SPECKIT_REWRITE_REF = re.compile(
+    r"(?<![A-Za-z0-9_])(_{0,3})(speckit\.[A-Za-z0-9-_]+(?:\.[A-Za-z0-9-_]+)*)\b"
+)
 
 
 def _is_path_char(ch: str) -> bool:
@@ -70,15 +73,21 @@ _PROSE_CONNECTORS = frozenset(
         "before",
         "after",
         "run",
+        "running",
         "read",
         "edit",
         "use",
+        "using",
+        "via",
         "open",
         "see",
         "check",
         "invoke",
+        "invoking",
         "execute",
+        "executing",
         "call",
+        "calling",
     }
 )
 _CORE_SPECKIT_COMMANDS = frozenset(
@@ -189,6 +198,8 @@ def _is_valid_dir_component(comp: str, is_first: bool) -> bool:
         return True
     if comp.endswith(":"):
         return False
+    if ";" in comp and "speckit." in comp.split(";", 1)[1]:
+        return False
     if comp.endswith("%"):
         return _is_valid_env_var_end(comp, 0, len(comp))
     if is_first and comp[0] in "([":
@@ -197,27 +208,58 @@ def _is_valid_dir_component(comp: str, is_first: bool) -> bool:
             return False
     if " " in comp:
         words = comp.split()
+        has_connector = len(words) >= 3 and any(
+            w.lower() in _PROSE_CONNECTORS for w in words
+        )
         for idx, word in enumerate(words):
             if _has_punct_wrapped_speckit(word):
                 return False
+            if idx < len(words) - 1 and word.endswith(("!", ";")):
+                nxt = words[idx + 1]
+                stem = word[:-1]
+                is_dotted_file = "." in stem and stem.rsplit(".", 1)[-1].isalpha()
+                if nxt[0].isupper() or nxt.lower() in _PROSE_CONNECTORS or stem.lower() in _PROSE_CONNECTORS or is_dotted_file:
+                    return False
+                if word.endswith(";") and (
+                    _SPECKIT_DOTTED_REF.fullmatch(nxt.lstrip("/")) is not None
+                    or words[0].lower()
+                    in {
+                        "cd",
+                        "cat",
+                        "sh",
+                        "bash",
+                        "zsh",
+                        "python",
+                        "python3",
+                        "pwsh",
+                        "powershell",
+                        "echo",
+                        "ls",
+                        "cp",
+                        "mv",
+                        "rm",
+                        "mkdir",
+                    }
+                ):
+                    return False
             stripped = word.lstrip("/")
             if _SPECKIT_DOTTED_REF.fullmatch(stripped) is not None:
                 if 0 < idx < len(words) - 1:
                     return False
-                if len(words) >= 3 and any(
-                    other.lower() in _PROSE_CONNECTORS
-                    for j, other in enumerate(words)
-                    if j != idx
-                ):
+                if has_connector:
                     return False
-    return _is_path_char(comp[-1]) or comp[-1] in ")]"
+    return (
+        _is_path_char(comp[-1])
+        or comp[-1] in ")]"
+        or (comp[-1] == "!" and len(comp) >= 2 and comp[-2].isalnum())
+    )
 
 
-def _has_matching_emphasis_close(line: str, slash_idx: int, run_len: int) -> bool:
+def _has_matching_emphasis_close(line: str, anchor_idx: int, run_len: int) -> bool:
     """Whether ``line`` closes an underscore emphasis span before another opener."""
     delim = "_" * run_len
     n = len(line)
-    pos = slash_idx + 1
+    pos = anchor_idx + 1
     while pos < n:
         idx = line.find(delim, pos)
         if idx < 0:
@@ -231,13 +273,22 @@ def _has_matching_emphasis_close(line: str, slash_idx: int, run_len: int) -> boo
         prev_ch = line[idx - 1] if idx > 0 else " "
         next_ch = line[after] if after < n else " "
         if (
-            idx > slash_idx + 1
+            idx > anchor_idx + 1
             and not prev_ch.isspace()
             and (after == n or (not next_ch.isalnum() and next_ch != "_"))
         ):
             return True
         if (
-            (idx == 0 or prev_ch.isspace() or prev_ch in _SEP_LEADING_BOUNDARY)
+            (
+                idx == 0
+                or prev_ch.isspace()
+                or prev_ch in _SEP_LEADING_BOUNDARY
+                or (
+                    not prev_ch.isalnum()
+                    and prev_ch not in "/\\_"
+                    and next_ch.isalnum()
+                )
+            )
             and after < n
             and not next_ch.isspace()
         ):
@@ -290,13 +341,11 @@ def _is_standalone_path(
         or "\n" in inner
         or "\r" in inner
         or "\t" in inner
-        or ";" in inner
         or "`" in inner
         or '"' in inner
         or ". " in inner
         or ": " in inner
         or "?" in inner
-        or "!" in inner
         or "<" in inner
         or ">" in inner
         or " /" in inner
@@ -317,25 +366,45 @@ def _is_standalone_path(
 
     if inner.startswith("_"):
         run_len = len(inner) - len(inner.lstrip("_"))
-        if (
-            1 <= run_len <= 3
-            and inner.startswith("/speckit.", run_len)
-            and _has_matching_emphasis_close(inner, run_len, run_len)
-        ):
-            return False
+        if 1 <= run_len <= 3:
+            if inner.startswith("/speckit.", run_len) and _has_matching_emphasis_close(
+                inner, run_len, run_len
+            ):
+                return False
+            if inner.startswith("speckit.", run_len):
+                first_ws = inner.find(" ", run_len)
+                if (
+                    first_ws > run_len
+                    and "/" not in inner[run_len:first_ws]
+                    and "\\" not in inner[run_len:first_ws]
+                    and _has_matching_emphasis_close(inner, run_len - 1, run_len)
+                ):
+                    return False
 
     last_sep = max(inner.rfind("/"), inner.rfind("\\"))
     if last_sep <= 0:
         return False
 
     dir_part = inner[:last_sep].replace("\\", "/")
-    if dir_part.startswith("/"):
+    is_unc = False
+    if dir_part.startswith("//"):
+        if dir_part.startswith("///"):
+            return False
+        is_unc = True
+        dir_part = dir_part[2:]
+    elif dir_part.startswith("/"):
         dir_part = dir_part[1:]
     if not dir_part:
         return False
     dir_comps = dir_part.split("/")
+    if is_unc and (
+        len(dir_comps) < 2
+        or any(c.isspace() for c in dir_comps[0])
+        or ":" in dir_comps[0]
+    ):
+        return False
     for idx, comp in enumerate(dir_comps):
-        if not _is_valid_dir_component(comp, idx == 0):
+        if not _is_valid_dir_component(comp, idx == 0 and not is_unc):
             return False
 
     if inner.startswith("speckit."):
@@ -363,6 +432,14 @@ def _is_standalone_path(
     for sep in ("\u2014", "\u2013", "\u2192"):
         if sep in base and "speckit." in base.split(sep, 1)[1]:
             return False
+    if ";" in base or "!" in base:
+        for w in base.split():
+            if ";" in w and "speckit." in w.split(";", 1)[1]:
+                return False
+            if "!" in w:
+                head, tail = w.split("!", 1)
+                if "speckit." in tail and "." in head and head.rsplit(".", 1)[-1].isalpha():
+                    return False
     if " " not in base:
         return True
 
@@ -370,35 +447,94 @@ def _is_standalone_path(
     if any(_has_punct_wrapped_speckit(w) for w in words):
         return False
     if any(
-        w.endswith(",") and "." in w[:-1] and w[:-1].rsplit(".", 1)[-1].isalpha()
+        w.endswith((",", "!", ";")) and "." in w[:-1] and w[:-1].rsplit(".", 1)[-1].isalpha()
         for w in words[:-1]
     ):
         return False
-    if len(words) >= 3 and any(
-        (
-            w == "--"
-            or (
+    for idx, w in enumerate(words[:-1]):
+        if w.endswith("!"):
+            nxt = words[idx + 1]
+            if (
+                nxt[0].isupper()
+                or nxt.lower() in _PROSE_CONNECTORS
+                or nxt.lower() in _CORE_SPECKIT_COMMANDS
+                or (
+                    context == "invocation"
+                    and _SPECKIT_DOTTED_REF.fullmatch(nxt.lstrip("/")) is not None
+                )
+            ):
+                return False
+        elif w.endswith(";"):
+            nxt = words[idx + 1]
+            if (
+                nxt.lower() in _PROSE_CONNECTORS
+                or nxt.lower() in _CORE_SPECKIT_COMMANDS
+                or context == "invocation"
+                or " " in dir_comps[0]
+                or nxt.startswith("/")
+            ):
+                return False
+    last_speckit_word = -1
+    for idx in range(len(words) - 1, -1, -1):
+        if "speckit." in words[idx]:
+            last_speckit_word = idx
+            break
+    if len(words) >= 3 and last_speckit_word >= 2:
+        for idx in range(1, min(len(words) - 1, last_speckit_word)):
+            w = words[idx]
+            if w == "--" or (
                 w == "-"
-                and "." in words[idx]
-                and words[idx].rsplit(".", 1)[-1].isalpha()
-            )
-        )
-        and any("speckit." in after for after in words[idx + 2 :])
-        for idx, w in enumerate(words[1:-1])
-    ):
-        return False
+                and "." in words[idx - 1]
+                and words[idx - 1].rsplit(".", 1)[-1].isalpha()
+            ):
+                return False
     if len(words) >= 3 and any(
         w.rstrip(",").lower() in _PROSE_CONNECTORS for w in words[1:-1]
     ):
         return False
+    if "." in words[0] and words[0].rsplit(".", 1)[-1].isalpha():
+        first_dir_words = dir_comps[0].split()
+        if (
+            len(first_dir_words) >= 2
+            and first_dir_words[0].lower() in _PROSE_CONNECTORS
+        ):
+            return False
+        if context == "invocation" and any(
+            w.lower() in _CORE_SPECKIT_COMMANDS for w in words[1:]
+        ):
+            return False
     return True
 
 
-def _rewrite_segment(segment: str) -> str:
+def _rewrite_segment(
+    segment: str, line: str | None = None, seg_start: int = 0
+) -> str:
     """Hyphenate ``speckit.*`` matches inside one unprotected segment."""
     if "speckit." not in segment:
         return segment
-    return _SPECKIT_DOTTED_REF.sub(lambda m: m.group(0).replace(".", "-"), segment)
+    full_line = segment if line is None else line
+
+    def repl(m: re.Match[str]) -> str:
+        lead = m.group(1)
+        ref = m.group(2)
+        abs_start = seg_start + m.start(1)
+        if lead:
+            if abs_start > 0 and (
+                full_line[abs_start - 1].isalnum()
+                or full_line[abs_start - 1] in "/\\_"
+            ):
+                return m.group(0)
+            if not _has_matching_emphasis_close(
+                full_line, abs_start + len(lead) - 1, len(lead)
+            ):
+                return m.group(0)
+        elif abs_start > 0 and (
+            full_line[abs_start - 1].isalnum() or full_line[abs_start - 1] == "_"
+        ):
+            return m.group(0)
+        return f"{lead}{ref.replace('.', '-')}"
+
+    return _SPECKIT_REWRITE_REF.sub(repl, segment)
 
 
 def _hyphenate_line(line: str) -> str:
@@ -576,7 +712,7 @@ def _hyphenate_line(line: str) -> str:
             if not (preceded_by_dir or followed_by_dir):
                 seg = line[seg_start:seg_end]
                 if "speckit." in seg:
-                    rewritten = _rewrite_segment(seg)
+                    rewritten = _rewrite_segment(seg, line, seg_start)
                     if rewritten != seg:
                         emit_replacement(seg_start, seg_end, rewritten)
             continue
