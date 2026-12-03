@@ -6,6 +6,8 @@ import typer
 from rich.markup import escape as _escape_markup
 
 from .._console import console
+from .._catalog_compatibility import compatibility_warnings
+from .._catalog_compatibility_cli import render_compatibility_warnings
 from . import BundlerError
 from .expansion import require_installable
 from ._commands import (
@@ -58,6 +60,11 @@ def bundle_update(
                     "Update requires an install-allowed source (FR-025)."
                 )
             manifest = _download_manifest(resolved, offline=offline)
+            render_compatibility_warnings(compatibility_warnings(
+                _speckit_version(),
+                resolved.entry.requires_speckit_version,
+                manifest_requirement=manifest.requires.speckit_version,
+            ))
             expanded = _expand_manifest(
                 project_root,
                 manifest,

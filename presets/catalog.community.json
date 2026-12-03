@@ -16,7 +16,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-a11y-governance/blob/v0.4.6/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.0"
+        "speckit_version": ">=0.8.0,<2.0.0"
       },
       "provides": {
         "templates": 11,
@@ -45,7 +45,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-agent-parity-governance/blob/v0.4.5/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.0"
+        "speckit_version": ">=0.8.0,<2.0.0"
       },
       "provides": {
         "templates": 7,
@@ -104,7 +104,7 @@
       "documentation": "https://github.com/mnriem/spec-kit-presets/blob/main/aide-in-place/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "extensions": [
           "aide"
         ]
@@ -133,7 +133,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-architecture-governance/blob/v0.6.5/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.0"
+        "speckit_version": ">=0.8.0,<2.0.0"
       },
       "provides": {
         "templates": 15,
@@ -162,7 +162,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-autonomous-run-governance/blob/v0.4.12/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.3"
+        "speckit_version": ">=0.8.3,<2.0.0"
       },
       "provides": {
         "templates": 16,
@@ -191,7 +191,7 @@
       "documentation": "https://github.com/maximiliamus/spec-kit-canon/blob/master/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.4.3"
+        "speckit_version": ">=0.4.3,<2.0.0"
       },
       "provides": {
         "templates": 2,
@@ -215,7 +215,7 @@
       "documentation": "https://github.com/0xrafasec/spec-kit-preset-claude-ask-questions/blob/main/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.6.0"
+        "speckit_version": ">=0.6.0,<2.0.0"
       },
       "provides": {
         "templates": 0,
@@ -242,7 +242,7 @@
       "documentation": "https://github.com/yunusdim/spec-kit-preset-closed-vocabulary/blob/main/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.0"
+        "speckit_version": ">=0.8.0,<2.0.0"
       },
       "provides": {
         "templates": 0,
@@ -270,7 +270,7 @@
       "documentation": "https://github.com/philo-x/spec-kit-preset-codebase-memory-context/blob/v1.1.0/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=1.1.2"
+        "speckit_version": ">=1.1.2,<2.0.0"
       },
       "provides": {
         "templates": 1,
@@ -297,7 +297,7 @@
       "documentation": "https://github.com/Xopoko/spec-kit-preset-command-density/blob/main/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.10.3"
+        "speckit_version": ">=0.10.3,<2.0.0"
       },
       "provides": {
         "templates": 0,
@@ -326,7 +326,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-cross-platform-governance/blob/v0.2.5/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.0"
+        "speckit_version": ">=0.8.0,<2.0.0"
       },
       "provides": {
         "templates": 9,
@@ -355,7 +355,7 @@
       "documentation": "https://github.com/gdakuzak/spec-kit-preset-db-standards/blob/main/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "templates": 4,
@@ -382,7 +382,7 @@
       "documentation": "https://github.com/Quratulain-bilal/spec-kit-preset-explicit-task-dependencies/blob/main/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "templates": 1,
@@ -407,7 +407,7 @@
       "documentation": "https://github.com/adaumann/speckit-preset-fiction-book-writing/blob/main/fiction-book-writing/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.5.0"
+        "speckit_version": ">=0.5.0,<2.0.0"
       },
       "provides": {
         "templates": 26,
@@ -444,7 +444,7 @@
       "documentation": "https://github.com/adaumann/speckit-preset-game-narrative-writing/blob/main/game-narrative-writing/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.5.0"
+        "speckit_version": ">=0.5.0,<2.0.0"
       },
       "provides": {
         "templates": 37,
@@ -474,7 +474,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance/blob/v0.3.12/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.3"
+        "speckit_version": ">=0.8.3,<2.0.0"
       },
       "provides": {
         "templates": 13,
@@ -504,7 +504,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-intake-review-governance/blob/v0.2.8/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.3"
+        "speckit_version": ">=0.8.3,<2.0.0"
       },
       "provides": {
         "templates": 9,
@@ -534,7 +534,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-intake-sequencing-governance/blob/v0.2.13/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.3"
+        "speckit_version": ">=0.8.3,<2.0.0"
       },
       "provides": {
         "templates": 12,
@@ -564,7 +564,7 @@
       "documentation": "https://github.com/Yash-Chindam/spec-kit-inventory-alignment/blob/main/inventory-alignment/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=1.0.4",
+        "speckit_version": ">=1.0.4,<2.0.0",
         "extensions": [
           "speckit-inventory"
         ]
@@ -596,7 +596,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-isaqb-architecture-governance/blob/v0.2.5/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.0"
+        "speckit_version": ">=0.8.0,<2.0.0"
       },
       "provides": {
         "templates": 14,
@@ -624,7 +624,7 @@
       "documentation": "https://github.com/luno/spec-kit-preset-jira/blob/main/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "templates": 0,
@@ -651,7 +651,7 @@
       "documentation": "https://github.com/AI-MDE/spec-kit-preset-mde/blob/main/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "extensions": [
           "mde"
         ]
@@ -683,7 +683,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-model-routing-governance/blob/v0.2.8/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.3"
+        "speckit_version": ">=0.8.3,<2.0.0"
       },
       "provides": {
         "templates": 4,
@@ -712,7 +712,7 @@
       "documentation": "https://github.com/sakitA/spec-kit-preset-multi-repo-branching/blob/master/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "templates": 0,
@@ -740,7 +740,7 @@
       "documentation": "https://github.com/mnriem/spec-kit-presets/blob/main/niem/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=1.0.4",
+        "speckit_version": ">=1.0.4,<2.0.0",
         "extensions": [
           "assess",
           "bug"
@@ -773,7 +773,7 @@
       "documentation": "https://github.com/juanl/spec-kit-okr/blob/v0.2.1/README.md#install",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.9.0"
+        "speckit_version": ">=0.9.0,<2.0.0"
       },
       "provides": {
         "templates": 1,
@@ -801,7 +801,7 @@
       "documentation": "https://github.com/Nachklang-io/speckit-openproject/blob/preset-v1.0.3/preset/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=1.1.0"
+        "speckit_version": ">=1.1.0,<2.0.0"
       },
       "provides": {
         "templates": 0,
@@ -861,7 +861,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-parallel-autonomous-run-governance/blob/v0.2.13/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.3"
+        "speckit_version": ">=0.8.3,<2.0.0"
       },
       "provides": {
         "templates": 10,
@@ -890,7 +890,7 @@
       "documentation": "https://github.com/mnriem/spec-kit-presets/blob/main/pirate/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "templates": 6,
@@ -916,7 +916,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-project-statistics-governance/blob/v0.1.5/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.12.8"
+        "speckit_version": ">=0.12.8,<2.0.0"
       },
       "provides": {
         "templates": 4,
@@ -943,7 +943,7 @@
       "documentation": "https://github.com/adaumann/speckit-preset-screenwriting/blob/main/screenwriting/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.5.0"
+        "speckit_version": ">=0.5.0,<2.0.0"
       },
       "provides": {
         "templates": 26,
@@ -982,7 +982,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-secure-development-assurance-governance/blob/v0.1.11/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.3"
+        "speckit_version": ">=0.8.3,<2.0.0"
       },
       "provides": {
         "templates": 2,
@@ -1011,7 +1011,7 @@
       "documentation": "https://github.com/hindermath/spec-kit-preset-security-governance/blob/v0.7.5/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.0"
+        "speckit_version": ">=0.8.0,<2.0.0"
       },
       "provides": {
         "templates": 19,
@@ -1039,7 +1039,7 @@
       "documentation": "https://github.com/dfirs1car1o/sicario-spec/blob/main/presets/sicario-core/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.9.0"
+        "speckit_version": ">=0.9.0,<2.0.0"
       },
       "provides": {
         "templates": 5,
@@ -1096,7 +1096,7 @@
       "documentation": "https://github.com/ryukirin/spec-kit-preset-review-layout/blob/main/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=1.0.0"
+        "speckit_version": ">=1.0.0,<2.0.0"
       },
       "provides": {
         "templates": 1,
@@ -1123,7 +1123,7 @@
       "documentation": "https://github.com/Azure-Samples/Spec2Cloud/blob/main/spec-kit/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "templates": 5,
@@ -1181,7 +1181,7 @@
       "documentation": "https://github.com/ka-zo/spec-kit-preset-test-first-governance/blob/main/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.12.11"
+        "speckit_version": ">=0.12.11,<2.0.0"
       },
       "provides": {
         "templates": 10,
@@ -1209,7 +1209,7 @@
       "documentation": "https://github.com/Quratulain-bilal/spec-kit-preset-toc-navigation/blob/main/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "templates": 3,
@@ -1233,7 +1233,7 @@
       "documentation": "https://github.com/fdcastel/spec-kit-presets/blob/main/vscode-ask-questions/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "templates": 0,
@@ -1258,7 +1258,7 @@
       "documentation": "https://github.com/bigsmartben/spec-kit-workflow-preset/blob/main/README.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.10.dev0"
+        "speckit_version": ">=0.8.10.dev0,<2.0.0"
       },
       "provides": {
         "templates": 22,

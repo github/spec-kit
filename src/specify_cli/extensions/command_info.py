@@ -9,6 +9,7 @@ import typer
 from rich.markup import escape as _escape_markup
 
 from .._installed_info_json import extension_info_item
+from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
 from .._installed_list_json import InstalledListJSONCommand, emit_json, emit_json_error
 from .._project import resolve_specify_project_root
 from . import _commands
@@ -61,6 +62,7 @@ def extension_info(
 
     # Case 1: Found in catalog - show full catalog info
     if ext_info:
+        render_compatibility_warnings(catalog_warnings(ext_info))
         if show_versions:
             try:
                 from ._catalog_versions import available_versions

@@ -15,7 +15,7 @@
       "sha256": "aa77078fc2ed14775f9a759699f4a1a948d56a27b47b5739fc16dc810747ff27",
       "repository": "https://github.com/praveenlavu/spec-kit-ado",
       "requires": {
-        "speckit_version": ">=1.2.1"
+        "speckit_version": ">=1.2.1,<2.0.0"
       },
       "provides": {
         "extensions": 1,
@@ -61,7 +61,7 @@
       "sha256": "5c210249d649ceeebfbae1d10f1a693f4b7ba73a45a77635b6113fd2a7b33b61",
       "repository": "https://github.com/praveenlavu/spec-kit-ghp",
       "requires": {
-        "speckit_version": ">=1.2.1"
+        "speckit_version": ">=1.2.1,<2.0.0"
       },
       "provides": {
         "extensions": 1,
@@ -84,7 +84,7 @@
       "sha256": "91d68c0502f262aaa20eb6f3323a7189c81d0c6e486872a53a8d1f7d1ca8b323",
       "repository": "https://github.com/praveenlavu/spec-kit-jira",
       "requires": {
-        "speckit_version": ">=1.2.1"
+        "speckit_version": ">=1.2.1,<2.0.0"
       },
       "provides": {
         "extensions": 1,
@@ -106,7 +106,7 @@
       "download_url": "https://github.com/dfirs1car1o/sicario-spec/releases/download/v0.5.1/sicario-spec-0.5.1.zip",
       "repository": "https://github.com/dfirs1car1o/sicario-spec",
       "requires": {
-        "speckit_version": ">=0.9.0"
+        "speckit_version": ">=0.9.0,<2.0.0"
       },
       "provides": {
         "extensions": 1,

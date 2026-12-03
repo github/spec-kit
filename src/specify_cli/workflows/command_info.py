@@ -123,6 +123,9 @@ def workflow_info(
         raise cli.typer.Exit(1)
 
     if info:
+        from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
+
+        render_compatibility_warnings(catalog_warnings(info))
         # Catalog-derived fields are untrusted; escape them so bracketed content
         # is rendered literally rather than parsed (and swallowed) as Rich markup.
         cli.console.print(

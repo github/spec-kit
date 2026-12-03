@@ -47,7 +47,7 @@ steps:
       python-version: "3.13"
   - name: Install preset verifier dependency
     continue-on-error: true
-    run: python3 -m pip install 'PyYAML==6.0.3'
+    run: python3 -m pip install 'PyYAML==6.0.3' 'packaging==26.3'
 
 safe-outputs:
   noop:
@@ -455,6 +455,16 @@ Before labeling success or requesting a PR, run this fixed command unchanged:
 ```bash
 python3 .github/scripts/validate_community_preset.py generated --issue /tmp/gh-aw/preset-submission.json --archive /tmp/gh-aw/community-archive.zip --readme /tmp/gh-aw/preset-readme.md --catalog presets/catalog.community.json --snapshot /tmp/gh-aw/preset-validation.json
 ```
+
+Check the compatibility range against the published manifest before
+creating the pull request.
+
+```bash
+python3 .github/scripts/check_catalog_submission.py presets/catalog.community.json presets "$(jq -er '.preset_id' /tmp/gh-aw/preset-submission.json)" /tmp/gh-aw/community-archive.zip
+```
+
+Continue only on exit 0. Treat exit 1 as a submission failure and exit 2 as an
+environment blocker. Remove `validation-passed` and stop for either outcome.
 
 The verifier checks JSON parsing, the validated catalog metadata (including
 `homepage` set to the submitted repository URL) and digest,

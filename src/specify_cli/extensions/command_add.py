@@ -13,6 +13,7 @@ from packaging.version import InvalidVersion, Version
 from rich.markup import escape as _escape_markup
 from rich.panel import Panel
 
+from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
 from .._console import console
 from . import _commands
 
@@ -304,6 +305,9 @@ def extension_add(
                                     if version is not None else {}
                                 ),
                             )
+                            render_compatibility_warnings(catalog_warnings(
+                                ext_info, manifest.requires_speckit_version, cli_version=speckit_version,
+                            ))
                         finally:
                             archive_path.unlink(missing_ok=True)
 

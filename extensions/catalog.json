@@ -4,6 +4,9 @@
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/extensions/catalog.json",
   "extensions": {
     "agent-context": {
+      "requires": {
+        "speckit_version": ">=0.2.0,<2.0.0"
+      },
       "name": "Coding Agent Context",
       "id": "agent-context",
       "version": "1.0.3",
@@ -18,6 +21,9 @@
       ]
     },
     "assess": {
+      "requires": {
+        "speckit_version": ">=0.9.0,<2.0.0"
+      },
       "name": "Idea Assessment Pipeline",
       "id": "assess",
       "version": "1.0.2",
@@ -34,6 +40,9 @@
       ]
     },
     "bug": {
+      "requires": {
+        "speckit_version": ">=0.9.0,<2.0.0"
+      },
       "name": "Bug Triage Workflow",
       "id": "bug",
       "version": "1.0.2",
@@ -49,6 +58,9 @@
       ]
     },
     "git": {
+      "requires": {
+        "speckit_version": ">=0.2.0,<2.0.0"
+      },
       "name": "Git Branching Workflow",
       "id": "git",
       "version": "1.0.10",
@@ -64,6 +76,9 @@
       ]
     },
     "github": {
+      "requires": {
+        "speckit_version": ">=0.12.17,<2.0.0"
+      },
       "name": "GitHub Integration",
       "id": "github",
       "version": "1.0.7",

@@ -415,6 +415,7 @@ class TestExtensionAddCLI:
                 name="Catalog Extension",
                 version="1.0.0",
                 description="catalog extension",
+                requires_speckit_version=">=1,<2",
                 warnings=[],
                 commands=[],
             )
@@ -449,6 +450,7 @@ class TestExtensionAddCLI:
             name="Catalog Extension",
             version="1.0.0",
             description="catalog extension",
+            requires_speckit_version=">=1,<2",
             warnings=[],
             commands=[],
         )

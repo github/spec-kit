@@ -6,6 +6,7 @@ import typer
 from rich.markup import escape as _escape_markup
 
 from .._console import console
+from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
 from ._catalog import PresetCatalogValidationError
 from ._catalog_versions import available_versions
 from .._installed_info_json import preset_info_item
@@ -118,6 +119,7 @@ def preset_info(
         raise typer.Exit(1)
 
     name = _escape_markup(str(pack_info.get("name", preset_id)))
+    render_compatibility_warnings(catalog_warnings(pack_info))
     console.print(f"\n[bold cyan]Preset: {name}[/bold cyan]\n")
     console.print(f"  ID:          {_escape_markup(str(pack_info['id']))}")
     console.print(

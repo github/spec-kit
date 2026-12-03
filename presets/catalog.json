@@ -13,7 +13,7 @@
       "license": "MIT",
       "bundled": true,
       "requires": {
-        "speckit_version": ">=0.6.0"
+        "speckit_version": ">=0.6.0,<2.0.0"
       },
       "provides": {
         "commands": 5,
@@ -36,7 +36,7 @@
       "license": "MIT",
       "bundled": true,
       "requires": {
-        "speckit_version": ">=0.14.4"
+        "speckit_version": ">=0.14.4,<2.0.0"
       },
       "provides": {
         "commands": 1,

@@ -305,7 +305,7 @@ class TestPresetAdd:
             self, _archive, _version, priority=10, *, catalog_name=None
         ):
             captured.update(priority=priority, catalog_name=catalog_name)
-            return SimpleNamespace(name="Catalog Preset", version="1.0.0")
+            return SimpleNamespace(name="Catalog Preset", version="1.0.0", requires_speckit_version=">=1,<2")
 
         monkeypatch.setattr("specify_cli._require_specify_project", lambda: project_dir)
         monkeypatch.setattr("specify_cli.get_speckit_version", lambda: "1.0.0")
