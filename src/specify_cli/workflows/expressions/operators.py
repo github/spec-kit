@@ -29,9 +29,10 @@ def _coerce_numeric_pair(left: Any, right: Any) -> tuple[Any, Any]:
 
     Coercing only when *both* convert keeps a numeric string paired with a
     plain string as two strings, rather than an int-vs-str mismatch.
-    Booleans are excluded even though ``bool`` subclasses ``int``, so a
-    numeric string such as ``"1"`` or ``"0"`` is not coerced to equal or
-    order against ``true`` / ``false``.
+    Leaving ``bool`` values uncoerced keeps boolean comparisons aligned with
+    Python's semantics: ``"0" == False`` and ``"1" == True`` are ``False``,
+    ``True == 1`` remains ``True``, and ordering a string against a boolean
+    (such as ``"2" > True``) raises ``TypeError`` and yields ``False``.
     """
     cl, cr = _coerce_number(left), _coerce_number(right)
     if _is_number(cl) and _is_number(cr):
