@@ -1351,8 +1351,8 @@ def test_checkpoint_retries_only_windows_replace_contention(
     replacements = []
     validated = []
 
-    def validate(path):
-        real_validate(path)
+    def validate(path, **kwargs):
+        real_validate(path, **kwargs)
         validated.append(path)
 
     def replace(src, dst):
@@ -1367,6 +1367,10 @@ def test_checkpoint_retries_only_windows_replace_contention(
 
     monkeypatch.setattr(RunState, "_validate_fallback_path", staticmethod(validate))
     monkeypatch.setattr(os, "replace", replace)
+    # Windows reads pass the scoped owner as a keyword argument to this spy.
+    with FileHelper(project_dir) as files:
+        RunState._validate_fallback_path(state_path, files=files)
+    validated.clear()
     if attempts > blocked:
         state.save()
         assert RunState.load(state.run_id, project_dir).inputs == state.inputs
