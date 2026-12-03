@@ -54,13 +54,13 @@ function Add-MdcFrontmatter {
     $rest    = $fm.Groups[5].Value
     $newline = if ($opening.Contains("`r`n")) { "`r`n" } else { "`n" }
 
-    if ([regex]::IsMatch($fmText, '(?m)^[ \t]*alwaysApply[ \t]*:[ \t]*true[ \t]*(?:#.*)?$')) {
+    if ([regex]::IsMatch($fmText, '(?m)^alwaysApply[ \t]*:[ \t]*true[ \t]*(?:#.*)?$')) {
         return $Content
     }
 
-    if ([regex]::IsMatch($fmText, '(?m)^[ \t]*alwaysApply[ \t]*:')) {
-        $alwaysApplyRegex = [regex]'(?m)^([ \t]*)alwaysApply[ \t]*:.*?([ \t]*(?:#.*)?)$'
-        $fmText = $alwaysApplyRegex.Replace($fmText, '${1}alwaysApply: true${2}', 1)
+    if ([regex]::IsMatch($fmText, '(?m)^alwaysApply[ \t]*:')) {
+        $alwaysApplyRegex = [regex]'(?m)^alwaysApply[ \t]*:.*?([ \t]*(?:#.*)?)$'
+        $fmText = $alwaysApplyRegex.Replace($fmText, 'alwaysApply: true${1}', 1)
     } elseif ($fmText.Trim()) {
         $fmText = $fmText + $newline + 'alwaysApply: true'
     } else {

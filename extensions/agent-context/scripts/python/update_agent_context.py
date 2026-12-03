@@ -246,13 +246,13 @@ def ensure_mdc_frontmatter(content: str) -> str:
     opening, fm_text, closing, sep, rest = match.groups()
     newline = "\r\n" if "\r\n" in opening else "\n"
 
-    if re.search(r"(?m)^[ \t]*alwaysApply[ \t]*:[ \t]*true[ \t]*(?:#.*)?$", fm_text):
+    if re.search(r"(?m)^alwaysApply[ \t]*:[ \t]*true[ \t]*(?:#.*)?$", fm_text):
         return content
 
-    if re.search(r"(?m)^[ \t]*alwaysApply[ \t]*:", fm_text):
+    if re.search(r"(?m)^alwaysApply[ \t]*:", fm_text):
         fm_text = re.sub(
-            r"(?m)^([ \t]*)alwaysApply[ \t]*:.*?([ \t]*(?:#.*)?)$",
-            r"\1alwaysApply: true\2",
+            r"(?m)^alwaysApply[ \t]*:.*?([ \t]*(?:#.*)?)$",
+            r"alwaysApply: true\1",
             fm_text,
             count=1,
         )
