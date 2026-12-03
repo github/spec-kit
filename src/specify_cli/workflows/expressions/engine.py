@@ -475,16 +475,19 @@ def _eval(node: Any, namespace_: dict[str, Any]) -> Any:
         # Python semantics: the result is an operand's value, not a boolean.
         # Left to right, stopping at the first operand that decides the result
         # so a guard protects the rest: `or` returns the first truthy operand's
-        # value, `and` the first falsy one, and when no operand decides the
-        # last operand's value is the result. Validation walks the parse tree
+        # value, `and` the first falsy one. Deciding operands are truth-tested,
+        # so the short-circuit keeps protecting the rest; the last operand's
+        # value is returned without a truth test, as in Python -- a custom
+        # filter may hand back a value whose ``__bool__`` raises, and the
+        # expression can still render it. Validation walks the parse tree
         # instead, so it still visits every operand.
         decides = tag == "or"
-        value: Any = None
-        for operand in node[1]:
+        operands = node[1]
+        for operand in operands[:-1]:
             value = _eval(operand, namespace_)
             if bool(value) is decides:
                 return value
-        return value
+        return _eval(operands[-1], namespace_)
     raise ValueError(f"unsupported expression node {tag!r}")
 
 
