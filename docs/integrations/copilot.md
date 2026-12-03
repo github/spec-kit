@@ -26,12 +26,15 @@ Trust the folder through Copilot's trust prompt or `trustedFolders` in
 untrusted folder Copilot skips hooks, drops additional context, and still exits
 successfully. Spec Kit does not add trust flags automatically.
 
-Spec Kit does not write hooks through a symlinked `.github/hooks` directory.
-When Copilot hooks are configured, `init` fails there, and `integration install`,
-`switch`, and `upgrade` refuse before changing project files. Use
-`--integration-options="--events false"` to opt out of `additional_context`
-delivery and extension event hooks. This allows a symlinked hook directory
-only when it has no `speckit.json` to clean up.
+Spec Kit does not write hooks through a symlinked `.github/hooks` directory or
+a symlinked `.specify/events.py` dispatcher. When Copilot hooks are configured,
+`init` fails there, and `integration install`, `switch`, and `upgrade` refuse
+before changing project files. Use `--integration-options="--events false"` to
+opt out of `additional_context` delivery and extension event hooks. This allows
+a symlinked `.github/hooks` directory only when no existing `speckit.json`
+target exists there to inspect (regardless of ownership), and allows a
+symlinked `.specify/events.py` only when cleanup would skip it (for example,
+when it is unowned or another installed integration still references it).
 
 If `.github/hooks/speckit.json` cannot be read as a JSON object, upgrade
 preserves it rather than overwriting it. Fix the file or move it aside, then
