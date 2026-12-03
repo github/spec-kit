@@ -448,6 +448,43 @@ class TestExpressions:
                 ctx,
             )
 
+    def test_or_returns_operand_values_like_python(self):
+        """`or` hands back the first truthy operand's value, not a boolean, so
+        `{{ inputs.retries or 3 }}` is `3`, exactly as in Python."""
+        from specify_cli.workflows.expressions import evaluate_expression
+        from specify_cli.workflows.base import StepContext
+
+        ctx = StepContext(inputs={"retries": 0, "name": ""})
+        assert evaluate_expression("{{ inputs.retries or 3 }}", ctx) == 3
+        assert evaluate_expression("{{ inputs.name or 'unnamed' }}", ctx) == "unnamed"
+        assert evaluate_expression("{{ 0 or 3 }}", ctx) == 3
+        assert evaluate_expression("{{ '' or 'd' }}", ctx) == "d"
+        assert evaluate_expression("{{ [] or 'd' }}", ctx) == "d"
+        # When no operand decides, the last operand's value is the result.
+        assert evaluate_expression("{{ '' or 0 }}", ctx) == 0
+
+    def test_and_returns_operand_values_like_python(self):
+        """`and` hands back the first falsy operand's value, or the last
+        operand's value when every operand is truthy, as in Python."""
+        from specify_cli.workflows.expressions import evaluate_expression
+        from specify_cli.workflows.base import StepContext
+
+        ctx = StepContext()
+        assert evaluate_expression("{{ 'a' and 'b' }}", ctx) == "b"
+        assert evaluate_expression("{{ 0 and 'b' }}", ctx) == 0
+        assert evaluate_expression("{{ 2 and 7 }}", ctx) == 7
+        assert evaluate_expression("{{ '' and 0 }}", ctx) == ""
+
+    def test_rendered_command_line_keeps_operand_values(self):
+        """A default inside a command line renders the value, not `True`."""
+        from specify_cli.workflows.expressions import evaluate_expression
+        from specify_cli.workflows.base import StepContext
+
+        ctx = StepContext()
+        assert evaluate_expression(
+            "retry --attempts {{ inputs.retries or 3 }} --tag demo", ctx
+        ) == "retry --attempts 3 --tag demo"
+
     def test_list_literal_preserves_quoted_commas(self):
         from specify_cli.workflows.expressions import evaluate_expression
         from specify_cli.workflows.base import StepContext
