@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-02T00:00:00Z",
+  "updated_at": "2026-12-03T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/extensions/catalog.community.json",
   "extensions": {
     "ado": {
@@ -6441,15 +6441,15 @@
     "spec-status": {
       "name": "Spec Status",
       "id": "spec-status",
-      "description": "Agent skills that turn spec status output into next actions: review a roadmap (with pm, developer, qa and architect views), explain findings, reconcile recorded statuses with tasks and evidence, unblock dependencies, and check readiness before marking work verified. Proposes changes; applies them only through Spec Kit commands after the user approves each one.",
+      "description": "Agent skills that turn spec status output into next actions: review a roadmap (with pm, developer, qa and architect views), explain findings, reconcile recorded statuses with tasks and evidence, unblock dependencies, check readiness before marking work verified, and reconcile GitHub issues with the roadmap. Proposes changes; applies them only through Spec Kit commands after the user approves each one.",
       "author": "tosin2013",
-      "version": "0.4.1",
-      "download_url": "https://github.com/tosin2013/spec-status/releases/download/v0.4.1/spec-status-extension_0.4.1.zip",
-      "sha256": "75e21767efda8bf9d9307b643d1d1c8dc6450b2467da2393c0d8fb104bfdfb37",
+      "version": "0.6.0",
+      "download_url": "https://github.com/tosin2013/spec-status/releases/download/v0.6.0/spec-status-extension_0.6.0.zip",
+      "sha256": "2f8fc9296df745e5e14b1c6e5e0aa91c24083fadb03d5fc7a232c4a140467629",
       "repository": "https://github.com/tosin2013/spec-status",
       "homepage": "https://github.com/tosin2013/spec-status/tree/main/extensions/spec-status",
       "documentation": "https://github.com/tosin2013/spec-status/blob/main/extensions/spec-status/README.md",
-      "changelog": "https://github.com/tosin2013/spec-status/releases/tag/v0.4.1",
+      "changelog": "https://github.com/tosin2013/spec-status/releases/tag/v0.6.0",
       "license": "Apache-2.0",
       "category": "visibility",
       "effect": "read-write",
@@ -6464,7 +6464,7 @@
         ]
       },
       "provides": {
-        "commands": 6,
+        "commands": 7,
         "hooks": 1
       },
       "tags": [
@@ -6472,13 +6472,14 @@
         "status",
         "review",
         "verification",
-        "spec-alignment"
+        "spec-alignment",
+        "issues"
       ],
       "verified": false,
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-11-12T00:00:00Z",
-      "updated_at": "2026-11-25T00:00:00Z"
+      "updated_at": "2026-12-03T00:00:00Z"
     },
     "speckit-inventory": {
       "name": "Spec Inventory",
