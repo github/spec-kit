@@ -1,4 +1,11 @@
-"""One resume owns a workflow run; a second resume of that run is rejected."""
+"""One resume owns a workflow run; a second resume
+of that run is rejected.
+This module verifies implementation-specific locking
+behavior and intentionally uses private lock symbols.
+Baseline-compatible regression coverage through the
+public WorkflowEngine.resume API is provided separately
+in test_resume_public_regression.py.
+"""
 
 from __future__ import annotations
 
