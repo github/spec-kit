@@ -2102,6 +2102,38 @@ def test_switch_guard_sees_preset_alias_the_target_registers(tmp_path, linked):
     )
 
 
+@pytest.mark.parametrize("alias", ["hardlink", "symlink", "none"])
+def test_switch_guard_sees_composed_preset_command_file(tmp_path, alias):
+    """Preset registration rewrites a wrapped command's .composed file in place."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(project, ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "constitution-sync")])
+    assert added.exit_code == 0, added.output
+    composed = project / ".specify/presets/constitution-sync/.composed/speckit.constitution.md"
+    assert composed.is_file()
+    skill, content = _edited_codex_plan_skill(project)
+    if alias != "none":
+        composed.unlink()
+        try:
+            if alias == "hardlink":
+                composed.hardlink_to(skill)
+            else:
+                composed.symlink_to(skill)
+        except OSError as exc:
+            pytest.skip(f"{alias} unavailable: {exc}")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert skill.read_bytes() == content
+    if alias == "none":
+        assert result.exit_code == 0, result.output
+        assert b"## Constitution Template Sync" in composed.read_bytes()
+    else:
+        assert result.exit_code == 1, result.output
+        assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+        assert _project_file_state(project) == before
+
+
 @pytest.mark.parametrize("edited", [True, False], ids=["edited", "unedited"])
 def test_switch_guard_sees_existing_legacy_preset_skill_directory(tmp_path, edited):
     """Preset skill registration also rewrites an existing legacy speckit.<command> skill."""

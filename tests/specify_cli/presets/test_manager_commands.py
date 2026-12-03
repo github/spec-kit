@@ -3373,6 +3373,41 @@ class TestPlannedUnregisterAgentArtifacts(PresetArtifactTestHelpers):
 class TestPlannedRegisterAgentOutputs(PresetArtifactTestHelpers):
     """Contract tests for ``PresetManager.planned_register_agent_outputs()``."""
 
+    @pytest.mark.parametrize("declared", ["manifest", "frontmatter"])
+    def test_plan_covers_composed_command_files(self, tmp_path, monkeypatch, declared):
+        """Composition rewrites .composed/<command>.md in place, so the plan lists it."""
+        from specify_cli.presets import _manager_commands
+        from tests.specify_cli.integrations._helpers import _init_project
+
+        project = _init_project(tmp_path, "codex")
+        preset_dir = self._create_command_preset(
+            tmp_path, "compose-preset", "speckit.plan", "Plan", "{CORE_TEMPLATE}\n\nTeam notes"
+        )
+        if declared == "manifest":
+            manifest = yaml.safe_load((preset_dir / "preset.yml").read_text())
+            manifest["provides"]["templates"][0]["strategy"] = "wrap"
+            (preset_dir / "preset.yml").write_text(yaml.dump(manifest))
+        else:
+            (preset_dir / "commands" / "speckit.plan.md").write_text(
+                "---\ndescription: Plan\nstrategy: wrap\n---\n\n{CORE_TEMPLATE}\n\nTeam notes\n"
+            )
+        manager = PresetManager(project)
+        manager.install_from_directory(preset_dir, "0.1.5")
+        written = []
+        write_text = _manager_commands._write_text
+
+        def record(path, *args, **kwargs):
+            written.append(Path(path))
+            return write_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(_manager_commands, "_write_text", record)
+        planned = set(manager.planned_register_agent_outputs("codex", skills_mode=False))
+
+        manager.register_enabled_presets_for_agent("codex")
+
+        assert manager.presets_dir / "compose-preset" / ".composed" / "speckit.plan.md" in written
+        assert set(written) <= planned
+
     @pytest.mark.parametrize(("key", "options"), _integration_mode_cases())
     def test_plan_covers_every_file_registration_writes(
         self, tmp_path, monkeypatch, key, options

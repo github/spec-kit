@@ -841,34 +841,48 @@ class _PresetCommandMethods:
         ``_register_commands()`` writes each command and its aliases (plus
         Copilot prompts), and ``_register_skills()`` writes the modern and
         any existing legacy ``speckit.<command>`` skill directory (no
-        aliases). Side-effect-free.
+        aliases). It also lists the ``.composed/<command>.md`` files that
+        composition rewrites in place, for any agent. Side-effect-free.
         """
         if not agent_name:
             return []
 
         resolver = PresetResolver(self.project_root)
         commands: list[Dict[str, Any]] = []
+        composed: list[Path] = []
         for pack_id, _metadata in self.registry.list_by_priority():
-            manifest = resolver._get_manifest(self.presets_dir / pack_id)
+            pack_dir = self.presets_dir / pack_id
+            manifest = resolver._get_manifest(pack_dir)
             if manifest is None:
                 continue
-            commands.extend(
+            pack_commands = [
                 template
                 for template in manifest.templates
                 if template.get("type") == "command"
                 and isinstance(template.get("name"), str)
+            ]
+            commands.extend(pack_commands)
+            # _register_commands() and _reconcile_composed_commands() write a
+            # composed command to the .composed directory of a pack that ships
+            # it. Listed for every command: the strategy can come from the
+            # command file's frontmatter, which this plan doesn't read.
+            composed.extend(
+                pack_dir / ".composed" / f"{template['name']}.md"
+                for template in pack_commands
             )
         if not commands:
             return []
+        names = list(dict.fromkeys(command["name"] for command in commands))
+        # Reconciliation falls back to a shared .composed directory.
+        composed.extend(self.presets_dir / ".composed" / f"{name}.md" for name in names)
 
         try:
             registrar = self._command_registrar()
         except ImportError:
-            return []
+            return composed
         agent_config = registrar.AGENT_CONFIGS.get(agent_name)
         if agent_config is None:
-            return []
-        names = list(dict.fromkeys(command["name"] for command in commands))
+            return composed
 
         def skill_files(skills_dir: Path) -> list[Path]:
             # Legacy directories are rewritten only when present; a path
@@ -880,8 +894,8 @@ class _PresetCommandMethods:
             ]
 
         if skills_mode and agent_config["extension"] != "/SKILL.md":
-            return skill_files(self._resolve_agent_skills_dir(agent_name))
-        planned = registrar.planned_command_outputs(
+            return composed + skill_files(self._resolve_agent_skills_dir(agent_name))
+        planned = composed + registrar.planned_command_outputs(
             agent_name, commands, self.project_root
         )
         if agent_config["extension"] == "/SKILL.md":

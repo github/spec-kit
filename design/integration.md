@@ -503,8 +503,9 @@ files don't count. It counts the files enabled presets and extensions register
 for the target after `setup()` too (`PresetManager.planned_register_agent_outputs()`
 and `ExtensionManager.planned_register_agent_outputs()`, both built on
 `CommandRegistrar.planned_command_outputs()`): custom preset commands, command
-aliases with their Copilot prompts, and the legacy `speckit.<command>` skill
-directories preset skill registration also rewrites. Files the old
+aliases with their Copilot prompts, the legacy `speckit.<command>` skill
+directories preset skill registration also rewrites, and the
+`.composed/<command>.md` files preset composition rewrites in place. Files the old
 agent's preset cleanup unlinks don't count while their `SKILL.md` frontmatter
 still names a preset as `metadata.source`, so a preset skill the user replaced
 keeps the guard.
