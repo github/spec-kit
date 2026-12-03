@@ -1,6 +1,5 @@
 """Retained source selection, owned imports and explicit logical-path escapes."""
 
-from contextlib import contextmanager
 import importlib
 import importlib.resources as resources
 import os
@@ -9,19 +8,47 @@ import sys
 import pytest
 
 
-@contextmanager
-def selected(path):
-    from specify_cli.workflows.composition import RootLeases
-    from specify_cli.workflows._source_read import SourceDir
+from tests.workflows.subprocess_support import selected
 
-    with RootLeases() as owners:
-        lease = owners.acquire(str(path))
-        try:
-            with SourceDir.from_lease(lease) as reader:
-                yield reader
-        finally:
-            lease.close()
-    assert not owners.entries
+
+def test_resource_predicates_missing_ancestors_and_lifetime(tmp_path):
+    from specify_cli.workflows._source_import import _Namespace, Resource
+
+    (tmp_path / "file").write_text("value")
+    (tmp_path / "directory").mkdir()
+    with selected(tmp_path) as source:
+        namespace = _Namespace("_resource_predicates", source)
+    resource = Resource(namespace)
+    try:
+        assert (resource / "file").is_file()
+        assert (resource / "directory").is_dir()
+        for path in (resource / "missing", resource / "missing/leaf", resource / "file/leaf"):
+            assert not path.is_file() and not path.is_dir()
+            with pytest.raises((FileNotFoundError, NotADirectoryError)):
+                path.read_bytes()
+        with pytest.raises(ValueError):
+            resource / "bad:name"
+    finally:
+        namespace.close()
+    with pytest.raises(ImportError, match="closed"):
+        resource.is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory names")
+@pytest.mark.parametrize("name", ["unrelated:entry", "unrelated\\entry"])
+def test_retained_discovery_ignores_invalid_unrelated_names(projects, name):
+    from specify_cli.workflows import load_custom_steps, STEP_REGISTRY
+    from specify_cli.workflows.function import load_workflow_functions
+
+    source, _ = projects
+    for kind in ("steps", "functions"):
+        path = source / ".specify/workflows" / kind / name
+        path.mkdir()
+        (path / "__init__.py").write_text("raise AssertionError('unrelated package imported')")
+    with selected(source) as reader:
+        assert load_custom_steps(source, _source=reader) == ["boundary-probe"]
+        assert "boundary-probe" in STEP_REGISTRY
+        assert load_workflow_functions(source, _source=reader) == ["boundary_suffix"]
 
 
 def test_reads_selected_directory_and_rejects_closed_reader(tmp_path):

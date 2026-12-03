@@ -18,12 +18,67 @@ from specify_cli.workflows._subprocess import (
 )
 from specify_cli.workflows._execution import check_sequence, validate_execution
 from tests.workflows.test_composition_execution import definition, install
-from tests.workflows.test_subprocess_composition import isolated
-from tests.workflows import test_subprocess_composition as composition_tests
+from tests.workflows.subprocess_support import isolated, symlink_or_skip, lifecycle_gate
 from specify_cli.workflows.engine import WorkflowEngine, RunState
 
 IDENTITY = {"run_id": "parent-run", "position": [1, 0, 2], "nonce": "attempt"}
-projects = composition_tests.projects
+
+
+def test_bootstrap_adjacent_helper_has_private_relative_imports(tmp_path, monkeypatch):
+    from specify_cli.workflows import _subprocess_bootstrap as bootstrap
+
+    package = tmp_path / "selected"
+    (package / "workflows").mkdir(parents=True)
+    (package / "_file_handles.py").write_text("from ._windows_abi import VALUE\n")
+    (package / "_windows_abi.py").write_text("VALUE = 'adjacent ABI'\n")
+    (package / "__init__.py").write_text("raise AssertionError('application initialized')\n")
+    monkeypatch.setattr(bootstrap, "__file__", str(package / "workflows/bootstrap.py"))
+    before = set(sys.modules)
+    module = bootstrap._load_handles()
+    assert module.VALUE == "adjacent ABI"
+    assert module.__package__.startswith("_specify_workflow_native_")
+    owned = {n for n in sys.modules if n == module.__package__ or n.startswith(module.__package__ + ".")}
+    assert len(owned) == 3
+    for name in owned:
+        sys.modules.pop(name)
+    (package / "_file_handles.py").write_text("from . import _windows_abi\nraise OSError('partial helper')\n")
+    with pytest.raises(OSError, match="partial helper"):
+        bootstrap._load_handles()
+    assert not {n for n in set(sys.modules) - before if n.startswith("_specify_workflow_native_")}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows forced legacy64 standalone handoff")
+def test_windows_bootstrap_legacy64_standalone_handoff(tmp_path):
+    import subprocess
+    from specify_cli import _file_handles as handles
+    from specify_cli.workflows import _subprocess_bootstrap as bootstrap
+
+    root = tmp_path.resolve()
+    with handles._OwnedDirectory(root) as owner:
+        legacy = handles._windows_file_id(owner.handle, kind="legacy64")
+        identity = {"platform": "windows", "scheme": "legacy64",
+                    "volume": legacy.volume, "file_id": legacy.file_id.hex()}
+        handoff = {role: owner.handle for role in ("source", "project")}
+        handoff.update({role + "_identity": identity for role in ("source", "project")})
+        script = (
+            "import runpy,sys; "
+            "ns=runpy.run_path(sys.argv[1]); "
+            "ns['main'].__globals__['verify_packages']=lambda *a: (_ for _ in ()).throw(RuntimeError('legacy handoff verified')); "
+            "sys.argv=sys.argv[1:]; ns['main']()"
+        )
+        startup = subprocess.STARTUPINFO()
+        startup.lpAttributeList = {"handle_list": [owner.handle]}
+        os.set_handle_inheritable(owner.handle, True)
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", "-B", "-c", script,
+                 bootstrap.__file__, str(root), "[]", json.dumps(handoff)],
+                cwd=root, input=b"", capture_output=True, timeout=10,
+                startupinfo=startup,
+            )
+        finally:
+            os.set_handle_inheritable(owner.handle, False)
+        assert result.returncode != 0 and b"legacy handoff verified" in result.stderr
 
 
 def test_large_unicode_lossless_frame():
@@ -182,6 +237,10 @@ def test_persisted_metadata_rejected_before_launch(projects, monkeypatch):
         with pytest.raises(ValueError):
             validate_execution(bad)
     assert metadata["project_root"] == str(target)
+    omitted = deepcopy(tree)
+    del omitted["sequence"]["nodes"][0]["binding"]["execution"]
+    with pytest.raises(ValueError, match="execution"):
+        validate_execution(omitted)
     monkeypatch.setattr(
         _subprocess.Supervisor, "launch", lambda *a: pytest.fail("must not launch")
     )
@@ -281,7 +340,7 @@ def test_package_identity_uses_directories_even_with_shared_initializer(
     other = tmp_path / "other-package"
     other.mkdir()
     initializer = other / "__init__.py"
-    composition_tests.symlink_or_skip(initializer, package / "__init__.py")
+    symlink_or_skip(initializer, package / "__init__.py")
     module = ModuleType("specify_cli.forged")
     module.__file__ = str(initializer)
     module.__path__ = [str(other)]
@@ -383,7 +442,7 @@ def test_package_identity_accepts_os_directory_alias_and_preserves_errors(
     import specify_cli
 
     alias = tmp_path / "package-alias"
-    composition_tests.symlink_or_skip(
+    symlink_or_skip(
         alias, Path(specify_cli.__file__).parent, directory=True
     )
     verify_packages(alias)
@@ -702,7 +761,6 @@ def test_lifecycle_a4_hostile_reattachment(
     projects, monkeypatch, tmp_path, children, operation, mutation
 ):
     from specify_cli.workflows import _subprocess
-    from tests.workflows.test_subprocess_composition import lifecycle_gate
 
     source, target = projects
     if operation == "bind":
@@ -996,13 +1054,12 @@ def test_lifecycle_partial_pipe_acquisition_terminates_process(
     )
 
 
-@pytest.mark.parametrize("role", ["source", "project"])
+@pytest.mark.parametrize("role", ["source", "project", "omitted"])
 def test_lifecycle_remote_first_bind_parent_checks_identity(
     projects, monkeypatch, tmp_path, role
 ):
     import yaml
     from specify_cli.workflows import _subprocess
-    from tests.workflows.test_subprocess_composition import lifecycle_gate
 
     source, target = projects
     leaf = definition(
@@ -1027,11 +1084,12 @@ def test_lifecycle_remote_first_bind_parent_checks_identity(
     assert state.status.value == "paused"
     before = deepcopy(state.execution["sequence"]["nodes"][0])
     metadata = deepcopy(before["binding"]["execution"])
-    identity = metadata[role + "_identity"]
-    if identity["platform"] == "posix":
-        identity["inode"] += 1
-    else:
-        identity["file_id"] = "01" * (16 if identity["scheme"] == "fileid128" else 8)
+    if role != "omitted":
+        identity = metadata[role + "_identity"]
+        if identity["platform"] == "posix":
+            identity["inode"] += 1
+        else:
+            identity["file_id"] = "01" * (16 if identity["scheme"] == "fileid128" else 8)
     changes = {
         "binding": {
             "workflow": "leaf",
@@ -1042,6 +1100,8 @@ def test_lifecycle_remote_first_bind_parent_checks_identity(
         },
         "children": [{"nodes": [{"phase": "ready"}]}],
     }
+    if role == "omitted":
+        changes["binding"].pop("execution")
     ack = tmp_path / "invalid-ack"
     script = Path(__file__).parent / "fixtures/subprocess/adversary.py"
     monkeypatch.setattr(
@@ -1058,7 +1118,7 @@ def test_lifecycle_remote_first_bind_parent_checks_identity(
             json.dumps(changes),
         ],
     )
-    with pytest.raises((ValueError, ProtocolError), match="identity|root"):
+    with pytest.raises((ValueError, ProtocolError), match="identity|root|execution"):
         WorkflowEngine(source).resume(state.run_id)
     saved = RunState.load(state.run_id, source).execution["sequence"]["nodes"][0]
     assert not ack.exists() and not (target / "forbidden").exists()

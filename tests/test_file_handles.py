@@ -28,6 +28,557 @@ from specify_cli._file_handles import (
 from specify_cli.file_helper import FileHelper, UnsupportedPathError
 
 
+@pytest.fixture
+def windows_snapshot_io(tmp_path, monkeypatch):
+    """Run the production native-open/CRT pipeline on real retained POSIX fds."""
+    if os.name == "nt":
+        pytest.skip("POSIX descriptor doubles; separate native Windows cases below")
+    parent = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    selected = tmp_path / "workflow.yml"
+    selected.write_bytes(b"original snapshot with trailing bytes")
+    model = SimpleNamespace(
+        parent=parent, path=selected, events=[], closes=[], owned={},
+        failure=None, error=None, on_open=lambda: None,
+    )
+
+    def boundary(name):
+        model.events.append(name)
+        if model.failure == name:
+            raise model.error
+
+    def create(output, access, attributes, status, allocation, attrs, sharing, disposition, options, ea, length):
+        boundary("open")
+        attributes = attributes._obj
+        assert attributes.RootDirectory == parent
+        assert attributes.ObjectName.contents.Buffer == "workflow.yml"
+        assert attributes.Attributes == 0x1040  # case insensitive, no reparse
+        assert not attributes.SecurityDescriptor and not attributes.SecurityQualityOfService
+        assert access == 0x40100080  # GENERIC_WRITE, attributes, SYNCHRONIZE
+        assert sharing == 0x3 and disposition == 3  # no delete share; OPEN_IF
+        assert options == 0x200060  # no-follow, non-directory, synchronous
+        assert not allocation and attrs == 0 and not ea and length == 0
+        boundary("sharing")
+        fd = os.open("workflow.yml", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o666, dir_fd=parent)
+        model.owned["original"] = fd
+        output._obj.value = fd
+        model.on_open()
+        return 0
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name: SimpleNamespace(
+        NtCreateFile=create, RtlNtStatusToDosError=lambda value: value,
+    ) if name == "ntdll" else pytest.fail("unexpected native library"), raising=False)
+
+    def mode(handle):
+        boundary("mode")
+        assert handle == model.owned["original"]
+        return os.fstat(handle).st_mode
+
+    def duplicate(source_process, handle, target_process, access, inherit, options):
+        boundary("duplicate")
+        assert source_process == target_process == 42
+        assert handle == model.owned["original"]
+        assert access == 0 and inherit is False and options == 2
+        fd = os.dup(handle)
+        assert not os.get_inheritable(fd)
+        model.owned["duplicate"] = fd
+        return fd
+
+    def transfer(handle, flags):
+        boundary("crt")
+        if model.failure == "duplicate-close":
+            raise RuntimeError("fixture CRT transfer failure")
+        assert handle == model.owned["duplicate"]
+        assert flags == os.O_WRONLY | 0x8000
+        model.owned["fd"] = handle
+        return handle
+
+    def native_close(handle):
+        role = "original" if handle == model.owned["original"] else "duplicate"
+        model.closes.append(role)
+        os.close(handle)
+        boundary("native-close" if role == "original" else "duplicate-close")
+
+    def fd_close(fd):
+        assert fd == model.owned["fd"]
+        model.closes.append("fd")
+        os.close(fd)
+        boundary("fd-close")
+
+    def seek(fd, offset, whence):
+        boundary("seek")
+        assert fd == model.owned["fd"] and offset == 0 and whence == os.SEEK_SET
+        return os.lseek(fd, offset, whence)
+
+    def truncate(fd, size):
+        boundary("truncate")
+        assert fd == model.owned["fd"] and size == 0
+        os.ftruncate(fd, size)
+
+    original_writer = handles.borrowed_text_writer
+
+    @contextmanager
+    def writer(fd, **kwargs):
+        boundary("wrapper")
+        assert kwargs == {"errors": "backslashreplace"}
+        with original_writer(fd, **kwargs) as stream:
+            class ObservedWriter:
+                def write(self, content):
+                    if model.failure == "write":
+                        stream.write(content[:2])
+                        stream.flush()
+                    boundary("write")
+                    return stream.write(content)
+
+                def flush(self):
+                    stream.flush()
+                    boundary("flush")
+
+            yield ObservedWriter()
+        boundary("wrapper-close")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Windows snapshot used a temporary, pathname fallback, or rename")
+
+    monkeypatch.setattr(handles, "os", SimpleNamespace(**{
+        **vars(os), "O_BINARY": 0x8000, "close": fd_close, "lseek": seek, "ftruncate": truncate,
+    }))
+    monkeypatch.setattr(handles, "_windows_mode", mode)
+    monkeypatch.setattr(handles, "_windows_api", lambda: SimpleNamespace(CloseHandle=native_close))
+
+    def process():
+        boundary("process")
+        return 42
+
+    monkeypatch.setitem(sys.modules, "_winapi", SimpleNamespace(
+        GetCurrentProcess=process, DuplicateHandle=duplicate, DUPLICATE_SAME_ACCESS=2, CloseHandle=native_close,
+    ))
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(open_osfhandle=transfer))
+    monkeypatch.setattr(handles, "borrowed_text_writer", writer)
+    for name in ("_windows_rename_relative", "_windows_overwrite_fd", "_windows_creation_attributes", "_windows_delete"):
+        monkeypatch.setattr(handles, name, forbidden)
+    monkeypatch.setattr(handles.secrets, "token_hex", forbidden)
+    try:
+        yield model
+    finally:
+        # Verify the borrowed directory remains live; release only test ownership.
+        os.fstat(parent)
+        os.close(parent)
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+@pytest.mark.parametrize("exchange", [False, True])
+def test_windows_snapshot_pipeline_writes_selected_object(windows_snapshot_io, fresh, exchange):
+    model = windows_snapshot_io
+    if fresh:
+        model.path.unlink()  # only this fixture's freshly created leaf
+    retained = model.path.with_name("retained")
+    if exchange:
+        def swap():
+            model.path.rename(retained)
+            model.path.write_bytes(b"replacement")
+        model.on_open = swap
+    handles._write_windows_snapshot(model.parent, "审阅\udcff\n")
+    assert (retained if exchange else model.path).read_bytes() == "审阅\\udcff\n".encode()
+    if exchange:
+        assert model.path.read_bytes() == b"replacement"
+    assert model.events == [
+        "open", "sharing", "mode", "process", "duplicate", "crt", "wrapper", "seek", "truncate",
+        "write", "flush", "wrapper-close", "fd-close", "native-close",
+    ]
+    assert model.closes == ["fd", "original"]
+    assert {p.name for p in model.path.parent.iterdir()} == ({"workflow.yml", "retained"} if exchange else {"workflow.yml"})
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+@pytest.mark.parametrize("failure", [
+    "open", "sharing", "mode", "process", "duplicate", "crt", "wrapper", "seek", "truncate",
+    "write", "flush", "wrapper-close", "fd-close", "native-close", "duplicate-close",
+])
+def test_windows_snapshot_pipeline_failure_ownership(windows_snapshot_io, failure, interrupt):
+    model = windows_snapshot_io
+    before = model.path.read_bytes()
+    error = KeyboardInterrupt("snapshot boundary") if interrupt else OSError("snapshot boundary")
+    model.failure, model.error = failure, error
+    with pytest.raises(type(error)) as caught:
+        handles._write_windows_snapshot(model.parent, "new snapshot")
+    assert caught.value is error
+    if failure == "duplicate-close":
+        assert isinstance(caught.value.__context__, RuntimeError)
+    stages = ["open", "sharing", "mode", "process", "duplicate", "crt", "wrapper", "seek", "truncate", "write", "flush"]
+    if failure in stages[:9] or failure == "duplicate-close":
+        assert model.path.read_bytes() == before
+    elif failure == "write":
+        assert model.path.read_bytes() == b"ne"  # published non-atomic failure behavior
+    else:
+        assert model.path.read_bytes() == b"new snapshot"
+    expected = [] if failure in {"open", "sharing"} else ["original"]
+    if failure in {"crt", "duplicate-close"}:
+        expected.insert(0, "duplicate")
+    elif "fd" in model.owned:
+        expected.insert(0, "fd")
+    assert model.closes == expected
+    for fd in set(model.owned.values()):
+        with pytest.raises(OSError) as closed:
+            os.fstat(fd)
+        assert closed.value.errno == errno.EBADF
+    assert list(model.path.parent.iterdir()) == [model.path]
+
+
+def test_windows_snapshot_real_wrapper_construction_failure(windows_snapshot_io, monkeypatch):
+    model = windows_snapshot_io
+    before = model.path.read_bytes()
+    original = os.fdopen
+
+    def partial(fd, *args, **kwargs):
+        assert kwargs["closefd"] is False
+        kwargs["encoding"] = "spec-kit-missing-codec"
+        return original(fd, *args, **kwargs)
+
+    monkeypatch.setattr(handles.os, "fdopen", partial)
+    with pytest.raises(LookupError):
+        handles._write_windows_snapshot(model.parent, "forbidden")
+    gc.collect()
+    assert model.path.read_bytes() == before
+    assert "seek" not in model.events and "truncate" not in model.events
+    assert model.closes == ["fd", "original"]
+
+
+@pytest.mark.parametrize("role", ["fd", "original"])
+def test_windows_snapshot_close_error_never_retries_reused_number(windows_snapshot_io, monkeypatch, role):
+    model = windows_snapshot_io
+    model.failure, model.error = ("fd-close" if role == "fd" else "native-close"), OSError("close failed")
+    sentinel = []
+    api = handles._windows_api()
+    original = handles.os.close if role == "fd" else api.CloseHandle
+
+    def closing(fd):
+        try:
+            return original(fd)
+        except OSError:
+            if fd == model.owned[role]:
+                reused = os.open(os.devnull, os.O_WRONLY)
+                assert reused == fd
+                sentinel.append((reused, os.fstat(reused)))
+            raise
+
+    if role == "fd":
+        monkeypatch.setattr(handles.os, "close", closing)
+    else:
+        monkeypatch.setattr(handles, "_windows_api", lambda: SimpleNamespace(CloseHandle=closing))
+    try:
+        with pytest.raises(OSError, match="close failed"):
+            handles._write_windows_snapshot(model.parent, "written")
+        assert model.path.read_bytes() == b"written"
+        assert model.closes == ["fd", "original"]
+        assert len(sentinel) == 1
+        gc.collect()
+        assert os.path.samestat(os.fstat(sentinel[0][0]), sentinel[0][1])
+    finally:
+        for fd, _ in sentinel:
+            os.close(fd)
+
+
+@pytest.mark.parametrize("mode", [stat.S_IFDIR, stat.S_IFLNK, stat.S_IFIFO])
+def test_windows_snapshot_pipeline_refuses_nonregular_before_mutation(windows_snapshot_io, monkeypatch, mode):
+    model = windows_snapshot_io
+    before = model.path.read_bytes()
+    monkeypatch.setattr(handles, "_windows_mode", lambda handle: mode)
+    with pytest.raises(OSError, match="regular"):
+        handles._write_windows_snapshot(model.parent, "forbidden")
+    assert model.path.read_bytes() == before
+    assert model.events == ["open", "sharing", "native-close"]
+    assert model.closes == ["original"]
+
+
+@pytest.mark.parametrize("platform", ["posix", "nt"])
+def test_explicit_snapshot_dispatch_and_closed_refusal(tmp_path, monkeypatch, platform):
+    with handles.RunArtifacts(tmp_path, "dispatch", create=True) as owner:
+        calls = []
+        with monkeypatch.context() as patch:
+            patch.setattr(handles, "os", SimpleNamespace(**{**vars(os), "name": platform}))
+            patch.setattr(handles, "_write_windows_snapshot", lambda parent, content: calls.append((parent, content)))
+            patch.setattr(owner, "write_text", lambda *args, **kwargs: calls.append((args, kwargs)))
+            owner.write_snapshot("snapshot")
+            assert calls == ([(owner.handle, "snapshot")] if platform == "nt" else [
+                (("workflow.yml", "snapshot"), {"mode": 0o666, "preserve_posix_mode": True}),
+            ])
+        owner.write_text("state.json", "{}")
+        owner.append_text("log.jsonl", "first\n")
+        owner.append_text("log.jsonl", "second\n")
+        assert owner.read_text("state.json") == "{}"
+        assert owner.read_text("log.jsonl") == "first\nsecond\n"
+    with pytest.raises(ValueError, match="closed"):
+        owner.write_snapshot("closed")
+
+
+def _native_snapshot_security(handle):
+    """Read the real object's DACL/control and ACE flags, without SDDL normalization."""
+    api = ctypes.WinDLL("advapi32", use_last_error=True)
+    get = api.GetKernelObjectSecurity
+    get.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    get.restype = wintypes.BOOL
+    needed = wintypes.DWORD()
+    get(handle, 4, None, 0, ctypes.byref(needed))
+    assert needed.value, ctypes.get_last_error()
+    descriptor = ctypes.create_string_buffer(needed.value)
+    if not get(handle, 4, descriptor, len(descriptor), ctypes.byref(needed)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    control, revision = ctypes.c_uint16(), wintypes.DWORD()
+    query_control = api.GetSecurityDescriptorControl
+    query_control.argtypes = [wintypes.LPVOID, ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(wintypes.DWORD)]
+    query_control.restype = wintypes.BOOL
+    assert query_control(descriptor, ctypes.byref(control), ctypes.byref(revision))
+    present, defaulted, acl = wintypes.BOOL(), wintypes.BOOL(), ctypes.c_void_p()
+    query_dacl = api.GetSecurityDescriptorDacl
+    query_dacl.argtypes = [wintypes.LPVOID, ctypes.POINTER(wintypes.BOOL), ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+    query_dacl.restype = wintypes.BOOL
+    assert query_dacl(descriptor, ctypes.byref(present), ctypes.byref(acl), ctypes.byref(defaulted))
+    assert present.value and acl.value
+    header = ctypes.string_at(acl, 8)
+    size, count = struct.unpack_from("<HH", header, 2)
+    dacl = ctypes.string_at(acl, size)
+    flags, offset = [], 8
+    for _ in range(count):
+        _, ace_flags, ace_size = struct.unpack_from("<BBH", dacl, offset)
+        flags.append(ace_flags)
+        offset += ace_size
+    return descriptor.raw, control.value, dacl, flags
+
+
+@pytest.fixture
+def native_snapshot_security():
+    if os.name != "nt":
+        pytest.skip("Native Windows snapshot DACL behavior required")
+
+    @contextmanager
+    def secured(project, run_id):
+        with handles.RunArtifacts(project, run_id, create=True) as owner:
+            leaf = owner.path / "workflow.yml"
+            if not leaf.exists():
+                leaf.write_text("original snapshot", encoding="utf-8")
+            # This parent is deliberately broader than the protected child.
+            subprocess.run(["icacls", str(owner.path), "/grant", "*S-1-1-0:(OI)(CI)(M)"], check=True, capture_output=True)
+            control = handles._open_windows_child(
+                owner.handle, "workflow.yml", directory=False, access=0x60000, sharing=0x7,
+            )
+            before = _native_snapshot_security(control)
+            try:
+                yield owner, leaf, control
+            finally:
+                # Keep restoration authority in this test-owned handle, even
+                # when the tested leaf subsequently denies WRITE_DAC.
+                api = ctypes.WinDLL("advapi32", use_last_error=True)
+                restore = api.SetKernelObjectSecurity
+                restore.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID]
+                restore.restype = wintypes.BOOL
+                descriptor = ctypes.create_string_buffer(before[0])
+                protection = 0x80000000 if before[1] & 0x1000 else 0x20000000
+                try:
+                    if not restore(control, 4 | protection, descriptor):
+                        raise ctypes.WinError(ctypes.get_last_error())
+                finally:
+                    handles._windows_api().CloseHandle(control)
+
+    return secured
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows snapshot DACL preservation")
+@pytest.mark.parametrize("through_engine", [False, True])
+@pytest.mark.parametrize("security_rights", [True, False])
+def test_native_windows_snapshot_preserves_protected_dacl(
+    tmp_path, monkeypatch, native_snapshot_security, through_engine, security_rights,
+):
+    from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
+
+    workflow = WorkflowEngine(tmp_path)
+    original = WorkflowDefinition({"workflow": {"id": "native", "name": "Original"}, "steps": []})
+    workflow.execute(original, run_id="native")
+    with native_snapshot_security(tmp_path, "native") as (owner, leaf, control):
+        user = subprocess.check_output(["whoami"], text=True).strip()
+        subprocess.run(["icacls", str(leaf), "/inheritance:r", "/grant:r", f"{user}:(M)"], check=True, capture_output=True)
+        if not security_rights:
+            # OWNER RIGHTS suppresses implicit owner WRITE_DAC; M supplies data
+            # writes but no security-setting authority. The retained fixture
+            # handle is used only to restore the DACL after the observation.
+            subprocess.run(["icacls", str(leaf), "/grant", "*S-1-3-4:(RC)"], check=True, capture_output=True)
+            with pytest.raises(PermissionError):
+                denied = handles._open_windows_child(owner.handle, "workflow.yml", directory=False, access=0x40000, sharing=0x7)
+                handles._windows_api().CloseHandle(denied)
+        before = _native_snapshot_security(control)
+        identity = handles._windows_file_id(control)
+        assert before[1] & 0x1000 and not any(flag & 0x10 for flag in before[3])
+        files = {p.name for p in owner.path.iterdir()}
+        original_writer = handles.borrowed_text_writer
+
+        @contextmanager
+        def observe(*args, **kwargs):
+            import msvcrt
+            if handles._windows_file_id(msvcrt.get_osfhandle(args[0])) == identity:
+                assert {p.name for p in owner.path.iterdir()} == files
+            with original_writer(*args, **kwargs) as stream:
+                yield stream
+
+        monkeypatch.setattr(handles, "borrowed_text_writer", observe)
+        if through_engine:
+            state = workflow.execute(WorkflowDefinition({
+                "workflow": {"id": "native", "name": "Updated 审阅"}, "steps": [],
+            }), run_id="native")
+            assert state.load_definition().name == "Updated 审阅"
+            assert state._artifacts.handle is None
+        else:
+            owner.write_snapshot("updated 审阅\n")
+            assert leaf.read_text(encoding="utf-8") == "updated 审阅\n"
+        after = _native_snapshot_security(control)
+        assert after[:3] == before[:3]
+        assert handles._windows_file_id(control) == identity
+        assert {p.name for p in owner.path.iterdir()} == files
+        # The snapshot-specific no-delete pin is released on completion.
+        leaf.rename(owner.path / "released.yml")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows snapshot write authorization")
+def test_native_windows_snapshot_denial_has_no_later_effects(tmp_path, monkeypatch, native_snapshot_security):
+    from specify_cli.workflows.engine import RunState, WorkflowDefinition, WorkflowEngine
+
+    workflow = WorkflowEngine(tmp_path)
+    definition = WorkflowDefinition({"workflow": {"id": "native", "name": "Original"}, "steps": []})
+    workflow.execute(definition, run_id="native")
+    with native_snapshot_security(tmp_path, "native") as (owner, leaf, control):
+        subprocess.run(["icacls", str(leaf), "/deny", "*S-1-1-0:(WD)"], check=True, capture_output=True)
+        before = {p.name: p.read_bytes() for p in owner.path.iterdir()}
+        security = _native_snapshot_security(control)
+        with pytest.raises(PermissionError):
+            with leaf.open("w", encoding="utf-8"):
+                pytest.fail("ordinary in-place write must be denied")
+        sibling = owner.path / "parent-write-control"
+        sibling.write_text("parent permits creation and deletion")
+        sibling.unlink()  # only this fresh control leaf
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("snapshot denial reached a later checkpoint, log, or step")
+
+        monkeypatch.setattr(RunState, "save", forbidden)
+        monkeypatch.setattr(RunState, "append_log", forbidden)
+        monkeypatch.setattr(workflow, "_execute_steps", forbidden)
+        with pytest.raises(PermissionError):
+            workflow.execute(definition, run_id="native")
+        assert {p.name: p.read_bytes() for p in owner.path.iterdir()} == before
+        assert _native_snapshot_security(control)[:3] == security[:3]
+        assert workflow._execution_state.get()._artifacts.handle is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows fresh snapshot inheritance")
+def test_native_windows_fresh_snapshot_inherits_parent(tmp_path):
+    with handles.RunArtifacts(tmp_path, "fresh", create=True) as owner:
+        subprocess.run(["icacls", str(owner.path), "/grant", "*S-1-1-0:(OI)(CI)(M)"], check=True, capture_output=True)
+        owner.write_snapshot("fresh 审阅\n")
+        assert owner.read_snapshot() == "fresh 审阅\n"
+        control = handles._open_windows_child(owner.handle, "workflow.yml", directory=False, access=0x20000, sharing=0x7)
+        try:
+            security = _native_snapshot_security(control)
+            assert not security[1] & 0x1000
+            assert any(flag & 0x10 for flag in security[3])
+        finally:
+            handles._windows_api().CloseHandle(control)
+        assert {p.name for p in owner.path.iterdir()} == {"workflow.yml"}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows snapshot leaf selection")
+@pytest.mark.parametrize("kind", ["readonly", "directory", "symlink", "junction"])
+def test_native_windows_snapshot_refuses_invalid_leaf(tmp_path, kind):
+    from tests.workflows.test_subprocess_composition import symlink_or_skip
+
+    target = tmp_path / "target"
+    target.write_bytes(b"outside unchanged")
+    with handles.RunArtifacts(tmp_path, "invalid", create=True) as owner:
+        leaf = owner.path / "workflow.yml"
+        if kind == "readonly":
+            leaf.write_bytes(b"readonly unchanged")
+            leaf.chmod(stat.S_IREAD)
+        elif kind == "directory":
+            leaf.mkdir()
+        elif kind == "symlink":
+            symlink_or_skip(leaf, target)
+        else:
+            import _winapi
+            outside = tmp_path / "outside-directory"
+            outside.mkdir()
+            (outside / "sentinel").write_bytes(b"directory unchanged")
+            _winapi.CreateJunction(str(outside), str(leaf))
+        try:
+            with pytest.raises(OSError):
+                owner.write_snapshot("forbidden")
+            assert target.read_bytes() == b"outside unchanged"
+            assert {p.name for p in owner.path.iterdir()} == {"workflow.yml"}
+            if kind == "readonly":
+                assert leaf.read_bytes() == b"readonly unchanged"
+            elif kind == "junction":
+                assert (outside / "sentinel").read_bytes() == b"directory unchanged"
+        finally:
+            if kind == "readonly":
+                leaf.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows retained snapshot pins")
+@pytest.mark.parametrize("level", ["project", "run", "leaf"])
+@pytest.mark.parametrize("barrier", ["captured", "wrapper"])
+@pytest.mark.parametrize("failure", [False, True])
+def test_native_windows_snapshot_exchange_and_pin_release(tmp_path, monkeypatch, artifact_resources, level, barrier, failure):
+    project = tmp_path / "project"
+    project.mkdir()
+    attempted = []
+    with handles.RunArtifacts(project, "pins", create=True) as owner:
+        leaf = owner.path / "workflow.yml"
+        leaf.write_text("original", encoding="utf-8")
+        selected = {"project": project, "run": owner.path, "leaf": leaf}[level]
+        moved = tmp_path / "moved"
+        original_open, original_writer = handles._open_windows_child, handles.borrowed_text_writer
+
+        def exchange():
+            with pytest.raises(OSError):
+                selected.rename(moved)
+            attempted.append(True)
+            assert not moved.exists()
+
+        def opening(parent, name, **kwargs):
+            handle = original_open(parent, name, **kwargs)
+            if name == "workflow.yml":
+                try:
+                    if barrier == "captured":
+                        exchange()
+                except BaseException:
+                    handles._windows_api().CloseHandle(handle)
+                    raise
+            return handle
+
+        @contextmanager
+        def writer(*args, **kwargs):
+            with original_writer(*args, **kwargs) as stream:
+                if barrier == "wrapper":
+                    exchange()
+                if failure:
+                    raise OSError("fixture pre-truncation failure")
+                yield stream
+
+        with monkeypatch.context() as patch:
+            patch.setattr(handles, "_open_windows_child", opening)
+            patch.setattr(handles, "borrowed_text_writer", writer)
+            if failure:
+                with pytest.raises(OSError, match="pre-truncation"):
+                    owner.write_snapshot("updated")
+            else:
+                owner.write_snapshot("updated")
+        assert attempted == [True]
+        assert leaf.read_text(encoding="utf-8") == ("original" if failure else "updated")
+        assert {p.name for p in owner.path.iterdir()} == {"workflow.yml"}
+        if level == "leaf":
+            selected.rename(moved)
+    if level != "leaf":
+        selected.rename(moved)
+    assert moved.exists()
+    assert artifact_resources and all(record["closes"] == 1 for record in artifact_resources)
+
+
 @pytest.mark.parametrize("body_failure", [False, True])
 def test_borrowed_text_writer_keeps_raw_descriptor(tmp_path, body_failure):
     fd = os.open(tmp_path / "borrowed", os.O_CREAT | os.O_RDWR, 0o600)
@@ -2414,6 +2965,406 @@ def test_lifecycle_owned_directory_replacement_and_cleanup(tmp_path):
 def test_lifecycle_directory_identity_strict(value):
     with pytest.raises(ValueError):
         handles._check_directory_identity(value)
+
+
+@pytest.mark.parametrize("failure", ["wrapper", "write", "replace"])
+def test_retained_run_artifact_failure_cleans_only_owned_temporary(tmp_path, monkeypatch, failure):
+    import json
+
+    root = tmp_path.resolve()
+    with handles.RunArtifacts(root, "test-run", create=True) as artifacts:
+        artifacts.write_text("state.json", '{"original": true}')
+        parent = root / ".specify/workflows/runs/test-run"
+        original = (parent / "state.json").read_bytes()
+        with monkeypatch.context() as patch:
+            if failure == "wrapper":
+                def fail(*args, **kwargs):
+                    raise OSError("fixture wrapper failure")
+                patch.setattr(handles.os, "fdopen", fail)
+            elif failure == "write":
+                from contextlib import contextmanager
+
+                @contextmanager
+                def fail(*args, **kwargs):
+                    class Broken:
+                        def write(self, content):
+                            raise OSError("fixture write failure")
+                    yield Broken()
+                patch.setattr(handles, "borrowed_text_writer", fail)
+            else:
+                def fail(*args, **kwargs):
+                    raise OSError("fixture replace failure")
+                patch.setattr(handles, "_windows_rename_relative", fail) if os.name == "nt" else patch.setattr(handles.os, "replace", fail)
+            with pytest.raises(OSError, match="fixture"):
+                artifacts.write_text("state.json", json.dumps({"new": True}))
+        assert (parent / "state.json").read_bytes() == original
+        assert {p.name for p in parent.iterdir()} == {"state.json"}
+        artifacts.append_text("log.jsonl", "first\n")
+        artifacts.append_text("log.jsonl", "second\n")
+        assert artifacts.read_text("log.jsonl") == "first\nsecond\n"
+    with pytest.raises(ValueError, match="closed"):
+        artifacts.write_text("state.json", "closed")
+
+
+@pytest.fixture
+def artifact_resources(monkeypatch):
+    """Count releases of each registered native directory resource on either OS."""
+    resources = []
+    original_stack = handles.ExitStack
+
+    class TrackedStack(original_stack):
+        def callback(self, callback, /, *args, **kwargs):
+            record = {"closes": 0}
+            resources.append(record)
+
+            def release():
+                record["closes"] += 1
+                return callback(*args, **kwargs)
+
+            super().callback(release)
+            return callback
+
+    monkeypatch.setattr(handles, "ExitStack", TrackedStack)
+    return resources
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX retained-owner snapshot mode contract")
+@pytest.mark.parametrize("exchange", ["project", "run"])
+@pytest.mark.parametrize("barrier", ["before-stat", "after-stat"])
+def test_snapshot_mode_and_replacement_share_retained_owner(
+    tmp_path, monkeypatch, artifact_resources, exchange, barrier,
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    with handles.RunArtifacts(project, "snapshot", create=True) as owner:
+        owner.write_text("workflow.yml", "original\n")
+        (owner.path / "workflow.yml").chmod(0o600)
+        selected = project if exchange == "project" else owner.path
+        moved = tmp_path / "selected"
+        original_stat = os.stat
+        metadata = []
+
+        def exchange_paths():
+            selected.rename(moved)
+            owner.path.mkdir(parents=True)
+            replacement = owner.path / "workflow.yml"
+            replacement.write_text("replacement\n")
+            replacement.chmod(0o644)
+
+        def reading_mode(name, *args, **kwargs):
+            if name == "workflow.yml" and kwargs.get("dir_fd") == owner.handle:
+                assert kwargs.get("follow_symlinks") is False
+                metadata.append(owner.handle)
+                if barrier == "before-stat":
+                    exchange_paths()
+                result = original_stat(name, *args, **kwargs)
+                if barrier == "after-stat":
+                    exchange_paths()
+                return result
+            return original_stat(name, *args, **kwargs)
+
+        monkeypatch.setattr(handles.os, "stat", reading_mode)
+        owner.write_text("workflow.yml", "selected\n", mode=0o666, preserve_posix_mode=True)
+        assert metadata == [owner.handle]
+        retained_run = moved / ".specify/workflows/runs/snapshot" if exchange == "project" else moved
+        assert (retained_run / "workflow.yml").read_text() == "selected\n"
+        assert stat.S_IMODE((retained_run / "workflow.yml").stat().st_mode) == 0o600
+        assert (owner.path / "workflow.yml").read_text() == "replacement\n"
+        assert stat.S_IMODE((owner.path / "workflow.yml").stat().st_mode) == 0o644
+        assert not list(retained_run.glob(".*.tmp"))
+        assert not list(owner.path.glob(".*.tmp"))
+    assert artifact_resources and all(r["closes"] == 1 for r in artifact_resources)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX metadata failures must not weaken snapshot mode")
+@pytest.mark.parametrize("error", [PermissionError, NotImplementedError])
+def test_snapshot_mode_metadata_failure_has_no_fallback(tmp_path, monkeypatch, error):
+    with handles.RunArtifacts(tmp_path, "snapshot", create=True) as owner:
+        owner.write_text("workflow.yml", "original\n")
+        before = (owner.path / "workflow.yml").read_bytes()
+
+        def unavailable(*args):
+            raise error("fixture mode metadata unavailable")
+
+        monkeypatch.setattr(handles, "source_mode", unavailable)
+        with pytest.raises(error, match="fixture mode metadata unavailable"):
+            owner.write_text("workflow.yml", "forbidden\n", mode=0o666, preserve_posix_mode=True)
+        assert list(owner.path.iterdir()) == [owner.path / "workflow.yml"]
+        assert (owner.path / "workflow.yml").read_bytes() == before
+        assert stat.S_IMODE((owner.path / "workflow.yml").stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX no-follow snapshot metadata")
+@pytest.mark.parametrize("kind", ["directory", "symlink", "fifo"])
+def test_snapshot_mode_rejects_nonregular_metadata(tmp_path, kind):
+    with handles.RunArtifacts(tmp_path, "snapshot", create=True) as owner:
+        path = owner.path / "workflow.yml"
+        target = tmp_path / "untouched"
+        target.write_text("untouched\n")
+        if kind == "directory":
+            path.mkdir()
+        elif kind == "symlink":
+            path.symlink_to(target)
+        else:
+            os.mkfifo(path)
+        with pytest.raises(OSError, match="regular file"):
+            owner.write_text("workflow.yml", "forbidden\n", mode=0o666, preserve_posix_mode=True)
+        assert list(owner.path.iterdir()) == [path]
+        assert target.read_text() == "untouched\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX private JSON and append mode control")
+def test_snapshot_mode_does_not_change_json_or_append_modes(tmp_path):
+    previous_mask = os.umask(0o022)
+    try:
+        with handles.RunArtifacts(tmp_path, "snapshot", create=True) as owner:
+            for name in ("state.json", "inputs.json"):
+                owner.write_text(name, "first\n")
+                (owner.path / name).chmod(0o644)
+                owner.write_text(name, "second\n")
+                assert stat.S_IMODE((owner.path / name).stat().st_mode) == 0o600
+            owner.append_text("log.jsonl", "first\n")
+            (owner.path / "log.jsonl").chmod(0o640)
+            owner.append_text("log.jsonl", "second\n")
+            assert owner.read_text("log.jsonl") == "first\nsecond\n"
+            assert stat.S_IMODE((owner.path / "log.jsonl").stat().st_mode) == 0o640
+            owner.append_text("fresh-log.jsonl", "fresh\n")
+            assert stat.S_IMODE((owner.path / "fresh-log.jsonl").stat().st_mode) == 0o644
+    finally:
+        os.umask(previous_mask)
+
+
+@pytest.mark.parametrize("leaf", ["state.json", "inputs.json"])
+def test_owned_json_target_borrows_without_paths_or_resources(tmp_path, artifact_resources, leaf):
+    from dataclasses import FrozenInstanceError
+    from specify_cli.workflows.engine import RunState, _OwnedJSONWriteTarget
+
+    with handles.RunArtifacts(tmp_path, "target", create=True) as owner:
+        count = len(artifact_resources)
+        target = _OwnedJSONWriteTarget(owner, leaf)
+        assert len(artifact_resources) == count
+        assert target.owner is owner and target.name == leaf
+        with pytest.raises(FrozenInstanceError):
+            target.name = "other.json"
+        with pytest.raises(TypeError):
+            os.fspath(target)
+        assert not hasattr(target, "close")
+        RunState._atomic_write_json(target, {"value": "original"})
+        selected_handle = owner.handle
+    assert all(r["closes"] == 1 for r in artifact_resources)
+    before = (owner.path / leaf).read_bytes()
+    sentinel = os.open(tmp_path / "sentinel", os.O_CREAT | os.O_RDWR, 0o600)
+    reused = sentinel
+    try:
+        if os.name != "nt" and sentinel != selected_handle:
+            os.dup2(sentinel, selected_handle)
+            reused = selected_handle
+        identity = os.fstat(reused)
+        with pytest.raises(ValueError, match="closed"):
+            RunState._atomic_write_json(target, {"value": "forbidden"})
+        assert os.path.samestat(os.fstat(reused), identity)
+        assert (owner.path / leaf).read_bytes() == before
+    finally:
+        if reused != sentinel:
+            os.close(reused)
+        os.close(sentinel)
+    assert all(r["closes"] == 1 for r in artifact_resources)
+
+
+@pytest.mark.parametrize("name", ["workflow.yml", "../state.json", "", "STATE.json", Path("state.json"), None])
+def test_owned_json_target_rejects_non_json_leaves(tmp_path, name):
+    from specify_cli.workflows.engine import _OwnedJSONWriteTarget
+
+    with handles.RunArtifacts(tmp_path, "target", create=True) as owner:
+        with pytest.raises(ValueError, match="artifact name"):
+            _OwnedJSONWriteTarget(owner, name)
+        assert not list(owner.path.iterdir())
+    with pytest.raises(TypeError, match="artifact owner"):
+        _OwnedJSONWriteTarget(object(), "state.json")
+
+
+@pytest.mark.parametrize("create", [False, True])
+@pytest.mark.parametrize("bootstrap", [False, True])
+def test_run_artifact_project_bootstrap_requires_separate_permission(tmp_path, create, bootstrap):
+    project = tmp_path / "missing/nested/project"
+    if create and bootstrap:
+        with handles.RunArtifacts(project, "target", create=create, bootstrap_project=bootstrap) as owner:
+            assert owner.handle is not None
+            assert not list(owner.path.iterdir())
+    else:
+        with pytest.raises(FileNotFoundError):
+            handles.RunArtifacts(project, "target", create=create, bootstrap_project=bootstrap)
+    assert project.exists() is bootstrap
+    if not create:
+        assert not (project / ".specify").exists()
+
+
+@pytest.mark.parametrize("capture", ["project", "run"])
+def test_run_artifact_snapshot_failed_capture(
+    tmp_path, monkeypatch, artifact_resources, capture,
+):
+    identity = handles._directory_identity
+    calls = []
+
+    def identify(handle, expected=None):
+        calls.append(handle)
+        if len(calls) == (1 if capture == "project" else 2):
+            raise OSError(errno.ENOTSUP, "fixture identity unavailable")
+        return identity(handle, expected)
+
+    monkeypatch.setattr(handles, "_directory_identity", identify)
+    owner = handles.RunArtifacts.__new__(handles.RunArtifacts)
+    with pytest.raises(OSError, match="fixture identity unavailable"):
+        owner.__init__(tmp_path, "snapshot", create=True)
+    assert owner.handle is None
+    assert owner._snapshot_selection is None
+    assert artifact_resources
+    assert all(r["closes"] == 1 for r in artifact_resources)
+    count = len(artifact_resources)
+    with pytest.raises(ValueError, match="not captured"):
+        owner.read_snapshot()
+    owner.close()
+    assert len(artifact_resources) == count
+    assert all(r["closes"] == 1 for r in artifact_resources)
+    assert not list(tmp_path.rglob("workflow.yml"))
+
+
+@pytest.mark.parametrize(
+    "failure", ["none", "project", "run", "acquire", "read", "read-value", "decode"],
+)
+def test_run_artifact_snapshot_read_lifetime(
+    tmp_path, monkeypatch, artifact_resources, failure,
+):
+    with handles.RunArtifacts(tmp_path, "snapshot", create=True) as owner:
+        owner.write_text("workflow.yml", "workflow: {name: 审阅}\n")
+    assert all(r["closes"] == 1 for r in artifact_resources)
+    artifact_resources.clear()
+    identity, source = handles._directory_identity, handles.source_bytes
+    verified, reads = [], []
+    selected = owner._snapshot_selection
+
+    def identify(handle, expected=None):
+        assert expected is not None  # No later enrollment as new historical evidence.
+        role = "project" if not verified else "run"
+        assert expected == dict(selected[2 if role == "project" else 3])
+        verified.append((role, handle))
+        if failure == role:
+            raise ValueError("fixture identity mismatch")
+        return identity(handle, expected)
+
+    def read(handle, name):
+        assert verified == [("project", verified[0][1]), ("run", handle)]
+        assert name == "workflow.yml"
+        reads.append(handle)
+        if failure in {"read", "read-value"}:
+            error = OSError if failure == "read" else ValueError
+            raise error("fixture leaf failure")
+        return b"\xff" if failure == "decode" else source(handle, name)
+
+    monkeypatch.setattr(handles, "_directory_identity", identify)
+    monkeypatch.setattr(handles, "source_bytes", read)
+    if failure == "acquire":
+        if os.name == "nt":
+            native_open = handles._open_windows_child
+
+            def open_child(parent, name, **kwargs):
+                if name == "runs":
+                    raise PermissionError("fixture acquisition denied")
+                return native_open(parent, name, **kwargs)
+
+            monkeypatch.setattr(handles, "_open_windows_child", open_child)
+        else:
+            native_open = os.open
+
+            def open_child(name, *args, **kwargs):
+                if name == "runs":
+                    raise PermissionError("fixture acquisition denied")
+                return native_open(name, *args, **kwargs)
+
+            monkeypatch.setattr(handles.os, "open", open_child)
+    if failure == "none":
+        assert owner.read_snapshot() == "workflow: {name: 审阅}\n"
+    else:
+        error = {
+            "project": ValueError, "run": ValueError, "acquire": PermissionError,
+            "read": OSError, "read-value": ValueError, "decode": UnicodeDecodeError,
+        }[failure]
+        with pytest.raises(error):
+            owner.read_snapshot()
+    assert len(reads) == (failure in {"none", "read", "read-value", "decode"})
+    assert owner.handle is None
+    assert owner._snapshot_selection is selected
+    assert artifact_resources
+    assert all(r["closes"] == 1 for r in artifact_resources)
+
+
+def test_run_artifact_snapshot_concurrent_inspections(tmp_path, monkeypatch, artifact_resources):
+    from threading import Barrier
+
+    with handles.RunArtifacts(tmp_path, "snapshot", create=True) as owner:
+        owner.write_text("workflow.yml", "审阅\n")
+    assert all(r["closes"] == 1 for r in artifact_resources)
+    artifact_resources.clear()
+    source = handles.source_bytes
+    barrier = Barrier(4)
+    readers = []
+
+    def read(handle, name):
+        readers.append(handle)
+        barrier.wait(timeout=10)
+        return source(handle, name)
+
+    monkeypatch.setattr(handles, "source_bytes", read)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for _ in range(3):
+            readers.clear()
+            futures = [pool.submit(owner.read_snapshot) for _ in range(4)]
+            assert [future.result(timeout=15) for future in futures] == ["审阅\n"] * 4
+            assert len(set(readers)) == 4
+            assert owner.handle is None
+            assert artifact_resources
+            assert all(r["closes"] == 1 for r in artifact_resources)
+
+
+def test_run_artifact_snapshot_close_error_keeps_mutable_owner_closed(
+    tmp_path, artifact_resources,
+):
+    owner = handles.RunArtifacts(tmp_path, "snapshot", create=True)
+    owner.write_text("workflow.yml", "snapshot\n")
+
+    def failed_close():
+        raise OSError("fixture close failed")
+
+    owner._owners.callback(failed_close)
+    with pytest.raises(OSError, match="fixture close failed"):
+        owner.close()
+    assert owner.handle is None
+    with pytest.raises(ValueError, match="closed"):
+        owner.read_text("workflow.yml")
+    owner.close()
+    assert artifact_resources
+    assert all(r["closes"] == 1 for r in artifact_resources)
+
+
+def test_run_artifact_live_snapshot_uses_retained_handle(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    with handles.RunArtifacts(project, "snapshot", create=True) as owner:
+        owner.write_text("workflow.yml", "original\n")
+        if os.name == "nt":
+            with pytest.raises(OSError):
+                project.rename(tmp_path / "original")
+        else:
+            project.rename(tmp_path / "original")
+            replacement = project / ".specify/workflows/runs/snapshot"
+            replacement.mkdir(parents=True)
+            (replacement / "workflow.yml").write_text("replacement\n")
+
+        def refuse_reacquisition(*args, **kwargs):
+            pytest.fail("Live inspection must use the already acquired owner")
+
+        monkeypatch.setattr(handles, "_OwnedDirectory", refuse_reacquisition)
+        assert owner.read_snapshot() == "original\n"
 
 
 @pytest.mark.skipif(

@@ -61,11 +61,14 @@ class Resource(importlib.resources.abc.Traversable):
         return os.fspath(self.path)
 
     def _kind(self):
-        if not self.parts:
-            with self.namespace.directory(()) as directory:
-                return directory.kind()
-        with self.namespace.directory(self.parts[:-1]) as directory:
-            return directory.kind(self.parts[-1])
+        try:
+            if not self.parts:
+                with self.namespace.directory(()) as directory:
+                    return directory.kind()
+            with self.namespace.directory(self.parts[:-1]) as directory:
+                return directory.kind(self.parts[-1])
+        except (FileNotFoundError, NotADirectoryError):
+            return None
 
     def is_dir(self):
         return self._kind() == "directory"

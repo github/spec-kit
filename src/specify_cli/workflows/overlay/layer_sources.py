@@ -135,22 +135,21 @@ class ProjectOverlaySource:
             include_disabled: When True, return disabled overlays for
                 management/list views. Resolution paths keep the default False.
         """
-        if self._source is None:
-            self.overlays_dir = _resolve_project_overlay_root(self.project_root)
-        _validate_workflow_id(workflow_id, self.overlays_dir)
-        workflow_overlay_dir = self.overlays_dir / workflow_id
-        with ExitStack() as reads:
-            reader = None
-            if self._source is None:
-                _ensure_contained_dir(workflow_overlay_dir, self.overlays_dir)
-                if not workflow_overlay_dir.is_dir():
-                    return []
-            else:
+        if self._source is not None:
+            _validate_workflow_id(workflow_id, self.overlays_dir)
+            with ExitStack() as reads:
                 try:
                     reader = reads.enter_context(self._source.descend((".specify", "workflows", "overlays", workflow_id)))
                 except FileNotFoundError:
                     return []
-            return self._collect(workflow_id, workflow_overlay_dir, reader, include_disabled)
+                return self._collect(workflow_id, self.overlays_dir / workflow_id, reader, include_disabled)
+        self.overlays_dir = _resolve_project_overlay_root(self.project_root)
+        _validate_workflow_id(workflow_id, self.overlays_dir)
+        workflow_overlay_dir = self.overlays_dir / workflow_id
+        _ensure_contained_dir(workflow_overlay_dir, self.overlays_dir)
+        if not workflow_overlay_dir.is_dir():
+            return []
+        return self._collect(workflow_id, workflow_overlay_dir, None, include_disabled)
 
     def _collect(self, workflow_id, workflow_overlay_dir, reader, include_disabled):
         layers: list[Layer] = []
@@ -244,25 +243,28 @@ class BaseWorkflowSource:
 
     def collect(self, workflow_id: str, *, include_disabled: bool = False) -> list[Layer]:
         """Return the base workflow as a single layer if it exists."""
-        definition = None
-        if self._source is None:
-            self.workflows_dir = _resolve_workflows_root(self.project_root)
-        _validate_workflow_id(workflow_id, self.workflows_dir)
-        workflow_dir = self.workflows_dir / workflow_id
-        path = workflow_dir / "workflow.yml"
-        if self._source is None:
-            _ensure_contained_dir(workflow_dir, self.workflows_dir)
-            if path.is_symlink():
-                raise OverlayLoadError(path, ["Symlinked workflow files are not allowed"])
-            if not path.is_file():
-                return []
-        else:
+        if self._source is not None:
             from ..engine import WorkflowDefinition
+            _validate_workflow_id(workflow_id, self.workflows_dir)
+            path = self.workflows_dir / workflow_id / "workflow.yml"
             try:
                 with self._source.descend((".specify", "workflows", workflow_id)) as reader:
                     definition = WorkflowDefinition.from_yaml(path, _source=reader)
             except FileNotFoundError:
                 return []
+            return self._layer(workflow_id, path, definition)
+        self.workflows_dir = _resolve_workflows_root(self.project_root)
+        _validate_workflow_id(workflow_id, self.workflows_dir)
+        workflow_dir = self.workflows_dir / workflow_id
+        path = workflow_dir / "workflow.yml"
+        _ensure_contained_dir(workflow_dir, self.workflows_dir)
+        if path.is_symlink():
+            raise OverlayLoadError(path, ["Symlinked workflow files are not allowed"])
+        if not path.is_file():
+            return []
+        return self._layer(workflow_id, path, None)
+
+    def _layer(self, workflow_id, path, definition):
         # The base layer is represented by an Overlay with empty edits.
         overlay = Overlay(
             id=workflow_id,

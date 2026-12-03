@@ -380,6 +380,9 @@ def check_node(step, node, *, changed=None, new_children=()):
                 or not isinstance(bound_definition.get("steps"), list)
             ):
                 raise ValueError("Invalid bound workflow definition or inputs")
+            authored_mode = step.get("execution", {}).get("mode", "in-process")
+            if (authored_mode == "subprocess") != ("execution" in binding):
+                raise ValueError("Bound execution mode differs from authored execution")
             if "execution" in binding:
                 check_bound_execution(binding["execution"])
                 from pathlib import Path

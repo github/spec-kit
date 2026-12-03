@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 
-from . import _command_resume_state as resume_state
 from . import _commands as cli
 
 
@@ -89,18 +88,15 @@ def workflow_resume(
             )
 
         if pre_state.installed_workflow_id is not None:
-            try:
-                owner_root = resume_state._resolve_run_owner_root(
-                    pre_state.installed_registry_root, project_root
-                )
-            except ValueError as exc:
-                err.print(f"[red]Error:[/red] {cli._escape_markup(str(exc))}")
-                raise cli.typer.Exit(1)
             cli._require_enabled_workflow(
-                owner_root, pre_state.installed_workflow_id, err
+                prepared.registry_root, pre_state.installed_workflow_id, err,
+                _source=prepared.registry_source,
             )
         elif not pre_state.installed_origin_tracked:
-            if cli._require_enabled_workflow(project_root, pre_state.workflow_id, err):
+            if cli._require_enabled_workflow(
+                prepared.registry_root, pre_state.workflow_id, err,
+                _source=prepared.registry_source,
+            ):
                 pre_state.installed_workflow_id = pre_state.workflow_id
             pre_state.installed_origin_tracked = True
             try:

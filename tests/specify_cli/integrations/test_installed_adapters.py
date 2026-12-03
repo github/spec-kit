@@ -3272,19 +3272,56 @@ def test_round3_event_refresh_surfaces_failed_adapter_load(tmp_path, server):
     assert exc.value.failures[0][0] == "installed adapters"
 
 
+def _block_refused_resume_effects(monkeypatch):
+    from specify_cli.workflows import _commands
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    reached = []
+
+    def unexpected(name, *args, **kwargs):
+        reached.append(name)
+        pytest.fail(f"Refused resume must not call {name}")
+
+    for target, name in (
+        (_commands, "_load_project_workflow_plugins_or_exit"),
+        (WorkflowEngine, "_load_integrations"),
+        (WorkflowEngine, "_resume_prepared"),
+        (RunState, "save"),
+        (RunState, "append_log"),
+    ):
+        monkeypatch.setattr(target, name, partial(unexpected, name))
+    return reached
+
+
 @pytest.mark.parametrize("json_output", [False, True])
 def test_round3_resume_disappearing_run_has_specific_missing_run_error(tmp_path, server, monkeypatch, json_output):
+    from specify_cli.workflows.base import RunStatus
     from specify_cli.workflows.engine import RunState
 
     publish(server)
     project = catalog_project(tmp_path, server)
     install(project)
-    _prepared_adapter_resume_fixture(project)
+    state = _prepared_adapter_resume_fixture(project)
+    state_path = state.runs_dir / "state.json"
+    original_load = RunState.load
+    assert state_path.is_file()
+    assert (state.runs_dir / "inputs.json").is_file()
+    assert state.definition_path.is_file()
+    assert original_load(state.run_id, project).status is RunStatus.PAUSED
+    assert state.load_definition().steps
+    before = snapshot(project)
+    effects = _block_refused_resume_effects(monkeypatch)
     reached = []
+    owners = []
 
-    def disappear(cls, run_id, project_root):
+    def disappear(cls, run_id, project_root, *, _artifacts):
         reached.append((run_id, project_root))
-        raise FileNotFoundError("sample state disappeared")
+        assert _artifacts.handle is not None
+        assert _artifacts.path == state.runs_dir.resolve()
+        assert _artifacts.read_text("state.json") == state_path.read_text(encoding="utf-8")
+        owners.append(_artifacts)
+        state_path.unlink()
+        return original_load(run_id, project_root, _artifacts=_artifacts)
 
     monkeypatch.setattr(RunState, "load", classmethod(disappear))
     result = run(project, ["workflow", "resume", "sample-run", *(["--json"] if json_output else [])])
@@ -3295,6 +3332,46 @@ def test_round3_resume_disappearing_run_has_specific_missing_run_error(tmp_path,
         assert result.stderr == ""
     else:
         assert "Run not found: sample-run" in result.stdout
+    assert effects == []
+    assert len(owners) == 1 and owners[0].handle is None
+    assert state.runs_dir.is_dir()
+    assert not state_path.exists()
+    assert snapshot(project) == {
+        path: content for path, content in before.items()
+        if path != state_path.relative_to(project).as_posix()
+    }
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_round3_resume_initially_missing_run_has_specific_missing_run_error(tmp_path, server, monkeypatch, json_output):
+    from specify_cli.workflows.engine import RunState
+
+    publish(server)
+    project = catalog_project(tmp_path, server)
+    install(project)
+    run_id = "initially-missing-run"
+    run_dir = project / ".specify/workflows/runs" / run_id
+    assert not run_dir.exists()
+    before = snapshot(project)
+    effects = _block_refused_resume_effects(monkeypatch)
+    reached = []
+
+    def unexpected_load(cls, *args, **kwargs):
+        reached.append((args, kwargs))
+        pytest.fail("Initially missing run must fail before RunState.load")
+
+    monkeypatch.setattr(RunState, "load", classmethod(unexpected_load))
+    result = run(project, ["workflow", "resume", run_id, *(["--json"] if json_output else [])])
+    assert reached == []
+    assert effects == []
+    assert result.exit_code == 1, result.output
+    if json_output:
+        assert json.loads(result.stdout)["error"] == f"Run not found: {run_id}"
+        assert result.stderr == ""
+    else:
+        assert f"Run not found: {run_id}" in result.stdout
+    assert not run_dir.exists()
+    assert snapshot(project) == before
 
 
 def test_round3_resume_adapter_file_disappearance_is_not_a_missing_run(tmp_path, server, monkeypatch):

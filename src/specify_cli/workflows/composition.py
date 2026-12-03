@@ -231,6 +231,9 @@ def resolve_target(project_root: Path, target: Any, ancestry: tuple[str, ...], *
     from .overlay import WorkflowResolver
     from .overlay.schema import _RESERVED_WORKFLOW_IDS
 
+    if _source is not None:
+        project_root = _source.path
+
     try:
         if not isinstance(target, str) or not _ID_PATTERN.fullmatch(target):
             raise CallError("Workflow target must be an exact safe workflow ID")

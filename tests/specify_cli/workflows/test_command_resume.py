@@ -10,6 +10,67 @@ from pathlib import Path
 import pytest
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX exchange; Windows selected owners are pinned")
+@pytest.mark.parametrize("origin", ["explicit", "legacy", "separate"])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_prepared_registry_authorization_keeps_its_selected_owner(tmp_path, monkeypatch, origin, enabled):
+    from typer.testing import CliRunner
+    from specify_cli import app, workflows
+    from specify_cli.workflows.base import RunStatus
+    from specify_cli.workflows.engine import RunState, WorkflowDefinition, WorkflowEngine
+
+    root = tmp_path / "source"
+    root.mkdir()
+    owner = tmp_path / "owner" if origin == "separate" else root
+    registry = owner / ".specify/workflows/workflow-registry.json"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text(json.dumps({"workflows": {"sample": {"enabled": enabled}}}))
+    state = RunState(run_id="selected-run", workflow_id="sample", project_root=root,
+                     installed_workflow_id="sample",
+                     installed_registry_root=str(owner) if origin == "separate" else None)
+    state.status = RunStatus.PAUSED
+    state.save()
+    definition = WorkflowDefinition({
+        "workflow": {"id": "sample", "name": "Sample"},
+        "steps": [{"id": "call", "type": "workflow", "workflow": "child",
+                   "execution": {"mode": "subprocess", "project_root": str(root)}}],
+    })
+    import yaml
+    state.definition_path.write_text(yaml.safe_dump(definition.data))
+    if origin == "legacy":
+        path = state.runs_dir / "state.json"
+        data = json.loads(path.read_text())
+        data.pop("installed_workflow_id")
+        data.pop("installed_registry_root")
+        path.write_text(json.dumps(data))
+    before = {p.name: p.read_bytes() for p in state.runs_dir.iterdir()}
+    selected = owner.with_name("retained-owner")
+    calls = []
+
+    def exchange(*args, **kwargs):
+        owner.rename(selected)
+        registry.parent.mkdir(parents=True)
+        registry.write_text(json.dumps({"workflows": {"sample": {"enabled": True}}}))
+        return []
+
+    def continued(engine, prepared, inputs=None):
+        calls.append(prepared)
+        assert prepared.registry_source.read_text((".specify", "workflows", "workflow-registry.json")) == (selected / ".specify/workflows/workflow-registry.json").read_text()
+        return prepared.state
+
+    monkeypatch.setattr(workflows, "load_custom_steps", exchange)
+    monkeypatch.setattr(WorkflowEngine, "_load_integrations", lambda *a: None)
+    monkeypatch.setattr(WorkflowEngine, "_resume_prepared", continued)
+    monkeypatch.setenv("SPECIFY_INIT_DIR", str(root))
+    result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json", "--input", "value=changed"])
+    assert bool(calls) is enabled, result.output
+    if not enabled:
+        assert result.exit_code == 1 and "disabled" in result.output
+        selected_run = root / ".specify/workflows/runs" / state.run_id if origin == "separate" else selected / ".specify/workflows/runs" / state.run_id
+        assert {p.name: p.read_bytes() for p in selected_run.iterdir()} == before
+        assert not (root / ".specify/workflows/runs").exists() if origin != "separate" else True
+
+
 
 class TestWorkflowJsonOutput:
     """Test the --json machine-readable output for run/resume/status."""
@@ -396,6 +457,7 @@ steps:
         from specify_cli.workflows.engine import RunState
 
         monkeypatch.chdir(project_dir)
+        (project_dir / ".specify/workflows/runs/unreadable-run").mkdir(parents=True)
         with patch.object(
             RunState, "load", side_effect=OSError("permission [denied]")
         ):

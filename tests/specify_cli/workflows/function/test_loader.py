@@ -428,7 +428,10 @@ class TestFilesystemSafety:
 @pytest.mark.parametrize("mode", ["success", "collision", "broken"])
 def test_anchored_native_function_lifetime_and_rollback(project_dir, mode):
     from pathlib import Path
-    from tests.workflows.test_source_read import selected
+    from tests.workflows.subprocess_support import selected
+
+    # Establish the physical fixture root before the strict source boundary.
+    project_dir = project_dir.resolve(strict=True)
 
     native = pytest.importorskip("yaml._yaml", reason="existing optional YAML extension unavailable")
     exports = [trim_export(name="upper")] if mode == "collision" else [trim_export()]

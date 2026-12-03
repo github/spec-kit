@@ -6,6 +6,8 @@ import os
 from contextlib import ExitStack
 from pathlib import Path
 import sys
+import types
+import uuid
 
 
 def verify_packages(package, handles=None):
@@ -53,17 +55,23 @@ def _load_handles():
     if not filename.is_absolute():
         raise RuntimeError("Startup requires an absolute bootstrap location")
     helper = filename.parent.parent / "_file_handles.py"
-    spec = importlib.util.spec_from_file_location(
-        "_specify_workflow_file_handles", helper
-    )
+    package_name = "_specify_workflow_native_" + uuid.uuid4().hex
+    package = types.ModuleType(package_name)
+    package.__path__ = [str(helper.parent)]
+    package.__spec__ = importlib.util.spec_from_loader(package_name, loader=None, is_package=True)
+    package.__spec__.submodule_search_locations = package.__path__
+    spec = importlib.util.spec_from_file_location(package_name + "._file_handles", helper)
     if spec is None or spec.loader is None:
         raise RuntimeError("Startup cannot load selected native helper")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[package_name] = package
     sys.modules[spec.name] = module
     try:
         spec.loader.exec_module(module)
     except BaseException:
-        sys.modules.pop(spec.name, None)
+        for name in tuple(sys.modules):
+            if name == package_name or name.startswith(package_name + "."):
+                sys.modules.pop(name, None)
         raise
     return module
 
@@ -90,11 +98,7 @@ def main():
             if os.name != "nt":
                 # Validate Popen's actual cwd before using the retained handle.
                 # fchdir alone would hide a pathname exchange during Popen.
-                cwd = os.open(".", handles._source_directory_flags())
-                try:
-                    handles._directory_identity(cwd, handoff["project_identity"])
-                finally:
-                    os.close(cwd)
+                handles.check_directory_cwd(handoff["project_identity"])
                 os.fchdir(handoff["project"])
 
         source = Path(sys.argv[1])

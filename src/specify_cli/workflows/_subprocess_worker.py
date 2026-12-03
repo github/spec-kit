@@ -93,17 +93,8 @@ def run(incoming, outgoing, verify_packages, *, handoff=None):
             if handoff[role + "_identity"] != metadata[role + "_identity"]:
                 raise ProtocolError("Root handoff differs from start metadata")
             _directory_identity(handoff[role], metadata[role + "_identity"])
-        if os.name == "nt":
-            from specify_cli._file_handles import _windows_handle
-            with _windows_handle(Path('.'), directory=True, traverse=True) as cwd:
-                _directory_identity(cwd, metadata["project_identity"])
-        else:
-            from specify_cli._file_handles import _source_directory_flags
-            cwd = os.open('.', _source_directory_flags())
-            try:
-                _directory_identity(cwd, metadata["project_identity"])
-            finally:
-                os.close(cwd)
+        from specify_cli._file_handles import check_directory_cwd
+        check_directory_cwd(metadata["project_identity"])
         source_reader = root_owners.enter_context(SourceDir.from_handle(handoff["source"], source))
         definition = WorkflowDefinition(yaml.safe_load(binding["definition"]))
         check_sequence(node["children"][0], definition.steps, shared=True)

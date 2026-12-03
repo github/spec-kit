@@ -96,3 +96,26 @@ def resume_bundled_review(monkeypatch, project_dir):
         return result, RunState.load(state.run_id, project_dir)
 
     return resume
+
+
+@pytest.fixture
+def projects(tmp_path):
+    from specify_cli.workflows import load_custom_steps, _unload_custom_steps
+    from specify_cli.workflows.function import load_workflow_functions
+    from specify_cli.workflows.function.loader import _unload_custom_functions
+
+    fixtures = Path(__file__).parent / "fixtures/subprocess"
+    source = tmp_path / "source"
+    target = tmp_path / "project ü space"
+    source.mkdir()
+    target.mkdir()
+    for kind, fixture, name in (
+        ("steps", "probe", "probe"),
+        ("functions", "functions", "boundary-functions"),
+    ):
+        shutil.copytree(fixtures / fixture, source / ".specify/workflows" / kind / name)
+    load_custom_steps(source)
+    load_workflow_functions(source)
+    yield source, target
+    _unload_custom_steps()
+    _unload_custom_functions()

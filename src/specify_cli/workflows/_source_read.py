@@ -155,20 +155,7 @@ class SourceDir:
         components((name,))
         parent = self.fork()
         try:
-            if os.name == "nt":
-                handle = native._open_windows_child(
-                    parent._shared.handle,
-                    name,
-                    directory=True,
-                    access=0x80 | 0x20,
-                    sharing=0x3,
-                )
-                close = partial(native._windows_api().CloseHandle, handle)
-            else:
-                handle = os.open(
-                    name, native._source_directory_flags(), dir_fd=parent._shared.handle
-                )
-                close = partial(os.close, handle)
+            handle, close = native.source_child(parent._shared.handle, name)
             try:
                 shared = _Directory(
                     handle,
@@ -198,30 +185,7 @@ class SourceDir:
 
     def entries(self):
         with self._using() as held:
-            if os.name == "nt":
-                if held.parent is None:
-                    raise OSError(
-                        errno.ENOTSUP, "Source root enumeration needs a retained parent"
-                    )
-                fd = native._open_windows_child(
-                    held.parent,
-                    held.name,
-                    directory=True,
-                    access=0x80 | 0x1,
-                    sharing=0x3,
-                )
-                try:
-                    native._directory_identity(fd, held.identity)
-                    return native._windows_directory_names(fd)
-                finally:
-                    native._windows_api().CloseHandle(fd)
-            fd = os.open(
-                ".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=held.handle
-            )
-            try:
-                return os.listdir(fd)
-            finally:
-                os.close(fd)
+            return native.source_names(held.handle, held.parent, held.name, held.identity)
 
     def kind(self, parts=()):
         parts = components(parts)
@@ -230,13 +194,7 @@ class SourceDir:
                 return "directory"
         try:
             with self.descend(parts[:-1]) as parent, parent._using() as held:
-                if os.name == "nt":
-                    with native._windows_entry(held.handle, parts[-1]) as fd:
-                        mode = native._windows_mode(fd)
-                else:
-                    mode = os.stat(
-                        parts[-1], dir_fd=held.handle, follow_symlinks=False
-                    ).st_mode
+                mode = native.source_mode(held.handle, parts[-1])
                 if stat.S_ISLNK(mode):
                     raise OSError(errno.ELOOP, "Source links are not allowed")
                 return (
@@ -254,39 +212,7 @@ class SourceDir:
         if not parts:
             raise IsADirectoryError(self.path)
         with self.descend(parts[:-1]) as parent, parent._using() as held:
-            if os.name == "nt":
-                fd = native._open_windows_child(
-                    held.handle,
-                    parts[-1],
-                    directory=False,
-                    access=0x80 | 0x1,
-                    sharing=0x7,
-                )
-                try:
-                    if not stat.S_ISREG(native._windows_mode(fd)):
-                        raise OSError(errno.EINVAL, "Source must be a regular file")
-                    with native.windows_read_fd(fd) as descriptor:
-                        return self._read(descriptor)
-                finally:
-                    native._windows_api().CloseHandle(fd)
-            fd = os.open(
-                parts[-1],
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                dir_fd=held.handle,
-            )
-            try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    raise OSError(errno.EINVAL, "Source must be a regular file")
-                return self._read(fd)
-            finally:
-                os.close(fd)
-
-    @staticmethod
-    def _read(fd):
-        data = bytearray()
-        while chunk := os.read(fd, 65536):
-            data.extend(chunk)
-        return bytes(data)
+            return native.source_bytes(held.handle, parts[-1])
 
     def read_text(self, parts, encoding="utf-8"):
         with io.TextIOWrapper(

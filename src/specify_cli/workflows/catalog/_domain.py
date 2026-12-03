@@ -120,19 +120,30 @@ class WorkflowRegistry:
         # workflow is absent, skip removing it, then delete the bundle
         # record -- leaving the workflow untracked but still on disk. Fail
         # closed here just like the unreadable-file case below.
-        if self._source is None and (self._has_symlinked_parent() or self.registry_path.is_symlink()):
+        if self._source is not None:
+            try:
+                text = self._source.read_text((".specify", "workflows", self.REGISTRY_FILE))
+            except FileNotFoundError:
+                return default_registry
+            except OSError as exc:
+                raise OSError(f"Failed to read workflow registry at {self.registry_path}: {exc}") from exc
+            except UnicodeError as exc:
+                raise OSError(f"Workflow registry at {self.registry_path} is corrupted: {exc}") from exc
+            try:
+                data = json.loads(text)
+                if not isinstance(data, dict) or not isinstance(data.get("workflows"), dict):
+                    raise ValueError("expected an object with a workflows object")
+            except (ValueError, UnicodeError) as exc:
+                raise OSError(f"Workflow registry at {self.registry_path} is corrupted: {exc}") from exc
+            return data
+        if self._has_symlinked_parent() or self.registry_path.is_symlink():
             raise OSError(
                 f"Refusing to read workflow registry at {self.registry_path}: "
                 "a parent directory or the registry file itself is a symlink"
             )
-        if self._source is not None or self._read_files is not None or self.registry_path.exists():
+        if self._read_files is not None or self.registry_path.exists():
             try:
-                if self._source is not None:
-                    try:
-                        data = json.loads(self._source.read_text((".specify", "workflows", self.REGISTRY_FILE)))
-                    except FileNotFoundError:
-                        return default_registry
-                elif self._read_files is None:
+                if self._read_files is None:
                     with open(self.registry_path, encoding="utf-8") as f:
                         data = json.load(f)
                 else:
@@ -140,8 +151,6 @@ class WorkflowRegistry:
                         text = self._read_files.read_text(self.registry_path)
                     except FileNotFoundError:
                         return default_registry
-                    # Match the legacy text stream's universal-newline handling,
-                    # including JSON error offsets for malformed CRLF files.
                     text = text.replace("\r\n", "\n").replace("\r", "\n")
                     data = json.loads(text)
             except (OSError, FileHelperError) as exc:

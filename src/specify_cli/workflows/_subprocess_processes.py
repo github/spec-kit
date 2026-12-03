@@ -3,26 +3,29 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import sys
 import time
 
+from specify_cli._file_handles import linux_group_records
+
 
 def _linux_group_live(group, deadline):
-    # procfs exposes group membership in stat; never signal or adopt scanned PIDs.
-    with os.scandir("/proc") as entries:
-        for entry in entries:
-            if time.monotonic() >= deadline:
-                raise TimeoutError("Owned process group observation timed out")
-            if not entry.name.isdecimal():
-                continue
-            try:
-                text = (Path(entry.path) / "stat").read_text()
-            except (FileNotFoundError, ProcessLookupError):
-                continue
-            fields = text[text.rfind(")") + 2 :].split()
-            if int(fields[2]) == group and fields[0] not in {"Z", "X"}:
-                return True
+    for record in linux_group_records(group, deadline):
+        boundary = record.rfind(b") ")
+        opening = record.find(b" (")
+        if opening < 1 or boundary <= opening or not record[:opening].isdigit():
+            raise ValueError("Malformed owned process stat record")
+        fields = record[boundary + 2:].split()
+        if len(fields) < 3 or fields[0] not in {bytes([s]) for s in b"RSDZTWtXxKWPIN"}:
+            raise ValueError("Malformed owned process stat fields")
+        try:
+            parent, recorded_group = int(fields[1]), int(fields[2])
+        except ValueError:
+            raise ValueError("Malformed owned process stat numeric fields") from None
+        if parent < 0 or recorded_group < 0:
+            raise ValueError("Invalid owned process stat identity")
+        if recorded_group == group and fields[0] not in {b"Z", b"X", b"x"}:
+            return True
     return False
 
 

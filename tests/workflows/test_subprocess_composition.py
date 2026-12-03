@@ -14,50 +14,104 @@ from specify_cli.workflows import load_custom_steps, _unload_custom_steps
 from specify_cli.workflows.base import RunStatus
 from specify_cli.workflows.engine import WorkflowEngine, RunState
 from specify_cli.workflows.function import load_workflow_functions
-from specify_cli.workflows.function.loader import _unload_custom_functions
 from tests.workflows.test_composition_execution import definition, install, call
+
+from tests.workflows.subprocess_support import (
+    isolated, symlink_or_skip, lifecycle_gate, lifecycle_child, run_artifacts,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures/subprocess"
 
 
-@pytest.fixture
-def projects(tmp_path):
-    source = tmp_path / "source"
-    target = tmp_path / "project ü space"
+def test_authored_isolation_does_not_bootstrap_missing_source(tmp_path):
+    source = tmp_path / "missing/nested/source"
+    target = tmp_path / "target"
+    target.mkdir()
+    engine = WorkflowEngine(source)
+    assert not source.exists()
+    with pytest.raises(FileNotFoundError):
+        engine.execute(definition("parent", [isolated(target)]))
+    assert not (tmp_path / "missing").exists()
+    assert not list(target.iterdir())
+
+
+@pytest.mark.parametrize("role", ["source", "target"])
+@pytest.mark.parametrize("invalid", ["missing", "symlink", "missing-prefix"])
+def test_default_bootstrap_does_not_relax_isolation_selectors(tmp_path, role, invalid):
+    from specify_cli.workflows.base import StepContext
+    from specify_cli.workflows.composition import bind_execution, CallError
+
+    source, target = tmp_path / "source", tmp_path / "target"
     source.mkdir()
     target.mkdir()
-    for kind, fixture, name in (
-        ("steps", "probe", "probe"),
-        ("functions", "functions", "boundary-functions"),
-    ):
-        shutil.copytree(FIXTURES / fixture, source / ".specify/workflows" / kind / name)
-    load_custom_steps(source)
-    load_workflow_functions(source)
-    yield source, target
-    _unload_custom_steps()
-    _unload_custom_functions()
+    selected = source if role == "source" else target
+    if invalid == "symlink":
+        bad = tmp_path / "alias"
+        symlink_or_skip(bad, selected, directory=True)
+    elif invalid == "missing-prefix":
+        bad = tmp_path / "missing" / ".." / selected.name
+    else:
+        bad = tmp_path / "missing/nested/project"
+    before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*"))
+    with pytest.raises(CallError):
+        bind_execution(
+            isolated(bad if role == "target" else target),
+            StepContext(project_root=str(source)),
+            bad if role == "source" else source,
+        )
+    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")) == before
+    assert not (tmp_path / "missing").exists()
 
 
-def isolated(root, target="child", **fields):
-    return call(
-        target, execution={"mode": "subprocess", "project_root": str(root)}, **fields
-    )
+@pytest.mark.parametrize("spelling", ["default", "relative", "parents"])
+def test_retained_resolution_normalizes_selected_root(projects, monkeypatch, spelling):
+    source, target = projects
+    install(source, definition("child", [{"id": "probe", "type": "boundary-probe"}]))
+    if spelling == "default":
+        monkeypatch.chdir(source)
+        engine = WorkflowEngine()
+    elif spelling == "relative":
+        monkeypatch.chdir(source.parent)
+        engine = WorkflowEngine(Path(source.name))
+    else:
+        (source / "existing").mkdir()
+        engine = WorkflowEngine(source / "existing" / "..")
+    state = engine.execute(definition("parent", [isolated(target)]))
+    assert state.status == RunStatus.COMPLETED
+    assert state.step_results["call"]["output"]["status"] == "completed"
 
 
-def symlink_or_skip(link, target, *, directory=False):
-    try:
-        link.symlink_to(target, target_is_directory=directory)
-    except NotImplementedError as exc:
-        pytest.skip(f"Host cannot create symlinks: {exc}")
-    except OSError as exc:
-        if exc.errno in {
-            errno.EPERM,
-            errno.ENOSYS,
-            errno.ENOTSUP,
-            errno.EOPNOTSUPP,
-        } or getattr(exc, "winerror", None) in {50, 1314}:
-            pytest.skip(f"Host cannot create symlinks: {exc}")
-        raise
+@pytest.mark.skipif(os.name == "nt", reason="POSIX source exchange; Windows roots are pinned")
+@pytest.mark.parametrize("nested", [False, True])
+def test_acknowledged_progress_stays_in_selected_run(projects, monkeypatch, nested):
+    source, target = projects
+    steps = [{"id": "effect", "type": "boundary-probe", "effect": "effect"}]
+    if nested:
+        install(source, definition("leaf", steps))
+        steps = [call("leaf")]
+    install(source, definition("child", steps))
+    selected = source.with_name("selected-source")
+    append = RunState.append_log
+    exchanged = False
+
+    def log(state, entry):
+        nonlocal exchanged
+        if entry["event"] == "step_completed" and "execution_path" in entry and not exchanged:
+            source.rename(selected)
+            source.mkdir()
+            exchanged = True
+        return append(state, entry)
+
+    monkeypatch.setattr(RunState, "append_log", log)
+    state = WorkflowEngine(source).execute(definition("parent", [isolated(target)]))
+    assert state.status == RunStatus.COMPLETED and exchanged
+    run = selected / ".specify/workflows/runs" / state.run_id
+    persisted = json.loads((run / "state.json").read_text())
+    assert persisted["status"] == "completed"
+    assert persisted["execution"]["sequence"]["nodes"][0]["phase"] == "done"
+    assert {p.name for p in run.iterdir()} == {"workflow.yml", "state.json", "inputs.json", "log.jsonl"}
+    assert not list(source.rglob("*"))
+    assert (target / "effect").read_text() == "effect\n"
 
 
 def test_real_private_context_and_source_assets(projects, monkeypatch):
@@ -659,7 +713,7 @@ def test_nested_isolated_and_inprocess_source_ownership(projects, tmp_path):
     assert len(list((source / ".specify/workflows/runs").iterdir())) == 1
 
 
-@pytest.mark.parametrize("failure", ["checkpoint", "borrowed-construction"])
+@pytest.mark.parametrize("failure", ["checkpoint", "borrowed-construction", "seam-state", "seam-inputs"])
 def test_checkpoint_failure_withholds_ack_and_poison_stops_effects(
     projects, monkeypatch, failure
 ):
@@ -678,7 +732,7 @@ def test_checkpoint_failure_withholds_ack_and_poison_stops_effects(
             ],
         ),
     )
-    original = RunState._atomic_write_json
+    original = handles.RunArtifacts.write_text
     failures = []
     failed_states, late_acks, late_saves, late_logs = [], [], [], []
     resources = []
@@ -703,7 +757,9 @@ def test_checkpoint_failure_withholds_ack_and_poison_stops_effects(
             late_acks.append(message)
         return sent(channel, message, *args)
 
-    def fail(path, data):
+    def fail(owner, name, content, **kwargs):
+        data = json.loads(content) if name == "state.json" else {}
+        path = owner.path / name
         tree = data.get("execution", {})
         nodes = tree.get("sequence", {}).get("nodes", [])
         if (
@@ -722,14 +778,35 @@ def test_checkpoint_failure_withholds_ack_and_poison_stops_effects(
                 with monkeypatch.context() as patch:
                     patch.setattr(handles.os, "fdopen", fail_wrapper)
                     try:
-                        return original(path, data)
+                        return original(owner, name, content, **kwargs)
                     finally:
                         assert path.read_bytes() == before
                         assert not list(path.parent.glob(f".{path.name}.*.tmp"))
             raise OSError("fixture checkpoint unavailable")
-        return original(path, data)
+        return original(owner, name, content, **kwargs)
 
-    monkeypatch.setattr(RunState, "_atomic_write_json", staticmethod(fail))
+    if failure.startswith("seam-"):
+        original_atomic = RunState._atomic_write_json
+        pending_boundary = False
+
+        def atomic(target, data):
+            nonlocal pending_boundary
+            if target.name == "state.json":
+                nodes = data.get("execution", {}).get("sequence", {}).get("nodes", [])
+                pending_boundary = bool(
+                    nodes and nodes[0].get("children")
+                    and nodes[0]["children"][0]["nodes"][0].get("phase") == "done"
+                )
+            leaf = "state.json" if failure == "seam-state" else "inputs.json"
+            if pending_boundary and target.name == leaf:
+                assert target.owner.handle is not None
+                failures.append(target)
+                raise OSError("fixture seam checkpoint unavailable")
+            return original_atomic(target, data)
+
+        monkeypatch.setattr(RunState, "_atomic_write_json", staticmethod(atomic))
+    else:
+        monkeypatch.setattr(handles.RunArtifacts, "write_text", fail)
     monkeypatch.setattr(RunState, "save", save)
     monkeypatch.setattr(RunState, "append_log", log)
     monkeypatch.setattr(transport.Channel, "send", send)
@@ -2388,32 +2465,6 @@ def test_review_default_opaque_configuration_is_not_execution_source(projects):
 
 
 # Lifecycle review regressions A1-A8. These use baseline-existing engine paths.
-def lifecycle_gate():
-    return {
-        "id": "gate",
-        "type": "gate",
-        "message": "Review",
-        "verdict_input": "verdict",
-    }
-
-
-def lifecycle_child(source):
-    install(
-        source,
-        definition(
-            "child",
-            [
-                {"id": "before", "type": "boundary-probe", "effect": "before"},
-                lifecycle_gate(),
-                {"id": "after", "type": "boundary-probe", "effect": "after"},
-            ],
-            inputs={"verdict": {"type": "string", "default": ""}},
-        ),
-    )
-
-
-def run_artifacts(state):
-    return {p.name: p.read_bytes() for p in state.runs_dir.iterdir() if p.is_file()}
 
 
 @pytest.mark.parametrize(
@@ -3328,7 +3379,7 @@ def test_lifecycle_b1_cli_preparation_snapshot_and_owner_lifetime(
         events.append("continue")
         return resume(engine, prepared, inputs)
 
-    def enabled(*args):
+    def enabled(*args, **kwargs):
         live()
         events.append("enabled")
         if failure == "enabled-click":

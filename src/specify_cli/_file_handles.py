@@ -29,6 +29,8 @@ def _open_windows_child(
     access: int,
     sharing: int,
     allow_reparse: bool = False,
+    disposition: int = 1,
+    follow_links: bool = False,
 ) -> int:
     """Open one component relative to an already validated directory handle."""
     if (
@@ -74,15 +76,13 @@ def _open_windows_child(
         ctypes.sizeof(abi._ObjectAttributes),
         parent,
         ctypes.pointer(unicode_name),
-        0x40 | (0 if allow_reparse else 0x1000),
+        0x40 | (0 if allow_reparse or follow_links else 0x1000),
         None,
         None,
     )
     handle = wintypes.HANDLE()
     status = abi._IoStatusBlock()
-    options = (
-        0x00200000 | 0x20
-    )  # FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT.
+    options = (0 if follow_links else 0x00200000) | 0x20
     if directory is not None:
         options |= 0x1 if directory else 0x40
     result = create(
@@ -93,7 +93,7 @@ def _open_windows_child(
         None,
         0,
         sharing,
-        1,
+        disposition,
         options,
         None,
         0,
@@ -556,6 +556,45 @@ def _windows_creation_attributes() -> int:
     return 0x1 if readonly else 0
 
 
+def _write_windows_snapshot(parent: int, content: str) -> None:
+    """Overwrite the retained leaf, preserving its write check and DACL.
+
+    This snapshot-specific operation deliberately retains published non-atomic
+    overwrite semantics. Failures after truncation can leave partial contents;
+    JSON checkpoints continue to use the separate atomic replacement writer.
+    """
+    import _winapi
+    import msvcrt
+
+    handle = _open_windows_child(
+        parent, "workflow.yml", directory=False, access=0x40000000 | 0x80,
+        sharing=0x3, disposition=3,
+    )
+    try:
+        if not stat.S_ISREG(_windows_mode(handle)):
+            raise OSError(errno.EINVAL, "Run snapshot must be a regular file")
+        process = _winapi.GetCurrentProcess()
+        duplicate = _winapi.DuplicateHandle(
+            process, handle, process, 0, False, _winapi.DUPLICATE_SAME_ACCESS
+        )
+        try:
+            fd = msvcrt.open_osfhandle(duplicate, os.O_WRONLY | os.O_BINARY)
+        except BaseException:
+            _winapi.CloseHandle(duplicate)
+            raise
+        try:
+            # Construct the borrowing wrapper before mutating the opened leaf.
+            with borrowed_text_writer(fd, errors="backslashreplace") as stream:
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.ftruncate(fd, 0)
+                stream.write(content)
+                stream.flush()
+        finally:
+            os.close(fd)
+    finally:
+        _windows_api().CloseHandle(handle)
+
+
 @contextmanager
 def borrowed_text_writer(
     fd: int, *, encoding: str = "utf-8", errors: str = "strict"
@@ -754,6 +793,336 @@ def _source_directory_flags():
     return access | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 
 
+def source_child(parent, name):
+    """Open a no-follow directory below a retained parent."""
+    if os.name == "nt":
+        handle = _open_windows_child(
+            parent, name, directory=True, access=0x80 | 0x20, sharing=0x3
+        )
+        return handle, lambda: _windows_api().CloseHandle(handle)
+    fd = os.open(name, _source_directory_flags(), dir_fd=parent)
+    return fd, lambda: os.close(fd)
+
+
+def source_names(handle, parent, name, identity):
+    if os.name == "nt":
+        if parent is None:
+            raise OSError(errno.ENOTSUP, "Source enumeration needs a retained parent")
+        fd = _open_windows_child(
+            parent, name, directory=True, access=0x80 | 0x1, sharing=0x3
+        )
+        try:
+            _directory_identity(fd, identity)
+            return _windows_directory_names(fd)
+        finally:
+            _windows_api().CloseHandle(fd)
+    fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=handle)
+    try:
+        return os.listdir(fd)
+    finally:
+        os.close(fd)
+
+
+def source_mode(parent, name):
+    if os.name == "nt":
+        with _windows_entry(parent, name) as fd:
+            return _windows_mode(fd)
+    return os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
+
+
+def source_bytes(parent, name):
+    with ExitStack() as owners:
+        if os.name == "nt":
+            handle = _open_windows_child(
+                parent, name, directory=False, access=0x80 | 0x1, sharing=0x7
+            )
+            owners.callback(_windows_api().CloseHandle, handle)
+            mode = _windows_mode(handle)
+            fd = owners.enter_context(windows_read_fd(handle))
+        else:
+            fd = os.open(
+                name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                dir_fd=parent,
+            )
+            owners.callback(os.close, fd)
+            mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            raise OSError(errno.EINVAL, "Source must be a regular file")
+        data = bytearray()
+        while chunk := os.read(fd, 65536):
+            data.extend(chunk)
+        return bytes(data)
+
+
+def check_directory_cwd(identity):
+    if os.name == "nt":
+        with _windows_handle(Path("."), directory=True, traverse=True) as handle:
+            _directory_identity(handle, identity)
+    else:
+        fd = os.open(".", _source_directory_flags())
+        try:
+            _directory_identity(fd, identity)
+        finally:
+            os.close(fd)
+
+
+def linux_group_records(group, deadline):
+    """Kernel-filter candidates before procfs reads; never adopt scanned PIDs."""
+    import time
+
+    with os.scandir("/proc") as entries:
+        for entry in entries:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Owned process group observation timed out")
+            if not entry.name.isdecimal():
+                continue
+            pid = int(entry.name)
+            try:
+                if os.getpgid(pid) != group:
+                    continue
+                with open(Path(entry.path) / "stat", "rb") as stream:
+                    yield stream.read()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+
+
+def _windows_rename_relative(handle, parent, name):
+    """Atomically replace one sibling through retained native directory handles."""
+    import ctypes
+    from ctypes import wintypes
+    from . import _windows_abi as abi
+
+    class Rename(ctypes.Structure):
+        _fields_ = [
+            ("replace", ctypes.c_ubyte),
+            ("root", wintypes.HANDLE),
+            ("length", wintypes.DWORD),
+            ("name", ctypes.c_wchar * len(name)),
+        ]
+
+    data = Rename(1, parent, len(name.encode("utf-16-le")), name)
+    status = abi._IoStatusBlock()
+    native = ctypes.WinDLL("ntdll")
+    rename = native.NtSetInformationFile
+    rename.argtypes = [wintypes.HANDLE, abi._IoStatusBlockPointer, wintypes.LPVOID,
+                       wintypes.ULONG, ctypes.c_int]
+    rename.restype = ctypes.c_int32
+    result = rename(handle, ctypes.byref(status), ctypes.byref(data),
+                    Rename.name.offset + data.length, 10)
+    if result < 0:
+        error = native.RtlNtStatusToDosError
+        error.argtypes = [ctypes.c_int32]
+        error.restype = wintypes.ULONG
+        raise ctypes.WinError(error(result))
+
+
+class RunArtifacts:
+    """One invocation's selected run directory, retained through terminal saves.
+
+    Standalone RunState keeps its existing pathname API. Invocation operations
+    never reconstruct that pathname for mutable operations after acquisition,
+    including temp cleanup. Snapshot inspection has a separate readonly lifetime.
+    """
+
+    def __init__(self, project_root, run_id, *, create=False, bootstrap_project=False, _expected=None):
+        self._owners = ExitStack()
+        self.handle = None
+        self._snapshot_selection = None
+        try:
+            if bootstrap_project:
+                # Ordinary execute retains legacy preselection creation and
+                # trusted aliases. This grants no strict-root or race guarantee.
+                Path(project_root).mkdir(parents=True, exist_ok=True)
+            # Storage retains its initial trusted aliases. This does not select
+            # a workflow source/execution root, whose strict walk is unchanged.
+            root = self._owners.enter_context(_OwnedDirectory(
+                Path(project_root).resolve(strict=True),
+                None if _expected is None else _expected[0],
+            ))
+            self.project_handle = root.handle
+            self.project_path = root.path
+            handle = root.handle
+            for name in (".specify", "workflows", "runs", run_id):
+                if os.name == "nt":
+                    child = _open_windows_child(
+                        handle, name, directory=True, access=0x80 | 0x20,
+                        sharing=0x3, disposition=3 if create else 1,
+                        follow_links=True,
+                    )
+                    self._owners.callback(_windows_api().CloseHandle, child)
+                    if not stat.S_ISDIR(_windows_mode(child)):
+                        raise NotADirectoryError(name)
+                else:
+                    if create:
+                        try:
+                            os.mkdir(name, dir_fd=handle)
+                        except FileExistsError:
+                            pass
+                    child = os.open(name, _source_directory_flags() & ~os.O_NOFOLLOW, dir_fd=handle)
+                    self._owners.callback(os.close, child)
+                handle = child
+            identity = _directory_identity(handle, None if _expected is None else _expected[1])
+            self.path = root.path / ".specify" / "workflows" / "runs" / run_id
+            # Publish evidence only after both acquired objects were identified.
+            # Tuples keep this private ticket independent of mutable state/paths.
+            self._snapshot_selection = (
+                root.path, run_id, tuple(root.identity.items()), tuple(identity.items()),
+            )
+            self.handle = handle
+        except BaseException:
+            self.close()
+            raise
+
+    def _require_open(self):
+        if self.handle is None:
+            raise ValueError("Run artifact owner is closed")
+
+    def read_text(self, name):
+        self._require_open()
+        import io
+
+        with io.TextIOWrapper(io.BytesIO(source_bytes(self.handle, name)), encoding="utf-8") as stream:
+            return stream.read()
+
+    def read_snapshot(self):
+        """Inspect workflow.yml without reviving closed invocation authority.
+
+        Saved filesystem IDs have the documented post-close reuse limitations;
+        neither the directory's history nor the snapshot contents are frozen.
+        """
+        if self.handle is not None:
+            return self.read_text("workflow.yml")
+        if self._snapshot_selection is None:
+            raise ValueError("Run snapshot selection was not captured")
+        project, run_id, project_identity, run_identity = self._snapshot_selection
+        with RunArtifacts(
+            project, run_id, create=False,
+            _expected=(dict(project_identity), dict(run_identity)),
+        ) as inspection:
+            # Read from the very handle verified during acquisition, even if
+            # its pathname is exchanged after that verification.
+            return inspection.read_text("workflow.yml")
+
+    @contextmanager
+    def _writer(self, name, *, append=False, on_create=None, mode=0o600):
+        self._require_open()
+        if os.name == "nt":
+            import msvcrt
+            import _winapi
+
+            handle = _open_windows_child(
+                self.handle, name, directory=False,
+                access=0x40000000 | 0x80 | (0 if append else 0x10000),
+                sharing=0x7, disposition=3 if append else 2,
+            )
+            if on_create is not None:
+                on_create()
+            try:
+                if not stat.S_ISREG(_windows_mode(handle)):
+                    raise OSError(errno.EINVAL, "Run artifact must be a regular file")
+                process = _winapi.GetCurrentProcess()
+                duplicate = _winapi.DuplicateHandle(
+                    process, handle, process, 0, False, _winapi.DUPLICATE_SAME_ACCESS
+                )
+                try:
+                    fd = msvcrt.open_osfhandle(duplicate, os.O_WRONLY | os.O_BINARY)
+                except BaseException:
+                    _winapi.CloseHandle(duplicate)
+                    raise
+                try:
+                    if append:
+                        os.lseek(fd, 0, os.SEEK_END)
+                    with borrowed_text_writer(fd, errors="backslashreplace") as stream:
+                        yield stream, handle
+                finally:
+                    os.close(fd)
+            finally:
+                _windows_api().CloseHandle(handle)
+        else:
+            fd = os.open(
+                name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+                | os.O_CLOEXEC | (os.O_APPEND if append else os.O_EXCL),
+                0o666 if append else mode, dir_fd=self.handle,
+            )
+            if on_create is not None:
+                on_create()
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise OSError(errno.EINVAL, "Run artifact must be a regular file")
+                with borrowed_text_writer(fd, errors="backslashreplace") as stream:
+                    yield stream, None
+            finally:
+                os.close(fd)
+
+    def write_snapshot(self, content: str) -> None:
+        """Persist workflow.yml through this invocation's retained run owner."""
+        self._require_open()
+        if os.name == "nt":
+            _write_windows_snapshot(self.handle, content)
+        else:
+            self.write_text("workflow.yml", content, mode=0o666, preserve_posix_mode=True)
+
+    def write_text(self, name, content, *, mode=0o600, preserve_posix_mode=False):
+        self._require_open()
+        preserved_mode = None
+        if preserve_posix_mode and os.name != "nt":
+            try:
+                previous = source_mode(self.handle, name)
+            except FileNotFoundError:
+                pass
+            else:
+                if not stat.S_ISREG(previous):
+                    raise OSError(errno.EINVAL, "Run snapshot must be a regular file", name)
+                preserved_mode = stat.S_IMODE(previous)
+        temporary = f".{name}.{secrets.token_hex(16)}.tmp"
+        created = False
+
+        def own():
+            nonlocal created
+            created = True
+
+        try:
+            # Keep reused snapshot data private until its complete contents and
+            # captured POSIX mode are ready. Fresh files retain umask filtering.
+            temporary_mode = mode if preserved_mode is None else 0o600
+            with self._writer(temporary, on_create=own, mode=temporary_mode) as (stream, handle):
+                stream.write(content)
+                stream.flush()
+                if preserved_mode is not None:
+                    os.fchmod(stream.fileno(), preserved_mode)
+                if os.name == "nt":
+                    _windows_rename_relative(handle, self.handle, name)
+                    created = False
+            if os.name != "nt":
+                os.replace(temporary, name, src_dir_fd=self.handle, dst_dir_fd=self.handle)
+                created = False
+        finally:
+            if created:
+                if os.name == "nt":
+                    with _windows_entry(self.handle, temporary, deleting=True) as handle:
+                        _windows_delete(handle)
+                else:
+                    os.unlink(temporary, dir_fd=self.handle)
+
+    def append_text(self, name, content):
+        with self._writer(name, append=True) as (stream, _):
+            stream.write(content)
+
+    def close(self):
+        try:
+            self._owners.close()
+        finally:
+            # A failed native close must never leave mutable authority alive.
+            self.handle = None
+
+    def __enter__(self):
+        self._require_open()
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
 class _OwnedDirectory:
     """Strict root walk and live object ownership, separate from trusted aliases.
 
@@ -878,3 +1247,9 @@ def _duplicate_pipe(stream, mode):
     except BaseException:
         os.close(fd)
         raise
+
+
+def read_run_text(path):
+    """Legacy standalone artifact reads retain their pathname compatibility."""
+    with open(path, encoding="utf-8") as stream:
+        return stream.read()

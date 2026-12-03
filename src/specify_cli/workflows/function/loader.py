@@ -90,6 +90,11 @@ def _load_entries(entries, source, readers):
         init_path = package_dir / "__init__.py"
         package_source = None
         if source is not None:
+            from .._source_read import components
+            try:
+                components((package_dir.name,))
+            except ValueError:
+                continue
             try:
                 if source.kind(package_dir.name) != "directory":
                     continue

@@ -157,24 +157,29 @@ def load_custom_steps(project_root: Path, *, _source=None) -> list[str]:
     # the import outside the project root and bypass the install-time
     # symlink guard.  Check symlinks *before* is_dir() since the latter
     # follows symlinks and would stat an external target.
-    with ExitStack() as readers:
-        source = None
-        if _source is not None:
+    if _source is not None:
+        with ExitStack() as readers:
             try:
                 source = readers.enter_context(_source.descend((".specify", "workflows", "steps")))
             except FileNotFoundError:
                 return []
             entries = [steps_dir / name for name in source.entries()]
-        else:
-            _current = Path(project_root)
-            for _part in (".specify", "workflows", "steps"):
-                _current = _current / _part
-                if _current.is_symlink():
-                    return []
-            if not steps_dir.is_dir():
-                return []
-            entries = steps_dir.iterdir()
-        return _load_step_entries(entries, source, readers)
+            return _load_step_entries(entries, source, readers)
+
+    _current = Path(project_root)
+    for _part in (".specify", "workflows", "steps"):
+        _current = _current / _part
+        if _current.is_symlink():
+            return []
+
+    if not steps_dir.is_dir():
+        return []
+
+    loaded: list[str] = []
+    for step_dir in steps_dir.iterdir():
+        with ExitStack() as readers:
+            loaded.extend(_load_step_entries((step_dir,), None, readers))
+    return loaded
 
 
 def _load_step_entries(entries, source, readers):
@@ -187,6 +192,11 @@ def _load_step_entries(entries, source, readers):
         step_yml = step_dir / "step.yml"
         init_py = step_dir / "__init__.py"
         if source is not None:
+            from ._source_read import components
+            try:
+                components((step_dir.name,))
+            except ValueError:
+                continue
             try:
                 if source.kind(step_dir.name) != "directory":
                     continue

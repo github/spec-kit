@@ -128,7 +128,7 @@ def _fail_recorded_run(
         )
 
 
-def _open_workflow_registry(project_root: Path, out=None):
+def _open_workflow_registry(project_root: Path, out=None, *, _source=None):
     """Construct a WorkflowRegistry, exiting cleanly on an unreadable file.
 
     WorkflowRegistry fails closed (raises OSError) at construction when its
@@ -139,6 +139,8 @@ def _open_workflow_registry(project_root: Path, out=None):
     from .catalog import WorkflowRegistry
 
     try:
+        if _source is not None:
+            return WorkflowRegistry(_source.path, _source=_source)
         return WorkflowRegistry(project_root)
     except OSError as exc:
         (out or console).print(
@@ -148,10 +150,10 @@ def _open_workflow_registry(project_root: Path, out=None):
 
 
 def _require_enabled_workflow(
-    registry_root: Path, workflow_id: str, out: Any
+    registry_root: Path, workflow_id: str, out: Any, *, _source=None
 ) -> bool:
     """Fail closed for corrupted or explicitly disabled registry entries."""
-    metadata = _open_workflow_registry(registry_root, out).get(workflow_id)
+    metadata = _open_workflow_registry(registry_root, out, **({"_source": _source} if _source is not None else {})).get(workflow_id)
     if metadata is not None and not isinstance(metadata, dict):
         out.print(
             f"[red]Error:[/red] Registry entry for "
