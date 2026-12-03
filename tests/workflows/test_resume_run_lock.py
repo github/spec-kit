@@ -7,6 +7,7 @@ import contextvars
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -16,6 +17,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from specify_cli.file_helper import (
+    UnsupportedPathError,
+    is_directory_junction as _is_directory_junction,
+)
 from specify_cli.workflows import STEP_REGISTRY
 from specify_cli.workflows.base import (
     RunStatus,
@@ -23,7 +28,6 @@ from specify_cli.workflows.base import (
     StepResult,
     StepStatus,
 )
-from specify_cli.file_helper import is_directory_junction as _is_directory_junction
 from specify_cli.workflows.engine import (
     RunState,
     WorkflowDefinition,
@@ -1049,6 +1053,127 @@ def test_junction_fallback_refuses_the_run_lock(
     assert not list(project.rglob(".resume.lock"))
 
 
+def _simulate_non_junction_reparse_metadata(
+    monkeypatch: pytest.MonkeyPatch, target: Path
+) -> None:
+    """Attach simulated reparse metadata to one ordinary entry.
+
+    ``Path.lstat`` for ``target`` reports ``FILE_ATTRIBUTE_REPARSE_POINT``
+    and a reparse tag that is not a mount point. The entry is not a native
+    non-junction reparse object. A runtime without ``Path.is_junction`` gets
+    a method that returns False, so the Python 3.12+ branch is the one under
+    test.
+    """
+    if not hasattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT"):
+        pytest.skip("FILE_ATTRIBUTE_REPARSE_POINT is unavailable")
+    original = Path.lstat
+
+    def lstat(self: Path, *args: object, **kwargs: object):
+        result = original(self, *args, **kwargs)
+        if self != target:
+            return result
+        return SimpleNamespace(
+            st_mode=result.st_mode,
+            st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+            st_reparse_tag=0,
+        )
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    if not hasattr(Path, "is_junction"):
+
+        def is_junction(self: Path) -> bool:
+            return False
+
+        monkeypatch.setattr(Path, "is_junction", is_junction, raising=False)
+
+
+def _assert_false_junction(path: Path) -> None:
+    assert path.is_junction() is False
+    assert path.is_symlink() is False
+    observed = path.lstat()
+    assert observed.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    assert not stat.S_ISLNK(observed.st_mode)
+
+
+def _project_run(tmp_path: Path, run_id: str) -> tuple[Path, Path]:
+    project = tmp_path / "project"
+    run_dir = project / ".specify" / "workflows" / "runs" / run_id
+    run_dir.mkdir(parents=True)
+    return project, run_dir
+
+
+def _resume_refused(project: Path, run_id: str) -> bool:
+    try:
+        with _resume_run_lock(project, run_id):
+            pass
+    except UnsupportedPathError:
+        return True
+    return False
+
+
+@pytest.mark.parametrize("component", ["directory", "ancestor"])
+def test_simulated_reparse_directory_is_refused_before_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, component: str
+) -> None:
+    """Refuse simulated reparse metadata before creating ``.resume.lock``.
+
+    The entry is an ordinary directory beneath the project root. Its
+    ``lstat`` result is simulated. ``Path.is_junction()`` is false and the
+    mode is a directory.
+    """
+    run_id = "reparse-run"
+    project, run_dir = _project_run(tmp_path, run_id)
+    target = run_dir if component == "directory" else run_dir.parent
+    _simulate_non_junction_reparse_metadata(monkeypatch, target)
+    _assert_false_junction(target)
+    assert stat.S_ISDIR(target.lstat().st_mode)
+    lock = run_dir / ".resume.lock"
+    refused = _resume_refused(project, run_id)
+    assert refused, f"resume accepted the entry; lock_exists={lock.exists()}"
+    assert not lock.exists()
+
+
+def test_simulated_reparse_lock_file_is_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse a lock file whose simulated metadata is an unsupported reparse.
+
+    The file is ordinary. The reparse attribute is simulated ``lstat``
+    metadata, not a native reparse object. Its bytes stay in place.
+    """
+    run_id = "reparse-lock"
+    project, run_dir = _project_run(tmp_path, run_id)
+    lock = run_dir / ".resume.lock"
+    payload = b"keep-lock-bytes"
+    lock.write_bytes(payload)
+    _simulate_non_junction_reparse_metadata(monkeypatch, lock)
+    _assert_false_junction(lock)
+    refused = _resume_refused(project, run_id)
+    assert refused, f"resume accepted the lock; bytes={lock.read_bytes()!r}"
+    assert lock.read_bytes() == payload
+
+
+def test_lstat_permission_error_is_not_a_missing_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = "denied-run"
+    project, run_dir = _project_run(tmp_path, run_id)
+    original = Path.lstat
+
+    def lstat(self: Path, *args: object, **kwargs: object):
+        if self == run_dir:
+            raise PermissionError(13, "denied", str(self))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    before = _snapshot(project)
+    with pytest.raises(PermissionError):
+        with _resume_run_lock(project, run_id):
+            pass
+    assert _snapshot(project) == before
+    assert not (run_dir / ".resume.lock").exists()
+
+
 def test_sentinel_write_codes_keep_access_failures() -> None:
     contention = _resume_sentinel_write_error(33)
     sharing = _resume_sentinel_write_error(32)
@@ -1122,6 +1247,12 @@ def test_non_directory_component_creates_no_run_artifacts(tmp_path: Path) -> Non
 def test_root_escape_creates_no_run_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A suppressed symlink or junction classifier still creates no lock.
+
+    On Windows the entry is a native junction, so ``_entry_mode`` rejects
+    its reparse attribute. On other platforms it is a symlink, so the
+    validated mode is not a directory. Neither path writes outside.
+    """
     project = tmp_path / "project"
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -1136,14 +1267,16 @@ def test_root_escape_creates_no_run_artifacts(
         )
         if completed.returncode != 0:
             pytest.skip(f"cannot create a junction: {completed.stderr}")
+        expected = pytest.raises(UnsupportedPathError, match="reparse")
     else:
         _symlink_or_skip(junction, outside, target_is_directory=True)
+        expected = pytest.raises(ValueError, match="not a directory")
     before = _snapshot(outside)
     monkeypatch.setattr(
         "specify_cli.file_helper.is_directory_junction", lambda path: False
     )
     monkeypatch.setattr(Path, "is_symlink", lambda self: False)
-    with pytest.raises(ValueError, match="escapes project root"):
+    with expected:
         with _resume_run_lock(project, "escape-run"):
             pass
     assert _snapshot(outside) == before

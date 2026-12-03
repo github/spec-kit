@@ -1010,15 +1010,22 @@ def deny_entry_kind(path: Path) -> str:
 
     Returns ``symlink``, ``junction``, ``missing``, ``directory``, or
     ``other``. Junction detection prefers ``Path.is_junction`` and otherwise
-    uses the reparse-point attribute. This is deny-mode classification: it
-    does not consult project ``allow_symlinks``.
+    uses the reparse-point attribute. Before a directory or other ordinary
+    entry is accepted, ``FileHelper._entry_mode`` validates that entry. A
+    non-symlink reparse point that was not classified as a junction raises
+    ``UnsupportedPathError`` from that check. Only ``FileNotFoundError``
+    means the entry is missing; any other filesystem error propagates.
+    This is deny-mode classification: it does not consult project
+    ``allow_symlinks``.
     """
     if path.is_symlink():
         return "symlink"
     if is_directory_junction(path):
         return "junction"
-    if not path.exists():
+    try:
+        mode = FileHelper._entry_mode(path)
+    except FileNotFoundError:
         return "missing"
-    if path.is_dir():
+    if stat.S_ISDIR(mode):
         return "directory"
     return "other"
