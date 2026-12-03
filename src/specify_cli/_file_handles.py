@@ -676,12 +676,18 @@ def _windows_create_private_directory(path: Path) -> None:
         raise error
     try:
         try:
-            ours = _windows_mode(handle) == stat.S_IFDIR
-        except OSError:
-            ours = False
-        if not ours:
+            mode = _windows_mode(handle)
+        except OSError as error:
+            # Not told apart from a replacement, so it is left; say why.
+            error.add_note(f"Left {path}, which may be empty; delete it before retrying")
+            raise
+        if mode != stat.S_IFDIR:
             # Something else is at the name now; it is not this call's to remove.
-            raise OSError(errno.ELOOP, "The new directory was replaced by another entry", str(path))
+            from .file_helper import FileHelperError  # defined there, which imports this module
+
+            error = FileHelperError(f"Another process replaced the new directory {path}")
+            error.add_note(f"Left {path}: another process replaced the new directory")
+            raise error
         try:
             _require_persistent_acls(kernel, handle, path)
         except BaseException as error:

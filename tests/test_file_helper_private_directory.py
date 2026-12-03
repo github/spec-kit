@@ -1,7 +1,9 @@
 """Owner-only directory creation: FileHelper.create_private_directory and private_mkdtemp."""
 
+import errno
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 
@@ -69,6 +71,107 @@ def test_create_private_directory_leaves_a_directory_swapped_in_after_creation(t
     # The directory now at the name is not the one created, so it is left.
     assert (tmp_path / "private").is_dir() and (tmp_path / "moved").is_dir()
     assert any("another process replaced" in note for note in raised.value.__notes__)
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.name == "nt", reason="POSIX modes")
+def test_create_private_directory_survives_a_umask_that_strips_read(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root reads any directory")
+    old = os.umask(0o400)
+    try:
+        with FileHelper(tmp_path) as files:
+            files.create_private_directory("private")
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE((tmp_path / "private").stat().st_mode) == 0o300
+    (tmp_path / "private").chmod(0o700)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+def test_create_private_directory_refuses_a_parent_with_inheritable_allow_entries(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    subprocess.run(
+        ["chmod", "+a", "everyone allow list,search,directory_inherit", str(parent)],
+        check=True, capture_output=True,
+    )
+    probe = parent / "probe"
+    probe.mkdir()
+    if "everyone" not in subprocess.run(
+        ["ls", "-lde", str(probe)], check=True, capture_output=True, text=True,
+    ).stdout:
+        pytest.skip("filesystem did not apply the inheritable ACE")
+    probe.rmdir()
+    try:
+        with FileHelper(parent) as files, pytest.raises(
+            PermissionError, match="inheritable ACL entries allow"
+        ):
+            files.create_private_directory("private")
+        # The refused directory is removed, not left open to others.
+        assert not (parent / "private").exists()
+    finally:
+        subprocess.run(["chmod", "-RN", str(parent)], check=False, capture_output=True)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+def test_create_private_directory_accepts_inherited_deny_only_entries(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    subprocess.run(
+        ["chmod", "+a", "everyone deny delete,directory_inherit", str(parent)],
+        check=True, capture_output=True,
+    )
+    try:
+        with FileHelper(parent) as files:
+            files.create_private_directory("private")
+        assert (parent / "private").is_dir()
+    finally:
+        subprocess.run(["chmod", "-RN", str(parent)], check=False, capture_output=True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows handles")
+def test_windows_private_directory_translates_a_replacement_to_a_file_helper_error(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(_file_handles, "_windows_mode", lambda handle: stat.S_IFREG)
+    with pytest.raises(FileHelperError, match="replaced") as raised:
+        _file_handles._windows_create_private_directory(tmp_path / "private")
+    assert any("Left" in note for note in raised.value.__notes__)
+    assert (tmp_path / "private").is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows handles")
+def test_windows_private_directory_keeps_an_inspection_failure_and_says_it_left_the_directory(
+    tmp_path, monkeypatch
+):
+    def fail(handle):
+        raise OSError(errno.EIO, "inspection failed")
+
+    monkeypatch.setattr(_file_handles, "_windows_mode", fail)
+    with pytest.raises(OSError, match="inspection failed") as raised:
+        _file_handles._windows_create_private_directory(tmp_path / "private")
+    assert raised.value.errno == errno.EIO
+    assert any("delete it before retrying" in note for note in raised.value.__notes__)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows handles")
+def test_windows_private_directory_failing_to_open_the_new_directory_names_it(tmp_path, monkeypatch):
+    kernel, advapi, attributes = _file_handles._windows_security_api()
+
+    class OpenFails:
+        def __getattr__(self, name):
+            return getattr(kernel, name)
+
+        @staticmethod
+        def CreateFileW(*args):
+            return None
+
+    monkeypatch.setattr(
+        _file_handles, "_windows_security_api", lambda: (OpenFails(), advapi, attributes),
+    )
+    with pytest.raises(OSError) as raised:
+        _file_handles._windows_create_private_directory(tmp_path / "private")
+    assert any("could not check it" in note for note in raised.value.__notes__)
 
 
 def test_create_private_directory_refuses_a_dangling_link(tmp_path):

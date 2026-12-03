@@ -387,7 +387,10 @@ optional steps run after that commit, as before. Both journals' scopes are
 `.specify` and the integration's own output. They take no project lock and read
 no other integration's state; when the journal cannot cover the operation (a
 symlinked or unsafe scope, an unreadable directory), it runs unjournalled as
-before rather than failing. Extension and preset re-registration runs after that
+before. When it cannot create the owner-only directory for its snapshots (a
+volume without ACLs, a mount that ignores modes), the operation fails with
+`IntegrationInstallError` instead, since snapshots hold the originals of the
+files they save. Extension and preset re-registration runs after that
 commit, as best effort. A failed `init` into a new directory still removes the
 directory instead.
 Rollback also removes directories the operation created through
