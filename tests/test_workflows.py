@@ -485,6 +485,17 @@ class TestExpressions:
             "retry --attempts {{ inputs.retries or 3 }} --tag demo", ctx
         ) == "retry --attempts 3 --tag demo"
 
+    def test_condition_normalizes_and_or_operand_values(self):
+        """A condition coerces the value `and`/`or` return like any result,
+        string normalization included, so a deciding `'false'` reads false."""
+        from specify_cli.workflows.expressions import evaluate_condition, evaluate_expression
+        from specify_cli.workflows.base import StepContext
+
+        ctx = StepContext()
+        assert evaluate_expression("{{ 'false' or 'fallback' }}", ctx) == "false"
+        assert evaluate_condition("{{ 'false' or 'fallback' }}", ctx) is False
+        assert evaluate_condition("{{ inputs.missing or 'run' }}", ctx) is True
+
     def test_list_literal_preserves_quoted_commas(self):
         from specify_cli.workflows.expressions import evaluate_expression
         from specify_cli.workflows.base import StepContext
