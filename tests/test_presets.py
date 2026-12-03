@@ -6,6 +6,7 @@ tests/specify_cli/presets/test_*.py; command tests live alongside them.
 
 import json
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,8 @@ import yaml
 
 from specify_cli.extensions import ExtensionRegistry
 from specify_cli.presets import (
+    PresetCatalog,
+    PresetCatalogEntry,
     PresetManager,
     PresetManifest,
     PresetResolver,
@@ -824,3 +827,65 @@ class TestConstitutionSyncPreset:
         assert "## Constitution Template Sync" in content
         assert "supersedes the \"Scope Guard\" above" in content
         assert "plan-template.md" in content
+
+
+class TestCommunityCatalogRelease:
+    """Community catalog releases must match the latest accepted submission."""
+
+    def test_intake_authoring_governance_resolves_v0314(self, project_dir, monkeypatch):
+        catalog_path = (
+            Path(__file__).resolve().parent.parent
+            / "presets"
+            / "catalog.community.json"
+        )
+        catalog_data = json.loads(catalog_path.read_text(encoding="utf-8"))
+        entry = catalog_data["presets"]["intake-authoring-governance"]
+
+        catalog = PresetCatalog(project_dir)
+        catalog_entry = PresetCatalogEntry(
+            url=catalog.COMMUNITY_CATALOG_URL,
+            name="community",
+            priority=1,
+            install_allowed=False,
+        )
+        cache_file, metadata_file = catalog._get_cache_paths(catalog_entry.url)
+        catalog.cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(json.dumps(catalog_data), encoding="utf-8")
+        metadata_file.write_text(
+            json.dumps({
+                "cached_at": datetime.now(timezone.utc).isoformat(),
+                "catalog_url": catalog_entry.url,
+            }),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(
+            catalog, "get_active_catalogs", lambda: [catalog_entry]
+        )
+
+        resolved = catalog.get_pack_info("intake-authoring-governance")
+
+        assert resolved is not None
+        assert resolved["version"] == "0.3.14"
+        assert resolved["download_url"] == (
+            "https://github.com/hindermath/"
+            "spec-kit-preset-intake-authoring-governance/"
+            "archive/refs/tags/v0.3.14.zip"
+        )
+        assert resolved["documentation"] == (
+            "https://github.com/hindermath/"
+            "spec-kit-preset-intake-authoring-governance/"
+            "blob/v0.3.14/README.md"
+        )
+        assert resolved["sha256"] == (
+            "b70b73e6e096e2bb2e0ccfda63704938d4a9ec4ff815b134c8a892f302d5fc79"
+        )
+        assert resolved["provides"] == {"templates": 13, "commands": 5}
+        assert resolved["tags"] == [
+            "intake",
+            "authoring",
+            "requirements",
+            "governance",
+            "spec-kit",
+        ]
+        assert resolved["created_at"] == entry["created_at"]
+        assert entry["created_at"] == "2026-07-22T00:00:00Z"
