@@ -2134,6 +2134,36 @@ def test_switch_guard_sees_composed_preset_command_file(tmp_path, alias):
         assert _project_file_state(project) == before
 
 
+@pytest.mark.parametrize("alias", ["hardlink", "symlink"])
+def test_switch_guard_ignores_stale_composed_file_of_replace_command(tmp_path, alias):
+    """A replace-only preset command is never composed, so its stale .composed file doesn't block a switch."""
+    from tests.specify_cli.presets._helpers import PresetArtifactTestHelpers
+
+    project = _init_project(tmp_path, "codex")
+    preset_dir = PresetArtifactTestHelpers()._create_multi_command_preset(
+        tmp_path, "plan-preset", ["speckit.plan"]
+    )
+    added = _run_in_project(project, ["preset", "add", "--dev", str(preset_dir)])
+    assert added.exit_code == 0, added.output
+    skill = project / ".agents/skills/speckit-clarify/SKILL.md"
+    content = skill.read_bytes() + b"\nUser's clarify instructions\n"
+    skill.write_bytes(content)
+    stale = project / ".specify/presets/plan-preset/.composed/speckit.plan.md"
+    stale.parent.mkdir()
+    try:
+        if alias == "hardlink":
+            stale.hardlink_to(skill)
+        else:
+            stale.symlink_to(skill)
+    except OSError as exc:
+        pytest.skip(f"{alias} unavailable: {exc}")
+
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert result.exit_code == 0, result.output
+    assert skill.read_bytes() == content
+
+
 @pytest.mark.parametrize("edited", [True, False], ids=["edited", "unedited"])
 def test_switch_guard_sees_existing_legacy_preset_skill_directory(tmp_path, edited):
     """Preset skill registration also rewrites an existing legacy speckit.<command> skill."""

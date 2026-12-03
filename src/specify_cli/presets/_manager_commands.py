@@ -16,7 +16,7 @@ from .._init_options import (
 )
 from ..extensions import ExtensionRegistry
 from ..integrations._file_changes import write_text as _write_text
-from ._manifest import PresetManifest
+from ._manifest import PresetManifest, PresetSectionValidationError
 from ._resolver import PresetResolver
 
 
@@ -841,15 +841,16 @@ class _PresetCommandMethods:
         ``_register_commands()`` writes each command and its aliases (plus
         Copilot prompts), and ``_register_skills()`` writes the modern and
         any existing legacy ``speckit.<command>`` skill directory (no
-        aliases). It also lists the ``.composed/<command>.md`` files that
-        composition rewrites in place, for any agent. Side-effect-free.
+        aliases). It also lists, for any agent, the ``.composed/<command>.md``
+        files that composition rewrites in place for a command whose top
+        layer composes. Side-effect-free.
         """
         if not agent_name:
             return []
 
         resolver = PresetResolver(self.project_root)
         commands: list[Dict[str, Any]] = []
-        composed: list[Path] = []
+        declaring_pack: Dict[str, Path] = {}
         for pack_id, _metadata in self.registry.list_by_priority():
             pack_dir = self.presets_dir / pack_id
             manifest = resolver._get_manifest(pack_dir)
@@ -862,19 +863,30 @@ class _PresetCommandMethods:
                 and isinstance(template.get("name"), str)
             ]
             commands.extend(pack_commands)
-            # _register_commands() and _reconcile_composed_commands() write a
-            # composed command to the .composed directory of a pack that ships
-            # it. Listed for every command: the strategy can come from the
-            # command file's frontmatter, which this plan doesn't read.
-            composed.extend(
-                pack_dir / ".composed" / f"{template['name']}.md"
-                for template in pack_commands
-            )
+            for template in pack_commands:
+                declaring_pack.setdefault(template["name"], pack_dir)
         if not commands:
             return []
         names = list(dict.fromkeys(command["name"] for command in commands))
-        # Reconciliation falls back to a shared .composed directory.
-        composed.extend(self.presets_dir / ".composed" / f"{name}.md" for name in names)
+
+        # Both writers compose a command only when the top layer of its stack
+        # has a composing strategy, from preset.yml or the command file's
+        # frontmatter. _register_commands() writes to that layer's pack, and
+        # _reconcile_composed_commands() to the first pack that declares the
+        # command (its shared .composed fallback is for undeclared commands,
+        # which re-registration doesn't reconcile).
+        composed: list[Path] = []
+        for name in names:
+            try:
+                layers = resolver.collect_all_layers(name, "command")
+            except PresetSectionValidationError:
+                # Registration fails on this command before writing it.
+                continue
+            if not layers or layers[0]["strategy"] == "replace":
+                continue
+            composed_name = Path(".composed") / f"{name}.md"
+            composed.append(self.presets_dir / layers[0]["preset_id"] / composed_name)
+            composed.append(declaring_pack[name] / composed_name)
 
         try:
             registrar = self._command_registrar()

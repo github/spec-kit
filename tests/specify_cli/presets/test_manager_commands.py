@@ -3373,9 +3373,9 @@ class TestPlannedUnregisterAgentArtifacts(PresetArtifactTestHelpers):
 class TestPlannedRegisterAgentOutputs(PresetArtifactTestHelpers):
     """Contract tests for ``PresetManager.planned_register_agent_outputs()``."""
 
-    @pytest.mark.parametrize("declared", ["manifest", "frontmatter"])
+    @pytest.mark.parametrize("declared", ["manifest", "frontmatter", "replace"])
     def test_plan_covers_composed_command_files(self, tmp_path, monkeypatch, declared):
-        """Composition rewrites .composed/<command>.md in place, so the plan lists it."""
+        """Composition rewrites .composed/<command>.md in place; the plan lists it only for a composed command."""
         from specify_cli.presets import _manager_commands
         from tests.specify_cli.integrations._helpers import _init_project
 
@@ -3387,7 +3387,7 @@ class TestPlannedRegisterAgentOutputs(PresetArtifactTestHelpers):
             manifest = yaml.safe_load((preset_dir / "preset.yml").read_text())
             manifest["provides"]["templates"][0]["strategy"] = "wrap"
             (preset_dir / "preset.yml").write_text(yaml.dump(manifest))
-        else:
+        elif declared == "frontmatter":
             (preset_dir / "commands" / "speckit.plan.md").write_text(
                 "---\ndescription: Plan\nstrategy: wrap\n---\n\n{CORE_TEMPLATE}\n\nTeam notes\n"
             )
@@ -3405,8 +3405,15 @@ class TestPlannedRegisterAgentOutputs(PresetArtifactTestHelpers):
 
         manager.register_enabled_presets_for_agent("codex")
 
-        assert manager.presets_dir / "compose-preset" / ".composed" / "speckit.plan.md" in written
+        composed = manager.presets_dir / "compose-preset" / ".composed" / "speckit.plan.md"
+        planned_composed = {path for path in planned if ".composed" in path.parts}
         assert set(written) <= planned
+        if declared == "replace":
+            assert composed not in written
+            assert not planned_composed
+        else:
+            assert composed in written
+            assert planned_composed == {composed}
 
     @pytest.mark.parametrize(("key", "options"), _integration_mode_cases())
     def test_plan_covers_every_file_registration_writes(
