@@ -498,8 +498,10 @@ adds companion files, returning the `Path` objects `setup()` will write.
 If it raises `ValueError` or `OSError`, an unforced switch stops before
 teardown with that message. The switch also counts the event files the
 target's `setup()` rewrites in full (`planned_event_outputs()`: the shared
-`.specify/events.py` dispatcher and OpenCode's plugin); merged native config
-files don't count. It counts the files enabled presets and extensions register
+`.specify/events.py` dispatcher and OpenCode's plugin). The native config the
+installer merges hooks into keeps user entries, so it counts only through a
+hard link (`planned_event_merge_outputs()`, matched by device and inode): the
+merge writes in place. It counts the files enabled presets and extensions register
 for the target after `setup()` too (`PresetManager.planned_register_agent_outputs()`
 and `ExtensionManager.planned_register_agent_outputs()`, both built on
 `CommandRegistrar.planned_command_outputs()`): custom preset commands, command

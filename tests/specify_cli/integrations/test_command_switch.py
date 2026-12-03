@@ -1675,6 +1675,43 @@ def test_switch_guard_sees_the_event_dispatcher_target_rewrites(tmp_path, alias)
     assert _project_file_state(project) == before
 
 
+@pytest.mark.parametrize("alias", ["hardlinked-skill", "target-without-events"])
+def test_switch_guard_sees_a_file_hard_linked_to_the_native_event_config(tmp_path, alias):
+    """Codex's setup merges into .codex/config.toml in place, so a hard link there writes through."""
+    project = tmp_path / "proj"
+    (project / ".specify").mkdir(parents=True)
+    events = "integrations:\n  claude:\n    events:\n      session_start:\n        command: speckit.plan\n"
+    if alias != "target-without-events":
+        events += "  codex:\n    events:\n      session_start:\n        command: speckit.plan\n"
+    (project / ".specify" / "integration-events.yml").write_text(events, encoding="utf-8")
+    result = _run_in_project(project, [
+        "init", "--here", "--force", "--integration", "claude",
+        "--script", "sh", "--ignore-agent-tools",
+    ])
+    assert result.exit_code == 0, result.output
+    skill = project / ".claude/skills/speckit-plan/SKILL.md"
+    content = skill.read_bytes() + b"\nUser's planning instructions\n"
+    skill.write_bytes(content)
+    config = project / ".codex/config.toml"
+    config.parent.mkdir()
+    try:
+        config.hardlink_to(skill)
+    except OSError as exc:
+        pytest.skip(f"hard links unavailable: {exc}")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "codex"])
+
+    assert skill.read_bytes() == content
+    if alias == "target-without-events":
+        assert result.exit_code == 0, result.output
+        return
+    assert result.exit_code == 1, result.output
+    assert ".claude/skills/speckit-plan/SKILL.md" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
 @pytest.mark.parametrize(("target", "skills_dir"), [("copilot", ".github/skills"), ("bob", ".bob/skills")])
 def test_switch_guard_follows_target_skills_directory(tmp_path, target, skills_dir):
     """Copilot and Bob write skills outside their registrar directory."""
