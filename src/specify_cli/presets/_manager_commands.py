@@ -837,27 +837,28 @@ class _PresetCommandMethods:
         ``integration switch`` calls this before teardown, while
         ``agent_name`` is not the active integration yet, so the caller
         passes its skills mode. Covers every enabled preset's commands
-        (core overrides and custom commands) with the registrar's naming.
-        Side-effect-free.
+        (core overrides and custom commands) with the registrar's naming:
+        ``_register_commands()`` writes each command and its aliases (plus
+        Copilot prompts), and ``_register_skills()`` writes the modern and
+        any existing legacy ``speckit.<command>`` skill directory (no
+        aliases). Side-effect-free.
         """
         if not agent_name:
             return []
 
         resolver = PresetResolver(self.project_root)
-        names: list[str] = []
+        commands: list[Dict[str, Any]] = []
         for pack_id, _metadata in self.registry.list_by_priority():
             manifest = resolver._get_manifest(self.presets_dir / pack_id)
             if manifest is None:
                 continue
-            for template in manifest.templates:
-                name = template.get("name")
-                if (
-                    template.get("type") == "command"
-                    and isinstance(name, str)
-                    and name not in names
-                ):
-                    names.append(name)
-        if not names:
+            commands.extend(
+                template
+                for template in manifest.templates
+                if template.get("type") == "command"
+                and isinstance(template.get("name"), str)
+            )
+        if not commands:
             return []
 
         try:
@@ -867,26 +868,34 @@ class _PresetCommandMethods:
         agent_config = registrar.AGENT_CONFIGS.get(agent_name)
         if agent_config is None:
             return []
-        extension = agent_config["extension"]
-        if skills_mode and extension != "/SKILL.md":
-            skills_dir = self._resolve_agent_skills_dir(agent_name)
+        names = list(dict.fromkeys(command["name"] for command in commands))
+
+        def skill_files(skills_dir: Path) -> list[Path]:
+            # Legacy directories are rewritten only when present; a path
+            # with no file there never matches a tracked file.
             return [
-                skills_dir / self._skill_names_for_command(name)[0] / "SKILL.md"
+                skills_dir / skill_name / "SKILL.md"
                 for name in names
+                for skill_name in dict.fromkeys(self._skill_names_for_command(name))
             ]
-        # setup() creates the canonical directory before registration runs,
-        # so registration never falls back to a legacy_dir there.
-        commands_dir = registrar._resolve_agent_dir(
-            agent_name, {**agent_config, "legacy_dir": None}, self.project_root
+
+        if skills_mode and agent_config["extension"] != "/SKILL.md":
+            return skill_files(self._resolve_agent_skills_dir(agent_name))
+        planned = registrar.planned_command_outputs(
+            agent_name, commands, self.project_root
         )
-        planned = [
-            commands_dir
-            / f"{registrar._compute_output_name(agent_name, name, agent_config)}{extension}"
-            for name in names
-        ]
-        if agent_name == "copilot":
-            prompts_dir = self.project_root / ".github" / "prompts"
-            planned.extend(prompts_dir / f"{name}.prompt.md" for name in names)
+        if agent_config["extension"] == "/SKILL.md":
+            # setup() creates the canonical directory before registration
+            # runs, so registration never falls back to a legacy_dir there.
+            planned.extend(
+                skill_files(
+                    registrar._resolve_agent_dir(
+                        agent_name,
+                        {**agent_config, "legacy_dir": None},
+                        self.project_root,
+                    )
+                )
+            )
         return planned
 
     def unregister_agent_artifacts(self, agent_name: str) -> None:

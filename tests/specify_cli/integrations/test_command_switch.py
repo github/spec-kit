@@ -20,6 +20,7 @@ from tests.specify_cli.integrations._helpers import (
     _copy_project_template,  # noqa: F401
     _init_project,  # noqa: F401
     _integration_list_row_cells,  # noqa: F401
+    _integration_mode_cases,
     _move_kilocode_install_to_legacy_layout,  # noqa: F401
     _run_in_project,  # noqa: F401
     _write_invalid_manifest,  # noqa: F401
@@ -1705,23 +1706,7 @@ def test_switch_keeps_flat_generic_command_in_codex_skills_directory(tmp_path):
     assert (project / ".agents/skills/speckit-plan/SKILL.md").is_file()
 
 
-def _setup_output_cases():
-    from specify_cli.integrations import INTEGRATION_REGISTRY
-
-    cases = []
-    for key, integration in sorted(INTEGRATION_REGISTRY.items()):
-        if key == "none":
-            continue
-        names = {option.name for option in integration.options()}
-        base = "--commands-dir .myagent/out" if key == "generic" else ""
-        cases.append((key, base or None))
-        for flag in ("--skills", "--commands", "--legacy-commands"):
-            if flag in names:
-                cases.append((key, f"{base} {flag}".strip()))
-    return cases
-
-
-@pytest.mark.parametrize(("key", "options"), _setup_output_cases())
+@pytest.mark.parametrize(("key", "options"), _integration_mode_cases())
 def test_setup_output_matcher_matches_every_command_file(tmp_path, monkeypatch, key, options):
     """The switch guard recognises each command file setup() writes, and no other file."""
     from specify_cli.integrations import get_integration
@@ -2047,6 +2032,107 @@ def test_switch_guard_sees_preset_command_the_target_registers(tmp_path, alias):
         assert result.exit_code == 1, result.output
         assert ".agents/skills/speckit-plan/SKILL.md" in result.output
         assert _project_file_state(project) == before
+
+
+def _edited_codex_plan_skill(project):
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    content = skill.read_bytes() + b"\nUser's planning instructions\n"
+    skill.write_bytes(content)
+    return skill, content
+
+
+def _hardlink_or_skip(target, source):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target.hardlink_to(source)
+    except OSError as exc:
+        pytest.skip(f"hard links unavailable: {exc}")
+
+
+def _assert_switch_to_claude_guarded(project, skill, content, linked, written, body):
+    """Switch codex -> claude: refused when *written* is linked to the edited skill."""
+    if linked:
+        _hardlink_or_skip(written, skill)
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert skill.read_bytes() == content
+    if linked:
+        assert result.exit_code == 1, result.output
+        assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+        assert _project_file_state(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+        assert body in written.read_bytes()
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["hardlink", "none"])
+def test_switch_guard_sees_extension_command_the_target_registers(tmp_path, linked):
+    """Extension registration after setup rewrites the target's extension command files."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(project, ["extension", "add", "git"])
+    assert added.exit_code == 0, added.output
+    skill, content = _edited_codex_plan_skill(project)
+
+    _assert_switch_to_claude_guarded(
+        project, skill, content, linked,
+        project / ".claude/skills/speckit-git-commit/SKILL.md",
+        b"speckit-git-commit",
+    )
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["hardlink", "none"])
+def test_switch_guard_sees_preset_alias_the_target_registers(tmp_path, linked):
+    """Preset registration writes each command's aliases for the target too."""
+    from tests.specify_cli.presets._helpers import PresetArtifactTestHelpers
+
+    project = _init_project(tmp_path, "codex")
+    preset_dir = PresetArtifactTestHelpers()._create_multi_command_preset_with_aliases(
+        tmp_path, "team-preset", [("speckit.team-review", ["speckit.team-check"])]
+    )
+    added = _run_in_project(project, ["preset", "add", "--dev", str(preset_dir)])
+    assert added.exit_code == 0, added.output
+    skill, content = _edited_codex_plan_skill(project)
+
+    _assert_switch_to_claude_guarded(
+        project, skill, content, linked,
+        project / ".claude/skills/speckit-team-check/SKILL.md",
+        b"speckit.team-review body",
+    )
+
+
+@pytest.mark.parametrize("edited", [True, False], ids=["edited", "unedited"])
+def test_switch_guard_sees_existing_legacy_preset_skill_directory(tmp_path, edited):
+    """Preset skill registration also rewrites an existing legacy speckit.<command> skill."""
+    from specify_cli.integrations.manifest import IntegrationManifest
+    from tests.specify_cli.presets._helpers import PresetArtifactTestHelpers
+
+    project = _init_project(tmp_path, "codex")
+    preset_dir = PresetArtifactTestHelpers()._create_multi_command_preset(
+        tmp_path, "specify-preset", ["speckit.specify"]
+    )
+    added = _run_in_project(project, ["preset", "add", "--dev", str(preset_dir)])
+    assert added.exit_code == 0, added.output
+    # A dotted skill directory left by an older layout, tracked by codex.
+    rel = ".agents/skills/speckit.specify/SKILL.md"
+    manifest = IntegrationManifest.load("codex", project)
+    manifest.record_file(rel, b"---\nname: speckit.specify\n---\n\nOld dotted skill\n")
+    manifest.save()
+    legacy = project / rel
+    content = legacy.read_bytes() + (b"\nUser's specify instructions\n" if edited else b"")
+    legacy.write_bytes(content)
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "agy"])
+
+    if edited:
+        assert result.exit_code == 1, result.output
+        assert rel in result.output
+        assert _project_file_state(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+        assert not legacy.exists() or b"speckit.specify body" in legacy.read_bytes()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="directory symlinks need extra privileges on Windows")

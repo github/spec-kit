@@ -235,8 +235,8 @@ integration's edited files; only `--refresh-shared-infra` permits overwriting
 shared customizations. For an installed target, either flag permits that shared
 overwrite. Symlinked shared paths remain protected with either flag.
 
-When the target is not installed and its setup, or the preset commands
-registered for it afterwards, would write over a modified tracked file of the
+When the target is not installed and its setup, or the preset and extension
+commands registered for it afterwards, would write over a modified tracked file of the
 current integration (for example, two integrations that share
 `.agents/skills/`, `generic` with `--commands-dir` pointing into the current
 integration's directory, or an edited `.specify/events.py` when the target has

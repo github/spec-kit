@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from specify_cli.presets import PresetManager
+from tests.specify_cli.integrations._helpers import _integration_mode_cases
 from tests.specify_cli.presets._helpers import (
     PresetArtifactTestHelpers,
     install_self_test_preset,
@@ -3369,22 +3370,6 @@ class TestPlannedUnregisterAgentArtifacts(PresetArtifactTestHelpers):
         )
 
 
-def _integration_mode_cases():
-    from specify_cli.integrations import INTEGRATION_REGISTRY
-
-    cases = []
-    for key, integration in sorted(INTEGRATION_REGISTRY.items()):
-        if key == "none":
-            continue
-        names = {option.name for option in integration.options()}
-        base = "--commands-dir .myagent/out" if key == "generic" else ""
-        cases.append((key, base or None))
-        for flag in ("--skills", "--commands", "--legacy-commands"):
-            if flag in names:
-                cases.append((key, f"{base} {flag}".strip()))
-    return cases
-
-
 class TestPlannedRegisterAgentOutputs(PresetArtifactTestHelpers):
     """Contract tests for ``PresetManager.planned_register_agent_outputs()``."""
 
@@ -3416,27 +3401,35 @@ class TestPlannedRegisterAgentOutputs(PresetArtifactTestHelpers):
                 if path.is_file() and not path.is_relative_to(project / ".specify")
             }
 
-        before = outputs()
-        preset_dir = self._create_multi_command_preset(
-            tmp_path, "plan-register-preset",
-            ["speckit.specify", "speckit.team-review", "speckit.myext.run"],
-        )
         manager = PresetManager(project)
+        skills_mode = get_integration(key).is_skills_mode(parsed, project)
+        agent_config = manager._command_registrar().AGENT_CONFIGS.get(key) or {}
+        legacy_skill = None
+        if key != "generic" and (skills_mode or agent_config.get("extension") == "/SKILL.md"):
+            # A legacy dotted skill directory, which _register_skills() rewrites too.
+            legacy_skill = manager._resolve_agent_skills_dir(key) / "speckit.specify" / "SKILL.md"
+            legacy_skill.parent.mkdir(parents=True, exist_ok=True)
+        before = outputs()
+        preset_dir = self._create_multi_command_preset_with_aliases(
+            tmp_path, "plan-register-preset",
+            [
+                ("speckit.specify", []),
+                ("speckit.team-review", ["speckit.team-check"]),
+                ("speckit.myext.run", ["speckit.myext.go"]),
+            ],
+        )
         before = {path: data for path, data in before.items() if not path.is_relative_to(preset_dir)}
         manager.install_from_directory(preset_dir, "0.1.5")
         after = {path: data for path, data in outputs().items() if not path.is_relative_to(preset_dir)}
 
-        planned = set(
-            manager.planned_register_agent_outputs(
-                key, skills_mode=get_integration(key).is_skills_mode(parsed, project)
-            )
-        )
+        planned = set(manager.planned_register_agent_outputs(key, skills_mode=skills_mode))
         assert {
             path: data for path, data in outputs().items() if not path.is_relative_to(preset_dir)
         } == after, "planning must not change any file"
         written = {path for path, data in after.items() if before.get(path) != data}
         # generic has no preset delivery; Hermes writes under the home directory.
         assert written or key == "generic"
+        assert legacy_skill is None or legacy_skill in written
         assert written <= planned
         existing = {
             path for path in planned if path.is_file() and path.is_relative_to(project)

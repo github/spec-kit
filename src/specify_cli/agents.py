@@ -1453,6 +1453,40 @@ class CommandRegistrar:
                     continue
         return results
 
+    def planned_command_outputs(
+        self,
+        agent_name: str,
+        commands: List[Dict[str, Any]],
+        project_root: Path,
+    ) -> list[Path]:
+        """Return the files ``register_commands()`` may write for *commands*.
+
+        Covers each command and each of its aliases with the agent's output
+        naming, plus Copilot's ``.prompt.md`` companions. Uses the canonical
+        directory, which ``setup()`` creates before registration runs.
+        Side-effect-free.
+        """
+        self._ensure_configs()
+        agent_config = self.AGENT_CONFIGS.get(agent_name)
+        if agent_config is None:
+            return []
+        commands_dir = self._resolve_agent_dir(
+            agent_name, {**agent_config, "legacy_dir": None}, project_root
+        )
+        planned: list[Path] = []
+        for cmd_info in commands:
+            aliases = cmd_info.get("aliases") or []
+            if not isinstance(aliases, list):
+                aliases = []
+            for name in [cmd_info.get("name"), *aliases]:
+                if not isinstance(name, str) or relative_extension_path_violation(name):
+                    continue
+                output_name = self._compute_output_name(agent_name, name, agent_config)
+                planned.append(commands_dir / f"{output_name}{agent_config['extension']}")
+                if agent_name == "copilot":
+                    planned.append(project_root / ".github" / "prompts" / f"{name}.prompt.md")
+        return planned
+
     def _iter_unregister_targets(
         self, registered_commands: Dict[str, List[str]], project_root: Path
     ) -> list[tuple[Path, Path | None]]:

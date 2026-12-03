@@ -499,9 +499,12 @@ If it raises `ValueError` or `OSError`, an unforced switch stops before
 teardown with that message. The switch also counts the event files the
 target's `setup()` rewrites in full (`planned_event_outputs()`: the shared
 `.specify/events.py` dispatcher and OpenCode's plugin); merged native config
-files don't count. It counts the command files enabled presets register for
-the target after `setup()` too (`PresetManager.planned_register_agent_outputs()`,
-with the registrar's naming), custom preset commands included. Files the old
+files don't count. It counts the files enabled presets and extensions register
+for the target after `setup()` too (`PresetManager.planned_register_agent_outputs()`
+and `ExtensionManager.planned_register_agent_outputs()`, both built on
+`CommandRegistrar.planned_command_outputs()`): custom preset commands, command
+aliases with their Copilot prompts, and the legacy `speckit.<command>` skill
+directories preset skill registration also rewrites. Files the old
 agent's preset cleanup unlinks don't count while their `SKILL.md` frontmatter
 still names a preset as `metadata.source`, so a preset skill the user replaced
 keeps the guard.
