@@ -40,7 +40,7 @@ def load_catalog_command_config(project_root: Path, config_path: Path) -> dict:
 def displayed_catalog_names(catalogs: list) -> list[str]:
     """Return the effective display name for each catalog entry.
 
-    Mirrors ``BaseCatalog._load_catalog_config`` so ``catalog add`` and
+    Mirrors ``CatalogStackBase._load_catalog_config`` so ``catalog add`` and
     ``catalog remove`` match legacy whitespace-padded or blank entries by the
     same name ``catalog list`` displays (including ``catalog-{n}`` fallbacks).
     """
