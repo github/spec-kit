@@ -671,16 +671,26 @@ class CopilotIntegration(IntegrationBase):
         script_type: str | None = None,
     ) -> None:
         """Reject unsafe event destinations before the CLI writes files."""
-        from ...events import EVENTS_DISPATCHER_REL, _ensure_safe_destination, resolve_events
+        from ...events import (
+            EVENTS_DISPATCHER_REL,
+            _cleanup_shared_dispatcher,
+            _ensure_safe_destination,
+            _remove_native_event_hooks,
+            resolve_events,
+        )
 
         events = resolve_events(self.key, self.config, project_root, parsed_options)
-        writes_hooks = any(event in self.CANONICAL_TO_NATIVE for event in events)
-        config_path = project_root / self.events_config_file
+        writes_hooks = any(
+            isinstance(handlers, list) and event in self.CANONICAL_TO_NATIVE
+            for event, handlers in events.items()
+        )
         if writes_hooks:
             _ensure_safe_destination(project_root / EVENTS_DISPATCHER_REL, project_root)
-        # An empty event map still removes old hooks if the config exists.
-        if writes_hooks or config_path.exists():
-            _ensure_safe_destination(config_path, project_root)
+            _ensure_safe_destination(project_root / self.events_config_file, project_root)
+        else:
+            # Empty event maps still remove old native hooks and owned dispatchers.
+            _remove_native_event_hooks(self, project_root, None, check_only=True)
+            _cleanup_shared_dispatcher(self, project_root, None, check_only=True)
 
     def setup(
         self,

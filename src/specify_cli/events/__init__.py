@@ -2555,6 +2555,16 @@ def _remove_toml_entries(dst: Path, *, project_root: Path) -> bool:
     return False
 
 
+def _copilot_cwd_is_root(cwd: Any, project_root: Path) -> bool:
+    """Return True iff *cwd* lexically names the project root without walking paths."""
+    if not isinstance(cwd, str) or not cwd or "\x00" in cwd:
+        return False
+    cwd_path = Path(cwd)
+    if not cwd_path.is_absolute():
+        return not cwd_path.drive and not cwd_path.root and cwd_path.parts == ()
+    return cwd_path == project_root.absolute()
+
+
 def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]] | None:
     """Read owned, correctly routed handlers, or None for unreadable config."""
     config_file = getattr(integration, "events_config_file", None)
@@ -2577,6 +2587,8 @@ def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path
             if not isinstance(entry, dict) or entry.get(_SPECKIT_MARKER) is not True:
                 continue
             if entry.get("type", "command") != "command":
+                continue
+            if "cwd" in entry and not _copilot_cwd_is_root(entry["cwd"], project_root):
                 continue
             command = entry.get(field)
             if not isinstance(command, str):
