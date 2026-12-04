@@ -3169,6 +3169,251 @@ class TestRegisterExtensionSkillsForceFlag:
 
 # ===== Extension Skill Unregistration Tests =====
 
+class TestRegistrarSkillOverwriteGuard:
+    """The registrar's native /SKILL.md route must not clobber user skills (#5380)."""
+
+    def test_extension_add_preserves_preexisting_user_skill(
+        self, project_dir, temp_dir
+    ):
+        """A user-authored skill of the same name survives add and remove.
+
+        ``install_from_directory(register_commands=True)`` writes native
+        SKILL.md outputs through ``CommandRegistrar.register_commands()``,
+        which overwrote a pre-existing user skill without warning; the later
+        ``extension remove`` then deleted it. A user file carries no
+        ``metadata.source`` provenance marker, so registration must skip it,
+        and removal must leave it alone.
+        """
+        _create_init_options(project_dir, ai="claude", ai_skills=True)
+        user_dir = project_dir / ".claude" / "skills" / "speckit-test-ext-hello"
+        user_dir.mkdir(parents=True)
+        (user_dir / "SKILL.md").write_text("user skill", encoding="utf-8")
+        (user_dir / "notes.txt").write_text("user", encoding="utf-8")
+
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(
+            _create_extension_dir(temp_dir), "1.0.0", register_commands=True
+        )
+
+        assert (user_dir / "SKILL.md").read_text(encoding="utf-8") == "user skill", (
+            "registration must not overwrite a user-authored SKILL.md (#5380)"
+        )
+
+        assert manager.remove("test-ext") is True
+        assert (user_dir / "SKILL.md").read_text(encoding="utf-8") == "user skill", (
+            "removal after a skipped registration must not delete the "
+            "user's skill (#5380)"
+        )
+        assert (user_dir / "notes.txt").read_text(encoding="utf-8") == "user"
+
+    def test_extension_add_and_remove_preserve_files_beside_skill(
+        self, project_dir, temp_dir
+    ):
+        _create_init_options(project_dir, ai="claude", ai_skills=True)
+        user_dir = project_dir / ".claude" / "skills" / "speckit-test-ext-hello"
+        user_dir.mkdir(parents=True)
+        notes = user_dir / "notes.txt"
+        notes.write_text("user notes", encoding="utf-8")
+
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(
+            _create_extension_dir(temp_dir), "1.0.0", register_commands=True
+        )
+
+        assert (user_dir / "SKILL.md").is_file()
+        assert manager.remove("test-ext") is True
+        assert not (user_dir / "SKILL.md").exists()
+        assert notes.read_text(encoding="utf-8") == "user notes"
+
+    @pytest.mark.parametrize("owner", ["third-party", "test-ext"])
+    def test_native_alias_replacement_requires_extension_ownership(
+        self, project_dir, temp_dir, owner
+    ):
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        alias = "speckit.test-ext.greet"
+        ext_dir = _create_extension_dir_with_aliases(
+            temp_dir, "test-ext", [("hello", [alias])]
+        )
+        skill_file = (
+            project_dir / ".claude" / "skills" / "speckit-test-ext-greet" / "SKILL.md"
+        )
+        skill_file.parent.mkdir(parents=True)
+        original = f"---\nmetadata:\n  source: {owner}:commands/hello.md\n---\nExisting skill.\n"
+        skill_file.write_text(original, encoding="utf-8")
+
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(ext_dir, "1.0.0")
+        registered = manager.registry.get("test-ext")["registered_commands"]["claude"]
+        if owner == "test-ext":
+            assert alias in registered
+            assert "Run this to hello." in skill_file.read_text(encoding="utf-8")
+        else:
+            assert alias not in registered
+            assert skill_file.read_text(encoding="utf-8") == original
+            assert manager.remove("test-ext") is True
+            assert skill_file.read_text(encoding="utf-8") == original
+
+    @pytest.mark.parametrize("extension_id", ["extension", "preset"])
+    @pytest.mark.parametrize("collision", ["primary", "alias"])
+    def test_native_registration_preserves_tagged_owner(
+        self, project_dir, temp_dir, extension_id, collision
+    ):
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        source = _create_extension_dir(temp_dir, ext_id=extension_id)
+        primary = f"speckit.{extension_id}.hello"
+        alias = f"speckit.{extension_id}.alternate"
+        manifest_path = source / "extension.yml"
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        manifest["provides"]["commands"][0]["aliases"] = [alias]
+        manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+        command = primary if collision == "primary" else alias
+        skill = project_dir / ".claude/skills" / command.replace(".", "-") / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        original = f"---\nmetadata:\n  source: {extension_id}:other\n---\nExisting skill.\n"
+        skill.write_text(original, encoding="utf-8")
+
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(source, "1.0.0")
+
+        registered = manager.registry.get(extension_id)["registered_commands"].get("claude", [])
+        assert command not in registered
+        if collision == "alias":
+            assert primary in registered
+        assert skill.read_text(encoding="utf-8") == original
+        assert manager.remove(extension_id)
+        assert skill.read_text(encoding="utf-8") == original
+
+    @pytest.mark.parametrize(("initial", "active", "directory"), [
+        ("claude", "claude", ".claude/skills"),
+        ("codex", "zed", ".agents/skills"),
+    ])
+    def test_same_id_preset_keeps_its_native_skill(self, project_dir, temp_dir, initial, active, directory):
+        from specify_cli.presets import PresetManager
+
+        _create_init_options(project_dir, ai=initial, ai_skills=False)
+        (project_dir / directory).mkdir(parents=True)
+        preset_source = temp_dir / "preset-source"
+        (preset_source / "commands").mkdir(parents=True)
+        (preset_source / "commands/hello.md").write_text("Preset content\n", encoding="utf-8")
+        command = "speckit.test-ext.hello"
+        alias = "speckit.test-ext/group.greet"
+        (preset_source / "preset.yml").write_text(yaml.safe_dump({
+            "schema_version": "1.0",
+            "preset": {
+                "id": "test-ext", "name": "Preset", "version": "1.0.0", "description": "test",
+            },
+            "requires": {"speckit_version": ">=0.1.0"},
+            "provides": {"templates": [{
+                "name": command, "aliases": [alias], "type": "command", "file": "commands/hello.md",
+            }]},
+        }), encoding="utf-8")
+        presets = PresetManager(project_dir)
+        presets.install_from_directory(preset_source, "1.0.0")
+        skill = project_dir / directory / "speckit-test-ext-hello/SKILL.md"
+        original = skill.read_text(encoding="utf-8")
+        assert "Preset content" in original
+
+        alias_skill = project_dir / directory / "speckit-test-ext/group-greet/SKILL.md"
+        original_alias = alias_skill.read_bytes()
+
+        _create_init_options(project_dir, ai=active, ai_skills=False)
+        extensions = ExtensionManager(project_dir)
+        source = _create_extension_dir_with_aliases(temp_dir, "test-ext", [("hello", []), ("other", [alias])])
+        extensions.install_from_directory(source, "1.0.0")
+        registered = extensions.registry.get("test-ext")["registered_commands"].get(active, [])
+        assert command not in registered
+        assert alias not in registered
+        assert alias_skill.read_bytes() == original_alias
+        assert extensions.remove("test-ext")
+        assert skill.read_text(encoding="utf-8") == original
+        assert alias_skill.read_bytes() == original_alias
+
+    @pytest.mark.parametrize("same_cache", [False, True])
+    def test_native_registration_preserves_unrelated_skill_link(
+        self, project_dir, temp_dir, same_cache
+    ):
+        if not _can_create_symlink(project_dir):
+            pytest.skip("symlinks not supported")
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(
+            _create_extension_dir(temp_dir), "1.0.0", register_commands=False,
+        )
+        target = project_dir / "other.md"
+        if same_cache:
+            target = (
+                manager.extensions_dir / "test-ext" / ".specify-dev/agent-commands/claude"
+                / "speckit-another-command/SKILL.md"
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("Existing content\n", encoding="utf-8")
+        skill = project_dir / ".claude/skills/speckit-test-ext-hello/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.symlink_to(target)
+        original_target = skill.readlink()
+
+        manager.register_enabled_extensions_for_agent("claude")
+        assert skill.is_symlink()
+        assert "speckit.test-ext.hello" not in manager.registry.get("test-ext")["registered_commands"]["claude"]
+        assert manager.remove("test-ext")
+        assert skill.is_symlink() and skill.readlink() == original_target
+
+    def test_native_registration_leaves_linked_parent_untouched(self, project_dir, temp_dir):
+        if not _can_create_symlink(project_dir):
+            pytest.skip("symlinks not supported")
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        directory = project_dir / "existing"
+        directory.mkdir()
+        (project_dir / ".claude").symlink_to(directory, target_is_directory=True)
+
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+        assert not (directory / "skills").exists()
+        assert manager.registry.get("test-ext")["registered_commands"] == {}
+
+    def test_reregistration_still_overwrites_marker_owned_output(
+        self, project_dir, temp_dir
+    ):
+        """Spec-kit's own prior output (marker present) stays overwritable.
+
+        Update, switch, and rescaffold flows re-register over files the
+        machinery wrote earlier; the guard keys on the provenance marker,
+        not mere existence, so those flows keep working.
+        """
+        from specify_cli.agents import CommandRegistrar
+
+        _create_init_options(project_dir, ai="claude", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        ext_dir = _create_extension_dir(temp_dir)
+        manager.install_from_directory(ext_dir, "1.0.0", register_commands=True)
+
+        skill_file = (
+            project_dir / ".claude" / "skills" / "speckit-test-ext-hello" / "SKILL.md"
+        )
+        assert skill_file.is_file()
+        original = skill_file.read_text(encoding="utf-8")
+        assert "metadata" in original, "sanity: generated output carries a marker"
+
+        # Mangle the body but keep the frontmatter marker, then re-register.
+        skill_file.write_text(original + "\nstale tail\n", encoding="utf-8")
+        registrar = CommandRegistrar(project_dir)
+        registered = registrar.register_commands(
+            "claude",
+            [{"name": "speckit.test-ext.hello", "file": "commands/hello.md"}],
+            "test-ext",
+            ext_dir,
+            project_dir,
+            extension_id="test-ext",
+        )
+        assert "speckit.test-ext.hello" in registered
+        regenerated = skill_file.read_text(encoding="utf-8")
+        assert "stale tail" not in regenerated, (
+            "marker-owned output must be regenerated, not skipped"
+        )
+        assert regenerated.startswith("---\n")
+
+
 class TestExtensionSkillUnregistration:
     """Test _unregister_extension_skills() on ExtensionManager."""
 

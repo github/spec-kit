@@ -487,7 +487,7 @@ class FileHelper:
         else:
             cleanup()
 
-    def read_bytes(self, path: Path | str) -> bytes:
+    def read_bytes(self, path: Path | str, *, single_link: bool = False) -> bytes:
         destination = self._path(path)
         self._require_file(destination)
         with ExitStack() as stack:
@@ -515,13 +515,18 @@ class FileHelper:
                         dir_fd=parent,
                     )
                     stack.callback(os.close, fd)
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode):
                 raise UnsupportedPathError(f"Expected a regular file: {destination}")
+            if single_link and opened.st_nlink != 1:
+                raise UnsupportedPathError(f"Expected a file with one link: {destination}")
             with os.fdopen(fd, "rb", closefd=False) as stream:
                 return stream.read()
 
-    def read_text(self, path: Path | str, *, encoding: str = "utf-8") -> str:
-        return self.read_bytes(path).decode(encoding)
+    def read_text(
+        self, path: Path | str, *, encoding: str = "utf-8", single_link: bool = False,
+    ) -> str:
+        return self.read_bytes(path, single_link=single_link).decode(encoding)
 
     @contextmanager
     def _posix_directory(self, directory: Path, *, unsupported_message: str) -> Iterator[int]:

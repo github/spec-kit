@@ -645,6 +645,94 @@ class CommandRegistrar:
         relative = path.relative_to(project_root.resolve()).as_posix()
         return hashes.get(relative) == hashlib.sha256(path.read_bytes()).hexdigest()
 
+    @classmethod
+    def _skill_output_is_overwritable(
+        cls,
+        dest_file: Path,
+        source_dir: Path,
+        extension_id: str,
+        agent_name: str,
+        output_name: str,
+        project_root: Path,
+        dev_source_dir: Path | None,
+    ) -> bool:
+        """Allow a new destination or an output owned by this extension."""
+        from .extensions import ExtensionManager
+        from .extensions._skill_resources import locate_skills_dir
+        from .file_helper import FileHelper, SymlinkDeniedError
+        from .presets import PresetRegistry
+        from .shared_infra import _validate_safe_shared_directory
+
+        located = locate_skills_dir(project_root, dest_file.parent)
+        if located is None:
+            return False
+        directory, root = located
+        try:
+            _validate_safe_shared_directory(root, directory)
+            with FileHelper(root) as files:
+                try:
+                    content = files.read_text(directory / dest_file.name, single_link=True)
+                except FileNotFoundError:
+                    return True
+                except SymlinkDeniedError:
+                    # Older dev installs could link into the original local
+                    # source tree instead of the installed copy.
+                    roots = (source_dir, dev_source_dir) if dev_source_dir is not None else (source_dir,)
+                    return any(
+                        ExtensionManager._is_expected_dev_symlink(dest_file, candidate)
+                        for root_dir in roots
+                        for candidate in (
+                            root_dir / ".specify-dev" / "agent-commands" / agent_name / output_name / "SKILL.md",
+                            root_dir / ".specify-dev" / "extension-skills" / output_name / "SKILL.md",
+                        )
+                    )
+            fm, _ = cls.parse_frontmatter(content)
+        except (OSError, ValueError, RuntimeError):
+            return False
+        metadata = fm.get("metadata") if isinstance(fm, dict) else None
+        source = metadata.get("source") if isinstance(metadata, dict) else None
+        if source == f"extension:{extension_id}":
+            return True
+        if not isinstance(source, str):
+            return False
+        owner, _, command_path = source.partition(":")
+        # A tagged component ID takes precedence over a legacy path when
+        # both formats can parse it.
+        if owner in {"extension", "preset"} and re.fullmatch(r"[a-z0-9-]+", command_path):
+            return False
+        if owner != extension_id or relative_extension_path_violation(command_path):
+            return False
+        # Legacy preset provenance can also belong to a different agent
+        # that writes to the same native skills directory.
+        preset = PresetRegistry(project_root / ".specify" / "presets").get(extension_id) or {}
+        registered = preset.get("registered_commands", {})
+        if isinstance(registered, dict):
+            for owner_agent, names in registered.items():
+                config = cls.AGENT_CONFIGS.get(owner_agent, {})
+                if config.get("extension") != "/SKILL.md" or not isinstance(names, list):
+                    continue
+                directory = cls._resolve_agent_dir(owner_agent, config, project_root)
+                if any(
+                    isinstance(name, str) and cls._same_lexical_path(
+                        directory / cls._compute_output_name(owner_agent, name, config) / "SKILL.md", dest_file
+                    )
+                    for name in names
+                ):
+                    return False
+        return True
+
+    @staticmethod
+    def _warn_skipped_native_skill(command: str, dest_file: Path, project_root: Path) -> None:
+        from rich.markup import escape
+
+        from ._console import console
+
+        destination = dest_file.relative_to(project_root) if dest_file.is_relative_to(project_root) else dest_file
+        console.print(
+            f"[yellow]Warning:[/yellow] Skipped native skill '{escape(command)}' at "
+            f"{escape(str(destination))}. The existing destination was preserved."
+        )
+
     @staticmethod
     def _same_lexical_path(left: Path, right: Path) -> bool:
         """Compare paths after lexical normalization without resolving symlinks."""
@@ -697,6 +785,8 @@ class CommandRegistrar:
         previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        *,
+        dev_source_dir: Path | None = None,
     ) -> List[str]:
         """Register commands for a specific agent.
 
@@ -743,6 +833,18 @@ class CommandRegistrar:
                 raise ValueError(
                     "resource_hashes is required when registering commands with skill resources"
                 )
+            if agent_name != "generic":
+                from .extensions._skill_resources import locate_skills_dir
+                from .shared_infra import _validate_safe_shared_directory
+
+                located = locate_skills_dir(project_root, commands_dir)
+                if located is None:
+                    return []
+                directory, root = located
+                try:
+                    _validate_safe_shared_directory(root, directory)
+                except (OSError, ValueError):
+                    return []
         commands_dir.mkdir(parents=True, exist_ok=True)
 
         registered = []
@@ -949,6 +1051,17 @@ class CommandRegistrar:
             if agent_name == "generic" and (dest_file.exists() or dest_file.is_symlink()):
                 if not self._generic_owned_output(dest_file, source_id, project_root):
                     continue
+            if (
+                agent_name != "generic"
+                and agent_config["extension"] == "/SKILL.md"
+                and extension_id
+                and not self._skill_output_is_overwritable(
+                    dest_file, source_dir, extension_id, agent_name, output_name,
+                    project_root, dev_source_dir,
+                )
+            ):
+                self._warn_skipped_native_skill(cmd_name, dest_file, project_root)
+                continue
             dest_file.parent.mkdir(parents=True, exist_ok=True)
             self._write_registered_output(
                 dest_file,
@@ -1048,6 +1161,17 @@ class CommandRegistrar:
                 if agent_name == "generic" and (alias_file.exists() or alias_file.is_symlink()):
                     if not self._generic_owned_output(alias_file, source_id, project_root):
                         continue
+                if (
+                    agent_name != "generic"
+                    and agent_config["extension"] == "/SKILL.md"
+                    and extension_id
+                    and not self._skill_output_is_overwritable(
+                        alias_file, source_dir, extension_id, agent_name, alias_output_name,
+                        project_root, dev_source_dir,
+                    )
+                ):
+                    self._warn_skipped_native_skill(alias, alias_file, project_root)
+                    continue
                 alias_file.parent.mkdir(parents=True, exist_ok=True)
                 self._write_registered_output(
                     alias_file,
@@ -1209,6 +1333,8 @@ class CommandRegistrar:
         previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        *,
+        dev_source_dir: Path | None = None,
     ) -> Dict[str, List[str]]:
         """Register commands for all detected agents in the project.
 
@@ -1362,6 +1488,7 @@ class CommandRegistrar:
                     previous_resource_hashes=previous_resource_hashes,
                     resource_hashes=resource_hashes,
                     overwrite_modified=overwrite_modified,
+                    dev_source_dir=dev_source_dir,
                 )
                 if registered:
                     results[agent_name] = registered
