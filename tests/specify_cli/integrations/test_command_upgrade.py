@@ -29,6 +29,37 @@ from tests.specify_cli.integrations._helpers import (
 )
 
 class TestIntegrationUpgradeDetailed:
+    def test_upgrade_accepts_dispatcher_refreshed_by_another_integration(self, tmp_path, monkeypatch):
+        import specify_cli.events as events
+        from specify_cli.integrations.manifest import IntegrationManifest
+
+        project = _init_project(tmp_path, "claude")
+        (project / ".specify/integration-events.yml").write_text(
+            json.dumps({"integrations": {
+                key: {"events": {"pre_tool_use": {"command": "speckit.plan"}}}
+                for key in ("claude", "codex")
+            }}),
+            encoding="utf-8",
+        )
+        with monkeypatch.context() as previous_release:
+            previous_release.setattr(
+                events, "_EVENTS_DISPATCHER_TEMPLATE",
+                events._EVENTS_DISPATCHER_TEMPLATE + "\n# Previous dispatcher revision\n",
+            )
+            initial = _run_in_project(project, ["integration", "upgrade", "claude"])
+        assert initial.exit_code == 0, initial.output
+
+        installed = _run_in_project(project, ["integration", "install", "codex", "--force"])
+        assert installed.exit_code == 0, installed.output
+        claude = IntegrationManifest.load("claude", project)
+        codex = IntegrationManifest.load("codex", project)
+        relative = events.EVENTS_DISPATCHER_REL
+        assert claude.files[relative] != codex.files[relative]
+
+        upgraded = _run_in_project(project, ["integration", "upgrade", "claude"])
+        assert upgraded.exit_code == 0, upgraded.output
+        assert IntegrationManifest.load("claude", project).files[relative] == codex.files[relative]
+
     @pytest.mark.parametrize(
         "bad_handler",
         [
