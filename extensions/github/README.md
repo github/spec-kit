@@ -1,6 +1,6 @@
 # GitHub Integration Extension
 
-This bundled, **opt-in** extension is the home for Spec Kit's GitHub *platform* functionality. Today it provides one command, `speckit.github.taskstoissues`, which turns a feature's `tasks.md` into dependency-ordered GitHub issues.
+This bundled, **opt-in** extension is the home for Spec Kit's GitHub *platform* functionality. Choose between task-level and delivery-milestone tracking for each feature.
 
 > NOTE: `git` and `github` are deliberately separate domains. The [`git` extension](../git/README.md) owns local version-control workflow (feature branches, commits, remote detection); this extension owns interactions with the GitHub platform itself.
 
@@ -36,7 +36,8 @@ specify extension remove github
 
 | Command                        | Description                                                          |
 | ------------------------------ | -------------------------------------------------------------------- |
-| `speckit.github.taskstoissues` | Recommended: convert tasks from `tasks.md` into dependency-ordered GitHub issues. |
+| `speckit.github.taskstoissues` | Convert tasks from `tasks.md` into dependency-ordered GitHub issues. |
+| `speckit.github.milestonestoissues` | Preview and publish an epic and one GitHub issue per delivery milestone. |
 
 > NOTE: The command ID above is canonical. Invoke it using the syntax for your integration: `/speckit.github.taskstoissues` for dot-command integrations; `/speckit-github-taskstoissues` for slash-hyphen integrations (including Forge and Cline); `$speckit-github-taskstoissues` for Codex, ZCode, or Command Code in skills mode; or `/skill:speckit-github-taskstoissues` for Kimi.
 
@@ -45,7 +46,55 @@ specify extension remove github
 1. Resolves the active feature and loads its `tasks.md` (via this extension's own `resolve-tasks` script — see [Scripts](#scripts)).
 2. Reads the Git remote and **stops unless it points at GitHub**.
 3. Lists existing repository issues — open *and* closed — and matches their titles against the task IDs in `tasks.md` (`\bT\d{3,}\b`, so four-digit and longer IDs are handled).
-4. Creates issues titled `T001: <description>` only for task IDs that do not already have one, in the repository identified by the remote.
+4. Asks for confirmation when a task ID only matches issues opened by someone other than the signed-in user, a repository owner, a member, or a collaborator. If the match is left unresolved, that task stays pending.
+5. Creates issues titled `T001: <description>` for unmatched tasks and any pending tasks the user explicitly confirms should have a separate issue, in the repository identified by the remote.
+
+## Delivery milestones
+
+Use `speckit.github.milestonestoissues` when GitHub issues track outcomes that
+span several tasks. It is an opt-in command in this extension. Delivery
+milestones are mapped to issues, without creating native GitHub Milestones.
+The command uses Git, Python 3.10+, and an authenticated GitHub CLI with
+`gh api --paginate --slurp` support and issue access to the GitHub.com origin.
+The task-per-issue command continues to use the GitHub MCP server.
+
+The command proposes or validates the versioned `tracking.md` alongside the
+active feature artifacts. Preserve its lowercase milestone IDs to keep issue
+identity stable. The ID `tracking` is reserved for the document title. Requirements accept
+defined IDs such as `FR-001` or GitHub
+heading fragments such as `#user-scenarios--testing`. Design references use
+heading fragments in `plan.md`. Task references accept explicit IDs or
+inclusive ranges such as `T001..T004` in document order. Use comma-separated
+lists. The same task may appear in only one milestone.
+
+Commit the map and referenced artifacts and push your named branch to
+`origin` before previewing. The remote branch must point at the commit being
+previewed. Evidence links use the commit SHA. The epic and delivery issues
+link to `tracking.md` on that branch, so commit and push the updated map after
+publishing to make the returned issue URLs visible there.
+
+Review the proposed epic and delivery issues and confirm before publishing.
+The preview shows existing issue content for reuses. Matches are scoped by
+the feature path from the Git worktree root and the milestone ID. Open and
+closed matches are eligible when authored by the authenticated user, a repo
+owner or collaborator, or a member of its owning organization. Matches from
+other authors are listed for review and cannot supply tracking URLs.
+
+GitHub's returned URLs are saved to the local map. If publishing stops
+partway, preview again to discover the issues already created. Correct a
+stale or mismatched URL in the map before retrying. A local publish lock
+prevents overlapping runs in the same checkout. Coordinate publishing
+across separate checkouts of the same feature.
+
+Choose one tracking command per feature. Legacy task issues lack feature
+identity, so a matching legacy task title from a trusted author can block
+milestone publishing until the ambiguity is resolved. Matches from other
+authors are visible in the preview without blocking it. If a planned new
+issue exceeds GitHub's body limit, split its mapping before publishing. Use `spec.md` for requirements and acceptance
+criteria, `plan.md` for design, `tasks.md` for implementation state, and issue
+threads for blockers, PR links, and acceptance evidence. Link implementation
+PRs to the delivery issue and list the task IDs they cover. Task completion
+and issue closure do not update one another.
 
 ## Hooks
 
@@ -58,7 +107,7 @@ This extension consumes the existing `before_taskstoissues` and `after_taskstois
   until 0.12.17. Earlier releases cannot render this command correctly in every supported
   layout, so `specify extension add github` refuses to install below 0.12.17.
 - A Git remote pointing at GitHub.
-- The **GitHub MCP server** available to your coding agent, providing the `list_issues` and `issue_write` tools.
+- The **GitHub MCP server** available to your coding agent, providing the `get_me`, `list_issues`, and `issue_write` tools.
 
 > NOTE: Agents without MCP support (for example the Pi Coding Agent out of the box) cannot run this command as intended.
 
