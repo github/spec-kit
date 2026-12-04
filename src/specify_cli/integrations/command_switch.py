@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import typer
 from rich.markup import escape
 
 from .._console import console
+from .._file_handles import file_identity as _file_identity, real_path as _real_path
+from ..file_helper import FileHelper, SymlinkDeniedError
 from ..integration_runtime import invoke_prefix_for_integration as _invoke_prefix_for_integration, invoke_separator_for_integration as _invoke_separator_for_integration
 from ..integration_state import (
     dedupe_integration_keys as _dedupe_integration_keys,
@@ -30,12 +33,181 @@ def _missing_required_options(integration, parsed_options) -> list[str]:
     return missing
 
 
+def _setup_output_matcher(
+    integration, project_root, parsed_options, raw_options, *, script_type=None, events=None
+):
+    """Return a predicate for the project paths ``setup()`` writes to.
+
+    Queries ``integration.planned_setup_outputs()``, the event files
+    ``setup()`` rewrites for *events* (``planned_event_outputs()``) and the
+    files enabled presets and extensions register for the target afterwards
+    (``PresetManager.planned_register_agent_outputs()``,
+    ``ExtensionManager.planned_register_agent_outputs()``), and
+    matches any project path whose real path equals a planned file's real
+    path or that refers to the same existing file (device and inode), so
+    symlinks (including through not-yet-created ``..`` components), hard
+    links and case-insensitive spellings that ``setup()`` would write
+    through match too. The native event config ``setup()`` merges into
+    (``planned_event_merge_outputs()``) keeps user entries, so it matches
+    only by device and inode: a file hard-linked to it.
+    """
+    from ..events import planned_event_merge_outputs, planned_event_outputs
+    from ..extensions import ExtensionManager
+    from ..presets import PresetManager
+
+    opts = {"raw_options": raw_options}
+    if script_type is not None:
+        opts["script_type"] = script_type
+    raw_planned = list(
+        integration.planned_setup_outputs(
+            project_root,
+            parsed_options=parsed_options,
+            **opts,
+        )
+    )
+    raw_planned.extend(planned_event_outputs(integration, events or {}))
+    skills_mode = integration.is_skills_mode(parsed_options, project_root)
+    for manager in (PresetManager(project_root), ExtensionManager(project_root)):
+        raw_planned.extend(
+            manager.planned_register_agent_outputs(
+                integration.key, skills_mode=skills_mode
+            )
+        )
+
+    planned = [_real_path(project_root / Path(item)) for item in raw_planned]
+    paths = {os.path.normcase(path) for path in planned}
+    merged = [
+        _real_path(project_root / item)
+        for item in planned_event_merge_outputs(integration, events or {})
+    ]
+    identities = {_file_identity(path) for path in [*planned, *merged]} - {None}
+
+    def writes(rel: str) -> bool:
+        path = _real_path(project_root / rel)
+        return (
+            os.path.normcase(path) in paths
+            or _file_identity(path) in identities
+        )
+
+    return writes
+
+
+def _setup_output_matcher_or_exit(
+    target, integration, project_root, parsed_options, raw_options, *, script_type=None, events=None
+):
+    """Build ``_setup_output_matcher`` or abort before teardown on planning errors."""
+    try:
+        return _setup_output_matcher(
+            integration,
+            project_root,
+            parsed_options,
+            raw_options,
+            script_type=script_type,
+            events=events,
+        )
+    except (ValueError, OSError) as exc:
+        console.print(
+            f"[red]Error:[/red] Cannot determine setup outputs for '{escape(target)}': "
+            f"{escape(_cli_error_detail(exc))}"
+        )
+        console.print(
+            "Use [cyan]--force[/cyan] to skip this check. No files were changed."
+        )
+        raise typer.Exit(1) from exc
+
+
+def _entry_path_key(path: Path) -> str:
+    """Return a key for *path*'s directory entry: real parent plus unresolved leaf."""
+    return os.path.normcase(os.path.join(_real_path(path.parent), path.name))
+
+
+def _names_a_preset(source: object, pack_ids: set[str]) -> bool:
+    """Return True for a skill ``metadata.source`` that an installed preset wrote.
+
+    ``_register_skills()`` writes ``preset:<id>`` (or ``override:<command>``),
+    ``render_skill_command()`` writes ``<id>:<file>``.
+    """
+    if not isinstance(source, str):
+        return False
+    prefix, _, rest = source.partition(":")
+    return (
+        prefix == "override"
+        or (prefix == "preset" and rest in pack_ids)
+        or (prefix in pack_ids and bool(rest))
+    )
+
+
+def _unlink_loses_no_user_content(path: Path, pack_ids: set[str]) -> bool:
+    """Return True when unlinking *path* removes only preset output or a link.
+
+    Preset cleanup unlinks native preset skills without reading them, so a
+    file the user replaced would be deleted. Exempt a regular file only while
+    its ``SKILL.md`` frontmatter still names an installed preset as its
+    ``metadata.source`` (the ownership test cleanup applies to shared preset
+    skills). Command files carry no such marker, so they keep the guard.
+    Unlinking a leaf symlink, or a path that is already gone, loses nothing.
+    """
+    from ..agents import CommandRegistrar
+
+    try:
+        with FileHelper(path.parent) as files:
+            content = files.read_text(path.name)
+    except (SymlinkDeniedError, FileNotFoundError):
+        return True
+    except (OSError, ValueError):
+        return False
+    frontmatter, _ = CommandRegistrar.parse_frontmatter(content)
+    metadata = frontmatter.get("metadata")
+    return _names_a_preset(
+        metadata.get("source") if isinstance(metadata, dict) else None, pack_ids
+    )
+
+
+def _preset_removed_paths(project_root: Path, agent_key: str) -> set[str]:
+    """Return directory-entry keys preset cleanup for *agent_key* unlinks without losing user content."""
+    from ..presets import PresetManager
+
+    try:
+        manager = PresetManager(project_root)
+        planned = manager.planned_unregister_agent_artifacts(agent_key)
+        pack_ids = set(manager.registry.list())
+    except Exception:
+        # The cleanup itself is best-effort (_unregister_presets_for_agent);
+        # if its plan fails, exempt nothing.
+        return set()
+    return {
+        _entry_path_key(path)
+        for path in planned
+        if _unlink_loses_no_user_content(path, pack_ids)
+    }
+
+
+def _exit_if_setup_overwrites_modified(
+    target, target_writes, manifest, project_root, removed_paths=frozenset()
+) -> None:
+    """Refuse before teardown when target setup would overwrite a modified file."""
+    overwritten = [
+        rel for rel in manifest.check_modified()
+        if target_writes(rel)
+        and _entry_path_key(project_root / rel) not in removed_paths
+    ]
+    if overwritten:
+        console.print(
+            f"[red]Error:[/red] Switching to '{escape(target)}' would overwrite "
+            "modified files in its output directory:"
+        )
+        for rel in overwritten:
+            console.print(f"    {escape(rel)}")
+        console.print("Use [cyan]--force[/cyan] to overwrite them. No files were changed.")
+        raise typer.Exit(1)
+
+
 @integration_app.command("switch")
 @external_lifecycle("switch")
 def integration_switch(
     target: str = typer.Argument(help="Integration key to switch to"),
     script: str | None = typer.Option(None, "--script", help="Script type: sh, ps, or py (default: from init-options.json or platform default)"),
-    force: bool = typer.Option(False, "--force", help="Force removal of modified files during uninstall of the previous integration; also overwrite modified or unowned extension resource copies when the target's skills are rendered"),
+    force: bool = typer.Option(False, "--force", help="Force removal of modified files during uninstall of the previous integration and allow overwriting modified tracked files in the target's output; also overwrite modified or unowned extension resource copies when the target's skills are rendered"),
     refresh_shared_infra: bool = typer.Option(False, "--refresh-shared-infra", help="Overwrite customized shared scripts, templates, and .specify/.gitignore, including when the target is already the default"),
     integration_options: str | None = typer.Option(None, "--integration-options", help='Options for the target integration'),
     trust_integration: bool = typer.Option(False, "--trust-integration", help="Authorize executing a reviewed external integration package without prompting"),
@@ -169,6 +341,16 @@ def integration_switch(
         "switch to",
     )
 
+    # Resolve the target's events once, before teardown, so the overwrite
+    # guard sees the event files setup() will rewrite (.specify/events.py).
+    from ..events import resolve_events
+    events_map = resolve_events(
+        target_integration.key,
+        target_integration.config,
+        project_root,
+        target_parsed_options,
+    )
+
     # Phase 1: Uninstall current integration (if any)
     if installed_key:
         current_integration = get_integration(installed_key)
@@ -186,6 +368,32 @@ def integration_switch(
                     f"run [cyan]specify integration uninstall {installed_key}[/cyan], then retry."
                 )
                 raise typer.Exit(1)
+            # Teardown keeps modified files, but target setup then writes its
+            # command files, possibly at the same paths (Antigravity and Codex
+            # both use .agents/skills; generic writes wherever --commands-dir
+            # points). Refuse before removing anything when a modified file is
+            # where the target writes, unless --force. Preset overrides for the
+            # old agent count as modified (the manifest keeps the core hashes)
+            # but are removed after teardown either way, so exact paths preset
+            # cleanup will unlink don't count while they still hold preset
+            # output. The target's event files and the preset and extension
+            # commands registered for it after setup count too.
+            if not force:
+                _exit_if_setup_overwrites_modified(
+                    target,
+                    _setup_output_matcher_or_exit(
+                        target,
+                        target_integration,
+                        project_root,
+                        target_parsed_options,
+                        target_raw_options,
+                        script_type=selected_script,
+                        events=events_map,
+                    ),
+                    old_manifest,
+                    project_root,
+                    _preset_removed_paths(project_root, installed_key),
+                )
             removed, skipped = current_integration.teardown(
                 project_root, old_manifest, force=force,
             )
@@ -198,6 +406,22 @@ def integration_switch(
             console.print(f"Uninstalling unknown integration '{installed_key}' via manifest")
             try:
                 old_manifest = IntegrationManifest.load(installed_key, project_root)
+                if not force:
+                    _exit_if_setup_overwrites_modified(
+                        target,
+                        _setup_output_matcher_or_exit(
+                            target,
+                            target_integration,
+                            project_root,
+                            target_parsed_options,
+                            target_raw_options,
+                            script_type=selected_script,
+                            events=events_map,
+                        ),
+                        old_manifest,
+                        project_root,
+                        _preset_removed_paths(project_root, installed_key),
+                    )
                 removed, skipped = old_manifest.uninstall(project_root, force=force)
                 if removed:
                     console.print(f"  Removed {len(removed)} file(s)")
@@ -301,13 +525,6 @@ def integration_switch(
         target_integration.key, project_root, version=_get_speckit_version()
     )
 
-    from ..events import resolve_events
-    events_map = resolve_events(
-        target_integration.key,
-        target_integration.config,
-        project_root,
-        target_parsed_options,
-    )
     try:
         target_integration.setup(
             project_root, manifest,

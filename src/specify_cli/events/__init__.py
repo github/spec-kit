@@ -1637,6 +1637,46 @@ def install_integration_events(
     return created
 
 
+def _maps_any_event(integration: IntegrationBase, events: ResolvedEvents) -> bool:
+    """Return True when *events* has handlers for an event *integration* supports."""
+    canonical_to_native = getattr(integration, "CANONICAL_TO_NATIVE", {})
+    return any(
+        isinstance(handlers, list) and ev in canonical_to_native
+        for ev, handlers in events.items()
+    )
+
+
+def planned_event_outputs(integration: IntegrationBase, events: ResolvedEvents) -> list[Path]:
+    """Return the project-relative files ``install_integration_events()`` rewrites in full.
+
+    Side-effect-free. Native config files are merged (user entries kept), so
+    only the shared dispatcher and opencode's TS plugin count; see
+    ``planned_event_merge_outputs()`` for the merged config.
+    """
+    if not _maps_any_event(integration, events):
+        return []
+    planned = [EVENTS_DISPATCHER_DIR / EVENTS_DISPATCHER_FILENAME]
+    if (
+        getattr(integration, "events_config_file", None)
+        and getattr(integration, "events_format", "json-nested") == "ts-plugin"
+    ):
+        planned.append(Path(".opencode/plugin/speckit-events.ts"))
+    return planned
+
+
+def planned_event_merge_outputs(integration: IntegrationBase, events: ResolvedEvents) -> list[Path]:
+    """Return the project-relative native config ``install_integration_events()`` merges into.
+
+    Side-effect-free. The merge keeps user entries, so the config itself is not
+    overwritten, but it is written in place: a hard link at that path carries
+    the write to the linked file.
+    """
+    config_file = getattr(integration, "events_config_file", None)
+    if not config_file or not _maps_any_event(integration, events):
+        return []
+    return [Path(config_file)]
+
+
 def _remove_native_event_hooks(
     integration: IntegrationBase,
     project_root: Path,

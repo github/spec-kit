@@ -655,6 +655,24 @@ class CopilotIntegration(IntegrationBase):
             )
         return updated
 
+    def planned_setup_outputs(
+        self,
+        project_root: Path,
+        parsed_options: dict[str, Any] | None = None,
+        **opts: Any,
+    ) -> list[Path]:
+        """Return the skill or agent-plus-prompt paths ``setup()`` writes."""
+        planned = super().planned_setup_outputs(
+            project_root, parsed_options, **opts
+        )
+        if not self.is_skills_mode(parsed_options, project_root):
+            prompts_dir = project_root / ".github" / "prompts"
+            planned.extend(
+                prompts_dir / f"speckit.{template.stem}.prompt.md"
+                for template in self.list_command_templates()
+            )
+        return planned
+
     def setup(
         self,
         project_root: Path,

@@ -16,6 +16,8 @@ from specify_cli.events import (
     EVENTS_DISPATCHER_REL,
     collect_extension_events,
     install_integration_events,
+    planned_event_merge_outputs,
+    planned_event_outputs,
     remove_integration_events,
     resolve_events,
     validate_events,
@@ -484,6 +486,52 @@ def test_native_event_formats_install_update_and_remove_owned_handlers(
     assert not handler_path.exists()
     manifest.uninstall(force=True)
     assert not handler_path.exists()
+
+
+def _event_capable_keys():
+    from specify_cli.integrations import INTEGRATION_REGISTRY
+
+    return sorted(
+        key for key, integration in INTEGRATION_REGISTRY.items()
+        if getattr(integration, "CANONICAL_TO_NATIVE", None)
+    )
+
+
+@pytest.mark.parametrize("integration_key", _event_capable_keys())
+def test_planned_event_outputs_are_the_files_install_rewrites(tmp_path, integration_key):
+    """The plan names every file install writes in full, and not the merged native config."""
+    integration = type(get_integration(integration_key))()
+    event_name = next(iter(integration.CANONICAL_TO_NATIVE))
+    events = {event_name: [{"command": "speckit.plan"}]}
+    manifest = IntegrationManifest(integration_key, tmp_path)
+
+    planned = planned_event_outputs(integration, events)
+    assert not any(tmp_path.iterdir())
+    created = install_integration_events(integration, tmp_path, manifest, events)
+
+    config_file = getattr(integration, "events_config_file", None)
+    merged = {tmp_path / config_file} if config_file else set()
+    assert {tmp_path / rel for rel in planned} == set(created) - merged
+    assert planned_event_outputs(integration, {}) == []
+    assert planned_event_outputs(integration, {"no_such_event": [{"command": "x"}]}) == []
+
+
+@pytest.mark.parametrize("integration_key", _event_capable_keys())
+def test_planned_event_merge_outputs_name_the_native_config_install_merges(tmp_path, integration_key):
+    """The merge plan names the native config install writes into, and nothing else."""
+    integration = type(get_integration(integration_key))()
+    event_name = next(iter(integration.CANONICAL_TO_NATIVE))
+    events = {event_name: [{"command": "speckit.plan"}]}
+    manifest = IntegrationManifest(integration_key, tmp_path)
+
+    merged = planned_event_merge_outputs(integration, events)
+    assert not any(tmp_path.iterdir())
+    created = install_integration_events(integration, tmp_path, manifest, events)
+
+    rewritten = {tmp_path / rel for rel in planned_event_outputs(integration, events)}
+    assert {tmp_path / rel for rel in merged} == set(created) - rewritten
+    assert planned_event_merge_outputs(integration, {}) == []
+    assert planned_event_merge_outputs(integration, {"no_such_event": [{"command": "x"}]}) == []
 
 
 # -- Claude settings JSON merging -------------------------------------------

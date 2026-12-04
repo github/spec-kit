@@ -2227,6 +2227,12 @@ class TestGenericIntegration:
         with pytest.raises(ValueError, match="--commands-dir is required"):
             i.setup(tmp_path, m, parsed_options={"commands_dir": ""})
 
+    def test_planned_setup_outputs_raises_without_commands_dir(self, tmp_path):
+        """planned_setup_outputs() surfaces missing --commands-dir instead of hiding it."""
+        i = get_integration("generic")
+        with pytest.raises(ValueError, match="--commands-dir"):
+            i.planned_setup_outputs(tmp_path, parsed_options={})
+
     @pytest.mark.parametrize("blank", ["  ", "\t"])
     def test_resolve_commands_dir_rejects_blank_parsed_value(self, blank):
         """A whitespace-only value must raise too: it resolves to a directory

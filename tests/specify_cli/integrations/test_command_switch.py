@@ -20,6 +20,7 @@ from tests.specify_cli.integrations._helpers import (
     _copy_project_template,  # noqa: F401
     _init_project,  # noqa: F401
     _integration_list_row_cells,  # noqa: F401
+    _integration_mode_cases,
     _move_kilocode_install_to_legacy_layout,  # noqa: F401
     _run_in_project,  # noqa: F401
     _write_invalid_manifest,  # noqa: F401
@@ -1530,3 +1531,1129 @@ def test_unregister_agent_keeps_another_agents_resource_with_same_skill_name(tmp
     assert old.read_text() == "reference"
     hashes = manager.registry.get("res")["skill_resource_hashes"]["project"]
     assert old.relative_to(project).as_posix() in hashes
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [("agy", "codex"), ("docker-agent", "codex"), ("muse", "codex"),
+     ("zed", "codex"), ("codex", "agy")],
+)
+@pytest.mark.parametrize("mode", ["modified", "force", "unmodified"])
+def test_switch_shared_skills_requires_force_for_modified_files(tmp_path, source, target, mode):
+    """The modified-file guarantee also applies when agents share .agents/skills."""
+    project = _init_project(tmp_path, source)
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    if mode != "unmodified":
+        skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    before = _project_file_state(project)
+    args = ["integration", "switch", target]
+    if mode == "force":
+        args.append("--force")
+
+    result = _run_in_project(project, args)
+
+    if mode == "modified":
+        assert result.exit_code == 1, result.output
+        assert "--force" in result.output
+        assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+        assert _project_file_state(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+        assert b"User's planning instructions" not in skill.read_bytes()
+        state = json.loads((project / ".specify/integration.json").read_text())
+        assert state["default_integration"] == target
+        assert not (project / f".specify/integrations/{source}.manifest.json").exists()
+
+
+def test_switch_shared_agent_root_with_distinct_command_directories(tmp_path):
+    """Amp commands and Codex skills can switch without overwriting one another."""
+    project = _init_project(tmp_path, "amp")
+    command = project / ".agents/commands/speckit.plan.md"
+    content = command.read_bytes() + b"\nUser's planning instructions\n"
+    command.write_bytes(content)
+
+    result = _run_in_project(project, ["integration", "switch", "codex"])
+
+    assert result.exit_code == 0, result.output
+    assert command.read_bytes() == content
+    assert (project / ".agents/skills/speckit-plan/SKILL.md").is_file()
+
+
+@pytest.mark.parametrize("direction", ["codex-to-generic", "generic-to-codex"])
+def test_switch_generic_sharing_skills_directory_requires_force(tmp_path, direction):
+    """generic with --commands-dir .agents/skills --skills writes where Codex does."""
+    generic_options = "--commands-dir .agents/skills --skills"
+    if direction == "codex-to-generic":
+        project = _init_project(tmp_path, "codex")
+        args = [
+            "integration", "switch", "generic",
+            "--script", "sh", "--integration-options", generic_options,
+        ]
+    else:
+        project = _init_project(tmp_path, "generic", generic_options)
+        args = ["integration", "switch", "codex"]
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, args)
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert _project_file_state(project) == before
+
+
+def test_switch_ignores_modified_files_outside_target_directory(tmp_path):
+    """An edited Codex event config does not block a switch to Antigravity."""
+    project = tmp_path / "proj"
+    (project / ".specify").mkdir(parents=True)
+    (project / ".specify" / "integration-events.yml").write_text(
+        "integrations:\n  codex:\n    events:\n      session_start:\n"
+        "        command: speckit.plan\n",
+        encoding="utf-8",
+    )
+    result = _run_in_project(project, [
+        "init", "--here", "--force", "--integration", "codex",
+        "--script", "sh", "--ignore-agent-tools",
+    ])
+    assert result.exit_code == 0, result.output
+    manifest = json.loads(
+        (project / ".specify/integrations/codex.manifest.json").read_text(encoding="utf-8")
+    )
+    assert ".codex/config.toml" in manifest["files"]
+    config = project / ".codex" / "config.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8") + '\n[profiles.mine]\nmodel = "my-model"\n',
+        encoding="utf-8",
+    )
+
+    result = _run_in_project(project, ["integration", "switch", "agy"])
+
+    assert result.exit_code == 0, result.output
+    assert '[profiles.mine]\nmodel = "my-model"' in config.read_text(encoding="utf-8")
+    state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+    assert state["default_integration"] == "agy"
+
+
+@pytest.mark.parametrize("alias", ["edited", "hardlinked-skill", "target-without-events"])
+def test_switch_guard_sees_the_event_dispatcher_target_rewrites(tmp_path, alias):
+    """Claude's setup rewrites .specify/events.py, so an edited dispatcher blocks the switch."""
+    project = tmp_path / "proj"
+    (project / ".specify").mkdir(parents=True)
+    events = "integrations:\n  codex:\n    events:\n      session_start:\n        command: speckit.plan\n"
+    if alias != "target-without-events":
+        events += "  claude:\n    events:\n      session_start:\n        command: speckit.plan\n"
+    (project / ".specify" / "integration-events.yml").write_text(events, encoding="utf-8")
+    result = _run_in_project(project, [
+        "init", "--here", "--force", "--integration", "codex",
+        "--script", "sh", "--ignore-agent-tools",
+    ])
+    assert result.exit_code == 0, result.output
+    dispatcher = project / ".specify/events.py"
+    edited = dispatcher
+    if alias == "hardlinked-skill":
+        edited = project / ".agents/skills/speckit-plan/SKILL.md"
+        edited.unlink()
+        try:
+            edited.hardlink_to(dispatcher)
+        except OSError as exc:
+            pytest.skip(f"hard links unavailable: {exc}")
+    dispatcher.write_text(dispatcher.read_text(encoding="utf-8") + "\n# User's hook tweak\n", encoding="utf-8")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert "# User's hook tweak" in edited.read_text(encoding="utf-8")
+    if alias == "target-without-events":
+        assert result.exit_code == 0, result.output
+        return
+    assert result.exit_code == 1, result.output
+    assert ".specify/events.py" in result.output
+    if alias == "hardlinked-skill":
+        assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.parametrize("alias", ["hardlinked-skill", "target-without-events"])
+def test_switch_guard_sees_a_file_hard_linked_to_the_native_event_config(tmp_path, alias):
+    """Codex's setup merges into .codex/config.toml in place, so a hard link there writes through."""
+    project = tmp_path / "proj"
+    (project / ".specify").mkdir(parents=True)
+    events = "integrations:\n  claude:\n    events:\n      session_start:\n        command: speckit.plan\n"
+    if alias != "target-without-events":
+        events += "  codex:\n    events:\n      session_start:\n        command: speckit.plan\n"
+    (project / ".specify" / "integration-events.yml").write_text(events, encoding="utf-8")
+    result = _run_in_project(project, [
+        "init", "--here", "--force", "--integration", "claude",
+        "--script", "sh", "--ignore-agent-tools",
+    ])
+    assert result.exit_code == 0, result.output
+    skill = project / ".claude/skills/speckit-plan/SKILL.md"
+    content = skill.read_bytes() + b"\nUser's planning instructions\n"
+    skill.write_bytes(content)
+    config = project / ".codex/config.toml"
+    config.parent.mkdir()
+    try:
+        config.hardlink_to(skill)
+    except OSError as exc:
+        pytest.skip(f"hard links unavailable: {exc}")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "codex"])
+
+    assert skill.read_bytes() == content
+    if alias == "target-without-events":
+        assert result.exit_code == 0, result.output
+        return
+    assert result.exit_code == 1, result.output
+    assert ".claude/skills/speckit-plan/SKILL.md" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.parametrize(("target", "skills_dir"), [("copilot", ".github/skills"), ("bob", ".bob/skills")])
+def test_switch_guard_follows_target_skills_directory(tmp_path, target, skills_dir):
+    """Copilot and Bob write skills outside their registrar directory."""
+    project = _init_project(tmp_path, "generic", f"--commands-dir {skills_dir} --skills")
+    skill = project / skills_dir / "speckit-plan" / "SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    before = _project_file_state(project)
+
+    result = _run_in_project(
+        project, ["integration", "switch", target, "--integration-options", "--skills"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert f"{skills_dir}/speckit-plan/SKILL.md" in result.output
+    assert _project_file_state(project) == before
+
+
+def test_switch_keeps_flat_generic_command_in_codex_skills_directory(tmp_path):
+    """Codex writes speckit-<name>/SKILL.md, never generic's flat command files."""
+    project = _init_project(tmp_path, "generic", "--commands-dir .agents/skills")
+    command = project / ".agents/skills/speckit.plan.md"
+    content = command.read_bytes() + b"\nUser's planning instructions\n"
+    command.write_bytes(content)
+
+    result = _run_in_project(project, ["integration", "switch", "codex"])
+
+    assert result.exit_code == 0, result.output
+    assert command.read_bytes() == content
+    assert (project / ".agents/skills/speckit-plan/SKILL.md").is_file()
+
+
+@pytest.mark.parametrize(("key", "options"), _integration_mode_cases())
+def test_setup_output_matcher_matches_every_command_file(tmp_path, monkeypatch, key, options):
+    """The switch guard recognises each command file setup() writes, and no other file."""
+    from specify_cli.integrations import get_integration
+    from specify_cli.integrations.command_switch import _setup_output_matcher
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    project = _init_project(tmp_path, key, options)
+    state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+    setting = state.get("integration_settings", {}).get(key, {})
+    manifest = json.loads(
+        (project / f".specify/integrations/{key}.manifest.json").read_text(encoding="utf-8")
+    )
+    writes = _setup_output_matcher(
+        get_integration(key), project, setting.get("parsed_options"), setting.get("raw_options")
+    )
+    commands = {
+        rel for rel in manifest["files"]
+        if ("speckit" in rel and not rel.startswith(".specify/")) or rel == ".rovodev/prompts.yml"
+    }
+
+    # Hermes writes its skills under the home directory, so no project file.
+    assert commands or key == "hermes"
+    assert {rel for rel in manifest["files"] if writes(rel)} == commands
+
+
+def test_switch_to_hermes_keeps_project_local_generic_skill(tmp_path, monkeypatch):
+    """Hermes writes under the home directory, not the project's .hermes/skills."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    project = _init_project(tmp_path, "generic", "--commands-dir .hermes/skills --skills")
+    skill = project / ".hermes/skills/speckit-plan/SKILL.md"
+    content = skill.read_bytes() + b"\nUser's planning instructions\n"
+    skill.write_bytes(content)
+
+    result = _run_in_project(project, ["integration", "switch", "hermes"])
+
+    assert result.exit_code == 0, result.output
+    assert skill.read_bytes() == content
+    assert (tmp_path / "home/.hermes/skills/speckit-plan/SKILL.md").is_file()
+
+
+@pytest.mark.parametrize(
+    ("target", "directory", "written"),
+    [("cline", ".clinerules/workflows", "speckit-plan.md"), ("junie", ".junie/commands", "speckit-plan.md")],
+)
+def test_switch_keeps_generic_command_the_target_names_differently(tmp_path, target, directory, written):
+    """Cline and Junie name commands speckit-<name>.md, not generic's speckit.<name>.md."""
+    project = _init_project(tmp_path, "generic", f"--commands-dir {directory}")
+    command = project / directory / "speckit.plan.md"
+    content = command.read_bytes() + b"\nUser's planning instructions\n"
+    command.write_bytes(content)
+
+    result = _run_in_project(project, ["integration", "switch", target])
+
+    assert result.exit_code == 0, result.output
+    assert command.read_bytes() == content
+    assert (project / directory / written).is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need extra privileges on Windows")
+def test_switch_guard_sees_skills_through_a_symlinked_agent_directory(tmp_path):
+    """setup() writes through a symlinked .agents, so the guard compares resolved paths."""
+    project = _init_project(tmp_path, "generic", "--commands-dir .shared/skills --skills")
+    (project / ".agents").symlink_to(".shared", target_is_directory=True)
+    skill = project / ".shared/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "codex"])
+
+    assert result.exit_code == 1, result.output
+    assert ".shared/skills/speckit-plan/SKILL.md" in result.output
+    assert _project_file_state(project) == before
+
+
+def test_setup_output_matcher_uses_skills_dest_of_a_custom_skills_integration(tmp_path):
+    """An adapter's commands_subdir moves its skills; the guard follows skills_dest()."""
+    from specify_cli.integrations.base import SkillsIntegration
+    from specify_cli.integrations.command_switch import _setup_output_matcher
+    from specify_cli.integrations.manifest import IntegrationManifest
+
+    class AbilitiesIntegration(SkillsIntegration):
+        key = "abilities-test"
+        config = {"name": "Abilities", "folder": ".abilities/", "commands_subdir": "abilities"}
+        registrar_config = {
+            "dir": ".abilities/abilities", "format": "markdown",
+            "args": "$ARGUMENTS", "extension": "/SKILL.md",
+        }
+
+    integration = AbilitiesIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path, version="0")
+    integration.setup(tmp_path, manifest, parsed_options=None, script_type="sh")
+    writes = _setup_output_matcher(integration, tmp_path, None, None)
+
+    assert manifest.files
+    assert all(rel.startswith(".abilities/abilities/") and writes(rel) for rel in manifest.files)
+    assert not writes(".abilities/skills/speckit-plan/SKILL.md")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra privileges on Windows")
+def test_switch_guard_sees_a_symlinked_target_skill_file(tmp_path):
+    """A target SKILL.md that links to an edited tracked file is written through."""
+    project = _init_project(tmp_path, "codex")
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    link = project / ".myagent/skills/speckit-plan/SKILL.md"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(Path("../../../.agents/skills/speckit-plan/SKILL.md"))
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, [
+        "integration", "switch", "generic",
+        "--script", "sh", "--integration-options", "--commands-dir .myagent/skills --skills",
+    ])
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra privileges on Windows")
+@pytest.mark.parametrize(
+    ("target", "options", "companion"),
+    [
+        ("copilot", "--commands", ".github/prompts/speckit.plan.prompt.md"),
+        ("rovodev", None, ".rovodev/prompts/speckit-plan.prompt.md"),
+        ("rovodev", None, ".rovodev/prompts.yml"),
+    ],
+)
+def test_switch_guard_sees_symlinked_companion_output(tmp_path, target, options, companion):
+    """Companion prompts write through leaf links just like core command files."""
+    project = _init_project(tmp_path, "codex")
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    link = project / companion
+    link.parent.mkdir(parents=True)
+    link.symlink_to(skill)
+    before = _project_file_state(project)
+    args = ["integration", "switch", target]
+    if options:
+        args += ["--integration-options", options]
+
+    result = _run_in_project(project, args)
+
+    assert result.exit_code == 1, result.output
+    assert "No files were changed" in result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra privileges on Windows")
+def test_switch_guard_sees_home_scoped_output_linked_into_project(tmp_path, monkeypatch):
+    """Hermes's global directory can contain an individual link into the project."""
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    project = _init_project(tmp_path, "codex")
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    link = home / ".hermes/skills/speckit-plan/SKILL.md"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(skill)
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "hermes"])
+
+    assert result.exit_code == 1, result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+    assert link.is_symlink()
+
+
+@pytest.mark.parametrize("mode", ["collision", "force", "disjoint"])
+def test_switch_unknown_manifest_preserves_modified_outputs(tmp_path, mode):
+    """Manifest-only uninstall needs the same collision guard as a known source."""
+    directory = ".local/skills" if mode == "disjoint" else ".agents/skills"
+    project = _init_project(tmp_path, "generic", f"--commands-dir {directory} --skills")
+    skill = project / directory / "speckit-plan/SKILL.md"
+    content = skill.read_bytes() + b"\nUser's planning instructions\n"
+    skill.write_bytes(content)
+    manifest_path = project / ".specify/integrations/generic.manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["integration"] = "retired"
+    manifest_path.with_name("retired.manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    manifest_path.unlink()
+    state_path = project / ".specify/integration.json"
+    state = json.loads(state_path.read_bytes())
+    state.update(integration="retired", default_integration="retired", integrations=["retired"])
+    state["integration_settings"] = {"retired": state["integration_settings"]["generic"]}
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    options_path = project / ".specify/init-options.json"
+    options = json.loads(options_path.read_bytes())
+    options.update(ai="retired", integration="retired")
+    options_path.write_text(json.dumps(options), encoding="utf-8")
+    before = _project_file_state(project)
+
+    args = ["integration", "switch", "codex"] + (["--force"] if mode == "force" else [])
+    result = _run_in_project(project, args)
+
+    if mode == "collision":
+        assert result.exit_code == 1, result.output
+        assert "No files were changed" in result.output
+        assert _project_file_state(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+        assert (skill.read_bytes() == content) == (mode == "disjoint")
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["hardlink", "independent-copy"])
+def test_switch_guard_matches_hardlinked_outputs_by_identity(tmp_path, linked):
+    """An alias to the same file collides; a separate file with equal bytes does not."""
+    project = _init_project(tmp_path, "codex")
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    content = skill.read_bytes() + b"\nUser's planning instructions\n"
+    skill.write_bytes(content)
+    target = project / ".agents/commands/speckit.plan.md"
+    target.parent.mkdir(parents=True)
+    if linked:
+        try:
+            target.hardlink_to(skill)
+        except OSError as exc:
+            pytest.skip(f"hard links unavailable: {exc}")
+    else:
+        target.write_bytes(content)
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "amp"])
+
+    assert skill.read_bytes() == content
+    if linked:
+        assert result.exit_code == 1, result.output
+        assert "No files were changed" in result.output
+        assert _project_file_state(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra privileges on Windows")
+@pytest.mark.parametrize("legacy_resolve", [False, True], ids=["native-resolve", "pre-3.13-resolve"])
+def test_switch_keeps_unrelated_looping_source_link(tmp_path, monkeypatch, legacy_resolve):
+    """A looping source link cannot collide with an unrelated output directory."""
+    project = _init_project(tmp_path, "codex")
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.unlink()
+    skill.symlink_to("SKILL.md")
+    if legacy_resolve:
+        original_resolve = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path == skill:
+                raise RuntimeError(f"Symlink loop from {path}")
+            return original_resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", resolve)
+
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert result.exit_code == 0, result.output
+    assert skill.is_symlink()
+    assert skill.readlink() == Path("SKILL.md")
+    assert (project / ".claude/skills/speckit-plan/SKILL.md").is_file()
+
+
+def test_switch_ignores_preset_overrides_the_old_agent_removes(tmp_path):
+    """A preset's overrides differ from the core hashes but are removed, not overwritten."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(project, ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")])
+    assert added.exit_code == 0, added.output
+
+    result = _run_in_project(project, ["integration", "switch", "agy"])
+
+    assert result.exit_code == 0, result.output
+    assert (project / ".agents/skills/speckit-plan/SKILL.md").is_file()
+
+
+def test_switch_with_preset_still_refuses_an_edited_core_skill(tmp_path):
+    """Commands no preset overrides keep the guard."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(project, ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")])
+    assert added.exit_code == 0, added.output
+    skill = project / ".agents/skills/speckit-clarify/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's clarify instructions\n")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "agy"])
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-clarify/SKILL.md" in result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" not in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.parametrize("alias", ["hardlink", "symlink", "none"])
+def test_switch_guard_sees_preset_command_the_target_registers(tmp_path, alias):
+    """Preset registration after setup writes the target's custom preset commands too."""
+    from tests.specify_cli.presets._helpers import PresetArtifactTestHelpers
+
+    project = _init_project(tmp_path, "codex")
+    preset_dir = PresetArtifactTestHelpers()._create_multi_command_preset(
+        tmp_path, "team-preset", ["speckit.team-review"]
+    )
+    added = _run_in_project(project, ["preset", "add", "--dev", str(preset_dir)])
+    assert added.exit_code == 0, added.output
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    content = skill.read_bytes() + b"\nUser's planning instructions\n"
+    skill.write_bytes(content)
+    target = project / ".claude/skills/speckit-team-review/SKILL.md"
+    target.parent.mkdir(parents=True)
+    try:
+        if alias == "hardlink":
+            target.hardlink_to(skill)
+        elif alias == "symlink":
+            target.symlink_to(skill)
+    except OSError as exc:
+        pytest.skip(f"{alias} unavailable: {exc}")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert skill.read_bytes() == content
+    if alias == "none":
+        assert result.exit_code == 0, result.output
+        assert b"speckit.team-review body" in target.read_bytes()
+    else:
+        assert result.exit_code == 1, result.output
+        assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+        assert _project_file_state(project) == before
+
+
+def _edited_codex_plan_skill(project):
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    content = skill.read_bytes() + b"\nUser's planning instructions\n"
+    skill.write_bytes(content)
+    return skill, content
+
+
+def _hardlink_or_skip(target, source):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target.hardlink_to(source)
+    except OSError as exc:
+        pytest.skip(f"hard links unavailable: {exc}")
+
+
+def _assert_switch_to_claude_guarded(project, skill, content, linked, written, body):
+    """Switch codex -> claude: refused when *written* is linked to the edited skill."""
+    if linked:
+        _hardlink_or_skip(written, skill)
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert skill.read_bytes() == content
+    if linked:
+        assert result.exit_code == 1, result.output
+        assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+        assert _project_file_state(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+        assert body in written.read_bytes()
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["hardlink", "none"])
+def test_switch_guard_sees_extension_command_the_target_registers(tmp_path, linked):
+    """Extension registration after setup rewrites the target's extension command files."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(project, ["extension", "add", "git"])
+    assert added.exit_code == 0, added.output
+    skill, content = _edited_codex_plan_skill(project)
+
+    _assert_switch_to_claude_guarded(
+        project, skill, content, linked,
+        project / ".claude/skills/speckit-git-commit/SKILL.md",
+        b"speckit-git-commit",
+    )
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["hardlink", "none"])
+def test_switch_guard_sees_preset_alias_the_target_registers(tmp_path, linked):
+    """Preset registration writes each command's aliases for the target too."""
+    from tests.specify_cli.presets._helpers import PresetArtifactTestHelpers
+
+    project = _init_project(tmp_path, "codex")
+    preset_dir = PresetArtifactTestHelpers()._create_multi_command_preset_with_aliases(
+        tmp_path, "team-preset", [("speckit.team-review", ["speckit.team-check"])]
+    )
+    added = _run_in_project(project, ["preset", "add", "--dev", str(preset_dir)])
+    assert added.exit_code == 0, added.output
+    skill, content = _edited_codex_plan_skill(project)
+
+    _assert_switch_to_claude_guarded(
+        project, skill, content, linked,
+        project / ".claude/skills/speckit-team-check/SKILL.md",
+        b"speckit.team-review body",
+    )
+
+
+@pytest.mark.parametrize("alias", ["hardlink", "symlink", "none"])
+def test_switch_guard_sees_composed_preset_command_file(tmp_path, alias):
+    """Preset registration rewrites a wrapped command's .composed file in place."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(project, ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "constitution-sync")])
+    assert added.exit_code == 0, added.output
+    composed = project / ".specify/presets/constitution-sync/.composed/speckit.constitution.md"
+    assert composed.is_file()
+    skill, content = _edited_codex_plan_skill(project)
+    if alias != "none":
+        composed.unlink()
+        try:
+            if alias == "hardlink":
+                composed.hardlink_to(skill)
+            else:
+                composed.symlink_to(skill)
+        except OSError as exc:
+            pytest.skip(f"{alias} unavailable: {exc}")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert skill.read_bytes() == content
+    if alias == "none":
+        assert result.exit_code == 0, result.output
+        assert b"## Constitution Template Sync" in composed.read_bytes()
+    else:
+        assert result.exit_code == 1, result.output
+        assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+        assert _project_file_state(project) == before
+
+
+@pytest.mark.parametrize("alias", ["hardlink", "symlink"])
+def test_switch_guard_ignores_stale_composed_file_of_replace_command(tmp_path, alias):
+    """A replace-only preset command is never composed, so its stale .composed file doesn't block a switch."""
+    from tests.specify_cli.presets._helpers import PresetArtifactTestHelpers
+
+    project = _init_project(tmp_path, "codex")
+    preset_dir = PresetArtifactTestHelpers()._create_multi_command_preset(
+        tmp_path, "plan-preset", ["speckit.plan"]
+    )
+    added = _run_in_project(project, ["preset", "add", "--dev", str(preset_dir)])
+    assert added.exit_code == 0, added.output
+    skill = project / ".agents/skills/speckit-clarify/SKILL.md"
+    content = skill.read_bytes() + b"\nUser's clarify instructions\n"
+    skill.write_bytes(content)
+    stale = project / ".specify/presets/plan-preset/.composed/speckit.plan.md"
+    stale.parent.mkdir()
+    try:
+        if alias == "hardlink":
+            stale.hardlink_to(skill)
+        else:
+            stale.symlink_to(skill)
+    except OSError as exc:
+        pytest.skip(f"{alias} unavailable: {exc}")
+
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert result.exit_code == 0, result.output
+    assert skill.read_bytes() == content
+
+
+@pytest.mark.parametrize("edited", [True, False], ids=["edited", "unedited"])
+def test_switch_guard_sees_existing_legacy_preset_skill_directory(tmp_path, edited):
+    """Preset skill registration also rewrites an existing legacy speckit.<command> skill."""
+    from specify_cli.integrations.manifest import IntegrationManifest
+    from tests.specify_cli.presets._helpers import PresetArtifactTestHelpers
+
+    project = _init_project(tmp_path, "codex")
+    preset_dir = PresetArtifactTestHelpers()._create_multi_command_preset(
+        tmp_path, "specify-preset", ["speckit.specify"]
+    )
+    added = _run_in_project(project, ["preset", "add", "--dev", str(preset_dir)])
+    assert added.exit_code == 0, added.output
+    # A dotted skill directory left by an older layout, tracked by codex.
+    rel = ".agents/skills/speckit.specify/SKILL.md"
+    manifest = IntegrationManifest.load("codex", project)
+    manifest.record_file(rel, b"---\nname: speckit.specify\n---\n\nOld dotted skill\n")
+    manifest.save()
+    legacy = project / rel
+    content = legacy.read_bytes() + (b"\nUser's specify instructions\n" if edited else b"")
+    legacy.write_bytes(content)
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "agy"])
+
+    if edited:
+        assert result.exit_code == 1, result.output
+        assert rel in result.output
+        assert _project_file_state(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+        assert not legacy.exists() or b"speckit.specify body" in legacy.read_bytes()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need extra privileges on Windows")
+@pytest.mark.parametrize("force", [False, True], ids=["unforced", "force"])
+def test_switch_to_kimi_refuses_a_symlinked_skills_directory_before_teardown(tmp_path, force):
+    """Kimi never writes through a symlinked .kimi-code, so the switch stops before removing files."""
+    project = _init_project(tmp_path, "generic", "--commands-dir .shared/skills --skills")
+    (project / ".kimi-code").symlink_to(".shared", target_is_directory=True)
+    skill = project / ".shared/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "kimi"] + (["--force"] if force else []))
+
+    assert result.exit_code == 1, result.output
+    assert "symlinked" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+def test_setup_output_matcher_uses_commands_dest_of_a_command_integration(tmp_path):
+    """An integration that overrides commands_dest() is matched where setup() writes."""
+    from specify_cli.integrations.base import MarkdownIntegration
+    from specify_cli.integrations.command_switch import _setup_output_matcher
+    from specify_cli.integrations.manifest import IntegrationManifest
+
+    class CustomDestIntegration(MarkdownIntegration):
+        key = "custom-dest-test"
+        config = {"name": "Custom", "folder": ".custom/", "commands_subdir": "commands"}
+        registrar_config = {"dir": ".custom/commands", "format": "markdown", "args": "$ARGUMENTS", "extension": ".md"}
+
+        def commands_dest(self, project_root):
+            return project_root / ".custom" / "workflows"
+
+    integration = CustomDestIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path, version="0")
+    integration.setup(tmp_path, manifest, parsed_options=None, script_type="sh")
+    writes = _setup_output_matcher(integration, tmp_path, None, None)
+
+    assert manifest.files
+    assert all(rel.startswith(".custom/workflows/") and writes(rel) for rel in manifest.files)
+    assert not writes(".custom/commands/speckit.plan.md")
+
+
+def test_switch_respects_custom_planned_setup_outputs_override(tmp_path, monkeypatch):
+    """An integration overriding planned_setup_outputs() protects extra setup() writes."""
+    from specify_cli.integrations import INTEGRATION_REGISTRY
+    from specify_cli.integrations.base import MarkdownIntegration
+    from specify_cli.integrations.command_switch import _setup_output_matcher
+
+    extra_rel = ".agents/skills/speckit-plan/SKILL.md"
+
+    class ExtraOutputBase(MarkdownIntegration):
+        key = "extra-output-test"
+        config = {
+            "name": "Extra Output",
+            "folder": ".extra/",
+            "commands_subdir": "commands",
+            "install_url": None,
+            "requires_cli": False,
+        }
+        registrar_config = {
+            "dir": ".extra/commands",
+            "format": "markdown",
+            "args": "$ARGUMENTS",
+            "extension": ".md",
+        }
+
+        def setup(self, project_root, manifest, parsed_options=None, **opts):
+            created = super().setup(project_root, manifest, parsed_options, **opts)
+            created.append(
+                self.write_file_and_record(
+                    "custom extra output\n",
+                    project_root / extra_rel,
+                    project_root,
+                    manifest,
+                )
+            )
+            return created
+
+    class ExtraOutputWithPlan(ExtraOutputBase):
+        def planned_setup_outputs(self, project_root, parsed_options=None, **opts):
+            return [
+                *super().planned_setup_outputs(project_root, parsed_options, **opts),
+                project_root / extra_rel,
+            ]
+
+    project = _init_project(tmp_path, "codex")
+    skill = project / extra_rel
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+
+    # The default planner does not see files written outside commands_dest().
+    default_writes = _setup_output_matcher(ExtraOutputBase(), project, None, None)
+    assert not default_writes(extra_rel)
+
+    monkeypatch.setitem(INTEGRATION_REGISTRY, ExtraOutputWithPlan.key, ExtraOutputWithPlan())
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", ExtraOutputWithPlan.key])
+
+    assert result.exit_code == 1, result.output
+    assert extra_rel in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.parametrize("exc", [ValueError("bad layout"), OSError("unreadable")], ids=["value-error", "os-error"])
+@pytest.mark.parametrize("force", [False, True], ids=["unforced", "force"])
+def test_switch_aborts_when_planned_setup_outputs_fails_unless_forced(tmp_path, monkeypatch, exc, force):
+    """A failing planned_setup_outputs() aborts before teardown unless --force skips the check."""
+    from specify_cli.integrations import INTEGRATION_REGISTRY
+    from specify_cli.integrations.base import MarkdownIntegration
+
+    class BrokenPlanIntegration(MarkdownIntegration):
+        key = "broken-plan-test"
+        config = {
+            "name": "Broken Plan",
+            "folder": ".broken/",
+            "commands_subdir": "commands",
+            "install_url": None,
+            "requires_cli": False,
+        }
+        registrar_config = {
+            "dir": ".broken/commands",
+            "format": "markdown",
+            "args": "$ARGUMENTS",
+            "extension": ".md",
+        }
+
+        def planned_setup_outputs(self, project_root, parsed_options=None, **opts):
+            raise exc
+
+    project = _init_project(tmp_path, "codex")
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    monkeypatch.setitem(INTEGRATION_REGISTRY, BrokenPlanIntegration.key, BrokenPlanIntegration())
+    before = _project_file_state(project)
+
+    args = ["integration", "switch", BrokenPlanIntegration.key] + (["--force"] if force else [])
+    result = _run_in_project(project, args)
+
+    if not force:
+        assert result.exit_code == 1, result.output
+        assert BrokenPlanIntegration.key in result.output
+        assert str(exc) in result.output
+        assert "--force" in result.output
+        assert "No files were changed" in result.output
+        assert _project_file_state(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+        state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+        assert state["default_integration"] == BrokenPlanIntegration.key
+        assert (project / ".broken/commands/speckit.plan.md").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need extra privileges on Windows")
+def test_switch_guard_sees_symlinked_alias_with_missing_parent_traversal(tmp_path):
+    """A symlinked alias traversed via a missing .. segment resolves to the same target."""
+    project = _init_project(tmp_path, "codex")
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    (project / ".alias").symlink_to(".agents", target_is_directory=True)
+    assert not (project / ".agents/not-created").exists()
+    before = _project_file_state(project)
+
+    result = _run_in_project(
+        project,
+        [
+            "integration", "switch", "generic",
+            "--script", "sh",
+            "--integration-options", "--commands-dir .alias/not-created/../skills --skills",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+def test_switch_guard_sees_hardlinked_output_with_missing_parent_traversal(tmp_path):
+    """Identity matching resolves missing .. segments like setup(), catching hard-linked edits."""
+    project = _init_project(tmp_path, "codex")
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
+    target = project / ".other/commands/speckit.plan.md"
+    target.parent.mkdir(parents=True)
+    try:
+        target.hardlink_to(skill)
+    except OSError as exc:
+        pytest.skip(f"hard links unavailable: {exc}")
+    assert not (project / ".other/not-created").exists()
+    before = _project_file_state(project)
+
+    result = _run_in_project(
+        project,
+        [
+            "integration", "switch", "generic",
+            "--script", "sh",
+            "--integration-options", "--commands-dir .other/not-created/../commands",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+def test_switch_refuses_overwriting_retained_preset_skill_replaced_by_user(tmp_path):
+    """A preset skill replaced by personal content is kept by cleanup, so switch must refuse."""
+    project = _init_project(tmp_path, "copilot")
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    plan = project / ".github/skills/speckit-plan/SKILL.md"
+    plan.write_text("# Personal planning skill\nDo not overwrite.\n", encoding="utf-8")
+    before = _project_file_state(project)
+
+    result = _run_in_project(
+        project,
+        [
+            "integration", "switch", "generic",
+            "--script", "sh", "--integration-options", "--commands-dir .github/skills --skills",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert ".github/skills/speckit-plan/SKILL.md" in result.output
+    assert ".github/skills/speckit-tasks/SKILL.md" not in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.parametrize("replacement", ["personal-text", "own-frontmatter"])
+@pytest.mark.parametrize("force", [False, True], ids=["unforced", "force"])
+def test_switch_refuses_deleting_native_preset_skill_replaced_by_user(tmp_path, replacement, force):
+    """Preset cleanup unlinks native preset skills unread, so a user's replacement keeps the guard."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    plan = project / ".agents/skills/speckit-plan/SKILL.md"
+    personal = "# Personal planning skill\nDo not delete.\n"
+    if replacement == "own-frontmatter":
+        personal = "---\nname: speckit-plan\ndescription: My plan\n---\n" + personal
+    plan.write_text(personal, encoding="utf-8")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "agy"] + (["--force"] if force else []))
+
+    if force:
+        assert result.exit_code == 0, result.output
+        assert "Personal planning skill" not in plan.read_text(encoding="utf-8")
+        return
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert ".agents/skills/speckit-tasks/SKILL.md" not in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+def test_switch_preset_exemption_does_not_match_hardlinked_edited_skill(tmp_path):
+    """An edited skill hard-linked to a preset path stays protected: cleanup unlinks only its own path."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    clarify = project / ".agents/skills/speckit-clarify/SKILL.md"
+    clarify.write_bytes(clarify.read_bytes() + b"\nUser's clarify instructions\n")
+    plan = project / ".agents/skills/speckit-plan/SKILL.md"
+    plan.unlink()
+    try:
+        plan.hardlink_to(clarify)
+    except OSError as exc:
+        pytest.skip(f"hard links unavailable: {exc}")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "agy"])
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-clarify/SKILL.md" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.parametrize("replaced", [False, True], ids=["unedited", "replaced-by-user"])
+def test_switch_legacy_flat_list_preset_skills(tmp_path, replaced):
+    """Legacy flat-list registered_skills infers ownership without mutating disk during refusal."""
+    project = _init_project(tmp_path, "copilot")
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    registry_path = project / ".specify/presets/.registry"
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    registry["presets"]["lean"]["registered_skills"] = list(
+        registry["presets"]["lean"]["registered_skills"]["copilot"]
+    )
+    registry_path.write_text(json.dumps(registry, indent=2), encoding="utf-8")
+    plan = project / ".github/skills/speckit-plan/SKILL.md"
+    if replaced:
+        plan.write_text("# Personal planning skill\nDo not overwrite.\n", encoding="utf-8")
+    before = _project_file_state(project)
+
+    result = _run_in_project(
+        project,
+        [
+            "integration", "switch", "generic",
+            "--script", "sh", "--integration-options", "--commands-dir .github/skills --skills",
+        ],
+    )
+
+    if replaced:
+        assert result.exit_code == 1, result.output
+        assert ".github/skills/speckit-plan/SKILL.md" in result.output
+        assert ".github/skills/speckit-tasks/SKILL.md" not in result.output
+        assert "No files were changed" in result.output
+        assert _project_file_state(project) == before
+        after_registry = json.loads(registry_path.read_text(encoding="utf-8"))
+        assert isinstance(after_registry["presets"]["lean"]["registered_skills"], list)
+    else:
+        assert result.exit_code == 0, result.output
+        assert plan.is_file()
+        state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+        assert state["default_integration"] == "generic"
+
+
+def test_switch_refuses_when_preset_keeps_shared_native_skill_for_other_agent(tmp_path):
+    """When cleanup keeps a shared native skill for another agent, switch must not exempt it."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    registry_path = project / ".specify/presets/.registry"
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    registry["presets"]["lean"]["registered_commands"]["agy"] = list(
+        registry["presets"]["lean"]["registered_commands"]["codex"]
+    )
+    registry_path.write_text(json.dumps(registry, indent=2), encoding="utf-8")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "zed"])
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need extra privileges on Windows")
+@pytest.mark.parametrize("edited_clarify", [False, True], ids=["unedited", "edited-clarify"])
+def test_switch_preset_exemption_matches_through_symlinked_ancestor(tmp_path, edited_clarify):
+    """Preset cleanup unlinks through a symlinked ancestor, so unedited preset files don't block switch."""
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / ".shared").mkdir()
+    (project / ".agents").symlink_to(".shared", target_is_directory=True)
+    init = _run_in_project(
+        project,
+        [
+            "init", "--here", "--force",
+            "--integration", "codex",
+            "--script", "sh",
+            "--ignore-agent-tools",
+        ],
+    )
+    assert init.exit_code == 0, init.output
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    if edited_clarify:
+        clarify = project / ".shared/skills/speckit-clarify/SKILL.md"
+        clarify.write_bytes(clarify.read_bytes() + b"\nUser's clarify instructions\n")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "agy"])
+
+    if edited_clarify:
+        assert result.exit_code == 1, result.output
+        assert ".shared/skills/speckit-clarify/SKILL.md" in result.output
+        assert ".shared/skills/speckit-plan/SKILL.md" not in result.output
+        assert "No files were changed" in result.output
+        assert _project_file_state(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+        assert (project / ".shared/skills/speckit-plan/SKILL.md").is_file()
+        state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+        assert state["default_integration"] == "agy"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra privileges on Windows")
+def test_switch_preset_exemption_does_not_follow_leaf_symlink(tmp_path):
+    """Unlinking a leaf symlink removes only the link, so the edited target stays protected."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(
+        project,
+        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
+    )
+    assert added.exit_code == 0, added.output
+    clarify = project / ".agents/skills/speckit-clarify/SKILL.md"
+    clarify.write_bytes(clarify.read_bytes() + b"\nUser's clarify instructions\n")
+    plan = project / ".agents/skills/speckit-plan/SKILL.md"
+    plan.unlink()
+    plan.symlink_to("../speckit-clarify/SKILL.md")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "agy"])
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-clarify/SKILL.md" in result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" not in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
