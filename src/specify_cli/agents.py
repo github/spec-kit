@@ -743,7 +743,9 @@ class CommandRegistrar:
                 raise ValueError(
                     "resource_hashes is required when registering commands with skill resources"
                 )
-        commands_dir.mkdir(parents=True, exist_ok=True)
+        from .integrations._file_changes import make_directories
+
+        make_directories(commands_dir)
 
         registered = []
         source_root = source_dir.resolve()
@@ -949,7 +951,7 @@ class CommandRegistrar:
             if agent_name == "generic" and (dest_file.exists() or dest_file.is_symlink()):
                 if not self._generic_owned_output(dest_file, source_id, project_root):
                     continue
-            dest_file.parent.mkdir(parents=True, exist_ok=True)
+            make_directories(dest_file.parent)
             self._write_registered_output(
                 dest_file,
                 output,
@@ -1048,7 +1050,7 @@ class CommandRegistrar:
                 if agent_name == "generic" and (alias_file.exists() or alias_file.is_symlink()):
                     if not self._generic_owned_output(alias_file, source_id, project_root):
                         continue
-                alias_file.parent.mkdir(parents=True, exist_ok=True)
+                make_directories(alias_file.parent)
                 self._write_registered_output(
                     alias_file,
                     alias_output,
@@ -1085,7 +1087,7 @@ class CommandRegistrar:
         agent_config: dict[str, Any] | None = None,
     ) -> None:
         """Write a rendered agent artifact, optionally as a dev-mode symlink."""
-        from .integrations._file_changes import after_file_change, before_file_change
+        from .integrations._file_changes import after_file_change, before_file_change, make_directories
 
         if dest_file.is_symlink():
             before_file_change(dest_file, removal=True)
@@ -1106,7 +1108,7 @@ class CommandRegistrar:
 
         try:
             before_file_change(cache_file)
-            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            make_directories(cache_file.parent)
             cache_file.write_text(content, encoding="utf-8")
             after_file_change(cache_file)
             if dest_file.exists() or dest_file.is_symlink():
@@ -1135,12 +1137,12 @@ class CommandRegistrar:
             raise ValueError(
                 f"Invalid Copilot prompt name {cmd_name!r}: {name_reason}"
             )
+        from .integrations._file_changes import after_file_change, before_file_change, make_directories
+
         prompts_dir = project_root / ".github" / "prompts"
-        prompts_dir.mkdir(parents=True, exist_ok=True)
         prompt_file = prompts_dir / f"{cmd_name}.prompt.md"
         CommandRegistrar._ensure_inside(prompt_file, prompts_dir)
-        prompt_file.parent.mkdir(parents=True, exist_ok=True)
-        from .integrations._file_changes import after_file_change, before_file_change
+        make_directories(prompt_file.parent)
 
         before_file_change(prompt_file)
         prompt_file.write_text(f"---\nagent: {cmd_name}\n---\n", encoding="utf-8")
