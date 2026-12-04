@@ -3351,7 +3351,7 @@ def test_preset_composes_extension_copy_mode_command(
         "extension": {"id": "res", "name": "Res", "version": "1.0.0", "description": "test"},
         "requires": {"speckit_version": ">=0.1.0"},
         "provides": {"commands": [{
-            "name": "speckit.res.run", "file": "commands/run.md",
+            "name": "speckit.res.run", "aliases": ["speckit.res.alias"], "file": "commands/run.md",
             "resources": ["references/r.md", "scripts/run.sh"],
         }]},
     }))
@@ -3374,7 +3374,7 @@ def test_preset_composes_extension_copy_mode_command(
         "requires": {"speckit_version": ">=0.1.0"},
         "provides": {"templates": [{
             "type": "command", "name": "speckit.res.run",
-            "file": "commands/run.md", "strategy": strategy,
+            "file": "commands/run.md", "aliases": ["speckit.res.alias"], "strategy": strategy,
         }]},
     }))
     manager = PresetManager(project_dir)
@@ -3396,6 +3396,13 @@ def test_preset_composes_extension_copy_mode_command(
     else:
         assert "Read .specify/extensions/res/references/r.md" in content
         assert "run .specify/extensions/res/scripts/run.sh --json." in content
+
+    if agent == "codex":
+        alias = output.parent.parent / "speckit-res-alias"
+        alias_content = (alias / "SKILL.md").read_text()
+        assert "Overlay text." in alias_content
+        assert (alias / "references/r.md").is_file()
+        assert "Read references/r.md and run scripts/run.sh --json." in alias_content
 
     manager.remove("overlay")
     assert "Overlay text." not in output.read_text()

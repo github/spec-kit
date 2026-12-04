@@ -847,6 +847,20 @@ class _PresetSkillMethods:
                 missing_skill_dir = skills_dir / skill_name
                 if not missing_skill_dir.exists():
                     target_skill_names.append(skill_name)
+            # Command mode caches its own rendering under .composed. For
+            # copy-mode skills, compose from the sources so paths in the
+            # extension base still refer to the files copied beside SKILL.md.
+            content, base_aliases = resolver.resolve_copy_mode_skill(cmd_name, preset_dir)
+            copy_mode = content is not None
+            copy_targets = {skill_name}
+            if copy_mode and agent_config.get("extension") == "/SKILL.md":
+                with FileHelper(skills_dir) as files:
+                    for alias in cmd_tmpl.get("aliases", []):
+                        if alias in base_aliases:
+                            alias_name, _ = self._skill_names_for_command(alias)
+                            if alias_name not in copy_targets and files.directory_exists(alias_name):
+                                target_skill_names.append(alias_name)
+                                copy_targets.add(alias_name)
             if only_skill_names is not None:
                 target_skill_names = [
                     name for name in target_skill_names if name in only_skill_names
@@ -854,13 +868,9 @@ class _PresetSkillMethods:
             if not target_skill_names:
                 continue
 
-            # Command mode caches its own rendering under .composed. For
-            # copy-mode skills, compose from the sources so paths in the
-            # extension base still refer to the files copied beside SKILL.md.
-            content = resolver.resolve_copy_mode_skill(cmd_name, preset_dir)
-            copy_mode = content is not None
             if content is None:
-                content = source_file.read_text(encoding="utf-8")
+                with FileHelper(preset_dir) as files:
+                    content = files.read_text(source_file.relative_to(preset_dir))
             frontmatter, body = registrar.parse_frontmatter(content)
 
             # A composition-strategy command (wrap/prepend/append) needs a
@@ -906,7 +916,7 @@ class _PresetSkillMethods:
                     skill_subdir, create=True, skills_root=skills_dir
                 ):
                     continue
-                copy_target = copy_mode and target_skill_name == skill_name
+                copy_target = copy_mode and target_skill_name in copy_targets
                 if copy_mode and not copy_target:
                     if legacy_content is None:
                         continue

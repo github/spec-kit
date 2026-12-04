@@ -677,7 +677,7 @@ class PresetResolver:
                     "strategy": "replace",
                     "extension_id": ext_id,
                     "extension_dir": ext_dir,
-                    **({"skill_copy_mode": True} if (
+                    **({"skill_copy_mode": True, "skill_aliases": entry.get("aliases", [])} if (
                         template_type == "command" and entry and entry.get("resources")
                     ) else {}),
                 })
@@ -798,15 +798,16 @@ class PresetResolver:
         layers = self.collect_all_layers(template_name, template_type)
         return self._compose_layers(template_name, template_type, layers)
 
-    def resolve_copy_mode_skill(self, command_name: str, preset_dir: Path) -> Optional[str]:
+    def resolve_copy_mode_skill(self, command_name: str, preset_dir: Path) -> tuple[Optional[str], list[str]]:
         """Resolve a preset skill whose effective base ships skill-local resources."""
         layers = self.collect_all_layers(command_name, "command")
         if not layers or not layers[0]["path"].is_relative_to(preset_dir):
-            return None
+            return None, []
         base = next((layer for layer in layers if layer["strategy"] == "replace"), {})
         if not base.get("skill_copy_mode"):
-            return None
-        return self._compose_layers(command_name, "command", layers, skill_copy_mode=True)
+            return None, []
+        content = self._compose_layers(command_name, "command", layers, skill_copy_mode=True)
+        return content, base["skill_aliases"]
 
     def _compose_layers(
         self,
