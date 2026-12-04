@@ -38,7 +38,7 @@ def _preset(project, preset_id="info-preset"):
         "  description: preset description\n"
         "  author: Preset Author\n"
         "requires:\n"
-        "  speckit_version: \">=0.1.0\"\n"
+        "  speckit_version: \">=0.1.0,<2.0.0\"\n"
         "provides:\n"
         "  templates:\n"
         "    - type: command\n"
@@ -71,7 +71,7 @@ def _extension(project, extension_id="info-ext"):
         "  version: \"1.0.0\"\n"
         "  description: extension description\n"
         "requires:\n"
-        "  speckit_version: \">=0.1.0\"\n"
+        "  speckit_version: \">=0.1.0,<2.0.0\"\n"
         "provides:\n"
         "  commands:\n"
         f"    - name: speckit.{extension_id}.check\n"
@@ -331,3 +331,26 @@ def test_extension_info_json_cannot_be_combined_with_versions(tmp_path, monkeypa
     assert result.exit_code == 2
     assert result.stdout == ""
     assert result.stderr == '{"error": "--json cannot be combined with --versions"}\n'
+
+
+@pytest.mark.parametrize(("command", "id", "setup", "directory"), [
+    ("preset", "info-preset", _preset, "presets"),
+    ("extension", "info-ext", _extension, "extensions"),
+])
+def test_catalog_installed_info_json_reports_an_unbounded_legacy_manifest(
+    tmp_path, monkeypatch, command, id, setup, directory,
+):
+    project = _project(tmp_path)
+    setup(project)
+    manifest = project / ".specify" / directory / id / f"{command}.yml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace(",<2.0.0", ""),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(project)
+    monkeypatch.setattr("specify_cli._installed_info_json.get_speckit_version", lambda: "1.4.8")
+
+    result = runner.invoke(app, [command, "info", id, "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["compatibility_warnings"][0]["code"] == "manifest-has-no-upper-bound"
+    assert not result.stderr

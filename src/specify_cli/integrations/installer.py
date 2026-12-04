@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 from collections import Counter
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from .._catalog_compatibility import CompatibilityWarning
 from .._download_security import (
     archive_format_from_name,
     is_https_or_localhost_http,
@@ -617,11 +619,13 @@ def _descriptor(package: Path, key: str, info: dict[str, Any]) -> IntegrationDes
     for field in ("name", "version", "description", "author", "repository", "license"):
         if field in info and info[field] != metadata.get(field):
             raise IntegrationInstallError(f"Integration '{key}' catalog/descriptor {field} mismatch")
-    if "requires" in info and info["requires"] != descriptor.data["requires"]:
-        raise IntegrationInstallError(f"Integration '{key}' catalog/descriptor requirements mismatch")
     from .._assets import get_speckit_version
+    from .._catalog_compatibility import matches_legacy_catalog_cap
 
     host_version = get_speckit_version()
+    if "requires" in info and info["requires"] != descriptor.data["requires"]:
+        if not matches_legacy_catalog_cap(info["requires"], descriptor.data["requires"], host_version):
+            raise IntegrationInstallError(f"Integration '{key}' catalog/descriptor requirements mismatch")
     if not SpecifierSet(descriptor.requires_speckit_version).contains(host_version, prereleases=True):
         raise IntegrationInstallError(
             f"Integration '{key}' requires Spec Kit {descriptor.requires_speckit_version}; installed {host_version}"
@@ -875,7 +879,13 @@ def load_installed_integrations(project_root: Path) -> list[str]:
 
 
 @contextmanager
-def catalog_package(root: Path, key: str, *, trusted: bool = False):
+def catalog_package(
+    root: Path,
+    key: str,
+    *,
+    trusted: bool = False,
+    on_compatibility: Callable[[list[CompatibilityWarning]], None] | None = None,
+):
     """Download and validate without executing code before explicit consent."""
     validate_key(key)
     if key in BUILTIN_INTEGRATION_KEYS:
@@ -962,6 +972,16 @@ def catalog_package(root: Path, key: str, *, trusted: bool = False):
                 package = children[0]
         hashes = package_hashes(package)
         descriptor = _descriptor(package, key, info)
+        if on_compatibility is not None:
+            from .._assets import get_speckit_version
+            from .._catalog_compatibility import compatibility_warnings
+
+            requires = info.get("requires", {})
+            on_compatibility(compatibility_warnings(
+                get_speckit_version(),
+                requires.get("speckit_version"),
+                manifest_requirement=descriptor.requires_speckit_version,
+            ))
         for tool in descriptor.tools:
             if tool.get("required", True) and shutil.which(tool["name"]) is None:
                 raise IntegrationInstallError(f"Integration '{key}' requires missing tool '{tool['name']}'")

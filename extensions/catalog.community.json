@@ -19,7 +19,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.2.1",
+        "speckit_version": ">=1.2.1,<2.0.0",
         "tools": [
           {
             "name": "ado",
@@ -178,7 +178,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 7,
@@ -263,7 +263,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.3.0"
+        "speckit_version": ">=0.3.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -297,7 +297,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.8.0",
+        "speckit_version": ">=0.8.0,<2.0.0",
         "tools": [
           {
             "name": "uv",
@@ -336,7 +336,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.6.1"
+        "speckit_version": ">=0.6.1,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -370,7 +370,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 0,
@@ -405,7 +405,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "python",
@@ -501,7 +501,7 @@
       "category": "visibility",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.10.0"
+        "speckit_version": ">=0.10.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -535,7 +535,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 12,
@@ -574,7 +574,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.8.10.dev0"
+        "speckit_version": ">=0.8.10.dev0,<2.0.0"
       },
       "provides": {
         "commands": 12,
@@ -607,7 +607,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "python",
@@ -652,7 +652,7 @@
       "category": "visibility",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -686,7 +686,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "node",
@@ -732,7 +732,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.14.0"
+        "speckit_version": ">=0.14.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -765,7 +765,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -800,7 +800,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "extensions": [
           {
             "id": "illustrate",
@@ -857,7 +857,7 @@
       "category": "docs",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "python",
@@ -903,7 +903,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.0.0",
+        "speckit_version": ">=1.0.0,<2.0.0",
         "tools": [
           {
             "name": "python + pyyaml (or uv instead)",
@@ -952,7 +952,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "tools": [
           {
             "name": "node",
@@ -990,7 +990,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "az",
@@ -1031,7 +1031,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "tools": [
           {
             "name": "pytest-bdd",
@@ -1091,7 +1091,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -1125,7 +1125,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.10.0",
+        "speckit_version": ">=0.10.0,<2.0.0",
         "tools": [
           {
             "name": "bash",
@@ -1171,7 +1171,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -1205,7 +1205,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -1239,7 +1239,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "python",
@@ -1280,7 +1280,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -1314,7 +1314,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.3"
+        "speckit_version": ">=0.4.3,<2.0.0"
       },
       "provides": {
         "commands": 16,
@@ -1351,7 +1351,7 @@
       "category": "process",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -1385,7 +1385,7 @@
       "category": "docs",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -1458,7 +1458,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.11.9",
+        "speckit_version": ">=0.11.9,<2.0.0",
         "tools": [
           {
             "name": "git",
@@ -1498,7 +1498,7 @@
       "category": "process",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 5,
@@ -1533,7 +1533,7 @@
       "category": "code",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -1564,7 +1564,7 @@
       "category": "code",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -1598,7 +1598,7 @@
       "category": "code",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -1632,7 +1632,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.2.5.dev0",
+        "speckit_version": ">=1.2.5.dev0,<2.0.0",
         "tools": [
           {
             "name": "python3",
@@ -1670,7 +1670,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.3.1"
+        "speckit_version": ">=0.3.1,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -1702,7 +1702,7 @@
       "category": "docs",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -1734,7 +1734,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -1813,7 +1813,7 @@
       "category": "code",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.10.0"
+        "speckit_version": ">=0.10.0,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -1848,7 +1848,7 @@
       "category": "code",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 53,
@@ -1882,7 +1882,7 @@
       "category": "visibility",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.8.0"
+        "speckit_version": ">=0.8.0,<2.0.0"
       },
       "provides": {
         "commands": 5,
@@ -1917,7 +1917,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.1.3",
+        "speckit_version": ">=1.1.3,<2.0.0",
         "tools": [
           {
             "name": "bash",
@@ -1971,7 +1971,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -2004,7 +2004,7 @@
       "category": "process",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.10.0",
+        "speckit_version": ">=0.10.0,<2.0.0",
         "tools": [
           {
             "name": "deja",
@@ -2046,7 +2046,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.0.0"
+        "speckit_version": ">=1.0.0,<2.0.0"
       },
       "provides": {
         "commands": 5,
@@ -2079,7 +2079,7 @@
       "category": "visibility",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -2113,7 +2113,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 6,
@@ -2148,7 +2148,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.11.2",
+        "speckit_version": ">=0.11.2,<2.0.0",
         "tools": [
           {
             "name": "node",
@@ -2197,7 +2197,7 @@
       "category": "visibility",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -2231,7 +2231,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.8.5",
+        "speckit_version": ">=0.8.5,<2.0.0",
         "tools": [
           {
             "name": "git",
@@ -2274,7 +2274,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.12.0",
+        "speckit_version": ">=0.12.0,<2.0.0",
         "tools": [
           {
             "name": "dotdog",
@@ -2316,7 +2316,7 @@
       "category": "visibility",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.16.4",
+        "speckit_version": ">=0.16.4,<2.0.0",
         "tools": [
           {
             "name": "node",
@@ -2403,7 +2403,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.9.0"
+        "speckit_version": ">=0.9.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -2437,7 +2437,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.9.0"
+        "speckit_version": ">=0.9.0,<2.0.0"
       },
       "provides": {
         "commands": 7,
@@ -2512,7 +2512,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.0.0"
+        "speckit_version": ">=1.0.0,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -2546,7 +2546,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.8.0"
+        "speckit_version": ">=0.8.0,<2.0.0"
       },
       "provides": {
         "commands": 5,
@@ -2579,7 +2579,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.11.2",
+        "speckit_version": ">=0.11.2,<2.0.0",
         "tools": [
           {
             "name": "git",
@@ -2635,7 +2635,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "python3",
@@ -2679,7 +2679,7 @@
       "category": "code",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -2713,7 +2713,7 @@
       "category": "code",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -2746,7 +2746,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -2778,7 +2778,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "Microsoft.GitHubCopilot.Modernization.Mcp",
@@ -2820,7 +2820,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.12.0",
+        "speckit_version": ">=0.12.0,<2.0.0",
         "tools": [
           {
             "name": "jq",
@@ -2881,7 +2881,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.12.0",
+        "speckit_version": ">=0.12.0,<2.0.0",
         "tools": [
           {
             "name": "gh-address-cr",
@@ -2927,7 +2927,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.9.0",
+        "speckit_version": ">=0.9.0,<2.0.0",
         "tools": [
           {
             "name": "gh",
@@ -2974,7 +2974,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.2.1",
+        "speckit_version": ">=1.2.1,<2.0.0",
         "tools": [
           {
             "name": "ghp",
@@ -3023,7 +3023,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "gh",
@@ -3066,7 +3066,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.12.17",
+        "speckit_version": ">=0.12.17,<2.0.0",
         "tools": [
           {
             "name": "glab",
@@ -3114,7 +3114,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -3152,7 +3152,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.16.2",
+        "speckit_version": ">=0.16.2,<2.0.0",
         "tools": [
           {
             "name": "bash",
@@ -3193,7 +3193,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.0.0"
+        "speckit_version": ">=1.0.0,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -3227,7 +3227,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 5,
@@ -3261,7 +3261,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -3305,7 +3305,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "tools": [
           {
             "name": "git",
@@ -3349,7 +3349,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.8.10.dev0",
+        "speckit_version": ">=0.8.10.dev0,<2.0.0",
         "tools": [
           {
             "name": "figma-mcp",
@@ -3389,7 +3389,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.12.0"
+        "speckit_version": ">=0.12.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -3423,7 +3423,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -3457,7 +3457,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -3489,7 +3489,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -3523,7 +3523,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.2.1",
+        "speckit_version": ">=1.2.1,<2.0.0",
         "tools": [
           {
             "name": "skj",
@@ -3573,7 +3573,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.13.0",
+        "speckit_version": ">=0.13.0,<2.0.0",
         "tools": [
           { "name": "bash", "version": ">=4", "required": false },
           { "name": "pwsh", "version": ">=7", "required": false },
@@ -3612,7 +3612,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "bash",
@@ -3715,7 +3715,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.15.2",
+        "speckit_version": ">=0.15.2,<2.0.0",
         "tools": [
           {
             "name": "git",
@@ -3768,7 +3768,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -3801,7 +3801,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 5,
@@ -3877,7 +3877,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.9.0",
+        "speckit_version": ">=0.9.0,<2.0.0",
         "tools": [
           {
             "name": "logreduce",
@@ -3917,7 +3917,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 5,
@@ -3951,7 +3951,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "m365",
@@ -3991,7 +3991,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.3.0",
+        "speckit_version": ">=0.3.0,<2.0.0",
         "tools": [
           { "name": "git", "required": true },
           { "name": "gh", "required": true }
@@ -4029,7 +4029,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.3.0"
+        "speckit_version": ">=0.3.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -4063,7 +4063,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.3.0"
+        "speckit_version": ">=0.3.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -4098,7 +4098,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.3.0"
+        "speckit_version": ">=0.3.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -4132,7 +4132,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.3.0"
+        "speckit_version": ">=0.3.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -4166,7 +4166,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.3.0"
+        "speckit_version": ">=0.3.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -4200,7 +4200,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.3.0"
+        "speckit_version": ">=0.3.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -4234,7 +4234,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "markitdown",
@@ -4273,7 +4273,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -4306,7 +4306,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "tools": [
           {
             "name": "memsearch",
@@ -4345,7 +4345,7 @@
       "category": "docs",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.6.0"
+        "speckit_version": ">=0.6.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -4378,7 +4378,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 7,
@@ -4413,7 +4413,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.5.1"
+        "speckit_version": ">=0.5.1,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -4447,7 +4447,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "tools": [
           {
             "name": "git",
@@ -4500,7 +4500,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.1.0"
+        "speckit_version": ">=1.1.0,<2.0.0"
       },
       "provides": {
         "commands": 5,
@@ -4536,7 +4536,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "tools": [
           {
             "name": "git",
@@ -4577,7 +4577,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -4611,7 +4611,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.12.0",
+        "speckit_version": ">=0.12.0,<2.0.0",
         "tools": [
           {
             "name": "bash",
@@ -4661,7 +4661,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.9.0"
+        "speckit_version": ">=0.9.0,<2.0.0"
       },
       "provides": {
         "commands": 7,
@@ -4695,7 +4695,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 7,
@@ -4731,7 +4731,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.1.0",
+        "speckit_version": ">=1.1.0,<2.0.0",
         "tools": [
           {
             "name": "openproject-ce-mcp",
@@ -4771,7 +4771,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.0.0"
+        "speckit_version": ">=1.0.0,<2.0.0"
       },
       "provides": {
         "commands": 12,
@@ -4848,7 +4848,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -4882,7 +4882,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.7.2"
+        "speckit_version": ">=0.7.2,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -4915,7 +4915,7 @@
       "category": "process",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -4949,7 +4949,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "patchwarden",
@@ -4989,7 +4989,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -5024,7 +5024,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.7.2",
+        "speckit_version": ">=0.7.2,<2.0.0",
         "tools": [
           {
             "name": "prodshape",
@@ -5065,7 +5065,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.0.4",
+        "speckit_version": ">=1.0.4,<2.0.0",
         "tools": [
           {
             "name": "prodshape",
@@ -5105,7 +5105,7 @@
       "category": "process",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -5139,7 +5139,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "extensions": [
           {
             "id": "illustrate",
@@ -5212,7 +5212,7 @@
       "category": "process",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -5246,7 +5246,7 @@
       "category": "visibility",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -5281,7 +5281,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -5314,7 +5314,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.9.0"
+        "speckit_version": ">=0.9.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -5348,7 +5348,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.8.10.dev0"
+        "speckit_version": ">=0.8.10.dev0,<2.0.0"
       },
       "provides": {
         "commands": 6,
@@ -5383,7 +5383,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.12.17"
+        "speckit_version": ">=0.12.17,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -5422,7 +5422,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 31,
@@ -5498,7 +5498,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "tools": [
           {
             "name": "git",
@@ -5546,7 +5546,7 @@
       "category": "code",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -5578,7 +5578,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.8.0"
+        "speckit_version": ">=0.8.0,<2.0.0"
       },
       "provides": {
         "commands": 5,
@@ -5612,7 +5612,7 @@
       "category": "code",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.8.5",
+        "speckit_version": ">=0.8.5,<2.0.0",
         "tools": [
           {
             "name": "copilot",
@@ -5671,7 +5671,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.16.2"
+        "speckit_version": ">=0.16.2,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -5704,7 +5704,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -5738,7 +5738,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -5772,7 +5772,7 @@
       "category": "docs",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "no need",
@@ -5811,7 +5811,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.8.0",
+        "speckit_version": ">=0.8.0,<2.0.0",
         "tools": [
           {
             "name": "uv",
@@ -5851,7 +5851,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.8.0",
+        "speckit_version": ">=0.8.0,<2.0.0",
         "tools": [
           {
             "name": "dotnet",
@@ -5891,7 +5891,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -5923,7 +5923,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -5957,7 +5957,7 @@
       "category": "code",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 7,
@@ -5993,7 +5993,7 @@
       "category": "code",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "tools": [
           {
             "name": "git",
@@ -6033,7 +6033,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.11.6"
+        "speckit_version": ">=0.11.6,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -6067,7 +6067,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.0",
+        "speckit_version": ">=0.4.0,<2.0.0",
         "tools": [
           {
             "name": "python3",
@@ -6112,7 +6112,7 @@
       "category": "process",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -6147,7 +6147,7 @@
       "category": "code",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           { "name": "git", "version": ">=2.0.0", "required": true },
           { "name": "node", "version": ">=22.0.0", "required": false }
@@ -6186,7 +6186,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.0",
+        "speckit_version": ">=0.4.0,<2.0.0",
         "tools": [
           {
             "name": "sf",
@@ -6232,7 +6232,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -6265,7 +6265,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.3.1",
+        "speckit_version": ">=1.3.1,<2.0.0",
         "tools": [
           {
             "name": "python3",
@@ -6304,7 +6304,7 @@
       "category": "docs",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.6.0"
+        "speckit_version": ">=0.6.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -6337,7 +6337,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.5.0"
+        "speckit_version": ">=0.5.0,<2.0.0"
       },
       "provides": {
         "commands": 6,
@@ -6371,7 +6371,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -6452,7 +6452,7 @@
       "category": "process",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.13.0",
+        "speckit_version": ">=0.13.0,<2.0.0",
         "tools": [
           {
             "name": "specjudge",
@@ -6493,7 +6493,7 @@
       "category": "visibility",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.2.0",
+        "speckit_version": ">=1.2.0,<2.0.0",
         "tools": [
           {
             "name": "spec",
@@ -6536,7 +6536,7 @@
       "category": "visibility",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.9.0"
+        "speckit_version": ">=0.9.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -6571,7 +6571,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.8.10",
+        "speckit_version": ">=0.8.10,<2.0.0",
         "tools": [
           {
             "name": "powershell",
@@ -6622,7 +6622,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -6656,7 +6656,7 @@
       "category": "code",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -6692,7 +6692,7 @@
       "category": "visibility",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.0.0",
+        "speckit_version": ">=1.0.0,<2.0.0",
         "tools": [
           {
             "name": "node",
@@ -6738,7 +6738,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.4.2",
+        "speckit_version": ">=1.4.2,<2.0.0",
         "tools": [
           {
             "name": "python3",
@@ -6778,7 +6778,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.8.11",
+        "speckit_version": ">=0.8.11,<2.0.0",
         "tools": [
           {
             "name": "@bradygaster/squad-cli",
@@ -6819,7 +6819,7 @@
       "category": "code",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -6851,7 +6851,7 @@
       "category": "visibility",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -6885,7 +6885,7 @@
       "category": "visibility",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.0.0"
+        "speckit_version": ">=1.0.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -6917,7 +6917,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.3",
+        "speckit_version": ">=0.4.3,<2.0.0",
         "tools": [
           {
             "name": "superpowers",
@@ -6961,7 +6961,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 5,
@@ -6996,7 +6996,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 5,
@@ -7071,7 +7071,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.2.1"
+        "speckit_version": ">=1.2.1,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -7102,7 +7102,7 @@
       "category": "integration",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "tools": [
           {
             "name": "gh",
@@ -7146,7 +7146,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.11.9"
+        "speckit_version": ">=0.11.9,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -7187,7 +7187,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 3
@@ -7221,7 +7221,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "tools": [
           {
             "name": "playwright",
@@ -7262,7 +7262,7 @@
       "category": "code",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 2,
@@ -7296,7 +7296,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "git",
@@ -7335,7 +7335,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -7369,7 +7369,7 @@
       "category": "code",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.6.0"
+        "speckit_version": ">=0.6.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -7404,7 +7404,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=1.0.0",
+        "speckit_version": ">=1.0.0,<2.0.0",
         "tools": [
           {
             "name": "python",
@@ -7457,7 +7457,7 @@
       "category": "visibility",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.9.0",
+        "speckit_version": ">=0.9.0,<2.0.0",
         "tools": [
           {
             "name": "git",
@@ -7497,7 +7497,7 @@
       "category": "visibility",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -7530,7 +7530,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "python3",
@@ -7574,7 +7574,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.10.0",
+        "speckit_version": ">=0.10.0,<2.0.0",
         "tools": [
           {
             "name": "rtk",
@@ -7628,7 +7628,7 @@
       "changelog": "https://github.com/Quratulain-bilal/spec-kit-trace/blob/main/CHANGELOG.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 4,
@@ -7663,7 +7663,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0",
+        "speckit_version": ">=0.2.0,<2.0.0",
         "extensions": [
           {
             "id": "illustrate",
@@ -7730,7 +7730,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 14,
@@ -7764,7 +7764,7 @@
       "category": "code",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.1.0"
+        "speckit_version": ">=0.1.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -7799,7 +7799,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.11.2"
+        "speckit_version": ">=0.11.2,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -7836,7 +7836,7 @@
       "category": "code",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.12.17"
+        "speckit_version": ">=0.12.17,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -7869,7 +7869,7 @@
       "category": "process",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -7902,7 +7902,7 @@
       "category": "process",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.16.2",
+        "speckit_version": ">=0.16.2,<2.0.0",
         "tools": [
           { "name": "python3", "version": ">=3.10", "required": true },
           { "name": "vurnix", "version": ">=0.3.0", "required": true },
@@ -7939,7 +7939,7 @@
       "category": "visibility",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.6.0"
+        "speckit_version": ">=0.6.0,<2.0.0"
       },
       "provides": {
         "commands": 1,
@@ -7971,7 +7971,7 @@
       "category": "docs",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.2.0"
+        "speckit_version": ">=0.2.0,<2.0.0"
       },
       "provides": {
         "commands": 5,
@@ -8005,7 +8005,7 @@
       "category": "visibility",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.6.0"
+        "speckit_version": ">=0.6.0,<2.0.0"
       },
       "provides": {
         "commands": 6,
@@ -8092,7 +8092,7 @@
       "category": "integration",
       "effect": "read-only",
       "requires": {
-        "speckit_version": ">=0.1.0",
+        "speckit_version": ">=0.1.0,<2.0.0",
         "tools": [
           {
             "name": "workiq",
@@ -8138,7 +8138,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 3,
@@ -8172,7 +8172,7 @@
       "category": "process",
       "effect": "read-write",
       "requires": {
-        "speckit_version": ">=0.4.0"
+        "speckit_version": ">=0.4.0,<2.0.0"
       },
       "provides": {
         "commands": 3,

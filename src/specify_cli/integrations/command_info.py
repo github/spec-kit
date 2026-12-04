@@ -84,6 +84,9 @@ def integration_info(
         raise typer.Exit(1)
 
     if info:
+        from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
+
+        render_compatibility_warnings(catalog_warnings(info))
         name = _rich_escape(str(info.get("name", integration_id)))
         version = _rich_escape(str(info.get("version", "?")))
         console.print(

@@ -424,6 +424,13 @@ def run_update_command(extension: str | None) -> None:
                         update.available,
                         speckit_version,
                     )
+                    from .._catalog_compatibility import compatibility_warnings
+                    from .._catalog_compatibility_cli import render_compatibility_warnings
+
+                    render_compatibility_warnings(compatibility_warnings(
+                        speckit_version, update.catalog_requirement,
+                        manifest_requirement=preflight.manifest_requirement,
+                    ))
                     new_command_names = preflight.command_names
                     new_skill_names = preflight.skill_names
 

@@ -12,6 +12,9 @@ import hashlib
 import sys
 from typing import Annotated
 
+import yaml
+
+from ..._catalog_compatibility_cli import catalog_requirement, catalog_warnings, render_compatibility_warnings
 from .. import _commands as cli
 from . import _helpers as step_helpers
 from . import step_app
@@ -326,6 +329,12 @@ def _install_from_catalog(
                     f"catalog version ({info.get('version')!r})"
                 )
 
+        try:
+            step_manifest = yaml.safe_load((package_dir / "step.yml").read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError):
+            step_manifest = None  # The installer reports any invalid manifest.
+        if isinstance(step_manifest, dict):
+            render_compatibility_warnings(catalog_warnings(info, catalog_requirement(step_manifest) or ""))
         entry = installer.install_step_package(
             project_root,
             step_id,

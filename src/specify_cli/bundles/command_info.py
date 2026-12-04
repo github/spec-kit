@@ -9,6 +9,8 @@ import typer
 from rich.markup import escape as _escape_markup
 
 from .._console import console
+from .._catalog_compatibility import compatibility_warnings
+from .._catalog_compatibility_cli import render_compatibility_warnings
 from .._file_policy import ProjectPolicyError
 from . import BundlerError
 from ._commands import (
@@ -16,6 +18,7 @@ from ._commands import (
     _bundle_overlaps,
     _expand_manifest,
     _fail,
+    _speckit_version,
     _trust_badge,
     _trust_level,
     bundle_app,
@@ -42,20 +45,24 @@ def bundle_info(
             from .catalog_versions import available_versions
 
             available = available_versions(resolved.entry)
+            version_warnings = compatibility_warnings(
+                _speckit_version(), resolved.entry.requires_speckit_version,
+            )
             if as_json:
+                details = {
+                    "id": resolved.entry.id,
+                    "versions": available,
+                    "current": resolved.entry.version,
+                    "source": resolved.source.id,
+                    "install_policy": resolved.source.install_policy.value,
+                }
+                if version_warnings:
+                    details["compatibility_warnings"] = version_warnings
                 print(
-                    _json.dumps(
-                        {
-                            "id": resolved.entry.id,
-                            "versions": available,
-                            "current": resolved.entry.version,
-                            "source": resolved.source.id,
-                            "install_policy": resolved.source.install_policy.value,
-                        },
-                        indent=2,
-                    )
+                    _json.dumps(details, indent=2)
                 )
                 return
+            render_compatibility_warnings(version_warnings)
             console.print(
                 f"Catalog versions for {_escape_markup(str(resolved.entry.id))}:"
             )
@@ -104,6 +111,11 @@ def bundle_info(
     components = _manifest_component_view(expanded)
 
     entry = resolved.entry
+    warnings = compatibility_warnings(
+        _speckit_version(),
+        entry.requires_speckit_version,
+        manifest_requirement=manifest.requires.speckit_version,
+    )
     if as_json:
         payload = {
             "id": entry.id,
@@ -127,9 +139,12 @@ def bundle_info(
         }
         if expanded.has_references:
             payload["references"] = _reference_view(expanded)
+        if warnings:
+            payload["compatibility_warnings"] = warnings
         print(_json.dumps(payload, indent=2))
         return
 
+    render_compatibility_warnings(warnings)
     console.print(
         f"\n[bold cyan]{_escape_markup(str(entry.id))}[/bold cyan] "
         f"v{_escape_markup(str(entry.version))} — "

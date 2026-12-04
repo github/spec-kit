@@ -19,6 +19,7 @@ class PreflightResult:
 
     command_names: list[str]
     skill_names: list[str]
+    manifest_requirement: str | None = None
 
 
 def _archive_extension_directory(source_dir: Path) -> Path:
@@ -161,4 +162,8 @@ def preflight_update_archive(
             for command_name in command_names
         )
     )
-    return PreflightResult(command_names=command_names, skill_names=skill_names)
+    return PreflightResult(
+        command_names=command_names,
+        skill_names=skill_names,
+        manifest_requirement=preflight_manifest.requires_speckit_version,
+    )

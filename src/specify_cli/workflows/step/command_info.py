@@ -116,6 +116,9 @@ def workflow_step_info(
         raise cli.typer.Exit(1)
 
     if info:
+        from ..._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
+
+        render_compatibility_warnings(catalog_warnings(info))
         name = cli._escape_markup(str(info.get("name", step_id)))
         version = cli._escape_markup(str(info.get("version", "?")))
         cli.console.print(f"\n[bold cyan]{name}[/bold cyan] ({safe_step_id})")
