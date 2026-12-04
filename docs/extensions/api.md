@@ -169,7 +169,7 @@ extensions, plus normalized output-name collisions with core commands.
 
 #### `hooks`
 
-- **Type**: object
+- Use a mapping keyed by event name, or a [list of bindings with `before` and `after` targets](#named-sections).
 - **Keys**: Event names (e.g., `after_specify`, `after_plan`, `after_tasks`, `after_implement`, `before_analyze`)
 - **Value**: A single hook mapping, or a list of hook mappings to register multiple commands on one event
 - **Description**: Hooks that execute at lifecycle events
@@ -670,6 +670,36 @@ hooks:
 ```
 
 Within a single manifest list, a repeated `command` is deduped as "last wins" and moved to the end, so it also breaks equal-priority ties in authoring order.
+
+### Named sections
+
+An extension can run a check between two parts of a command. This
+`extension.yml` example registers a mandatory review after the design
+artifacts are written and an optional review before task generation.
+
+```yaml
+hooks:
+  - after: plan.design
+    command: speckit.review.design
+    optional: false
+  - before: tasks.generate
+    command: speckit.review.inputs
+    prompt: "Review the inputs before generating tasks?"
+```
+
+Each binding takes exactly one of `before` and `after`. Use a command name on
+its own for the whole command, or `command.section` for a marked section.
+Both forms take the same hook options. A project can also use the existing
+event mapping, for example `after_plan.design`. Installation writes this
+as one key under `hooks` in the project's `.specify/extensions.yml`.
+
+| Target | Before | After |
+| --- | --- | --- |
+| `plan.design` | After research, before generating the design artifacts | After the design artifacts, before the post-design constitution check |
+| `tasks.generate` | After loading the design documents, before deriving tasks | After writing `tasks.md`, before whole-command post-hooks |
+
+The command template marks where each section starts and ends. A template
+without those markers continues to dispatch its whole-command hooks.
 
 ### Hook Events
 

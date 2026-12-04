@@ -889,8 +889,44 @@ provides:
         ):
             ExtensionManifest(manifest_path)
 
-    def test_hooks_not_dict_rejected(self, temp_dir, valid_manifest_data):
-        """Test manifest with hooks as a list is rejected."""
+    def test_section_hook_bindings(self, temp_dir, valid_manifest_data):
+        import yaml
+
+        command = "speckit.test-ext.hello"
+        review = "speckit.test-ext.review"
+        valid_manifest_data["provides"]["commands"].append({"name": review, "file": "commands/review.md"})
+        valid_manifest_data["hooks"] = [
+            {"before": "plan", "command": command},
+            {"before": "plan.design", "command": command, "optional": False},
+            {"after": "tasks.generate", "command": command, "prompt": "Review tasks?"},
+            {"before": "plan.design", "command": review},
+        ]
+        manifest_path = temp_dir / "extension.yml"
+        manifest_path.write_text(yaml.safe_dump(valid_manifest_data), encoding="utf-8")
+        executor = HookExecutor(temp_dir)
+        executor.register_hooks(ExtensionManifest(manifest_path))
+
+        assert [h["command"] for h in executor.get_hooks_for_event("before_plan")] == [command]
+        design_hooks = executor.get_hooks_for_event("before_plan.design")
+        assert [(h["command"], h["optional"]) for h in design_hooks] == [(command, False), (review, True)]
+        assert executor.get_hooks_for_event("after_tasks.generate")[0]["prompt"] == "Review tasks?"
+        assert not executor.get_hooks_for_event("after_tasks")
+
+    @pytest.mark.parametrize("target", [
+        {}, {"before": "plan.design", "after": "tasks.generate"},
+        {"after": None}, {"before": "plan."},
+    ])
+    def test_invalid_hook_position(self, temp_dir, valid_manifest_data, target):
+        import yaml
+
+        valid_manifest_data["hooks"] = [{"command": "speckit.test-ext.hello", **target}]
+        manifest_path = temp_dir / "extension.yml"
+        manifest_path.write_text(yaml.safe_dump(valid_manifest_data), encoding="utf-8")
+        with pytest.raises(ValidationError, match="Invalid hooks"):
+            ExtensionManifest(manifest_path)
+
+    def test_hook_bindings_must_be_mappings(self, temp_dir, valid_manifest_data):
+        """A list of strings is not a list of hook bindings."""
         import yaml
 
         valid_manifest_data["hooks"] = ["not", "a", "dict"]
