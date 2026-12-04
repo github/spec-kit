@@ -47,6 +47,33 @@ def test_section_command_is_composed_before_delivery(tmp_path, skills_mode):
 
 
 
+@pytest.mark.parametrize("linked_component", ["directory", "file"])
+def test_composed_command_writer_refuses_symlinks(project_dir, linked_component):
+    from specify_cli.shared_infra import SymlinkedSharedPathError
+
+    manager = PresetManager(project_dir)
+    destination = manager.presets_dir / ".composed"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    regular_dir = destination.parent / "regular"
+    regular_dir.mkdir()
+    regular_file = regular_dir / "speckit.example.md"
+    regular_file.write_text("existing", encoding="utf-8")
+
+    try:
+        if linked_component == "directory":
+            destination.symlink_to(regular_dir, target_is_directory=True)
+        else:
+            destination.mkdir()
+            (destination / regular_file.name).symlink_to(regular_file)
+    except (NotImplementedError, OSError):
+        pytest.skip("symlinks are unavailable")
+
+    with pytest.raises(SymlinkedSharedPathError):
+        manager._write_composed_command(destination, "speckit.example", "generated")
+
+    assert regular_file.read_text(encoding="utf-8") == "existing"
+
+
 class TestSelfTestPreset:
     """Command registration and removal using self-test."""
 
