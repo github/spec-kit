@@ -251,6 +251,11 @@ descriptor-relative or change their documented concurrency limitations.
   not a path. If both the body and cleanup fail, the body exception propagates
   with cleanup details attached as a note. The yielded path uses the same
   spelling rule as `iterdir`; cleanup uses the resolved staging location.
+- `file_mode(path)` returns an existing regular file's permission bits under
+  the helper's link policy, so a caller can keep them across `write_bytes`.
+  A missing file raises `FileNotFoundError`; other entry types raise
+  `UnsupportedPathError`. Like `write_bytes`' own destination check, it is
+  pathname-based rather than descriptor-anchored.
 - `read_bytes(path)` / `read_text(path, encoding="utf-8")` read regular files.
 - `create_bytes(path, content, mode=0o644)` / `create_text(...)` exclusively
   create files with existing parents. A no-follow `lstat` preflight rejects
@@ -288,6 +293,11 @@ descriptor-relative or change their documented concurrency limitations.
   hard-link identity are not preserved. Atomic means same-filesystem
   replacement with `os.replace`, not crash durability or protection from
   concurrent path changes.
+- `check_atomic_write(path)` validates a `write_bytes` destination and opens
+  and removes a staging file with the same staging and cleanup primitives,
+  writing nothing to the destination. Callers use it to refuse an operation
+  before destructive work when the later atomic write would fail; it never
+  requires more access than `write_bytes`.
 - `overwrite_text(path, content, encoding="utf-8")` is a **non-atomic** text
   upsert with existing parents, used for configuration compatibility. It uses
   the same accessed-path/link/containment checks as other operations, follows
