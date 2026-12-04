@@ -158,7 +158,7 @@ class TestManifest:
 
         m = ExtensionManifest(EXT_DIR / "extension.yml")
         assert m.id == "github"
-        assert m.version == "1.0.7"
+        assert m.version == "1.0.8"
         assert [c["name"] for c in m.commands] == [COMMAND_NAME]
 
     def test_manifest_does_not_restore_legacy_alias(self):
@@ -660,6 +660,28 @@ class TestResolveTasksPython:
             project / "specs" / "001-demo"
         )
         assert feature_json.read_bytes() == before
+
+    def test_reads_bom_prefixed_feature_json(self, tmp_path: Path):
+        """A UTF-8 BOM must not hide feature.json from the Python resolver.
+
+        Windows PowerShell 5.1's ``Set-Content -Encoding UTF8`` and Notepad
+        both prefix a BOM; the bash (grep/sed fallback) and PowerShell
+        (``ReadAllText``) twins already tolerate it.
+        """
+        project = _make_feature_project(tmp_path)
+        _add_feature(project, "002-bom")
+        feature_json = project / ".specify" / "feature.json"
+        feature_json.write_bytes(
+            b"\xef\xbb\xbf"
+            + json.dumps({"feature_directory": "specs/002-bom"}).encode("utf-8")
+        )
+
+        result = _run([sys.executable, str(PY_SCRIPT), "--json"], project)
+
+        assert result.returncode == 0, result.stderr
+        assert Path(json.loads(result.stdout)["FEATURE_DIR"]) == (
+            project / "specs" / "002-bom"
+        )
 
     def test_errors_when_tasks_md_is_missing(self, tmp_path: Path):
         project = _make_feature_project(tmp_path)
