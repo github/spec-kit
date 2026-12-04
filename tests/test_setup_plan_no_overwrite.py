@@ -113,6 +113,45 @@ def test_setup_plan_creates_plan_when_missing(plan_repo: Path) -> None:
 
 
 @requires_bash
+def test_setup_plan_does_not_create_plan_when_staged_template_read_fails(
+    plan_repo: Path, tmp_path: Path
+) -> None:
+    staging = tmp_path / "plan-staging"
+    staging.mkdir()
+    bash_env = tmp_path / "bash-env"
+    bash_env.write_text(
+        """cat() {
+    if [[ ${1:-} == "$TMPDIR/"* ]]; then
+        printf 'partial template'
+        printf 'staged template read failed\\n' >&2
+        return 5
+    fi
+    command cat "$@"
+}
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    env = _clean_env()
+    env.update(BASH_ENV=bash_env.as_posix(), TMPDIR=staging.as_posix())
+    script = plan_repo / ".specify" / "scripts" / "bash" / "setup-plan.sh"
+
+    result = subprocess.run(
+        ["bash", str(script), "--json"],
+        cwd=plan_repo,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+
+    assert result.returncode == 5, result.stderr
+    assert "staged template read failed" in result.stderr
+    assert result.stdout == ""
+    assert not (plan_repo / "specs" / "001-my-feature" / "plan.md").exists()
+
+
+@requires_bash
 def test_setup_plan_preserves_existing_plan(plan_repo: Path) -> None:
     """Rerun must not overwrite an existing plan.md."""
     feat = plan_repo / "specs" / "001-my-feature"
