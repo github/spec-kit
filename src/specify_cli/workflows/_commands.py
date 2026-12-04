@@ -147,24 +147,46 @@ def _open_workflow_registry(project_root: Path, out=None):
         raise typer.Exit(1)
 
 
+def _workflow_registry_status(
+    registry_root: Path, workflow_id: str
+) -> tuple[bool, str | None]:
+    """Return whether a workflow is installed, and any refusal diagnostic.
+
+    The diagnostic is set for an unreadable registry, a corrupted entry, or
+    an explicitly disabled workflow. A missing entry is not a refusal.
+    Nothing is printed and the process does not exit.
+    """
+    from .catalog import WorkflowRegistry
+
+    try:
+        metadata = WorkflowRegistry(registry_root).get(workflow_id)
+    except OSError as exc:
+        return False, (
+            "[red]Error:[/red] Failed to read workflow registry: "
+            f"{_escape_markup(str(exc))}"
+        )
+    if metadata is not None and not isinstance(metadata, dict):
+        return False, (
+            "[red]Error:[/red] Registry entry for "
+            f"'{_escape_markup(workflow_id)}' is corrupted"
+        )
+    if isinstance(metadata, dict) and not metadata.get("enabled", True):
+        return False, (
+            f"[red]Error:[/red] Workflow '{_escape_markup(workflow_id)}' is disabled. "
+            f"Enable with: specify workflow enable {_escape_markup(workflow_id)}"
+        )
+    return metadata is not None, None
+
+
 def _require_enabled_workflow(
     registry_root: Path, workflow_id: str, out: Any
 ) -> bool:
     """Fail closed for corrupted or explicitly disabled registry entries."""
-    metadata = _open_workflow_registry(registry_root, out).get(workflow_id)
-    if metadata is not None and not isinstance(metadata, dict):
-        out.print(
-            f"[red]Error:[/red] Registry entry for "
-            f"'{_escape_markup(workflow_id)}' is corrupted"
-        )
+    installed, refusal = _workflow_registry_status(registry_root, workflow_id)
+    if refusal is not None:
+        (out or console).print(refusal)
         raise typer.Exit(1)
-    if isinstance(metadata, dict) and not metadata.get("enabled", True):
-        out.print(
-            f"[red]Error:[/red] Workflow '{_escape_markup(workflow_id)}' is disabled. "
-            f"Enable with: specify workflow enable {_escape_markup(workflow_id)}"
-        )
-        raise typer.Exit(1)
-    return metadata is not None
+    return installed
 
 
 def _resolve_run_owner_root(

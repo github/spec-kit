@@ -981,3 +981,51 @@ class FileHelper:
             with self._deletion_directory(destination.parent, root=root) as parent:
                 plan = self._deletion_plan(destination, recursive=recursive, parent=parent)
                 self._delete_plan(plan, parent=parent)
+
+
+def is_directory_junction(path: Path) -> bool:
+    """Whether ``path`` is a Windows directory junction.
+
+    Symlinks are reported separately by ``Path.is_symlink``. Python 3.12 and
+    later expose ``Path.is_junction``; earlier versions treat a non-symlink
+    reparse point as a junction. This does not follow the path.
+    """
+    checker = getattr(path, "is_junction", None)
+    if checker is not None:
+        try:
+            return bool(checker())
+        except OSError:
+            return False
+    if os.name != "nt":
+        return False
+    try:
+        attributes = getattr(path.lstat(), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT) and not path.is_symlink()
+
+
+def deny_entry_kind(path: Path) -> str:
+    """Classify one path without following links or creating it.
+
+    Returns ``symlink``, ``junction``, ``missing``, ``directory``, or
+    ``other``. Junction detection prefers ``Path.is_junction`` and otherwise
+    uses the reparse-point attribute. Before a directory or other ordinary
+    entry is accepted, ``FileHelper._entry_mode`` validates that entry. A
+    non-symlink reparse point that was not classified as a junction raises
+    ``UnsupportedPathError`` from that check. Only ``FileNotFoundError``
+    means the entry is missing; any other filesystem error propagates.
+    This is deny-mode classification: it does not consult project
+    ``allow_symlinks``.
+    """
+    if path.is_symlink():
+        return "symlink"
+    if is_directory_junction(path):
+        return "junction"
+    try:
+        mode = FileHelper._entry_mode(path)
+    except FileNotFoundError:
+        return "missing"
+    if stat.S_ISDIR(mode):
+        return "directory"
+    return "other"
