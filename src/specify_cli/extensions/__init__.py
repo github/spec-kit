@@ -2673,12 +2673,15 @@ class ExtensionManager:
 
                 try:
                     with FileHelper(self.project_root) as files:
-                        files.iterdir(
-                            dest_dir.relative_to(self.project_root),
-                            select=lambda name: name.endswith(("-config.yml", "-config.local.yml")),
-                        )
-                except FileNotFoundError:
-                    pass
+                        try:
+                            configs = files.iterdir(
+                                dest_dir.relative_to(self.project_root),
+                                select=lambda name: name.endswith(("-config.yml", "-config.local.yml")),
+                            )
+                        except FileNotFoundError:
+                            configs = ()
+                        for config in configs:
+                            files.read_bytes(config)
                 except (OSError, FileHelperError) as exc:
                     raise ValidationError(f"Cannot preserve config for '{manifest.id}': {exc}") from exc
             # Clear any stale backup from a previous remove so that only the

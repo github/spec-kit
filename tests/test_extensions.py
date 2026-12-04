@@ -2292,6 +2292,34 @@ class TestExtensionManager:
         assert manager.registry.is_installed("test-ext")
         assert config_file.read_bytes() == newer_bytes
 
+    def test_force_reinstall_unreadable_config_preserves_install(self, extension_dir, project_dir, monkeypatch):
+        from specify_cli.file_helper import FileHelper
+
+        skills = project_dir / ".claude/skills"
+        skills.mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_dir, "0.1.0")
+        installed = manager.extensions_dir / "test-ext"
+        config = installed / "test-ext-config.local.yml"
+        config.write_bytes(b"custom: true")
+        skill = skills / "speckit-test-ext-hello/SKILL.md"
+        original_skill = skill.read_bytes()
+        original_record = manager.registry.get("test-ext")
+        original_read = FileHelper.read_bytes
+
+        def fail_config_read(helper, path):
+            if Path(path).name == config.name:
+                raise PermissionError("config unreadable")
+            return original_read(helper, path)
+
+        monkeypatch.setattr(FileHelper, "read_bytes", fail_config_read)
+        with pytest.raises(ValidationError, match="config unreadable"):
+            manager.install_from_directory(extension_dir, "0.1.0", force=True)
+        assert manager.registry.get("test-ext") == original_record
+        assert (installed / "extension.yml").is_file()
+        assert skill.read_bytes() == original_skill
+        assert config.read_bytes() == b"custom: true"
+
     def test_force_reinstall_extensionignore_invalid_utf8_preserves_install(
         self, extension_dir, project_dir
     ):
