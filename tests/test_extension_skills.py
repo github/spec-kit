@@ -3297,6 +3297,7 @@ class TestRegistrarSkillOverwriteGuard:
         (preset_source / "commands").mkdir(parents=True)
         (preset_source / "commands/hello.md").write_text("Preset content\n", encoding="utf-8")
         command = "speckit.test-ext.hello"
+        alias = "speckit.test-ext/group.greet"
         (preset_source / "preset.yml").write_text(yaml.safe_dump({
             "schema_version": "1.0",
             "preset": {
@@ -3304,7 +3305,7 @@ class TestRegistrarSkillOverwriteGuard:
             },
             "requires": {"speckit_version": ">=0.1.0"},
             "provides": {"templates": [{
-                "name": command, "type": "command", "file": "commands/hello.md",
+                "name": command, "aliases": [alias], "type": "command", "file": "commands/hello.md",
             }]},
         }), encoding="utf-8")
         presets = PresetManager(project_dir)
@@ -3313,12 +3314,20 @@ class TestRegistrarSkillOverwriteGuard:
         original = skill.read_text(encoding="utf-8")
         assert "Preset content" in original
 
+        alias_skill = project_dir / directory / "speckit-test-ext/group-greet/SKILL.md"
+        original_alias = alias_skill.read_bytes()
+
         _create_init_options(project_dir, ai=active, ai_skills=False)
         extensions = ExtensionManager(project_dir)
-        extensions.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
-        assert command not in extensions.registry.get("test-ext")["registered_commands"].get(active, [])
+        source = _create_extension_dir_with_aliases(temp_dir, "test-ext", [("hello", []), ("other", [alias])])
+        extensions.install_from_directory(source, "1.0.0")
+        registered = extensions.registry.get("test-ext")["registered_commands"].get(active, [])
+        assert command not in registered
+        assert alias not in registered
+        assert alias_skill.read_bytes() == original_alias
         assert extensions.remove("test-ext")
         assert skill.read_text(encoding="utf-8") == original
+        assert alias_skill.read_bytes() == original_alias
 
     @pytest.mark.parametrize("same_cache", [False, True])
     def test_native_registration_preserves_unrelated_skill_link(

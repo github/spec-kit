@@ -712,8 +712,10 @@ class CommandRegistrar:
                 if config.get("extension") != "/SKILL.md" or not isinstance(names, list):
                     continue
                 directory = cls._resolve_agent_dir(owner_agent, config, project_root)
-                if cls._same_lexical_path(directory, dest_file.parent.parent) and any(
-                    isinstance(name, str) and cls._compute_output_name(owner_agent, name, config) == output_name
+                if any(
+                    isinstance(name, str) and cls._same_lexical_path(
+                        directory / cls._compute_output_name(owner_agent, name, config) / "SKILL.md", dest_file
+                    )
                     for name in names
                 ):
                     return False
