@@ -25,6 +25,7 @@ from .composition import (
     validate_runtime_call,
 )
 from .expressions import evaluate_condition, evaluate_expression
+from .expressions.filters import FromJsonError
 
 HALTING = {"paused", "failed", "aborted"}
 EXECUTION_VERSION = 2
@@ -713,11 +714,10 @@ class Execution:
                 return MissingImplementation(error)
             try:
                 result = impl.execute(config, context)
-            except ValueError:
-                # Expression errors can include evaluated input values.
+            except FromJsonError:
                 return StepResult(
                     StepStatus.FAILED,
-                    error="Step execution failed: check the configuration and expression inputs.",
+                    error="from_json: invalid JSON input",
                 )
             expansion = {}
             if kind == "fan-out":

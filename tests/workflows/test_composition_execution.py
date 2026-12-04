@@ -98,29 +98,22 @@ def test_expression_failure_is_a_step_result(
     if succeeds:
         assert state.step_results["parse"]["output"]["value"] == {"value": 1}
     else:
-        assert state.step_results["parse"]["error"] == (
-            "Step execution failed: check the configuration and expression inputs."
-        )
+        assert state.step_results["parse"]["error"] == "from_json: invalid JSON input"
         assert "workflow_failed" not in _logged_events(state)
 
 
-def test_step_value_error_does_not_persist_exception_contents(tmp_path, monkeypatch):
-    secret = "private-value-in-error-message"
-
+def test_unrelated_step_value_error_preserves_exception_handling(tmp_path, monkeypatch):
     class InvalidStep(StepBase):
         type_key = "invalid"
 
         def execute(self, config, context):
-            raise ValueError(secret)
+            raise ValueError("adapter failure")
 
     monkeypatch.setitem(STEP_REGISTRY, "invalid", InvalidStep())
-    state = WorkflowEngine(tmp_path).execute(
-        definition("private-errors", [{"id": "invalid", "type": "invalid"}])
-    )
-    assert state.status == RunStatus.FAILED
-    assert state.step_results["invalid"]["status"] == "failed"
-    for name in ("state.json", "log.jsonl"):
-        assert secret not in (state.runs_dir / name).read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="adapter failure"):
+        WorkflowEngine(tmp_path).execute(
+            definition("adapter-errors", [{"id": "invalid", "type": "invalid"}])
+        )
 
 
 def test_declared_output_and_scope_isolation(tmp_path, probe):
