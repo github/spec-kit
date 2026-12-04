@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-01T00:00:00Z",
+  "updated_at": "2026-12-04T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/presets/catalog.community.json",
   "presets": {
     "a11y-governance": {
@@ -464,32 +464,31 @@
     "intake-authoring-governance": {
       "name": "Intake Authoring Governance",
       "id": "intake-authoring-governance",
-      "version": "0.3.12",
+      "version": "0.3.14",
       "description": "Governs traceable intake CRUD, language-aware requirements collections, bounded public HTTPS sources, and explicitly approved single or series authoring.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance/archive/refs/tags/v0.3.12.zip",
-      "sha256": "109aaa5f2014209695ef9ee3aa4529dfd8be6ea107f077249242ccf5a951bb81",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance/archive/refs/tags/v0.3.14.zip",
+      "sha256": "b70b73e6e096e2bb2e0ccfda63704938d4a9ec4ff815b134c8a892f302d5fc79",
       "homepage": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance/blob/v0.3.12/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance/blob/v0.3.14/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.3"
       },
       "provides": {
         "templates": 13,
-        "commands": 5,
-        "scripts": 9
+        "commands": 5
       },
       "tags": [
         "intake",
         "authoring",
         "requirements",
         "governance",
-        "provenance"
+        "spec-kit"
       ],
       "created_at": "2026-07-22T00:00:00Z",
-      "updated_at": "2026-11-10T00:00:00Z"
+      "updated_at": "2026-12-04T00:00:00Z"
     },
     "intake-review-governance": {
       "name": "Intake Review Governance",
@@ -972,32 +971,31 @@
     "secure-development-assurance-governance": {
       "name": "Secure Development Assurance Governance",
       "id": "secure-development-assurance-governance",
-      "version": "0.1.8",
+      "version": "0.1.11",
       "description": "Validates project-owned secure-development manifest, version, normalized hash, checklist, review, risk, closure, and image-impact evidence without granting human approvals or certifications.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-secure-development-assurance-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-secure-development-assurance-governance/archive/refs/tags/v0.1.8.zip",
-      "sha256": "bce2969fa25b8753199ef40730037fedc7689971e6a54cc3a9da4ef0f64762dc",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-secure-development-assurance-governance/archive/refs/tags/v0.1.11.zip",
+      "sha256": "63a96da44f3095267e662b7ef37c9d407089c4b28242506c2308959f26837142",
       "homepage": "https://github.com/hindermath/spec-kit-preset-secure-development-assurance-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-secure-development-assurance-governance/blob/v0.1.8/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-secure-development-assurance-governance/blob/v0.1.11/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.3"
       },
       "provides": {
         "templates": 2,
-        "commands": 2,
-        "scripts": 2
+        "commands": 2
       },
       "tags": [
-        "security",
-        "governance",
+        "secure-development",
         "assurance",
+        "governance",
         "evidence",
-        "cross-platform"
+        "gsdb"
       ],
       "created_at": "2026-09-10T00:00:00Z",
-      "updated_at": "2026-10-27T00:00:00Z"
+      "updated_at": "2026-12-03T00:00:00Z"
     },
     "security-governance": {
       "name": "Security Governance",

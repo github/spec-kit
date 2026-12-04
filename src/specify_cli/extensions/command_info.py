@@ -240,7 +240,8 @@ def _print_extension_info(ext_info: dict, manager):
         # Same untrusted-value/Rich-markup hazard as `downloads` above, in the
         # same joined string.
         stats.append(f"Stars: {_escape_markup(str(stars))}")
-    if stats:
+    # Community catalog zeroes are placeholders, not measured usage.
+    if stats and not (downloads == 0 and stars == 0):
         _commands.console.print(f"[bold]Statistics:[/bold] {' | '.join(stats)}")
         _commands.console.print()
 

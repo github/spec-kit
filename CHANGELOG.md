@@ -2,6 +2,57 @@
 
 <!-- insert new changelog below this comment -->
 
+## [1.4.8] - 2026-12-04
+
+### Changed
+
+- chore(deps): bump the codeql-action group with 2 updates (#5698)
+- fix(workflows): do not coerce numeric strings when comparing against booleans (#5629)
+- Ignore HTML comment blocks during Markdown section replacement (#5683)
+- docs: add November 2026 newsletter (#5707)
+- Update Intake Authoring Governance preset to v0.3.14 (#5706)
+- Add Checkwright extension to community catalog (#5704)
+- fix(cli): preserve the exact self-upgrade dry-run command (#5675)
+- docs(assess): align decide's needs-clarification step with the assessment guide (#5329)
+- Update Secure Development Assurance Governance preset to v0.1.11 (#5690)
+- Update Spec Status extension to v0.6.0 (#5691)
+- Update DocGuard — CDD Enforcement to v0.51.0 (#5680)
+- docs: add environment variables reference (#5673)
+- Update Superpowers Implementation Bridge extension to v1.4.0 (#5671)
+- fix(workflows): support exponent literals and chained list indexing (#5624)
+- docs: add printable Spec Kit cheat sheet (#5672)
+- fix(presets): tolerate trailing whitespace on command frontmatter fences (#5660)
+- docs: align Chinese README with current process discovery (#5653)
+- test: match the broken workflow package namespace (#5652)
+- fix(junie): stop unrelated prose from suppressing the hook command note (#5602)
+- chore(deps): bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#5596)
+- chore: release 1.4.7, begin 1.4.8.dev0 development (#5670)
+
+## [1.4.7] - 2026-12-02
+
+### Changed
+
+- fix(scripts): emit UTF-8 from the bash feature.json readers (#5594)
+- fix: hide placeholder extension statistics (#5641) (#5642)
+- fix(workflows): escape lone surrogates in to_json output (#5637)
+- fix: emit plain hook context as UTF-8 (#5627) (#5628)
+- feat: announce PowerShell 5.1 deprecation (#5662)
+- feat(docs): generate community integrations directory (#5659)
+- fix(workflows): evaluate chained comparisons pairwise like Python (#5203)
+- feat(docs): generate community extensions directory (#5650)
+- fix(workflows): use project file mode on fresh URL installs (#5613)
+- docs: fix the Oh My Pi workflow configuration link (#5612)
+- fix(presets): tolerate trailing whitespace on the front matter end (#5609)
+- fix(init): remove a new project directory when shared infra fails (#5481)
+- Recompose or retire surviving composed skills on preset removal (#5579)
+- fix(git): keep double quotes in commit messages on PowerShell 5.1 (#5606)
+- fix(extensions): reject historical releases with an unsafe download_url (#5605)
+- fix(hermes): use --format stream-json and always pass -q in build_exec_args (#5604)
+- docs: add spec-kit-codec to community friends (#5598)
+- feat(workflows): add opt-in output_encoding for shell steps (#5542)
+- fix(integrations): accept a UTF-8 BOM when reading integration.json (#5592)
+- chore: release 1.4.6, begin 1.4.7.dev0 development (#5657)
+
 ## [1.4.6] - 2026-12-01
 
 ### Changed

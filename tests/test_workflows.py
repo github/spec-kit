@@ -506,6 +506,34 @@ class TestExpressions:
         assert evaluate_expression("{{ [[1, 2], 3] }}", ctx) == [[1, 2], 3]
         assert evaluate_expression("{{ ['a]', 'b'] }}", ctx) == ["a]", "b"]
 
+    def test_exponent_literals_and_chained_list_indexes(self):
+        from specify_cli.workflows.base import StepContext
+        from specify_cli.workflows.expressions import evaluate_expression
+
+        context = StepContext(inputs={"matrix": [[10, 20], [30, 40]], "label": "1e3"})
+        assert evaluate_expression("{{ -2E+3 }}", context) == -2000.0
+        assert evaluate_expression("{{ inputs.matrix[-1][0] }}", context) == 30
+        assert evaluate_expression("{{ inputs.matrix[-1][1] < 1e2 }}", context) is True
+        assert evaluate_expression("{{ inputs.label == 1e3 }}", context) is False
+        assert evaluate_expression("{{ inputs.matrix[9] }}", context) is None
+
+    @pytest.mark.parametrize(
+        ("expression", "error"),
+        [
+            ("{{ inputs.matrix[0][5] }}", IndexError),
+            ("{{ inputs.scalar[0][1] }}", TypeError),
+            ("{{ inputs .matrix }}", ValueError),
+            ("{{ inputs. matrix }}", ValueError),
+        ],
+    )
+    def test_invalid_index_chains_and_path_syntax_raise(self, expression, error):
+        from specify_cli.workflows.base import StepContext
+        from specify_cli.workflows.expressions import evaluate_expression
+
+        context = StepContext(inputs={"matrix": [[10]], "scalar": "text"})
+        with pytest.raises(error):
+            evaluate_expression(expression, context)
+
     def test_operator_splitting_is_quote_aware(self):
         from specify_cli.workflows.expressions import (
             evaluate_condition,
@@ -1858,11 +1886,7 @@ class TestExpressions:
         assert calls.count("inputs.m") == 1
 
     def test_number_literal_forms(self):
-        """Every number form the former engine read through ``int()``/``float()``.
-
-        A ``.`` makes a float (exponents need one too, as before); a sign and
-        digit-group underscores are allowed.
-        """
+        """A point or exponent makes a float; signs and digit separators are allowed."""
         from specify_cli.workflows.expressions import evaluate_expression
         from specify_cli.workflows.base import StepContext
 
@@ -1878,13 +1902,12 @@ class TestExpressions:
         assert evaluate_expression("{{ [.5, +1] }}", ctx) == [0.5, 1]
 
     def test_malformed_number_literals_are_refused(self):
-        """Forms ``int()``/``float()`` refuse (or, for ``1e3``, the former engine
-        never read as a number) do not lex as one either."""
+        """Malformed numeric literals fail parsing instead of returning data."""
         import pytest
         from specify_cli.workflows.expressions import evaluate_expression
         from specify_cli.workflows.base import StepContext
 
-        for text in ("1__0", "1_", "1e3", "5..", "."):
+        for text in ("1__0", "1_", "1e+", "5..", "."):
             with pytest.raises(ValueError, match="invalid expression"):
                 evaluate_expression("{{ " + text + " }}", StepContext(inputs={}))
 

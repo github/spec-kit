@@ -8,6 +8,8 @@
       href: overview/history.md
     - name: Core Commands
       href: overview/core.md
+    - name: Environment Variables
+      href: env-vars.md
     - name: MCP Server
       href: overview/mcp.md
     - name: Artifacts
@@ -24,6 +26,8 @@
       href: guides/agentic-sdlc.md
     - name: Spec-Driven Development
       href: quickstart.md
+    - name: Cheat Sheet
+      href: cheat-sheet.md
     - name: SDD Command Reference
       href: reference/agentic-sdd.md
     - name: Bug Fixing

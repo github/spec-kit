@@ -73,12 +73,14 @@ the site homepage. Process command references and authentication remain under
 - `overview/history.md` - Project history and stewardship
 - `toc.yml` - Table of contents configuration
 - `overview/core.md` - Core CLI commands and shared project configuration
+- `env-vars.md` - Environment variables for Specify and its helpers
 - `overview/mcp.md` - Experimental local stdio MCP server
 - `overview/artifacts.md` - Artifact inventory and composition reference
 - `reference/authentication.md` - Authentication configuration guide and reference
 - `how-to/local-development.md` - Developing and checking Spec Kit locally
 - `installation.md` - Installation guide
 - `quickstart.md` - Spec-Driven Development walkthrough
+- `cheat-sheet.md` - Printable Spec Kit quick reference
 - `guides/agentic-sdlc.md` - How Spec Kit applies agentic and conventional SDLC practices to itself
 - `guides/bugfix.md` - Bug-fixing walkthrough
 - `guides/assessment.md` - Idea assessment walkthrough

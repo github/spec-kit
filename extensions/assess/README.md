@@ -10,7 +10,7 @@ Discovery answers *"is this worth building?"* Delivery answers *"how do we build
 
 Each idea lives in its own directory under `.specify/assessments/<slug>/`, with one Markdown artifact per stage:
 
-```
+```text
 .specify/assessments/<slug>/
 ├── intake.md      # /speckit-assess-intake   — capture the raw idea
 ├── research.md    # /speckit-assess-research — gather (and challenge with) evidence
@@ -26,8 +26,8 @@ flowchart LR
     A[intake] --> R[research] --> D[define] --> S[shape] --> C{decide}
     C -->|go| SPEC[/"/speckit-specify"/]
     C -->|kill| X[closed, recorded]
-    C -.->|needs-clarification| F[refine named artifact in place]
-    F -.->|then revise decision.md| C
+    C -.->|needs-clarification| F[Supply missing facts and rerun the named stage]
+    F -.->|reassess updated evidence| C
 ```
 
 ## Commands
@@ -52,24 +52,15 @@ Stages are meant to run in order but are not rigidly gated:
 
 ## Resolving clarifications
 
-The normal process is sequential and each command usually runs **once**:
+When `decide` returns `needs-clarification`, read the blocking questions and the
+**Revisit stage** entry in `decision.md`. Supply the missing facts and rerun
+that stage with the same slug so its prompts and evidence conventions apply
+to the new information. Keep sources and confidence tags (`ASSUMPTION` vs cited
+claims). Run `decide` again to reassess once the updated artifacts address the
+blockers.
 
-```text
-intake → research → define → shape → decide
-```
-
-Each stage writes a Markdown artifact under `.specify/assessments/<slug>/`. Those files stay editable. The commands keep their existing output templates: they do not rewrite an earlier artifact or perform that refinement themselves. `[NEEDS CLARIFICATION: …]` markers are gaps in the artifact, not a signal to regenerate the whole stage from scratch.
-
-Resolve them by refining the existing file:
-
-1. **Edit the Markdown directly** (fill in the missing metric, owner, constraint, and so on), or
-2. **Ask the agent in free-form chat** to incorporate the missing information into that artifact.
-
-Then ask whether the new information clears the blocker and to update any downstream wording that depended on it. That includes `decision.md`: you can supply the missing facts and ask the agent to revise the scorecard, rationale, verdict, or handoff. That is artifact refinement, not command iteration.
-
-When you add evidence, keep the source and confidence tags the research stage already uses (`ASSUMPTION` vs cited claims). Do not invent citations.
-
-Rerunning an earlier assessment command is the exception (for example after a wrong slug or a discarded draft), not the default path for answering clarification markers.
+Interactive runs ask before replacing an existing artifact. Automated runs
+refuse to overwrite an existing artifact.
 
 ## Slug Conventions
 
