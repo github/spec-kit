@@ -1,0 +1,311 @@
+"""Owner-only directory creation: FileHelper.create_private_directory and private_mkdtemp."""
+
+import errno
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+
+import pytest
+
+from specify_cli import _file_handles
+from specify_cli import file_helper
+from specify_cli.file_helper import (
+    FileHelper, FileHelperError, PathEscapeError, SymlinkDeniedError, UnsupportedPathError,
+    private_mkdtemp,
+)
+from tests._windows_acl import grant_everyone_inheritable_read, windows_acl
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_create_private_directory_is_owner_only_on_posix(tmp_path):
+    old = os.umask(0)
+    try:
+        with FileHelper(tmp_path) as files:
+            files.create_private_directory("private")
+    finally:
+        os.umask(old)
+    info = (tmp_path / "private").stat()
+    assert stat.S_ISDIR(info.st_mode)
+    assert stat.S_IMODE(info.st_mode) == 0o700
+    assert info.st_uid == os.geteuid()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_create_private_directory_removes_a_directory_that_came_out_shared(tmp_path, monkeypatch):
+    # A filesystem that ignores the creation mode, simulated after the fact.
+    real_mkdir = os.mkdir
+
+    def shared_mkdir(name, mode=0o777, *, dir_fd=None):
+        real_mkdir(name, mode, dir_fd=dir_fd)
+        os.chmod(name, 0o755, dir_fd=dir_fd)
+
+    monkeypatch.setattr(file_helper.os, "mkdir", shared_mkdir)
+    with FileHelper(tmp_path) as files, pytest.raises(PermissionError, match="owner-only"):
+        files.create_private_directory("private")
+    assert not (tmp_path / "private").exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX ownership")
+def test_create_private_directory_removes_a_directory_owned_by_someone_else(tmp_path, monkeypatch):
+    # A filesystem that maps ownership, simulated by a different caller uid.
+    monkeypatch.setattr(file_helper.os, "geteuid", lambda: os.getuid() + 1)
+    with FileHelper(tmp_path) as files, pytest.raises(PermissionError, match="owned by uid"):
+        files.create_private_directory("private")
+    assert not (tmp_path / "private").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory descriptors")
+def test_create_private_directory_leaves_a_directory_swapped_in_after_creation(tmp_path, monkeypatch):
+    real_open = os.open
+
+    def swap_then_open(name, flags, *args, dir_fd=None, **kwargs):
+        if name == "private" and dir_fd is not None:
+            os.rename("private", "moved", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            os.mkdir("private", 0o700, dir_fd=dir_fd)
+        return real_open(name, flags, *args, dir_fd=dir_fd, **kwargs)
+
+    monkeypatch.setattr(file_helper.os, "open", swap_then_open)
+    with FileHelper(tmp_path) as files, pytest.raises(FileHelperError, match="replaced") as raised:
+        files.create_private_directory("private")
+    # The directory now at the name is not the one created, so it is left.
+    assert (tmp_path / "private").is_dir() and (tmp_path / "moved").is_dir()
+    assert any("another process replaced" in note for note in raised.value.__notes__)
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.name == "nt", reason="POSIX modes")
+def test_create_private_directory_survives_a_umask_that_strips_read(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root reads any directory")
+    old = os.umask(0o400)
+    try:
+        with FileHelper(tmp_path) as files:
+            files.create_private_directory("private")
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE((tmp_path / "private").stat().st_mode) == 0o300
+    (tmp_path / "private").chmod(0o700)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+def test_create_private_directory_refuses_a_parent_with_inheritable_allow_entries(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    subprocess.run(
+        ["chmod", "+a", "everyone allow list,search,directory_inherit", str(parent)],
+        check=True, capture_output=True,
+    )
+    probe = parent / "probe"
+    probe.mkdir()
+    if "everyone" not in subprocess.run(
+        ["ls", "-lde", str(probe)], check=True, capture_output=True, text=True,
+    ).stdout:
+        pytest.skip("filesystem did not apply the inheritable ACE")
+    probe.rmdir()
+    try:
+        with FileHelper(parent) as files, pytest.raises(
+            PermissionError, match="inheritable ACL entries allow"
+        ):
+            files.create_private_directory("private")
+        # The refused directory is removed, not left open to others.
+        assert not (parent / "private").exists()
+    finally:
+        subprocess.run(["chmod", "-RN", str(parent)], check=False, capture_output=True)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+def test_create_private_directory_accepts_inherited_deny_only_entries(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    subprocess.run(
+        ["chmod", "+a", "everyone deny delete,directory_inherit", str(parent)],
+        check=True, capture_output=True,
+    )
+    try:
+        with FileHelper(parent) as files:
+            files.create_private_directory("private")
+        assert (parent / "private").is_dir()
+    finally:
+        subprocess.run(["chmod", "-RN", str(parent)], check=False, capture_output=True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows handles")
+def test_windows_private_directory_translates_a_replacement_to_a_file_helper_error(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(_file_handles, "_windows_mode", lambda handle: stat.S_IFREG)
+    with pytest.raises(FileHelperError, match="replaced") as raised:
+        _file_handles._windows_create_private_directory(tmp_path / "private")
+    assert any("Left" in note for note in raised.value.__notes__)
+    assert (tmp_path / "private").is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows handles")
+def test_windows_private_directory_keeps_an_inspection_failure_and_says_it_left_the_directory(
+    tmp_path, monkeypatch
+):
+    def fail(handle):
+        raise OSError(errno.EIO, "inspection failed")
+
+    monkeypatch.setattr(_file_handles, "_windows_mode", fail)
+    with pytest.raises(OSError, match="inspection failed") as raised:
+        _file_handles._windows_create_private_directory(tmp_path / "private")
+    assert raised.value.errno == errno.EIO
+    assert any("delete it before retrying" in note for note in raised.value.__notes__)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows handles")
+def test_windows_private_directory_failing_to_open_the_new_directory_names_it(tmp_path, monkeypatch):
+    kernel, advapi, attributes = _file_handles._windows_security_api()
+
+    class OpenFails:
+        def __getattr__(self, name):
+            return getattr(kernel, name)
+
+        @staticmethod
+        def CreateFileW(*args):
+            return None
+
+    monkeypatch.setattr(
+        _file_handles, "_windows_security_api", lambda: (OpenFails(), advapi, attributes),
+    )
+    with pytest.raises(OSError) as raised:
+        _file_handles._windows_create_private_directory(tmp_path / "private")
+    assert any("could not check it" in note for note in raised.value.__notes__)
+
+
+def test_create_private_directory_refuses_a_dangling_link(tmp_path):
+    try:
+        (tmp_path / "link").symlink_to(tmp_path / "missing", target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Symlink creation unavailable: {exc}")
+    with FileHelper(tmp_path, allow_symlinks=True) as files, pytest.raises(FileExistsError):
+        files.create_private_directory("link")
+    assert not (tmp_path / "missing").exists()
+
+
+def test_create_private_directory_refuses_a_symlinked_parent_by_default(tmp_path):
+    (tmp_path / "real").mkdir()
+    try:
+        (tmp_path / "alias").symlink_to(tmp_path / "real", target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Symlink creation unavailable: {exc}")
+    with FileHelper(tmp_path) as files, pytest.raises(SymlinkDeniedError):
+        files.create_private_directory("alias/private")
+    assert not (tmp_path / "real" / "private").exists()
+
+
+def test_create_private_directory_refuses_an_existing_entry(tmp_path):
+    (tmp_path / "taken").mkdir()
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    with FileHelper(tmp_path) as files:
+        for name in ("taken", "file"):
+            with pytest.raises(FileExistsError):
+                files.create_private_directory(name)
+    assert (tmp_path / "file").read_text(encoding="utf-8") == "x"
+
+
+def test_create_private_directory_needs_its_parent(tmp_path):
+    with FileHelper(tmp_path) as files, pytest.raises(FileNotFoundError):
+        files.create_private_directory("missing/private")
+
+
+def test_create_private_directory_refuses_to_escape_the_root(tmp_path):
+    (tmp_path / "root").mkdir()
+    with FileHelper(tmp_path / "root") as files, pytest.raises(PathEscapeError):
+        files.create_private_directory("../outside")
+    assert not (tmp_path / "outside").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS named streams")
+def test_create_private_directory_refuses_a_named_stream(tmp_path):
+    (tmp_path / "base").mkdir()
+    with FileHelper(tmp_path) as files, pytest.raises(UnsupportedPathError):
+        files.create_private_directory("base:stream")
+
+
+def test_private_mkdtemp_creates_a_new_directory_in_the_temp_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    first = private_mkdtemp(prefix="speckit-test-")
+    second = private_mkdtemp(prefix="speckit-test-")
+    assert first != second
+    for created in (first, second):
+        assert created.parent == tmp_path
+        assert created.name.startswith("speckit-test-")
+        assert created.is_dir() and not any(created.iterdir())
+        if os.name != "nt":
+            assert stat.S_IMODE(created.stat().st_mode) == 0o700
+
+
+def test_private_mkdtemp_skips_a_taken_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    names = iter(["taken", "free"])
+    monkeypatch.setattr(file_helper.secrets, "token_hex", lambda _size: next(names))
+    (tmp_path / "speckit-test-taken").mkdir()
+    assert private_mkdtemp(prefix="speckit-test-") == tmp_path / "speckit-test-free"
+
+
+def test_private_mkdtemp_raises_a_refusal_without_retrying(tmp_path, monkeypatch):
+    # A refusal of the volume or the new directory is not a name collision.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    attempts = []
+
+    def create(self, path):
+        attempts.append(path)
+        error = PermissionError(13, "volume does not keep access-control lists")
+        error.winerror = 5
+        raise error
+
+    monkeypatch.setattr(FileHelper, "create_private_directory", create)
+    with pytest.raises(PermissionError, match="access-control lists"):
+        private_mkdtemp(prefix="speckit-test-")
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize("prefix", ["a/b", "a\\b", "c:", "nul\0"])
+def test_private_mkdtemp_refuses_a_prefix_that_is_not_a_name(prefix):
+    with pytest.raises(PathEscapeError):
+        private_mkdtemp(prefix=prefix)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
+def test_private_mkdtemp_is_owner_only_on_windows_under_a_shared_temp_dir(tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    grant_everyone_inheritable_read(shared)
+    monkeypatch.setattr(tempfile, "tempdir", str(shared))
+    created = private_mkdtemp(prefix="speckit-test-")
+    sid = _file_handles._windows_current_user_sid()
+
+    owner, protected, rules = windows_acl(created)
+    assert owner == sid
+    assert protected
+    assert rules == [f"{sid} Allow FullControl"]
+
+    # Entries created inside by ordinary calls inherit only the owner's entry.
+    (created / "nested").mkdir()
+    (created / "nested" / "file").write_bytes(b"content")
+    for entry in (created / "nested", created / "nested" / "file"):
+        _, _, rules = windows_acl(entry)
+        assert rules == [f"{sid} Allow FullControl"], entry
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows volume flags")
+def test_windows_private_directory_refuses_a_volume_without_persistent_acls(tmp_path, monkeypatch):
+    # FAT and exFAT accept the security descriptor but do not keep it.
+    kernel, advapi, attributes = _file_handles._windows_security_api()
+
+    class NoPersistentAcls:
+        def __getattr__(self, name):
+            return getattr(kernel, name)
+
+        @staticmethod
+        def GetVolumeInformationByHandleW(*args):
+            return True  # flags stay 0
+
+    monkeypatch.setattr(
+        _file_handles, "_windows_security_api", lambda: (NoPersistentAcls(), advapi, attributes),
+    )
+    with pytest.raises(PermissionError, match="does not keep access-control lists"):
+        _file_handles._windows_create_private_directory(tmp_path / "private")
+    assert not (tmp_path / "private").exists()
