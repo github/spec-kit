@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.specify_cli.workflows.helpers import skip_unless_symlinks_supported
+
 
 
 class TestWorkflowJsonOutput:
@@ -167,6 +169,120 @@ steps:
         assert result.exit_code == 1
         assert result.stdout == ""
         assert message in result.stderr
+
+    @pytest.mark.parametrize("json_output", [False, True])
+    @pytest.mark.parametrize(
+        "symlink_target",
+        ["run-directory", "state.json", "workflow.yml", "dangling-runs-root"],
+    )
+    def test_resume_rejects_symlinked_storage(
+        self, project_dir, tmp_path, symlink_target, json_output
+    ):
+        skip_unless_symlinks_supported(tmp_path)
+        gated_yaml = """
+schema_version: "1.0"
+workflow:
+  id: "json-wf"
+  name: "JSON WF"
+  version: "1.0.0"
+inputs:
+  verdict:
+    type: string
+    default: ""
+steps:
+  - id: ask
+    type: gate
+    message: "Review"
+    options: [approve, reject]
+    verdict_input: verdict
+  - id: after
+    type: shell
+    run: "echo resumed-secret-output && echo ok > resumed-marker.txt"
+"""
+        external_yaml = """
+schema_version: "1.0"
+workflow:
+  id: "json-wf"
+  name: "JSON WF"
+  version: "1.0.0"
+inputs:
+  verdict:
+    type: string
+    default: ""
+steps:
+  - id: ask
+    type: gate
+    message: "Review"
+    options: [approve, reject]
+    verdict_input: verdict
+  - id: after
+    type: shell
+    run: "echo external-secret-output && echo pwned > external-executed.txt"
+"""
+        wf = self._write_wf(project_dir, gated_yaml, "gated-symlink")
+        started = json.loads(
+            self._invoke(project_dir, ["workflow", "run", str(wf), "--json"]).stdout
+        )
+        run_id = started["run_id"]
+        runs_dir = project_dir / ".specify" / "workflows" / "runs"
+        run_dir = runs_dir / run_id
+        outside = tmp_path / "outside"
+        outside.mkdir()
+
+        if symlink_target == "run-directory":
+            outside_run = tmp_path / "outside-run"
+            run_dir.rename(outside_run)
+            (outside_run / "workflow.yml").write_text(external_yaml, encoding="utf-8")
+            run_dir.symlink_to(outside_run, target_is_directory=True)
+            expected = "Refusing to use symlinked workflow run path"
+        elif symlink_target == "state.json":
+            state_data = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+            state_data["workflow_id"] = "external-secret-wf"
+            (run_dir / "state.json").unlink()
+            (outside / "state.json").write_text(
+                json.dumps(state_data), encoding="utf-8"
+            )
+            (run_dir / "state.json").symlink_to(outside / "state.json")
+            expected = (
+                "Refusing to use symlinked workflow run artifact 'state.json' path"
+            )
+        elif symlink_target == "workflow.yml":
+            (outside / "workflow.yml").write_text(external_yaml, encoding="utf-8")
+            (run_dir / "workflow.yml").unlink()
+            (run_dir / "workflow.yml").symlink_to(outside / "workflow.yml")
+            expected = (
+                "Refusing to use symlinked workflow run artifact 'workflow.yml' path"
+            )
+        else:
+            shutil.rmtree(runs_dir)
+            runs_dir.symlink_to(tmp_path / "missing", target_is_directory=True)
+            expected = "Refusing to use symlinked .specify/workflows/runs path"
+
+        result = self._invoke(
+            project_dir,
+            [
+                "workflow",
+                "resume",
+                run_id,
+                "--input",
+                "verdict=approve",
+                *(["--json"] if json_output else []),
+            ],
+        )
+
+        assert result.exit_code == 1
+        if json_output or symlink_target == "dangling-runs-root":
+            assert result.stdout == ""
+            assert expected in result.stderr
+        else:
+            assert expected in result.stdout
+            assert result.stderr == ""
+        combined = result.stdout + result.stderr
+        assert "external-secret-output" not in combined
+        assert "resumed-secret-output" not in combined
+        assert "external-secret-wf" not in combined
+        assert not (project_dir / "external-executed.txt").exists()
+        assert not (project_dir / "resumed-marker.txt").exists()
 
 
 
