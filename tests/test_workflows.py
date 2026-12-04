@@ -448,6 +448,103 @@ class TestExpressions:
                 ctx,
             )
 
+    def test_or_returns_operand_values_like_python(self):
+        """`or` hands back the first truthy operand's value, not a boolean, so
+        `{{ inputs.retries or 3 }}` is `3`, exactly as in Python."""
+        from specify_cli.workflows.expressions import evaluate_expression
+        from specify_cli.workflows.base import StepContext
+
+        ctx = StepContext(inputs={"retries": 0, "name": ""})
+        assert evaluate_expression("{{ inputs.retries or 3 }}", ctx) == 3
+        assert evaluate_expression("{{ inputs.name or 'unnamed' }}", ctx) == "unnamed"
+        assert evaluate_expression("{{ 0 or 3 }}", ctx) == 3
+        assert evaluate_expression("{{ '' or 'd' }}", ctx) == "d"
+        assert evaluate_expression("{{ [] or 'd' }}", ctx) == "d"
+        # When no operand decides, the last operand's value is the result.
+        assert evaluate_expression("{{ '' or 0 }}", ctx) == 0
+
+    def test_and_returns_operand_values_like_python(self):
+        """`and` hands back the first falsy operand's value, or the last
+        operand's value when every operand is truthy, as in Python."""
+        from specify_cli.workflows.expressions import evaluate_expression
+        from specify_cli.workflows.base import StepContext
+
+        ctx = StepContext()
+        assert evaluate_expression("{{ 'a' and 'b' }}", ctx) == "b"
+        assert evaluate_expression("{{ 0 and 'b' }}", ctx) == 0
+        assert evaluate_expression("{{ 2 and 7 }}", ctx) == 7
+        assert evaluate_expression("{{ '' and 0 }}", ctx) == ""
+
+    def test_rendered_command_line_keeps_operand_values(self):
+        """A default inside a command line renders the value, not `True`."""
+        from specify_cli.workflows.expressions import evaluate_expression
+        from specify_cli.workflows.base import StepContext
+
+        ctx = StepContext()
+        assert evaluate_expression(
+            "retry --attempts {{ inputs.retries or 3 }} --tag demo", ctx
+        ) == "retry --attempts 3 --tag demo"
+
+    def test_condition_normalizes_and_or_operand_values(self):
+        """A condition coerces the value `and`/`or` return like any result,
+        string normalization included, so a deciding `'false'` reads false."""
+        from specify_cli.workflows.expressions import evaluate_condition, evaluate_expression
+        from specify_cli.workflows.base import StepContext
+
+        ctx = StepContext()
+        assert evaluate_expression("{{ 'false' or 'fallback' }}", ctx) == "false"
+        assert evaluate_condition("{{ 'false' or 'fallback' }}", ctx) is False
+        assert evaluate_condition("{{ inputs.missing or 'run' }}", ctx) is True
+
+    def test_and_final_operand_is_not_truth_tested(self):
+        """`and` returns the last operand's value without calling `bool()` on
+        it, as in Python, so a value whose `__bool__` raises still comes out."""
+        from specify_cli.workflows.expressions import evaluate_expression
+        from specify_cli.workflows.base import StepContext
+        from specify_cli.workflows.expressions.filters import (
+            register_custom_filter,
+            unregister_custom_filter,
+        )
+
+        class Boolless(str):
+            def __bool__(self):
+                raise TypeError("__bool__ raises on this value")
+
+        register_custom_filter("raises", lambda value: Boolless(value))
+        try:
+            ctx = StepContext(inputs={"value": "rendered"})
+            assert evaluate_expression(
+                "{{ true and (inputs.value | raises) }}", ctx
+            ) == "rendered"
+            # A deciding operand is still truth-tested, as in Python.
+            with pytest.raises(TypeError, match="__bool__ raises"):
+                evaluate_expression("{{ (inputs.value | raises) and 'x' }}", ctx)
+        finally:
+            unregister_custom_filter("raises")
+
+    def test_or_final_operand_is_not_truth_tested(self):
+        """`or` likewise returns the last operand's value without a truth test
+        when no earlier operand decides."""
+        from specify_cli.workflows.expressions import evaluate_expression
+        from specify_cli.workflows.base import StepContext
+        from specify_cli.workflows.expressions.filters import (
+            register_custom_filter,
+            unregister_custom_filter,
+        )
+
+        class Boolless(str):
+            def __bool__(self):
+                raise TypeError("__bool__ raises on this value")
+
+        register_custom_filter("raises", lambda value: Boolless(value))
+        try:
+            ctx = StepContext(inputs={"value": "rendered"})
+            assert evaluate_expression(
+                "{{ false or (inputs.value | raises) }}", ctx
+            ) == "rendered"
+        finally:
+            unregister_custom_filter("raises")
+
     def test_list_literal_preserves_quoted_commas(self):
         from specify_cli.workflows.expressions import evaluate_expression
         from specify_cli.workflows.base import StepContext
