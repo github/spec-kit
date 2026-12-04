@@ -762,6 +762,75 @@ _MDC_INDENTED_AND_TOP_LEVEL_FALSE_REPAIRED = (
     "---\ndescription: |\n  Disabled example:\n    alwaysApply: false\n"
     "alwaysApply: true\n---\n"
 )
+_MDC_ROOT_KEY_CASES = [
+    pytest.param(
+        _MDC_INDENTED_TRUE_ONLY,
+        _MDC_INDENTED_TRUE_ONLY_REPAIRED,
+        id="indented-true-only",
+    ),
+    pytest.param(
+        _MDC_INDENTED_AND_TOP_LEVEL_FALSE,
+        _MDC_INDENTED_AND_TOP_LEVEL_FALSE_REPAIRED,
+        id="indented-and-top-level-false",
+    ),
+    pytest.param(
+        "---\n  description: Rules\n  alwaysApply: true\n---\n\nUser notes\n",
+        "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="indented-root-true",
+    ),
+    pytest.param(
+        "---\n  description: Rules\n  alwaysApply: false\n---\n\nUser notes\n",
+        "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="indented-root-false",
+    ),
+    pytest.param(
+        "---\n  description: Rules\n---\n\nUser notes\n",
+        "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="indented-root-missing",
+    ),
+    pytest.param(
+        "---\n  description: |\n    Cursor reads this key:\n      alwaysApply: true\n"
+        "---\n\nUser notes\n",
+        "---\n  description: |\n    Cursor reads this key:\n      alwaysApply: true\n"
+        "  alwaysApply: true\n---\n",
+        id="indented-root-and-block-scalar",
+    ),
+    pytest.param(
+        "---\n&rules\n  description: Rules\n  alwaysApply: false\n---\n\nUser notes\n",
+        "---\n&rules\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="anchored-root-false",
+    ),
+    pytest.param(
+        "---\n!!map\n  description: Rules\n  alwaysApply: true\n---\n\nUser notes\n",
+        "---\n!!map\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="tagged-root-true",
+    ),
+    pytest.param(
+        "---\n&description description: |\n  Rules\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\n&description description: |\n  Rules\nalwaysApply: true\n---\n",
+        id="anchored-first-key-false",
+    ),
+    pytest.param(
+        "---\n!!str description: |\n  Rules\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\n!!str description: |\n  Rules\nalwaysApply: true\n---\n",
+        id="tagged-first-key-false",
+    ),
+    pytest.param(
+        "---\n# example |\n  description: Rules\n  alwaysApply: false\n---\n\nUser notes\n",
+        "---\n# example |\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="comment-with-indicator-false",
+    ),
+    pytest.param(
+        '---\n? "custom\n  key: value"\n: Rules\n---\n\nUser notes\n',
+        '---\n? "custom\n  key: value"\n: Rules\nalwaysApply: true\n---\n',
+        id="multiline-quoted-key-missing",
+    ),
+    pytest.param(
+        '---\n{\n  description: "foo | #baz",\n    alwaysApply: false\n}\n---\n\nUser notes\n',
+        '---\n{\n  description: "foo | #baz",\n    alwaysApply: true\n}\n---\n',
+        id="flow-mapping-quoted-indicator-false",
+    ),
+]
 
 
 class TestPlanDiscovery:
@@ -873,17 +942,9 @@ class TestMdcFrontmatter:
 
     @requires_bash
     @pytest.mark.parametrize(
-        ("existing", "expected_frontmatter"),
-        [
-            (_MDC_INDENTED_TRUE_ONLY, _MDC_INDENTED_TRUE_ONLY_REPAIRED),
-            (
-                _MDC_INDENTED_AND_TOP_LEVEL_FALSE,
-                _MDC_INDENTED_AND_TOP_LEVEL_FALSE_REPAIRED,
-            ),
-        ],
-        ids=["indented-true-only", "indented-and-top-level-false"],
+        ("existing", "expected_frontmatter"), _MDC_ROOT_KEY_CASES
     )
-    def test_bash_script_ignores_indented_always_apply(
+    def test_bash_script_repairs_only_root_always_apply(
         self, tmp_path, existing, expected_frontmatter
     ):
         project = tmp_path / "project"
@@ -949,17 +1010,9 @@ class TestMdcFrontmatter:
 
     @pytest.mark.skipif(POWERSHELL is None, reason="PowerShell not available")
     @pytest.mark.parametrize(
-        ("existing", "expected_frontmatter"),
-        [
-            (_MDC_INDENTED_TRUE_ONLY, _MDC_INDENTED_TRUE_ONLY_REPAIRED),
-            (
-                _MDC_INDENTED_AND_TOP_LEVEL_FALSE,
-                _MDC_INDENTED_AND_TOP_LEVEL_FALSE_REPAIRED,
-            ),
-        ],
-        ids=["indented-true-only", "indented-and-top-level-false"],
+        ("existing", "expected_frontmatter"), _MDC_ROOT_KEY_CASES
     )
-    def test_powershell_script_ignores_indented_always_apply(
+    def test_powershell_script_repairs_only_root_always_apply(
         self, tmp_path, existing, expected_frontmatter
     ):
         project = tmp_path / "project"

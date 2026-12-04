@@ -303,10 +303,70 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             "---\ndescription: |\n  Disabled example:\n    alwaysApply: false\n"
             "alwaysApply: true\n---\n",
         ),
+        (
+            "---\n  description: Rules\n  alwaysApply: true\n---\n\n# Rules\n",
+            "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n  description: Rules\n  alwaysApply: false\n---\n\n# Rules\n",
+            "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n  description: Rules\n---\n\n# Rules\n",
+            "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n  description: |\n    Cursor reads this key:\n      alwaysApply: true\n"
+            "---\n\n# Rules\n",
+            "---\n  description: |\n    Cursor reads this key:\n      alwaysApply: true\n"
+            "  alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n&rules\n  description: Rules\n  alwaysApply: false\n---\n\n# Rules\n",
+            "---\n&rules\n  description: Rules\n  alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n!!map\n  description: Rules\n  alwaysApply: true\n---\n\n# Rules\n",
+            "---\n!!map\n  description: Rules\n  alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n&description description: |\n  Rules\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\n&description description: |\n  Rules\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n!!str description: |\n  Rules\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\n!!str description: |\n  Rules\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n# example |\n  description: Rules\n  alwaysApply: false\n---\n\n# Rules\n",
+            "---\n# example |\n  description: Rules\n  alwaysApply: true\n---\n",
+        ),
+        (
+            '---\n? "custom\n  key: value"\n: Rules\n---\n\n# Rules\n',
+            '---\n? "custom\n  key: value"\n: Rules\nalwaysApply: true\n---\n',
+        ),
+        (
+            '---\n{\n  description: "foo | #baz",\n    alwaysApply: false\n}\n---\n\n# Rules\n',
+            '---\n{\n  description: "foo | #baz",\n    alwaysApply: true\n}\n---\n',
+        ),
     ],
-    ids=["indented-true-only", "indented-and-top-level-false"],
+    ids=[
+        "indented-true-only",
+        "indented-and-top-level-false",
+        "indented-root-true",
+        "indented-root-false",
+        "indented-root-missing",
+        "indented-root-and-block-scalar",
+        "anchored-root-false",
+        "tagged-root-true",
+        "anchored-first-key-false",
+        "tagged-first-key-false",
+        "comment-with-indicator-false",
+        "multiline-quoted-key-missing",
+        "flow-mapping-quoted-indicator-false",
+    ],
 )
-def test_python_mdc_frontmatter_ignores_indented_key_matching_bash(
+def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
     tmp_path: Path, existing: str, expected_frontmatter: str
 ) -> None:
     mdc = ".cursor/rules/specify-rules.mdc"
