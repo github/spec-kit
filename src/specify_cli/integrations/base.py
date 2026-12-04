@@ -1059,6 +1059,39 @@ class IntegrationBase(ABC):
         return created
 
     @staticmethod
+    def command_ref_marker(command_id: str) -> str | None:
+        """Return the ``__SPECKIT_COMMAND_<NAME>__`` marker for a command id.
+
+        Lets a command that only becomes known at run time (for example a
+        hook command from ``extensions.yml``) use the same marker as content
+        resolved at install time: ``speckit.git.commit`` becomes
+        ``__SPECKIT_COMMAND_GIT_COMMIT__``.
+
+        Returns ``None`` when the id would not survive a round trip through
+        the marker: not a ``speckit.`` command, an upper-case letter or ``_``
+        in the id, or an empty segment.
+        """
+        stem = command_id.strip()
+        if not stem.startswith("speckit."):
+            return None
+        stem = stem[len("speckit.") :]
+        if stem != stem.lower() or "_" in stem or not all(stem.split(".")):
+            return None
+        name = stem.upper().replace(".", "_")
+        if not re.fullmatch(r"[A-Z][A-Z0-9_-]*", name):
+            return None
+        return f"__SPECKIT_COMMAND_{name}__"
+
+    RUNTIME_COMMAND_REF = "__SPECKIT_COMMAND_{command}__"
+
+    @staticmethod
+    def resolve_runtime_command_ref(content: str, prefix: str = "/") -> str:
+        """Render the marker whose command name is filled in at run time."""
+        return content.replace(
+            IntegrationBase.RUNTIME_COMMAND_REF, prefix + "{command}"
+        )
+
+    @staticmethod
     def resolve_command_refs(
         content: str, separator: str = ".", prefix: str = "/"
     ) -> str:
@@ -1078,7 +1111,14 @@ class IntegrationBase(ABC):
 
         *prefix* defaults to ``"/"`` but may be ``"$"`` for agents whose
         native skills invocation uses dollar-prefixed chat commands.
+
+        ``__SPECKIT_COMMAND_{command}__`` is the same marker for a command
+        that is only known at run time, such as a hook command read from
+        ``extensions.yml``. Its name part is a ``{command}`` placeholder that
+        the agent fills in, so it resolves to *prefix* followed by
+        ``{command}``.
         """
+        content = IntegrationBase.resolve_runtime_command_ref(content, prefix)
         return re.sub(
             r"__SPECKIT_COMMAND_([A-Z][A-Z0-9_-]*)__",
             lambda m: prefix

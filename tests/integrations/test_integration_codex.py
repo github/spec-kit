@@ -3,6 +3,7 @@
 import shutil
 import subprocess
 import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -204,6 +205,225 @@ class TestCodexHookCommandNote:
         assert "For each executable hook" not in lines[note_line_idx], (
             "Note and instruction must not be on the same line"
         )
+
+
+class TestCodexHookInvocationPrefix:
+    """Hook invocation lines must use Codex's ``$`` prefix (issue 4954)."""
+
+    @staticmethod
+    def _assert_dollar_hook_lines(content):
+        assert "`/{command}`" not in content
+        # Both before/after hook sections must render every invocation.
+        for label in ("Command", "To execute", "Executing"):
+            assert content.count(f"{label}: `${{command}}`") == 2, label
+        # Runtime command identifiers must remain data, without a prefix.
+        assert content.count("EXECUTE_COMMAND: {command}") == 2
+
+    @pytest.mark.parametrize(
+        "command",
+        ["analyze", "checklist", "clarify", "constitution", "converge",
+         "implement", "plan", "specify", "tasks"],
+    )
+    def test_core_skill_hook_lines_use_dollar_prefix(self, tmp_path, command):
+        integration = get_integration("codex")
+        manifest = IntegrationManifest("codex", tmp_path)
+        integration.setup(tmp_path, manifest, script_type="sh")
+
+        skill = tmp_path / f".agents/skills/speckit-{command}/SKILL.md"
+        self._assert_dollar_hook_lines(skill.read_text(encoding="utf-8"))
+
+    @pytest.mark.parametrize(
+        ("extension", "command"),
+        [("bug", "assess"), ("bug", "fix"), ("bug", "test"),
+         ("github", "taskstoissues")],
+    )
+    def test_bundled_extension_skill_hook_lines_use_dollar_prefix(
+        self, tmp_path, extension, command
+    ):
+        from specify_cli import save_init_options
+        from specify_cli.extensions import ExtensionManager
+
+        (tmp_path / ".specify").mkdir()
+        save_init_options(tmp_path, {"ai": "codex", "ai_skills": True, "script": "sh"})
+        ext_dir = Path(__file__).resolve().parents[2] / "extensions" / extension
+        ExtensionManager(tmp_path).install_from_directory(ext_dir, "999.0.0")
+
+        skill = tmp_path / f".agents/skills/speckit-{extension}-{command}/SKILL.md"
+        self._assert_dollar_hook_lines(skill.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _make_hook_preset(tmp_path, command):
+        """Preset that overrides ``command`` with a body holding a hook line."""
+        preset = tmp_path / "preset"
+        (preset / "commands").mkdir(parents=True)
+        (preset / f"commands/{command}.md").write_text(
+            "---\ndescription: Preset command\n---\n\n"
+            "Preset body.\nTo execute: `/{command}`\n",
+            encoding="utf-8",
+        )
+        (preset / "preset.yml").write_text(
+            "schema_version: '1.0'\n"
+            "preset: {id: hook-preset, name: Hook Preset, version: 1.0.0,"
+            " description: Test}\n"
+            "requires: {speckit_version: '>=0.1.0'}\n"
+            "provides:\n"
+            "  templates:\n"
+            f"    - {{type: command, name: {command},"
+            f" file: commands/{command}.md}}\n",
+            encoding="utf-8",
+        )
+        return preset
+
+    def test_preset_override_and_restore_use_dollar_prefix(self, tmp_path):
+        from specify_cli import save_init_options
+        from specify_cli.presets import PresetManager
+
+        project = tmp_path / "project"
+        integration = get_integration("codex")
+        integration.setup(project, IntegrationManifest("codex", project), script_type="sh")
+        (project / ".specify").mkdir(exist_ok=True)
+        save_init_options(project, {"ai": "codex", "ai_skills": True, "script": "sh"})
+
+        preset = self._make_hook_preset(tmp_path, "speckit.specify")
+        skill = project / ".agents/skills/speckit-specify/SKILL.md"
+        manager = PresetManager(project)
+
+        manager.install_from_directory(preset, "999.0.0")
+        overridden = skill.read_text(encoding="utf-8")
+        assert "Preset body." in overridden
+        assert "To execute: `${command}`" in overridden
+        assert "`/{command}`" not in overridden
+
+        manager.remove("hook-preset")
+        restored = skill.read_text(encoding="utf-8")
+        assert "Preset body." not in restored
+        self._assert_dollar_hook_lines(restored)
+
+    def test_project_override_over_preset_uses_dollar_prefix(self, tmp_path):
+        from specify_cli import save_init_options
+        from specify_cli.presets import PresetManager
+
+        project = tmp_path / "project"
+        integration = get_integration("codex")
+        integration.setup(project, IntegrationManifest("codex", project), script_type="sh")
+        (project / ".specify").mkdir(exist_ok=True)
+        save_init_options(project, {"ai": "codex", "ai_skills": True, "script": "sh"})
+        overrides = project / ".specify/templates/overrides"
+        overrides.mkdir(parents=True)
+        (overrides / "speckit.specify.md").write_text(
+            "---\ndescription: Project override\n---\n\n"
+            "Override body.\nTo execute: `/{command}`\n",
+            encoding="utf-8",
+        )
+
+        PresetManager(project).install_from_directory(
+            self._make_hook_preset(tmp_path, "speckit.specify"), "999.0.0"
+        )
+
+        content = (project / ".agents/skills/speckit-specify/SKILL.md").read_text(
+            encoding="utf-8"
+        )
+        assert "Override body." in content
+        assert "To execute: `${command}`" in content
+        assert "`/{command}`" not in content
+
+    def test_extension_skill_restore_after_preset_uses_dollar_prefix(self, tmp_path):
+        from specify_cli import save_init_options
+        from specify_cli.extensions import ExtensionManager
+        from specify_cli.presets import PresetManager
+
+        project = tmp_path / "project"
+        (project / ".specify").mkdir(parents=True)
+        save_init_options(project, {"ai": "codex", "ai_skills": True, "script": "sh"})
+        bug = Path(__file__).resolve().parents[2] / "extensions" / "bug"
+        ExtensionManager(project).install_from_directory(bug, "999.0.0")
+        skill = project / ".agents/skills/speckit-bug-fix/SKILL.md"
+        manager = PresetManager(project)
+
+        manager.install_from_directory(
+            self._make_hook_preset(tmp_path, "speckit.bug.fix"), "999.0.0"
+        )
+        assert "Preset body." in skill.read_text(encoding="utf-8")
+
+        manager.remove("hook-preset")
+        restored = skill.read_text(encoding="utf-8")
+        assert "Preset body." not in restored
+        self._assert_dollar_hook_lines(restored)
+
+    def test_upgrade_repairs_skills_installed_with_slash_prefix(
+        self, tmp_path, monkeypatch
+    ):
+        from typer.testing import CliRunner
+
+        from specify_cli import app
+        from specify_cli.integrations.base import IntegrationBase, SkillsIntegration
+        from specify_cli.integrations.codex import CodexIntegration
+
+        project = tmp_path / "project"
+        project.mkdir()
+        monkeypatch.chdir(project)
+        runner = CliRunner()
+        skill = project / ".agents/skills/speckit-specify/SKILL.md"
+
+        # Install the way Codex rendered skills before this fix: the hook
+        # blocks carried a slash, and nothing rewrote it for Codex.
+        with monkeypatch.context() as before_fix:
+            before_fix.setattr(
+                CodexIntegration,
+                "post_process_skill_content",
+                SkillsIntegration.post_process_skill_content,
+            )
+            before_fix.setattr(
+                IntegrationBase,
+                "resolve_runtime_command_ref",
+                staticmethod(
+                    lambda content, prefix="/": content.replace(
+                        IntegrationBase.RUNTIME_COMMAND_REF, "/{command}"
+                    )
+                ),
+            )
+            result = runner.invoke(
+                app,
+                ["init", "--here", "--integration", "codex", "--script", "sh",
+                 "--ignore-agent-tools"],
+            )
+            assert result.exit_code == 0, result.output
+        assert "To execute: `/{command}`" in skill.read_text(encoding="utf-8")
+
+        result = runner.invoke(app, ["integration", "upgrade", "codex"])
+
+        assert result.exit_code == 0, result.output
+        self._assert_dollar_hook_lines(skill.read_text(encoding="utf-8"))
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "See https://example.com/docs and `https://example.com/{command}`.\n",
+            "Write to /tmp/x or `/tmp/x`.\n",
+            "Paths like `/{command}/sub` are not hook invocations.\n",
+            "A bare /{command} is not a backtick-wrapped invocation.\n",
+            "Other commands such as `/speckit.plan` remain unchanged.\n",
+            "EXECUTE_COMMAND: {command}\n",
+        ],
+        ids=["url", "absolute-path", "placeholder-path", "bare-placeholder",
+             "other-command", "runtime-id"],
+    )
+    def test_other_slashes_are_left_alone(self, content):
+        result = get_integration("codex").post_process_skill_content(content)
+        assert result == content
+
+    def test_slash_agent_hook_lines_are_unchanged(self, tmp_path):
+        integration = get_integration("claude")
+        manifest = IntegrationManifest("claude", tmp_path)
+        integration.setup(tmp_path, manifest, script_type="sh")
+
+        content = (tmp_path / ".claude/skills/speckit-specify/SKILL.md").read_text(
+            encoding="utf-8"
+        )
+        for label in ("Command", "To execute", "Executing"):
+            assert content.count(f"{label}: `/{{command}}`") == 2, label
+        assert content.count("EXECUTE_COMMAND: {command}") == 2
+        assert "`${command}`" not in content
 
 
 _COMMAND_STEP = (CommandStep, {"command": "speckit.plan", "input": {"args": "body"}})
