@@ -282,3 +282,30 @@ gate) or failed.
 - [Expressions](expressions.md)
 - [Catalog schemas](catalogs.md)
 - [Step Python API reference](../workflow-steps/api.md)
+
+### Isolated call execution
+
+A `type: workflow` step can select `execution: {mode: subprocess,
+project_root: ...}`; omission or `{mode: in-process}` preserves same-process
+execution. Only isolated bindings add execution metadata. Source lookup and
+execution directories remain separate, and all child occurrence checkpoints
+belong to the root run. Structural positions and per-attempt identities bind
+the private transport to that subtree; reporting aliases are not transport IDs.
+
+The common occurrence runner validates a transition, checkpoints it in the
+parent, and emits its lifecycle notification before acknowledging the worker.
+A worker cannot start the next effect until that acknowledgement arrives.
+Bind and expand are first attachments; existing binding/template/child metadata
+cannot be replaced by changing the operation label or omitting children. Rebind
+changes only explicit private inputs. The parent independently acquires and
+checks proposed native root identities before accepting a new isolated binding.
+Continuing historical bindings without identities refuse resume before any
+input/state/log mutation; read-only inspection and completed-scope replay remain
+available. Identity-bearing checkpoints use execution version 4.
+Nested workers proxy acknowledgements to the same writer. A failed checkpoint
+poisons that writer and withholds acknowledgement. Final outputs alone never
+replace intermediate progress. Memory-only exception unwinding retains its
+existing non-durable meaning. Private input mutations, including a retry gate
+consuming its verdict, cross the same checkpoint boundary without re-resolving
+defaults. See [isolated workflow calls](../workflow-steps/types.md#isolated-workflow-calls)
+for configuration, exception, startup and containment limits.

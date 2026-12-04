@@ -681,8 +681,9 @@ return value. No separate child run is created.
 and call-boundary contract failures, such as an unavailable target, invalid
 mapped input, cycle, depth limit, or invalid declared output. It does not catch
 step exceptions, expression errors (including `from_json` errors in `input:` or
-`outputs:`), interruptions, or checkpoint failures; those propagate exactly as
-they do at the root. An unavailable step implementation is terminal where the
+`outputs:`), interruptions, or checkpoint failures. Same-process calls preserve
+root exception behavior; isolated exception categories are described below.
+An unavailable step implementation is terminal where the
 step occurs; at a workflow call it is a reported child failure, whether it is
 detected while binding the target or later. Pauses and explicit aborts always
 stop execution.
@@ -763,3 +764,169 @@ target resolution and binding.
 - [Overlays and workflow slots](../workflows/overlays.md)
 - [Developing custom step packages](developing.md#custom-step-packages)
 - [Step management CLI](cli.md#step-management)
+
+## Isolated workflow calls
+
+A workflow call runs in the current process by default. To give a child workflow
+its own Python process and project directory, opt in on that call:
+
+```yaml
+- id: bootstrap-project
+  type: workflow
+  workflow: project-bootstrap
+  execution:
+    mode: subprocess
+    project_root: "{{ inputs.project_directory }}"
+    timeout: 600
+  input:
+    description: "{{ inputs.description }}"
+```
+
+`execution` accepts a literal `mode: in-process` with no other keys, or
+`mode: subprocess` with a required `project_root` and optional `timeout`.
+Unknown keys, null values, and expression-valued modes/timeouts are errors.
+The timeout is a finite positive number of seconds; omission sets no overall
+deadline. The root must resolve to a nonempty string naming an existing
+directory. Relative roots use the caller's project directory. There is no
+home or environment expansion, implicit directory creation, or fallback to cwd.
+Symlink/junction traversal and ambiguous Windows relative roots are refused.
+Selection walks opened directory objects without following links, including
+components before `..`. Both source and execution roots retain native references
+through checkpoint and launch. Each binding stores separate tagged filesystem
+identities: POSIX device/inode and available birth time, or a selected Windows
+volume/file-ID scheme. The parent independently verifies worker-proposed roots
+before checkpoint/ACK; startup verifies both roles and the actual cwd before
+loading workload plugins. Unsupported native traversal/identity capabilities
+fail explicitly. This strict boundary does not change init's trusted root aliases.
+
+Workflow lookup, overlays, custom steps/functions, and companion assets stay
+with the source project, even when the execution directory is empty. Framework
+definition/manifest reads, Python source imports in owned package namespaces and
+read-only resource APIs use retained source directories. These references do not
+freeze file contents. Logical `workflow_dir`, `SPECKIT_WORKFLOW_DIR`, `__file__`,
+`resource_path` and `as_file` paths keep their original writable source semantics.
+Direct I/O through those paths and explicit resource write/update operations are
+trusted workload operations outside this read guarantee; no copies or copy-back
+are involved. Unrelated imports keep their ordinary Python behavior. Installed
+integrations load freshly from the execution project and must pass its usual
+trust and hash checks. An `integration: auto` child input reads that project's
+integration configuration. Inputs and outputs retain the same private-scope
+contract as other workflow calls.
+
+Native extension module discovery stays within the selected package, but CPython
+loads the primary native binary from its logical pathname through
+`ExtensionFileLoader`. That OS load is not protected against pathname replacement; native dependency loading
+also follows normal OS rules. Unregistering a package removes Python
+registrations, not native libraries or their static state, and does not promise
+native hot reload.
+
+The effective home for user configuration and integration trust is made absolute
+before changing directory and inherited by nested workers. This includes the
+platform default when no home override is set. Ambiguous drive-relative or
+root-relative Windows homes are refused. Other tool configuration remains
+inherited; the boundary does not filter the environment to a whitelist.
+
+The subprocess boundary isolates cwd, streams, Python registries, and other
+process state. This permits a fan-out to call a bootstrap workflow for each
+precreated project directory; the bootstrap can run the ordinary `init` step
+before its downstream steps. `init` and fan-out scheduling retain their existing
+behavior. Same-process calls retain their existing process-global constraints.
+Worker stdin and workload subprocess stdin receive EOF. An undecided isolated
+`gate` must declare `verdict_input` and explicitly map that input from a root
+resume input through every enclosing workflow call. Optional root inputs may
+be declared without defaults and mapped with `default('')`; reachability does
+not create an input value. An empty mapped verdict
+pauses; resume with a new root verdict to continue. Retry consumes the private
+verdict and pauses again, without repeating completed effects. A fixed nonempty
+verdict can decide a gate immediately, including an approving choice with
+`on_reject: retry`; a fixed rejecting retry still needs a resumable mapping.
+Unmapped or fixed-empty decision paths and gates inside inherited fan-out scopes
+fail with an actionable configuration error. Move batch gates before or after
+fan-out. Completed gates replay without asking for another decision.
+
+Isolation itself persists only the parent run. An independent workflow explicitly
+started by a workload receives its own run identity; the parent identity is
+control data and is not exported as `SPECKIT_WORKFLOW_RUN_ID`.
+New checkpoints containing isolated-call configuration or identity-bearing
+bindings use execution version 4 before their first authoritative save, including
+unbound calls and frozen or dynamically expanded definitions. Older readers
+reject version 4. Ordinary in-process runs retain version 2.
+
+Historical isolated version-2/3 checkpoints remain available for no-write
+load/status inspection (version 2 normalizes to 3 only in memory). Resume refuses
+any unfinished historical isolated binding lacking either root identity before
+changing inputs, state or logs or launching a worker. Current pathname enrollment
+cannot prove historical identity. Output finalization is still unfinished work.
+Completed workflow calls replay their saved result without entering their old
+roots, implementations or retained child scopes, including children retained
+under a completed `continue_on_error` call. Such replay, ordinary work and first
+bindings remain allowed; an allowed legacy continuation promotes to version 4
+at its next authoritative save, retaining identity-less evidence only in those
+replay-only scopes. Older clients are not made safe for unpromoted historical files.
+
+Root ownership follows live calls and continuing resume reservations. Completed
+calls release their references after worker teardown and the completion
+checkpoint; loaded package readers last through lazy imports until unload.
+
+The worker waits for the parent to checkpoint
+each transition before advancing. Resume starts a fresh worker and replays
+completed occurrences without their implementations. Bound targets,
+definitions, execution roots and timeouts stay frozen; explicit resume inputs
+still cross the declared mappings. Continuing identity-bearing calls verify all
+saved roots before any resume mutation. A directory moved and replaced at the
+same spelling fails; missing or linked roots fail as well. Persistent identities
+are filesystem evidence, not cryptographic identities: deletion/reuse after
+references close, restart, remount/reboot and unstable filesystem IDs limit the
+guarantee. Available birth time reduces reuse ambiguity. Retained references do
+not freeze contents or sandbox trusted workloads' later pathname operations.
+An effect interrupted before its completion checkpoint can repeat. There is
+no exactly-once effect guarantee or filesystem rollback.
+
+Finalization has a two-second deadline covering result delivery, control EOF and
+direct-worker exit, even without an authored timeout. Cleanup uses one additional
+five-second budget. Successful return requires quiescence of the owned process
+group/job, including helpers that redirected all streams; the leader identity
+is retained until termination and observation finish. Terminal results must
+match acknowledged durable child progress, including output-evaluation failures.
+
+Returned failures and timeouts can be handled with `continue_on_error`; pauses
+and explicit aborts still halt. Startup, protocol, checkpoint, expression and
+worker exceptions propagate. Ordinary remote exceptions become
+`RemoteWorkflowError`; arbitrary exception classes are not reconstructed.
+Interruptions propagate as `KeyboardInterrupt`, and `SystemExit` retains an
+integer, string or null code. Other remote `BaseException` instances use a
+private boundary wrapper. Same-process exception identity is unchanged.
+
+Workers use the current absolute Python interpreter and selected Specify tree,
+with isolated startup and explicit interpreter dependency directories. Directory
+installations and editable source trees are supported; user-site-only and
+`.pth`-dependent dependencies are not carried into workers. Startup hooks and
+Python startup overrides do not run in the worker. Standard-library paths precede
+the selected source, which precedes explicit dependencies. Ordinary workload
+configuration, including `PYTHONPATH` and catalog settings, remains inherited;
+workload subprocesses can deliberately use their own Python startup settings. The JSON control protocol accepts frames
+up to 16 MiB and fails rather than truncating workflow values. Python and native stdout/stderr, including nested worker output, stream live
+through a separate workload channel to controller stderr. CLI JSON stdout and
+framed control remain separate. Uncaptured workload output is not retained in
+run logs or call outputs. `capture: true` keeps the command/prompt's existing
+retention limits and result logging. Normal completion drains all workload
+output; a broken sink or unfinished drain fails explicitly. Buffering is bounded
+and can apply backpressure without blocking control progress. A blocked external
+sink is outside the controller's control; teardown reports an unfinished relay
+within its bounds and never closes or reconfigures the borrowed sink.
+
+Cancellation requests writer-owned control closure to let nested workers and
+captures stop. A writer blocked on a full pipe keeps its descriptor until peer
+termination unwinds the write; no other thread closes its live descriptor.
+Supervisors allow bounded cooperation, terminate the owned POSIX group or Windows
+job, reap the direct child and drain within one approximate five-second cleanup
+budget. Incomplete normal-result diagnostic drain also terminates the owned
+group/job before release and reports failure. POSIX exit observation keeps the
+leader unreaped until all group signaling ends, preventing post-reap ID reuse
+signals. A permanently blocked borrowed sink or escaped descriptor holder can
+outlive that budget; its thread retains descriptor ownership until it unwinds.
+Incomplete teardown is reported. A timeout affects its
+invocation subtree. This is process-state isolation, not a security sandbox.
+Credentials and tool configuration remain inherited. Detached external helpers
+that escape the group/job, and workers unable to run their EOF monitor, are
+outside the nested cleanup guarantee.

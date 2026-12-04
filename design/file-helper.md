@@ -400,6 +400,61 @@ delete includes the entire selected tree; there is no exclusion filter in this
 foundation. Future operations with exclusions must inspect only included
 entries, not reject a whole project for excluded/unrelated links.
 
+## Runtime root and native-resource boundaries
+
+`_file_policy.own_nofollow_directory` establishes an existing execution root
+before a project policy exists. It walks opened directory objects without
+following links, including components before `..`, and retains their native
+references through the operation. There is no later pathname resolution.
+`resolve_nofollow_directory` is the closing Path-returning compatibility wrapper.
+Neither reads project configuration nor prepares an init target. This stricter operation is
+separate from the trusted root aliases accepted by `FileHelper`; it does not
+change `allow_symlinks` or existing configuration/bootstrap APIs.
+
+`_file_handles.installation_directory_exists` and `same_installation_directory`
+inspect trusted interpreter/package metadata. They follow ordinary installation
+aliases and compare OS directory identities, including on Windows. They are not
+project-file access APIs and do not bypass project policy.
+
+`_file_handles.worker_stdio` owns duplicated, non-inheritable binary control
+streams and UTF-8 workload wrappers. It supplies stdin EOF and separates workload
+diagnostics from control output, releasing owned resources on exit and failed
+setup. Standard descriptors remain borrowed; control fd1 is never restored for
+workload output. The standalone bootstrap loads this adjacent stdlib-only helper
+from its selected absolute script location before application/dependency/plugin
+imports. Process launch, framing, groups/jobs, captures, cancellation and workflow
+state remain with their existing owners.
+
+`_file_handles.borrowed_text_writer` owns a text wrapper over a caller-owned
+descriptor using `os.fdopen(..., closefd=False)`. This stdlib-only boundary
+does not reopen a path or create temporary storage. The caller establishes
+its raw-descriptor `finally` before entering the helper, including for partial
+`io.open` construction failures; wrapper exit flushes/closes the wrapper and
+propagates errors without closing the borrowed descriptor.
+
+`RunState._atomic_write_json` retains the existing same-directory `mkstemp`
+name, permissions and replacement protocol. It closes the raw descriptor once,
+before replacement, and preserves indented, readable UTF-8 JSON with
+`backslashreplace` for lone surrogates. A failure attempts to unlink only its
+owned temporary name and propagates, retaining normal exception chaining.
+Raw close errors are not retried against a potentially reused descriptor;
+failed close or unlink syscalls do not guarantee complete cleanup. This remains
+per-file atomic replacement, without a new crash-durability or multi-file
+transaction guarantee. `RunState.save` still controls checkpoint poisoning and
+the controller still acknowledges transitions only after persistence succeeds.
+
+## Isolated execution root ownership
+
+Workflow subprocess roots use a separate private `_OwnedDirectory` boundary,
+not FileHelper's trusted alias contract. A strict native no-follow walk retains
+opened objects and derives spelling without a later `resolve()` lookup. Saved
+tagged identities are distinct from paths. Operation owners retain references
+through binding, parent verification and launch; compatibility Path-returning
+policy calls close their temporary owner. Unsupported traversal or identity
+capabilities fail explicitly for isolation. This does not migrate other
+FileHelper consumers or expand its public API. Persistent identity and namespace
+limits are documented in the [isolated-call reference](../docs/workflow-steps/types.md#isolated-workflow-calls).
+
 ## Safety limits and migration
 
 POSIX reads, exclusive file creation, and text overwrites share one parent

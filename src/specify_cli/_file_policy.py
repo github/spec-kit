@@ -155,3 +155,22 @@ def prepare_init_root(target: Path) -> Path:
     with FileHelper(_existing_init_parent(target)) as files:
         files.mkdir(target, parents=True, exist_ok=True)
     return target
+
+
+def own_nofollow_directory(target: Path, expected=None):
+    """Acquire a strict root owner; the operation must retain and close it."""
+    from ._file_handles import _OwnedDirectory
+
+    try:
+        return _OwnedDirectory(target, expected)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ProjectPolicyError(
+            f"Cannot establish directory root {target}: no-follow traversal requires "
+            f"directory components without symlink or reparse points: {exc}"
+        ) from exc
+
+
+def resolve_nofollow_directory(target: Path) -> Path:
+    """Compatibility path result; workflows retain the underlying owner instead."""
+    with own_nofollow_directory(target) as owner:
+        return owner.path

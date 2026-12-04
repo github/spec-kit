@@ -36,11 +36,11 @@ class WorkflowResolver:
     later and override earlier edits on the same anchors.
     """
 
-    def __init__(self, project_root: Path) -> None:
+    def __init__(self, project_root: Path, *, _source=None) -> None:
         self.project_root = project_root
         self._sources = [
-            ProjectOverlaySource(project_root),
-            BaseWorkflowSource(project_root),
+            ProjectOverlaySource(project_root, _source=_source),
+            BaseWorkflowSource(project_root, _source=_source),
         ]
         self._composer = StepListComposer()
 
