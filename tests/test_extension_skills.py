@@ -3284,11 +3284,15 @@ class TestRegistrarSkillOverwriteGuard:
         assert manager.remove(extension_id)
         assert skill.read_text(encoding="utf-8") == original
 
-    def test_same_id_preset_keeps_its_native_skill(self, project_dir, temp_dir):
+    @pytest.mark.parametrize(("initial", "active", "directory"), [
+        ("claude", "claude", ".claude/skills"),
+        ("codex", "zed", ".agents/skills"),
+    ])
+    def test_same_id_preset_keeps_its_native_skill(self, project_dir, temp_dir, initial, active, directory):
         from specify_cli.presets import PresetManager
 
-        _create_init_options(project_dir, ai="claude", ai_skills=False)
-        (project_dir / ".claude/skills").mkdir(parents=True)
+        _create_init_options(project_dir, ai=initial, ai_skills=False)
+        (project_dir / directory).mkdir(parents=True)
         preset_source = temp_dir / "preset-source"
         (preset_source / "commands").mkdir(parents=True)
         (preset_source / "commands/hello.md").write_text("Preset content\n", encoding="utf-8")
@@ -3305,13 +3309,14 @@ class TestRegistrarSkillOverwriteGuard:
         }), encoding="utf-8")
         presets = PresetManager(project_dir)
         presets.install_from_directory(preset_source, "1.0.0")
-        skill = project_dir / ".claude/skills/speckit-test-ext-hello/SKILL.md"
+        skill = project_dir / directory / "speckit-test-ext-hello/SKILL.md"
         original = skill.read_text(encoding="utf-8")
         assert "Preset content" in original
 
+        _create_init_options(project_dir, ai=active, ai_skills=False)
         extensions = ExtensionManager(project_dir)
         extensions.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
-        assert command not in extensions.registry.get("test-ext")["registered_commands"]["claude"]
+        assert command not in extensions.registry.get("test-ext")["registered_commands"].get(active, [])
         assert extensions.remove("test-ext")
         assert skill.read_text(encoding="utf-8") == original
 

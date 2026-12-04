@@ -702,16 +702,22 @@ class CommandRegistrar:
             return False
         if owner != extension_id or relative_extension_path_violation(command_path):
             return False
-        # Older native provenance uses the same form for presets. Preserve a
-        # destination that the same-ID preset recorded for this agent.
+        # Legacy preset provenance can also belong to a different agent
+        # that writes to the same native skills directory.
         preset = PresetRegistry(project_root / ".specify" / "presets").get(extension_id) or {}
         registered = preset.get("registered_commands", {})
-        names = registered.get(agent_name, []) if isinstance(registered, dict) else []
-        return not any(
-            isinstance(name, str)
-            and cls._compute_output_name(agent_name, name, cls.AGENT_CONFIGS[agent_name]) == output_name
-            for name in (names if isinstance(names, list) else [])
-        )
+        if isinstance(registered, dict):
+            for owner_agent, names in registered.items():
+                config = cls.AGENT_CONFIGS.get(owner_agent, {})
+                if config.get("extension") != "/SKILL.md" or not isinstance(names, list):
+                    continue
+                directory = cls._resolve_agent_dir(owner_agent, config, project_root)
+                if cls._same_lexical_path(directory, dest_file.parent.parent) and any(
+                    isinstance(name, str) and cls._compute_output_name(owner_agent, name, config) == output_name
+                    for name in names
+                ):
+                    return False
+        return True
 
     @staticmethod
     def _warn_skipped_native_skill(command: str, dest_file: Path, project_root: Path) -> None:
