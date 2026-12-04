@@ -16,7 +16,8 @@ from specify_cli.integrations.base import MarkdownIntegration
 from specify_cli.integrations.manifest import IntegrationManifest, _sha256
 from specify_cli.integration_state import INTEGRATION_STATE_SCHEMA, write_integration_json
 from specify_cli.extensions import ExtensionCatalog, ExtensionError, ExtensionManager, HookExecutor
-from specify_cli import save_init_options
+from specify_cli import app, save_init_options
+from typer.testing import CliRunner
 
 
 @pytest.fixture
@@ -62,6 +63,59 @@ def generic_project(tmp_path, *, skills=False, commands_dir=".custom/commands"):
     )
     save_init_options(project, {"ai": "generic", "ai_skills": skills, "script": "sh"})
     return project
+
+
+def test_generic_skills_update_rolls_back_when_command_source_is_missing(
+    tmp_path, generic_extension, monkeypatch,
+):
+    """Skills-mode updates retain source validation and restore old artifacts."""
+    project = generic_project(tmp_path, skills=True)
+    monkeypatch.chdir(project)
+    manager = ExtensionManager(project)
+    manager.install_from_directory(generic_extension, "1.0.0")
+    artifact = project / ".custom/commands/speckit-sample-run/SKILL.md"
+    original_artifact = artifact.read_bytes()
+    original_registry = manager.registry.get("sample")
+
+    updated_source = tmp_path / "updated-source"
+    shutil.copytree(generic_extension, updated_source)
+    manifest_path = updated_source / "extension.yml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["extension"]["version"] = "2.0.0"
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    (updated_source / "commands" / "run.md").unlink()
+    archive_path = tmp_path / "sample-update.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        for path in updated_source.rglob("*"):
+            if path.is_file():
+                archive.write(path, path.relative_to(updated_source))
+
+    with (
+        patch.object(
+            ExtensionCatalog,
+            "get_extension_info",
+            return_value={
+                "id": "sample",
+                "name": "Sample",
+                "version": "2.0.0",
+                "_install_allowed": True,
+            },
+        ),
+        patch.object(
+            ExtensionCatalog, "download_extension", return_value=archive_path
+        ),
+    ):
+        result = CliRunner().invoke(
+            app,
+            ["extension", "update", "sample"],
+            input="y\n",
+            catch_exceptions=True,
+        )
+
+    assert result.exit_code == 1, result.output
+    assert "missing source" in result.output.lower()
+    assert ExtensionManager(project).registry.get("sample") == original_registry
+    assert artifact.read_bytes() == original_artifact
 
 
 @pytest.mark.parametrize("skills", [False, True])
@@ -1041,10 +1095,13 @@ def test_generic_layout_change_registry_error_restores_previous_artifacts(
     assert manager.remove("sample")
 
 
-@pytest.mark.parametrize("skills", [False, True])
+@pytest.mark.parametrize(
+    ("skills", "register_commands"),
+    [(False, True), (True, True), (True, False)],
+)
 @pytest.mark.parametrize("ignored_source", [False, True])
 def test_generic_partial_registration_rolls_back_all_artifacts(
-    tmp_path, generic_extension, skills, ignored_source,
+    tmp_path, generic_extension, skills, register_commands, ignored_source,
 ):
     manifest_path = generic_extension / "extension.yml"
     manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
@@ -1065,7 +1122,9 @@ def test_generic_partial_registration_rolls_back_all_artifacts(
     manager = ExtensionManager(project)
 
     with pytest.raises(ExtensionError, match="missing"):
-        manager.install_from_directory(generic_extension, "1.0.0")
+        manager.install_from_directory(
+            generic_extension, "1.0.0", register_commands=register_commands,
+        )
 
     output = project / ".custom/commands"
     assert not (output / ("speckit-sample-run/SKILL.md" if skills else "speckit.sample.run.md")).exists()
@@ -1075,7 +1134,9 @@ def test_generic_partial_registration_rolls_back_all_artifacts(
         "---\ndescription: Resolved source\n---\ncontent\n", encoding="utf-8",
     )
     (generic_extension / ".extensionignore").unlink(missing_ok=True)
-    manager.install_from_directory(generic_extension, "1.0.0")
+    manager.install_from_directory(
+        generic_extension, "1.0.0", register_commands=register_commands,
+    )
     assert manager.registry.is_installed("sample")
     assert manager.remove("sample")
 
@@ -1270,7 +1331,9 @@ def test_generic_failed_registration_preserves_reinstall_config(
     (generic_extension / ".extensionignore").write_text(
         "commands/other.md\n", encoding="utf-8",
     )
-    with pytest.raises(ExtensionError, match="missing invocation artifacts"):
+    with pytest.raises(
+        ExtensionError, match="ignored source|missing invocation artifacts"
+    ):
         manager.install_from_directory(generic_extension, "1.0.0")
 
     assert config.read_text(encoding="utf-8") == "user: preserved\n"
@@ -1281,6 +1344,48 @@ def test_generic_failed_registration_preserves_reinstall_config(
     manager.install_from_directory(generic_extension, "1.0.0")
     assert config.read_text(encoding="utf-8") == "user: preserved\n"
     assert manager.remove("sample")
+
+
+def test_skills_only_reinstall_preflights_ignored_command_symlink(tmp_path, generic_extension):
+    project = generic_project(tmp_path, skills=True)
+    manager = ExtensionManager(project)
+    manager.install_from_directory(generic_extension, "1.0.0", register_commands=False)
+    skill = project / ".custom/commands/speckit-sample-run/SKILL.md"
+    original = skill.read_bytes()
+    command = generic_extension / "commands/run.md"
+    target = command.with_name("target.md")
+    command.rename(target)
+    try:
+        command.symlink_to(target.name)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    (generic_extension / ".extensionignore").write_text("commands/run.md\n", encoding="utf-8")
+
+    with pytest.raises(ExtensionError, match="ignored source"):
+        manager.install_from_directory(
+            generic_extension, "1.0.0", register_commands=False, force=True
+        )
+
+    assert manager.registry.is_installed("sample")
+    assert skill.read_bytes() == original
+
+
+def test_skills_only_install_rolls_back_after_hook_failure(tmp_path, generic_extension, monkeypatch):
+    project = generic_project(tmp_path, skills=True)
+    manager = ExtensionManager(project)
+    skill = project / ".custom/commands/speckit-sample-run/SKILL.md"
+
+    def fail_hook(*args, **kwargs):
+        assert skill.is_file()
+        raise OSError("simulated hook failure")
+
+    monkeypatch.setattr(HookExecutor, "register_hooks", fail_hook)
+    with pytest.raises(OSError, match="simulated hook failure"):
+        manager.install_from_directory(generic_extension, "1.0.0", register_commands=False)
+
+    assert not skill.exists()
+    assert not (manager.extensions_dir / "sample").exists()
+    assert not manager.registry.is_installed("sample")
 
 
 def test_generic_extension_skills_accepts_project_alias(tmp_path, generic_extension):
@@ -1407,11 +1512,16 @@ def test_generic_extension_update_uses_project_registrar(
             if file.is_file():
                 zip_file.write(file, file.relative_to(updated_source))
 
-    def install_update(self, _zip_path, speckit_version, *, catalog_name=None):
+    def install_update(
+        self, _zip_path, speckit_version, *, catalog_name=None, register_commands=True
+    ):
         if fail_install:
             raise RuntimeError("simulated update failure")
         return self.install_from_directory(
-            updated_source, speckit_version, catalog_name=catalog_name
+            updated_source,
+            speckit_version,
+            catalog_name=catalog_name,
+            register_commands=register_commands,
         )
 
     with (
@@ -1601,11 +1711,16 @@ def test_generic_update_rollback_restores_previous_output_directory(
             if file.is_file():
                 zip_file.write(file, file.relative_to(updated_source))
 
-    def install_update(self, _zip_path, speckit_version, *, catalog_name=None):
+    def install_update(
+        self, _zip_path, speckit_version, *, catalog_name=None, register_commands=True
+    ):
         if fail_install:
             raise RuntimeError("simulated update failure")
         return self.install_from_directory(
-            updated_source, speckit_version, catalog_name=catalog_name
+            updated_source,
+            speckit_version,
+            catalog_name=catalog_name,
+            register_commands=register_commands,
         )
 
     fail_install = True
