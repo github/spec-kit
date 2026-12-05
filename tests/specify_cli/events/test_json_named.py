@@ -60,8 +60,13 @@ class FakeNamedIntegration(IntegrationBase):
 
 
 @pytest.fixture(autouse=True)
-def _register_fake_named(monkeypatch):
-    monkeypatch.setitem(INTEGRATION_REGISTRY, "fake-named", FakeNamedIntegration())
+def _register_fake_named():
+    from specify_cli.integrations.installer import _refresh_configs
+
+    with pytest.MonkeyPatch.context() as registry:
+        registry.setitem(INTEGRATION_REGISTRY, "fake-named", FakeNamedIntegration())
+        yield
+    _refresh_configs()
 
 
 def test_named_merge_replaces_owned_definition_preserving_user_definitions(tmp_path):

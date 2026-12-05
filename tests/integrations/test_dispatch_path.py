@@ -12,8 +12,18 @@ from specify_cli.integrations.manifest import IntegrationManifest
 from tests.specify_cli.events.test_json_named import FakeNamedIntegration
 
 
+@pytest.fixture
+def isolated_registry():
+    """Restore derived agent caches after removing test-only integrations."""
+    from specify_cli.integrations.installer import _refresh_configs
+
+    with pytest.MonkeyPatch.context() as registry:
+        yield registry
+    _refresh_configs()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell and executable scripts")
-def test_relative_path_survives_agent_and_generated_hook_cwd(tmp_path, monkeypatch):
+def test_relative_path_survives_agent_and_generated_hook_cwd(tmp_path, monkeypatch, isolated_registry):
     root = tmp_path / "project"
     caller = root / "caller"
     tools = caller / "tools"
@@ -35,7 +45,7 @@ def test_relative_path_survives_agent_and_generated_hook_cwd(tmp_path, monkeypat
     )
     agent.chmod(0o755)
     impl = FakeNamedIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, impl.key, impl)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, impl.key, impl)
     monkeypatch.chdir(caller)
     monkeypatch.setenv("PATH", "./tools")
     install_integration_events(
@@ -85,7 +95,7 @@ def test_absent_and_empty_path_are_unchanged(monkeypatch, value):
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable scripts")
 @pytest.mark.parametrize("kind", ["base", "prompt"])
-def test_relative_executable_override_selects_caller_not_project(tmp_path, monkeypatch, kind):
+def test_relative_executable_override_selects_caller_not_project(tmp_path, monkeypatch, isolated_registry, kind):
     from specify_cli.integrations import INTEGRATION_REGISTRY
     from specify_cli.workflows.base import StepContext
     from specify_cli.workflows.step.prompt import PromptStep
@@ -101,7 +111,7 @@ def test_relative_executable_override_selects_caller_not_project(tmp_path, monke
     monkeypatch.setenv("PATH", "/bin")
     impl = FakeNamedIntegration()
     monkeypatch.setattr(impl, "build_exec_args", lambda *a, **k: ["./agent"])
-    monkeypatch.setitem(INTEGRATION_REGISTRY, impl.key, impl)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, impl.key, impl)
     if kind == "prompt":
         result = PromptStep._try_dispatch(
             "prompt", impl.key, None, StepContext(project_root=str(root)), capture_max_bytes=100
@@ -113,7 +123,7 @@ def test_relative_executable_override_selects_caller_not_project(tmp_path, monke
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable scripts")
-def test_missing_cli_never_falls_through_to_project_directory(tmp_path, monkeypatch):
+def test_missing_cli_never_falls_through_to_project_directory(tmp_path, monkeypatch, isolated_registry):
     from specify_cli.workflows.base import StepContext
     from specify_cli.workflows.step.prompt import PromptStep
     from specify_cli.integrations import INTEGRATION_REGISTRY
@@ -125,7 +135,7 @@ def test_missing_cli_never_falls_through_to_project_directory(tmp_path, monkeypa
     executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     executable.chmod(0o755)
     impl = FakeNamedIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, impl.key, impl)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, impl.key, impl)
     monkeypatch.chdir(caller)
     monkeypatch.setenv("PATH", "./missing")
     with pytest.raises(FileNotFoundError):
@@ -197,7 +207,7 @@ def test_shell_path_is_not_normalized(tmp_path, monkeypatch, override, expected)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink and interpreter names")
-def test_changed_interpreter_does_not_weaken_hook_verification(tmp_path, monkeypatch):
+def test_changed_interpreter_does_not_weaken_hook_verification(tmp_path, monkeypatch, isolated_registry):
     from specify_cli.events import context_delivery_error
     from specify_cli.integrations._context import integration_dispatch
 
@@ -210,7 +220,7 @@ def test_changed_interpreter_does_not_weaken_hook_verification(tmp_path, monkeyp
     (first / "python3").symlink_to(sys.executable)
     (second / "python").symlink_to(sys.executable)
     impl = FakeNamedIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, impl.key, impl)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, impl.key, impl)
     monkeypatch.chdir(caller)
     monkeypatch.setenv("PATH", "./first")
     install_integration_events(
@@ -270,7 +280,7 @@ def test_ordinary_generated_hook_and_its_tool_use_caller_path(tmp_path, monkeypa
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable scripts")
-def test_workflow_run_and_resume_capture_their_own_caller(tmp_path, monkeypatch):
+def test_workflow_run_and_resume_capture_their_own_caller(tmp_path, monkeypatch, isolated_registry):
     from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
 
     root = tmp_path / "project"
@@ -287,7 +297,7 @@ def test_workflow_run_and_resume_capture_their_own_caller(tmp_path, monkeypatch)
         executable.chmod(0o755)
     (root / ".specify").mkdir()
     impl = FakeNamedIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, impl.key, impl)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, impl.key, impl)
     monkeypatch.setenv("PATH", "./tools")
     definition = WorkflowDefinition({
         "schema_version": "1.0",
@@ -307,7 +317,7 @@ def test_workflow_run_and_resume_capture_their_own_caller(tmp_path, monkeypatch)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable scripts")
-def test_fan_out_and_child_workflow_keep_run_caller(tmp_path, monkeypatch):
+def test_fan_out_and_child_workflow_keep_run_caller(tmp_path, monkeypatch, isolated_registry):
     from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
     from tests.workflows.test_composition_execution import install
 
@@ -319,7 +329,7 @@ def test_fan_out_and_child_workflow_keep_run_caller(tmp_path, monkeypatch):
     agent.write_text('#!/bin/sh\nprintf %s "$PATH"\n', encoding="utf-8")
     agent.chmod(0o755)
     impl = FakeNamedIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, impl.key, impl)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, impl.key, impl)
     monkeypatch.setenv("PATH", "./tools")
     child = WorkflowDefinition({
         "workflow": {"id": "child", "name": "Child", "integration": impl.key},
@@ -427,7 +437,7 @@ def test_direct_dispatch_with_empty_path_keeps_project_cwd_lookup(tmp_path, monk
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX PATH separator in directory name")
 @pytest.mark.parametrize("kind", ["command", "prompt"])
-def test_workflow_reports_unrepresentable_path(tmp_path, monkeypatch, kind):
+def test_workflow_reports_unrepresentable_path(tmp_path, monkeypatch, isolated_registry, kind):
     from specify_cli.workflows.base import StepContext, StepStatus
     from specify_cli.workflows.step.command import CommandStep
     from specify_cli.workflows.step.prompt import PromptStep
@@ -436,7 +446,7 @@ def test_workflow_reports_unrepresentable_path(tmp_path, monkeypatch, kind):
     caller.mkdir()
     monkeypatch.chdir(caller)
     monkeypatch.setenv("PATH", "tools")
-    monkeypatch.setitem(INTEGRATION_REGISTRY, "fake-named", FakeNamedIntegration())
+    isolated_registry.setitem(INTEGRATION_REGISTRY, "fake-named", FakeNamedIntegration())
     context = StepContext(project_root=str(caller), default_integration="fake-named")
     result = (
         CommandStep().execute({"id": "ask", "command": "plan"}, context)
@@ -543,7 +553,7 @@ def test_windows_quoted_path_does_not_hide_later_valid_entry(tmp_path, monkeypat
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell 5.1 generated hook")
-def test_windows_powershell_51_generated_hook_uses_dispatch_path(tmp_path, monkeypatch):
+def test_windows_powershell_51_generated_hook_uses_dispatch_path(tmp_path, monkeypatch, isolated_registry):
     import subprocess
     from specify_cli.integrations._context import integration_dispatch, integration_environment
     from tests.fixtures.context_delivery import FakeContextIntegration
@@ -555,7 +565,7 @@ def test_windows_powershell_51_generated_hook_uses_dispatch_path(tmp_path, monke
     (tools / "python.cmd").write_text(f'@echo off\r\n"{sys.executable}" %*\r\n', encoding="utf-8")
     impl = FakeContextIntegration()
     impl.events_cwd_is_config_dir = True
-    monkeypatch.setitem(INTEGRATION_REGISTRY, impl.key, impl)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, impl.key, impl)
     monkeypatch.chdir(caller)
     monkeypatch.setenv("PATH", ".\\tools")
     install_integration_events(
@@ -757,7 +767,7 @@ def test_copilot_relative_override_keeps_main_child_cwd_behavior(tmp_path, monke
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable scripts")
-def test_prompt_missing_fallback_keeps_main_integration_key_behavior(tmp_path, monkeypatch):
+def test_prompt_missing_fallback_keeps_main_integration_key_behavior(tmp_path, monkeypatch, isolated_registry):
     from specify_cli.workflows.base import StepContext
     from specify_cli.workflows.step.prompt import PromptStep
 
@@ -773,7 +783,7 @@ def test_prompt_missing_fallback_keeps_main_integration_key_behavior(tmp_path, m
     fallback.chmod(0o755)
     impl = FakeNamedIntegration()
     monkeypatch.setattr(impl, "build_exec_args", lambda *a, **k: ["./agent"])
-    monkeypatch.setitem(INTEGRATION_REGISTRY, impl.key, impl)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, impl.key, impl)
     monkeypatch.chdir(caller)
     monkeypatch.setenv("PATH", "./tools")
     result = PromptStep._try_dispatch(
