@@ -2570,8 +2570,24 @@ def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
         return {}
-    existing = _load_user_json(project_root / config_file)
-    if existing is None:
+    try:
+        with FileHelper(project_root) as files:
+            existing = json.loads(files.read_text(config_file, encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (FileHelperError, RuntimeError):
+        return None
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "Could not read or parse %s (it may be unreadable, contain JSONC "
+            "comments, or be malformed); "
+            "skipping event-config merge to preserve user content.",
+            project_root / config_file,
+        )
+        logger.debug("Read/parse error detail: %s", exc)
+        return None
+    if not isinstance(existing, dict):
+        logger.warning("%s is not a JSON object; skipping event-config merge.", project_root / config_file)
         return None
     hooks = existing.get("hooks", {})
     if not isinstance(hooks, dict):
