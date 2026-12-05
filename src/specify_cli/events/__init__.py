@@ -1248,10 +1248,13 @@ def _warn_if_hook_interpreter_missing(
         # may belong to an ephemeral environment (a one-time ``uvx``
         # run), so warn. An empty ``.venv`` directory does not change
         # the selected interpreter, so it does not suppress the warning.
+        # Check the bare names with the helper, not ``shutil.which``:
+        # a Windows Store stub is found by ``which`` but fails the
+        # helper's run probe, and must not suppress the warning.
         if not (
             Path(interpreter).is_absolute()
-            and shutil.which("python3") is None
-            and shutil.which("python") is None
+            and not hook_interpreter_available("python3", project_root)
+            and not hook_interpreter_available("python", project_root)
         ):
             return
     print(

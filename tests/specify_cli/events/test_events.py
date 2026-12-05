@@ -3841,6 +3841,29 @@ class TestInstallWarnsOnMissingHookInterpreter:
         err = capsys.readouterr().err
         assert "interpreter" not in err.lower()
 
+    def test_warns_when_path_has_only_windows_store_stubs(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        from specify_cli.integrations.base import IntegrationBase
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setattr(
+            _shutil,
+            "which",
+            lambda name: f"C:\\WindowsApps\\{name}.exe"
+            if name in ("python3", "python")
+            else None,
+        )
+        monkeypatch.setattr(
+            IntegrationBase, "_interpreter_runs", staticmethod(lambda path: False)
+        )
+        config_path = self._install(tmp_path)
+        assert config_path.is_file()
+        err = capsys.readouterr().err
+        assert "Hook interpreter" in err
+
     def test_warns_when_venv_directory_is_empty(self, tmp_path, monkeypatch, capsys):
         import shutil as _shutil
 
