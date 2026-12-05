@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -57,6 +58,11 @@ event_app = typer.Typer(
 # install) would otherwise run unconfined script tokens.
 EVENT_SCRIPT_PATH_CONFINEMENT = True
 
+EVENT_CONTEXT_ENVELOPES = frozenset({
+    "plain", "hookSpecificOutput", "additionalContext", "additional_context",
+    "hook_specific_output", "injectSteps", "suppress",
+})
+
 EVENTS_DISPATCHER_DIR = Path(".specify")
 EVENTS_DISPATCHER_FILENAME = "events.py"
 # POSIX-form (forward-slash) relative path so it matches manifest keys, which
@@ -90,6 +96,7 @@ CONTEXT_DELIVERY_ENVELOPES: frozenset[str | None] = frozenset({
     "additionalContext",
     "additional_context",
     "hook_specific_output",
+    "injectSteps",
 })
 
 # Canonical event names (snake_case)
@@ -360,6 +367,7 @@ def _emit(output, envelope, native_event=""):
       hookSpecificOutput → {"hookSpecificOutput": {"hookEventName": ..., "additionalContext": ...}}
       additionalContext  → {"additionalContext": ...}   (top-level, Copilot)
       additional_context → {"additional_context": ...}  (top-level, Cursor)
+      injectSteps        → {"injectSteps": [{"systemMessage": {"systemMessage": ...}}]}
       hook_specific_output → {"decision": "allow", "hook_specific_output":
                            {"additional_context": ...}} (Vibe: any non-empty
                            stdout must parse as a HookStructuredResponse or
@@ -387,6 +395,9 @@ def _emit(output, envelope, native_event=""):
     if envelope == "additional_context":
         sys.stdout.write(json.dumps({"additional_context": output}) + "\\n")
         return
+    if envelope == "injectSteps":
+        sys.stdout.write(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": output}}]}) + "\\n")
+        return
     if envelope == "hook_specific_output":
         sys.stdout.write(json.dumps({"decision": "allow", "hook_specific_output": {"additional_context": output}}) + "\\n")
         return
@@ -409,10 +420,10 @@ def main():
             timeout = 120
     # Optional 5th arg: context-injection envelope for stdout (C13): plain
     # (default), hookSpecificOutput, additionalContext, additional_context,
-    # hook_specific_output, or suppress. Unknown values fall back to plain
+    # hook_specific_output, injectSteps, or suppress. Unknown values fall back to plain
     # passthrough.
     envelope = sys.argv[4] if len(sys.argv) >= 5 else "plain"
-    if envelope not in ("plain", "hookSpecificOutput", "additionalContext", "additional_context", "hook_specific_output", "suppress"):
+    if envelope not in ("plain", "hookSpecificOutput", "additionalContext", "additional_context", "hook_specific_output", "injectSteps", "suppress"):
         envelope = "plain"
     # Optional 6th arg: native event name for hookSpecificOutput's
     # hookEventName field (required by Qwen's hooks spec; included by
@@ -444,12 +455,21 @@ def main():
     # Require EVENT_SCRIPT_PATH_CONFINEMENT so a stale global install cannot
     # bypass the generated dispatcher's path guard.
     try:
-        from specify_cli.events import (
-            EVENT_SCRIPT_PATH_CONFINEMENT as _confine_ok,
-            resolve_and_run_event_command,
-        )
-        if _confine_ok is not True:
+        import specify_cli.events as _events
+        from specify_cli.events import resolve_and_run_event_command
+        if getattr(_events, "EVENT_SCRIPT_PATH_CONFINEMENT", False) is not True:
             raise ImportError("specify_cli.events lacks script path confinement")
+        legacy = {"plain", "hookSpecificOutput", "additionalContext", "additional_context", "hook_specific_output", "suppress"}
+        if envelope not in getattr(_events, "EVENT_CONTEXT_ENVELOPES", legacy):
+            import contextlib
+            import io
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = resolve_and_run_event_command(
+                    command_name, _event_name, payload, project_root, timeout=timeout, envelope="plain", native_event=native_event
+                )
+            _emit(buf.getvalue(), envelope, native_event)
+            sys.exit(rc)
         sys.exit(
             resolve_and_run_event_command(
                 command_name, _event_name, payload, project_root, timeout=timeout, envelope=envelope, native_event=native_event
@@ -880,6 +900,9 @@ def _emit_event_stdout(output: str, envelope: str, native_event: str = "") -> No
         return
     if envelope == "additional_context":
         sys.stdout.write(json.dumps({"additional_context": output}) + "\n")
+        return
+    if envelope == "injectSteps":
+        sys.stdout.write(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": output}}]}) + "\n")
         return
     if envelope == "hook_specific_output":
         # Vibe parses any non-empty hook stdout as a HookStructuredResponse;
@@ -1419,6 +1442,17 @@ def _dispatcher_command(
         interpreter = _resolve_interpreter(project_root)
     else:
         interpreter = _resolve_interpreter_for_target(target_os)
+    config_dir = None
+    if integration.events_cwd_is_config_dir:
+        config_dir = PurePosixPath(integration.events_config_file).parent.as_posix()
+        # The resolver's project venv path is project-relative; PATH commands
+        # and absolute interpreter paths must not be rebased.
+        if (
+            ("/" in interpreter or "\\" in interpreter)
+            and not PurePosixPath(interpreter).is_absolute()
+            and not PureWindowsPath(interpreter).is_absolute()
+        ):
+            interpreter = posixpath.relpath(interpreter.replace("\\", "/"), config_dir)
     q_interp = _shell_quote(interpreter, target_os)
     q_command = _shell_quote(command_name, target_os)
     q_event = _shell_quote(event_name, target_os)
@@ -1428,7 +1462,10 @@ def _dispatcher_command(
         # containing spaces doesn't word-split.
         dispatcher = '"${CLAUDE_PROJECT_DIR}/' + EVENTS_DISPATCHER_REL + '"'
     else:
-        dispatcher = _shell_quote(EVENTS_DISPATCHER_REL, target_os)
+        dispatcher_path = EVENTS_DISPATCHER_REL
+        if config_dir is not None:
+            dispatcher_path = posixpath.relpath(EVENTS_DISPATCHER_REL, config_dir)
+        dispatcher = _shell_quote(dispatcher_path, target_os)
     # C1: PowerShell won't invoke a single-quoted command without the call
     # operator. Prefix & for the explicit windows target only.
     prefix = "& " if target_os == "windows" else ""
@@ -1805,6 +1842,28 @@ def install_integration_events(
             manifest.record_existing(rel, ownership="partial")
             created.append(config_path)
 
+    elif fmt == "json-named":
+        named_hooks: dict[str, list[dict[str, Any]]] = {}
+        for ev, handlers in filtered.items():
+            entries = []
+            for cfg in handlers:
+                command = cfg.get("command", "")
+                timeout = cfg.get("timeout", 60)
+                entries.append(
+                    {
+                        "type": "command",
+                        "command": _dispatcher_command(
+                            integration, project_root, command, ev, timeout_seconds=timeout
+                        ),
+                        "timeout": _native_timeout(integration, timeout + EVENT_TIMEOUT_BUFFER),
+                    }
+                )
+            named_hooks[canonical_to_native[ev]] = entries
+        if _merge_json_named(config_path, named_hooks, project_root=project_root):
+            rel = str(config_path.relative_to(project_root))
+            manifest.record_existing(rel, ownership="partial")
+            created.append(config_path)
+
     elif fmt == "json-root-nested":
         # Devin hooks.v1.json: a root event map ({"PreToolUse": [...]}) with
         # no top-level "hooks" wrapper (U2). Same matcher-grouping and single
@@ -1877,6 +1936,8 @@ def _remove_native_event_hooks(
         removed = _remove_json_entries(config_path, project_root=project_root)
     elif fmt == "json-root-nested":
         removed = _remove_json_root_entries(config_path, project_root=project_root)
+    elif fmt == "json-named":
+        removed = _remove_json_named(config_path, project_root=project_root)
     elif fmt == "ts-plugin":
         removed = _remove_opencode_entries(config_path, project_root=project_root)
     if removed:
@@ -2622,6 +2683,59 @@ def _merge_json_fragment(
         existing.pop(hooks_key, None)
     _safe_write_json(dst, existing, project_root=project_root)
     return True
+
+
+def _read_json_named_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]]:
+    """Read dispatcher handlers only from the reserved named definition."""
+    config_file = getattr(integration, "events_config_file", None)
+    if not config_file:
+        return {}
+    existing = _load_user_json(project_root / config_file)
+    definition = existing.get(_SPECKIT_MARKER) if existing is not None else None
+    if not isinstance(definition, dict):
+        return {}
+    result: dict[str, list[str]] = {}
+    for canonical, native in getattr(integration, "CANONICAL_TO_NATIVE", {}).items():
+        entries = definition.get(native, [])
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("type") != "command":
+                continue
+            command = entry.get("command")
+            if not isinstance(command, str):
+                continue
+            parsed = _parse_dispatcher_command(command, integration, project_root)
+            if parsed and parsed[1:] == (canonical, context_envelope_for(integration, canonical)):
+                result.setdefault(canonical, []).append(parsed[0])
+    return result
+
+
+_EVENT_HANDLER_READERS["json-named"] = _read_json_named_handlers
+
+
+def _merge_json_named(dst: Path, new_hooks: dict, *, project_root: Path) -> bool:
+    """Replace the reserved named definition without changing user definitions."""
+    existing = _load_user_json(dst)
+    if existing is None:
+        return False
+    existing[_SPECKIT_MARKER] = new_hooks
+    _safe_write_json(dst, existing, project_root=project_root)
+    return True
+
+
+def _remove_json_named(dst: Path, *, project_root: Path) -> bool:
+    """Remove the reserved definition, deleting an otherwise empty config."""
+    _ensure_safe_destination(dst, project_root)
+    existing = _load_user_json(dst)
+    if existing is None or _SPECKIT_MARKER not in existing:
+        return False
+    del existing[_SPECKIT_MARKER]
+    if not existing:
+        _unlink_file(dst, missing_ok=True)
+        return True
+    _safe_write_json(dst, existing, project_root=project_root)
+    return False
 
 
 def _merge_json_root(dst: Path, new_hooks: dict, *, project_root: Path) -> bool:

@@ -11,6 +11,7 @@ import pytest
 from specify_cli.events import (
     ADDITIONAL_CONTEXT_HANDLER,
     CANONICAL_EVENTS,
+    EVENT_CONTEXT_ENVELOPES,
     _EVENTS_DISPATCHER_TEMPLATE,
     _EVENT_HANDLER_READERS,
     _dispatcher_command,
@@ -57,6 +58,7 @@ def installed(tmp_path, monkeypatch):
         "additional_context",
         "hookSpecificOutput",
         "hook_specific_output",
+        "injectSteps",
         "suppress",
     ],
 )
@@ -104,6 +106,8 @@ def test_handler_both_paths(tmp_path, monkeypatch, capsys, envelope, value):
     assert result.stdout == direct
     if value and envelope != "suppress":
         assert direct.count("unique-context") == 1
+        if envelope == "injectSteps":
+            assert json.loads(direct) == {"injectSteps": [{"systemMessage": {"systemMessage": value}}]}
         if envelope != "plain":
             assert "unique-context-α" in json.dumps(
                 json.loads(direct), ensure_ascii=False
@@ -169,6 +173,14 @@ def test_resolution_and_override(tmp_path, monkeypatch):
         resolve_events("fake-context", None, tmp_path, None)["session_start"][0]["command"]
         == ADDITIONAL_CONTEXT_HANDLER
     )
+
+
+def test_event_context_envelopes_inventory():
+    assert EVENT_CONTEXT_ENVELOPES == frozenset({
+        "plain", "hookSpecificOutput", "additionalContext", "additional_context",
+        "hook_specific_output", "injectSteps", "suppress",
+    })
+    assert isinstance(EVENT_CONTEXT_ENVELOPES, frozenset)
 
 
 def test_registry_declarations_and_docs():
@@ -715,3 +727,91 @@ def test_json_nested_native_matcher_filter_contract(tmp_path, monkeypatch):
     config_path.write_text(json.dumps(native), encoding="utf-8")
     assert nested.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
     assert context_delivery_error(nested, tmp_path) is None
+
+
+@pytest.mark.parametrize("package,envelope", [("stale", "injectSteps"), ("stale", "plain"), ("current", "injectSteps")])
+def test_dispatcher_delegates_only_for_supported_envelope(tmp_path, package, envelope):
+    root = tmp_path / "project"
+    specify = root / ".specify"
+    specify.mkdir(parents=True)
+    dispatcher = specify / "events.py"
+    dispatcher.write_text(_EVENTS_DISPATCHER_TEMPLATE, encoding="utf-8")
+    marker = tmp_path / "delegated"
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    args = [str(dispatcher), "speckit.plan", "session_start", "60", envelope]
+    if package == "stale":
+        # Stale package passes confinement, lacks EVENT_CONTEXT_ENVELOPES, and
+        # resolves a bundled command absent from .specify/templates/commands/.
+        fake = tmp_path / "fake/specify_cli"
+        fake.mkdir(parents=True)
+        (fake / "__init__.py").write_text("", encoding="utf-8")
+        (fake / "events.py").write_text(
+            "import json\nfrom pathlib import Path\n"
+            "EVENT_SCRIPT_PATH_CONFINEMENT = True\n"
+            "def resolve_and_run_event_command(cmd, ev, payload, root, *, timeout=120, envelope='plain', native_event=''):\n"
+            f"    Path({str(marker)!r}).write_text(json.dumps({{'envelope': envelope}}), encoding='utf-8')\n"
+            "    if envelope == 'plain':\n"
+            "        print('unique-context-α', end='')\n"
+            "    return 0\n",
+            encoding="utf-8",
+        )
+        env["PYTHONPATH"] = str(fake.parent)
+        command = [sys.executable, *args]
+    else:
+        template = specify / "templates/commands/boot.md"
+        template.parent.mkdir(parents=True)
+        template.write_text("---\nscripts:\n  py: scripts/boot.py\n---\n", encoding="utf-8")
+        script = specify / "scripts/boot.py"
+        script.parent.mkdir()
+        script.write_text("print('unique-context-α', end='')\n", encoding="utf-8")
+        args = [str(dispatcher), "speckit.boot", "session_start", "60", envelope]
+        wrapper = (
+            "import runpy, sys\nfrom pathlib import Path\nimport specify_cli.events as events\n"
+            "original = events.resolve_and_run_event_command\n"
+            "def delegate(*a, **kw):\n"
+            f"    Path({str(marker)!r}).write_text('yes', encoding='utf-8')\n"
+            "    return original(*a, **kw)\n"
+            "events.resolve_and_run_event_command = delegate\n"
+            "sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n"
+        )
+        command = [sys.executable, "-c", wrapper, *args]
+    result = subprocess.run(command, input="{}", capture_output=True, encoding="utf-8", env=env, cwd=root)
+    assert result.returncode == 0, result.stderr
+    assert marker.exists()
+    if package == "stale":
+        assert json.loads(marker.read_text(encoding="utf-8"))["envelope"] == "plain"
+    if envelope == "injectSteps":
+        assert json.loads(result.stdout) == {"injectSteps": [{"systemMessage": {"systemMessage": "unique-context-α"}}]}
+        assert result.stdout.count("unique-context") == 1
+    else:
+        assert result.stdout == "unique-context-α"
+
+
+def test_dispatcher_stale_package_preserves_exit_code_and_empty_stdout(tmp_path):
+    root = tmp_path / "project"
+    specify = root / ".specify"
+    specify.mkdir(parents=True)
+    dispatcher = specify / "events.py"
+    dispatcher.write_text(_EVENTS_DISPATCHER_TEMPLATE, encoding="utf-8")
+    fake = tmp_path / "fake/specify_cli"
+    fake.mkdir(parents=True)
+    (fake / "__init__.py").write_text("", encoding="utf-8")
+    (fake / "events.py").write_text(
+        "import sys\nEVENT_SCRIPT_PATH_CONFINEMENT = True\n"
+        "def resolve_and_run_event_command(*a, **kw):\n"
+        "    sys.stderr.write('handler failed\\n')\n"
+        "    return 3\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "PYTHONPATH": str(fake.parent), "PYTHONIOENCODING": "utf-8"}
+    result = subprocess.run(
+        [sys.executable, str(dispatcher), "speckit.plan", "session_start", "60", "injectSteps"],
+        input="{}",
+        capture_output=True,
+        encoding="utf-8",
+        env=env,
+        cwd=root,
+    )
+    assert result.returncode == 3
+    assert result.stdout == ""
+    assert "handler failed" in result.stderr

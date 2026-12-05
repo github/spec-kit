@@ -137,6 +137,12 @@ inherited context from the child environment even when unset. Legacy overrides
 that do not accept the keyword cannot receive context and must clear inherited
 context themselves when unset.
 
+Native `json-named` event configs reserve the `__speckit_event__` definition;
+its event arrays contain command handlers directly, while other named
+entries remain user-owned. Integrations whose native hooks run from the config
+file's directory declare `events_cwd_is_config_dir`; dispatcher and
+project-relative interpreter paths are rendered relative to that directory.
+
 ## Output flavors
 
 Choose the smallest base class that matches the agent's native format. The

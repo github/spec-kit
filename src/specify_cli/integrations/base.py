@@ -1471,6 +1471,10 @@ class IntegrationBase(ABC):
         """Return True if this integration supports agent-native events."""
         return bool(getattr(self, "CANONICAL_TO_NATIVE", None) and getattr(self, "events_config_file", None))
 
+    # Native hook commands normally run from the project root. Set this when
+    # the agent instead runs them from the native config file's directory.
+    events_cwd_is_config_dir: bool = False
+
     # Context-injection envelope for hook stdout, keyed by canonical event
     # (with "*" as the fallback). Not every agent injects a hook's plain-text
     # stdout as model context: Gemini/Tabnine/Qwen/Devin are JSON-only
@@ -1479,6 +1483,7 @@ class IntegrationBase(ABC):
     #   "hookSpecificOutput" → {"hookSpecificOutput": {"additionalContext": ...}}
     #   "additionalContext"  → {"additionalContext": ...}   (top-level, Copilot)
     #   "additional_context" → {"additional_context": ...}  (top-level, Cursor)
+    #   "injectSteps"        → {"injectSteps": [{"systemMessage": {"systemMessage": ...}}]}
     #   "suppress"           → emit nothing (strict-JSON agents on events whose
     #                          output can't be used)
     # Absent (no matching key and no "*") → plain stdout passthrough
