@@ -111,6 +111,42 @@ setting. An integration that declares support and then ignores the value, for
 example by absorbing it in `**kwargs`, drops it silently: a declaration is a
 promise to translate the setting.
 
+### Context delivery for command steps
+
+An integration may declare `context_delivery_events` as a set or frozenset of
+canonical events. This is a promise that its non-interactive CLI loads the
+project hooks, fires the event, passes its environment to the hook, and feeds
+the envelope output to the model. Effective support also requires a native
+mapping, an envelope other than `suppress`, and a `dispatch_command` accepting
+`additional_context` (or `**kwargs`). Declarations inherit normally; an
+overriding adapter must honor the promise. Test declaration consistency and
+provide live evidence for the agent-side behavior. The integration must also
+report its installed canonical handlers through `installed_event_handlers()`,
+either using a reader for its event format or overriding the method. For
+formats with native event filters, `installed_event_handlers()` must exclude
+handlers whose filter restricts normal fresh-session dispatch (for example, a
+`resume`-only `session_start` matcher); only unfiltered or wildcard handlers
+(absent, `""`, or `"*"`) qualify. `None` means the installation cannot be
+inspected; a missing handler prevents dispatch. The shared dispatcher must
+exactly match the current generated template.
+
+Spec Kit installs the hook, runs the handler and writes the envelope. Agent-side
+preconditions such as trust, feature flags and authentication belong in each
+integration's guide; Spec Kit does not bypass them. The base dispatch removes
+inherited context from the child environment even when unset. Legacy overrides
+that do not accept the keyword cannot receive context and must clear inherited
+context themselves when unset.
+
+Native `json-named` event configs reserve the `__speckit_event__` definition;
+its event arrays contain command handlers directly, while other named
+entries remain user-owned. Integrations whose native hooks run from the config
+file's directory declare `events_cwd_is_config_dir`; dispatcher and
+project-relative interpreter paths are rendered relative to that directory.
+The `ts-extension` event format owns its configured TypeScript file outright;
+it lazily runs session-start handlers and caches their output per session for
+system-prompt projection. The `ts-plugin` format instead owns a separate plugin
+file and merges its reference into the native configuration.
+
 ## Output flavors
 
 Choose the smallest base class that matches the agent's native format. The
@@ -485,7 +521,7 @@ them. Keep agent-specific settings and events consistent with that lifecycle.
 `preflight_setup(project_root, parsed_options, *, script_type)` before they
 write shared templates, scripts or integration files. Override it to reject a
 setup that would fail partway, raising `ValueError` or `OSError`; the CLI then
-exits with the message and changes nothing. The default accepts every setup.
+exits with the message and changes nothing. The default accepts every setup. The lifecycle also runs shared event-destination preflight before writes and passes the resolved event map to setup.
 
 Event cleanup releases only the departing integration's dispatcher claim.
 It deletes `.specify/events.py` only when that integration's current or prior

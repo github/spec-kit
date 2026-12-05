@@ -23,6 +23,34 @@ Markdown prompts are installed under `.pi/prompts/`.
 Invoke them in the agent's chat using dotted notation, for example
 `/speckit.specify` or `/speckit.bug.assess` for the installed bug extension.
 
+## Runtime Events and Additional Context
+
+Pi supports Spec Kit's `session_start` event. Spec Kit installs the owned
+`.pi/extensions/speckit-events.ts` extension and the shared
+`.specify/events.py` dispatcher. Handlers run on the first `before_agent_start`
+for each session; their output is cached, including an empty result, and
+projected onto the system prompt on that run and later runs. Only session
+metadata is sent to the dispatcher, not the full system prompt. After
+compaction the cached context is projected again rather than rerunning the handlers. A native
+`session_start` invalidates the cache; session shutdown clears it. Handler
+failures are reported on stderr and do not prevent other handlers from running.
+Later Pi extensions can replace the resulting system prompt.
+
+Project trust is required to load both `.pi/extensions` and `.pi/prompts`.
+Use saved project trust, `defaultProjectTrust`, or Pi's `--approve` for a run.
+Untrusted non-interactive runs (including `--no-approve`) silently skip project
+extensions and prompts and can exit 0 without delivering context. Extension
+errors are reported on stderr, but a run can still exit 0 without the context.
+Spec Kit does not add `--approve`; authentication and model availability are
+also prerequisites. Pi event delivery on Windows has not been verified. See
+[additional context](../workflow-steps/types.md#additional-context-for-command-steps).
+
+Spec Kit does not write its extension through a symlinked `.pi/extensions`
+directory, so `init`, `integration install`, `integration switch`, and `integration upgrade` fail
+there with events enabled. Use `--integration-options="--events false"` to opt
+out of events, disabling `additional_context` delivery and extension event
+hooks for Pi.
+
 ## Workflow Dispatch and Tooling
 
 Workflow steps use `pi -p <prompt>`, with `--model` when configured and
