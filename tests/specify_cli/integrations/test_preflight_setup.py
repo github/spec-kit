@@ -100,3 +100,165 @@ def test_hook_receives_options_and_script_type(tmp_path, monkeypatch, command):
 )
 def test_script_variant_dirs(script_type, expected):
     assert script_variant_dirs(script_type) == expected
+
+
+@pytest.mark.parametrize("action", ["install", "switch", "upgrade"])
+def test_event_config_symlink_refused_before_any_write(tmp_path, action):
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip, _tree
+
+    key = "claude" if action == "upgrade" else "codex"
+    project = _init_project(tmp_path, "claude")
+    override = project / ".specify/integration-events.yml"
+    override.write_text(
+        f"integrations:\n  {key}:\n    events:\n      session_start:\n        command: speckit.test\n",
+        encoding="utf-8",
+    )
+    config = project / (".claude/settings.json" if key == "claude" else ".codex/config.toml")
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.unlink(missing_ok=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "config"
+    target.write_text("original\n", encoding="utf-8")
+    _symlink_or_skip(config, target)
+    before, before_outside = _tree(project), _tree(outside)
+    args = ["integration", action, key, "--script", "sh"]
+    if action in ("install", "upgrade"):
+        args.append("--force")
+    result = _run_in_project(project, args)
+    output = " ".join(strip_ansi(result.output).split())
+    assert result.exit_code == 1, output
+    assert config.name in output
+    assert "No files were changed." in output
+    assert _tree(project) == before
+    assert _tree(outside) == before_outside
+
+
+@pytest.mark.parametrize("disabled", ["flag", "override"])
+@pytest.mark.parametrize("present", [False, True])
+def test_disabled_codex_symlinked_parent_cleanup(tmp_path, disabled, present):
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip, _tree
+
+    project = _init_project(tmp_path, "claude")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if present:
+        (outside / "config.toml").write_text("user = true\n", encoding="utf-8")
+    _symlink_or_skip(project / ".codex", outside, directory=True)
+    args = ["integration", "switch", "codex", "--script", "sh"]
+    if disabled == "flag":
+        args.append("--integration-options=--events false")
+    else:
+        (project / ".specify/integration-events.yml").write_text(
+            "integrations:\n  codex:\n    events: {}\n", encoding="utf-8"
+        )
+    before, before_outside = _tree(project), _tree(outside)
+    result = _run_in_project(project, args)
+    if present:
+        output = " ".join(strip_ansi(result.output).split())
+        assert result.exit_code == 1, output
+        assert ".codex/config.toml" in output
+        assert "No files were changed." in output
+        assert _tree(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+    assert _tree(outside) == before_outside
+
+
+@pytest.mark.parametrize("disable", [False, True])
+def test_dispatcher_symlink_upgrade_refused(tmp_path, disable):
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip, _tree
+
+    project = _init_project(tmp_path, "claude")
+    override = project / ".specify/integration-events.yml"
+    override.write_text(
+        "integrations:\n  claude:\n    events:\n      session_start:\n        command: speckit.test\n",
+        encoding="utf-8",
+    )
+    if disable:
+        result = _run_in_project(project, ["integration", "upgrade", "claude", "--force"])
+        assert result.exit_code == 0, result.output
+    dispatcher = project / ".specify/events.py"
+    dispatcher.unlink(missing_ok=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "events.py"
+    target.write_text("original\n", encoding="utf-8")
+    _symlink_or_skip(dispatcher, target)
+    before, before_outside = _tree(project), _tree(outside)
+    args = ["integration", "upgrade", "claude", "--force"]
+    if disable:
+        args.append("--integration-options=--events false")
+    result = _run_in_project(project, args)
+    output = " ".join(strip_ansi(result.output).split())
+    assert result.exit_code == 1, output
+    assert ".specify/events.py" in output
+    assert "No files were changed." in output
+    assert _tree(project) == before
+    assert _tree(outside) == before_outside
+
+
+@pytest.mark.parametrize("destination", ["opencode.json", ".opencode/plugin/speckit-events.ts"])
+@pytest.mark.parametrize("configure", [False, True])
+def test_opencode_event_destinations_preflight(tmp_path, destination, configure):
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip, _tree
+
+    project = _init_project(tmp_path, "claude")
+    (project / ".specify/integration-events.yml").write_text(
+        "integrations:\n  opencode:\n    events:\n      session_start:\n        command: speckit.test\n",
+        encoding="utf-8",
+    )
+    path = project / destination
+    path.parent.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "file"
+    target.write_text("original\n", encoding="utf-8")
+    _symlink_or_skip(path, target)
+    before, before_outside = _tree(project), _tree(outside)
+    args = ["integration", "switch", "opencode", "--script", "sh"]
+    if configure:
+        args.append("--integration-options=--configure-ignore-file")
+    result = _run_in_project(project, args)
+    output = " ".join(strip_ansi(result.output).split())
+    assert result.exit_code == 1, output
+    assert destination in output
+    assert "No files were changed." in output
+    assert _tree(project) == before
+    assert _tree(outside) == before_outside
+
+
+def test_override_without_super_cannot_bypass_event_preflight(tmp_path, monkeypatch):
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip, _tree
+
+    project = _init_project(tmp_path, "claude")
+    (project / ".specify/integration-events.yml").write_text(
+        "integrations:\n  codex:\n    events:\n      session_start:\n        command: speckit.test\n",
+        encoding="utf-8",
+    )
+    config = project / ".codex/config.toml"
+    config.parent.mkdir()
+    target = tmp_path / "outside"
+    target.write_text("original", encoding="utf-8")
+    _symlink_or_skip(config, target)
+    calls = []
+    monkeypatch.setattr(CodexIntegration, "preflight_setup", lambda *a, **k: calls.append(True))
+    before = _tree(project)
+    result = _run_in_project(project, ["integration", "switch", "codex"])
+    output = " ".join(strip_ansi(result.output).split())
+    assert calls == [True]
+    assert result.exit_code == 1, output
+    assert ".codex/config.toml" in output
+    assert "No files were changed." in output
+    assert _tree(project) == before
+    assert target.read_text(encoding="utf-8") == "original"
+
+
+def test_upgrade_resolves_events_once(tmp_path, caplog):
+    project = _init_project(tmp_path, "claude")
+    (project / ".specify/integration-events.yml").write_text("[invalid", encoding="utf-8")
+    caplog.clear()
+    result = _run_in_project(project, ["integration", "upgrade", "claude", "--force"])
+    assert result.exit_code == 0, result.output
+    warnings = [r for r in caplog.records if "Could not read or parse" in r.message]
+    assert len(warnings) == 1

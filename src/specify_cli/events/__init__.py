@@ -1528,6 +1528,47 @@ def _context_envelope_for(integration: IntegrationBase, canonical_event: str) ->
     return mapping.get("*")
 
 
+def _filter_supported_events(
+    integration: IntegrationBase, events: ResolvedEvents, *, warn: bool = False
+) -> ResolvedEvents:
+    canonical_to_native = getattr(integration, "CANONICAL_TO_NATIVE", {}) or {}
+    filtered: ResolvedEvents = {}
+    for ev, handlers in events.items():
+        if not isinstance(handlers, list):
+            continue
+        if ev in canonical_to_native:
+            filtered[ev] = handlers
+        elif warn:
+            print(
+                f"\u26a0\ufe0f  {integration.key} does not support '{ev}' events; skipping",
+                file=sys.stderr,
+            )
+    return filtered
+
+
+def preflight_integration_events(
+    integration: IntegrationBase,
+    project_root: Path,
+    parsed_options: dict[str, Any] | None = None,
+) -> ResolvedEvents:
+    """Resolve events once and validate destinations before setup mutates files."""
+    events = resolve_events(integration.key, integration.config, project_root, parsed_options)
+    if not integration.supports_events():
+        return events
+    filtered = _filter_supported_events(integration, events)
+    if filtered:
+        _ensure_safe_destination(project_root / EVENTS_DISPATCHER_REL, project_root)
+        config_file = getattr(integration, "events_config_file", None)
+        if config_file:
+            _ensure_safe_destination(project_root / config_file, project_root)
+        if getattr(integration, "events_format", None) == "ts-plugin":
+            _ensure_safe_destination(project_root / ".opencode/plugin/speckit-events.ts", project_root)
+    else:
+        _remove_native_event_hooks(integration, project_root, None, check_only=True)
+        _cleanup_shared_dispatcher(integration, project_root, None, check_only=True)
+    return events
+
+
 def install_integration_events(
     integration: IntegrationBase,
     project_root: Path,
@@ -1546,18 +1587,7 @@ def install_integration_events(
     if not canonical_to_native:
         return []
 
-    # Filter to only supported events, preserving all handlers per event.
-    filtered: ResolvedEvents = {}
-    for ev, handlers in events.items():
-        if not isinstance(handlers, list):
-            continue
-        if ev in canonical_to_native:
-            filtered[ev] = handlers
-        else:
-            print(
-                f"\u26a0\ufe0f  {integration.key} does not support '{ev}' events; skipping",
-                file=sys.stderr,
-            )
+    filtered = _filter_supported_events(integration, events, warn=True)
 
     # #3: an empty resolved map (--events false, or override disabling events)
     # must still strip prior Specify hooks from this integration's native
@@ -1810,7 +1840,9 @@ def install_integration_events(
 def _remove_native_event_hooks(
     integration: IntegrationBase,
     project_root: Path,
-    manifest: IntegrationManifest,
+    manifest: IntegrationManifest | None,
+    *,
+    check_only: bool = False,
 ) -> None:
     """Remove Specify-authored hooks from *this* integration's native config.
 
@@ -1826,6 +1858,8 @@ def _remove_native_event_hooks(
     if not config_path.exists():
         return
     _ensure_safe_destination(config_path, project_root)
+    if check_only:
+        return
     removed = False
     if fmt == "copilot-json":
         removed = _remove_copilot_entries(config_path, project_root=project_root)
@@ -1894,9 +1928,10 @@ def _dispatcher_matches_template(content: bytes) -> bool:
 
 
 def _cleanup_shared_dispatcher(
-    integration: IntegrationBase, project_root: Path, manifest: IntegrationManifest,
+    integration: IntegrationBase, project_root: Path, manifest: IntegrationManifest | None,
     *,
     force: bool = False,
+    check_only: bool = False,
 ) -> None:
     """Release this integration's claim; delete only its last managed copy."""
     from ..integrations.manifest import IntegrationManifest
@@ -1905,24 +1940,27 @@ def _cleanup_shared_dispatcher(
     owner = manifest
     # Upgrades emit into a fresh manifest before replacing the installed one.
     # Only this integration's prior manifest can supply its missing claim.
-    if dispatcher_rel not in owner.files:
+    if owner is None or dispatcher_rel not in owner.files:
         try:
             owner = IntegrationManifest.load(integration.key, project_root)
         except FileNotFoundError:
             owner = manifest
         except (OSError, ValueError) as exc:
-            logger.warning(
-                "Could not read prior dispatcher manifest for '%s'; preserving %s: %s",
-                integration.key, project_root / dispatcher_rel, exc,
-            )
+            if not check_only:
+                logger.warning(
+                    "Could not read prior dispatcher manifest for '%s'; preserving %s: %s",
+                    integration.key, project_root / dispatcher_rel, exc,
+                )
             return
+    if owner is None:
+        return
     expected_hash = owner.files.get(dispatcher_rel)
     recovered = owner.is_recovered(dispatcher_rel)
     partial = owner.ownership_modes.get(dispatcher_rel) == "partial"
 
     # Release even retained claims so manifest-only teardown cannot delete a
     # user-owned copy or a dispatcher still used by another integration.
-    if dispatcher_rel in manifest.files:
+    if not check_only and manifest is not None and dispatcher_rel in manifest.files:
         manifest.remove(dispatcher_rel)
     if not expected_hash or recovered or partial:
         return
@@ -1931,6 +1969,8 @@ def _cleanup_shared_dispatcher(
     dispatcher_path = project_root / dispatcher_rel
     if dispatcher_path.exists():
         _ensure_safe_destination(dispatcher_path, project_root)
+        if check_only:
+            return
         if not force:
             try:
                 content = dispatcher_path.read_bytes()

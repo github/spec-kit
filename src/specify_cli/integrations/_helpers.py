@@ -237,12 +237,14 @@ def _preflight_setup_or_exit(
     parsed_options: dict[str, Any] | None,
     script_type: str,
     action: str,
-) -> None:
-    """Run ``integration.preflight_setup()`` and exit before any write on refusal."""
+) -> dict[str, list[dict[str, Any]]]:
+    """Run adapter and shared event preflight before any write."""
+    from ..events import preflight_integration_events
     try:
         integration.preflight_setup(
             project_root, parsed_options, script_type=script_type
         )
+        return preflight_integration_events(integration, project_root, parsed_options)
     except (ValueError, OSError) as exc:
         console.print(
             f"[red]Error:[/red] Cannot {action} integration "

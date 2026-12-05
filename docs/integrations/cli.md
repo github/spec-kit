@@ -439,6 +439,11 @@ install a built-in `session_start` handler by default. Otherwise enabling
 events does not create handlers where none are configured. An integration
 emits only the native events it supports.
 
+`integration install`, `switch`, and `upgrade` preflight event and dispatcher
+destinations for symlink and path safety before changing files. Even with
+`--events false`, an unsafe existing hook or dispatcher file that requires
+cleanup is refused.
+
 To configure project overrides, create `.specify/integration-events.yml`.
 Replace `<key>` with your integration key and the example command with an
 installed, script-backed Spec Kit command:

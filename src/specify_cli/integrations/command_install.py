@@ -99,7 +99,7 @@ def integration_install(
     raw_options, parsed_options = _resolve_integration_options(
         integration, current, key, integration_options
     )
-    _preflight_setup_or_exit(
+    events_map = _preflight_setup_or_exit(
         integration, project_root, parsed_options, selected_script, "install"
     )
 
@@ -135,13 +135,6 @@ def integration_install(
         integration.key, project_root, version=_get_speckit_version()
     )
 
-    from ..events import resolve_events
-    events_map = resolve_events(
-        integration.key,
-        integration.config,
-        project_root,
-        parsed_options,
-    )
 
     try:
         integration.setup(

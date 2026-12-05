@@ -161,7 +161,7 @@ def integration_switch(
         )
         console.print("No files were changed.")
         raise typer.Exit(1)
-    _preflight_setup_or_exit(
+    events_map = _preflight_setup_or_exit(
         target_integration,
         project_root,
         target_parsed_options,
@@ -301,13 +301,6 @@ def integration_switch(
         target_integration.key, project_root, version=_get_speckit_version()
     )
 
-    from ..events import resolve_events
-    events_map = resolve_events(
-        target_integration.key,
-        target_integration.config,
-        project_root,
-        target_parsed_options,
-    )
     try:
         target_integration.setup(
             project_root, manifest,
