@@ -1243,15 +1243,15 @@ def _warn_if_hook_interpreter_missing(
     interpreter = _resolve_interpreter(project_root)
     if hook_interpreter_available(interpreter, project_root):
         # ``resolve_python_interpreter`` falls back to the running
-        # interpreter when no venv and no bare name is on PATH; the
-        # generated command then embeds an absolute path that may belong
-        # to an ephemeral environment (a one-time ``uvx`` run), so warn
-        # unless a portable resolution exists.
+        # interpreter when no venv interpreter and no bare name is on
+        # PATH; the generated command then embeds an absolute path that
+        # may belong to an ephemeral environment (a one-time ``uvx``
+        # run), so warn. An empty ``.venv`` directory does not change
+        # the selected interpreter, so it does not suppress the warning.
         if not (
             Path(interpreter).is_absolute()
             and shutil.which("python3") is None
             and shutil.which("python") is None
-            and not (project_root / ".venv").exists()
         ):
             return
     print(
