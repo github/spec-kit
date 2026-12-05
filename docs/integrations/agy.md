@@ -26,6 +26,28 @@ Invoke them in the agent's chat, for example `/speckit-specify` or
 This directory is shared with other integrations, so do not assume their
 generated skills can coexist without overlap.
 
+## Runtime Events and Additional Context
+
+Antigravity supports the `session_start` runtime event. Spec Kit installs its
+handler in the reserved `__speckit_event__` definition in `.agents/hooks.json`;
+other named definitions remain user-owned. Its dispatcher is `.specify/events.py`.
+See [runtime events](cli.md#runtime-events) for overrides and disabling events.
+
+Command steps can use [additional context](../workflow-steps/types.md#additional-context-for-command-steps)
+when events are enabled and current hooks are installed. Antigravity must be
+installed and authenticated, and it must load the workspace hook and fire
+`SessionStart`. In a Linux probe of agy 1.5.20's default configuration, no
+trust approval was observed and the dangerous permissions flag was not needed.
+Other trust or managed settings were not tested. Hook errors and timeouts in
+that probe failed open silently: the CLI exited 0 with no terminal error, and
+diagnostics appeared only in agy's CLI log. A successful exit therefore does
+not prove context was delivered. Windows hook execution and shell quoting are
+unverified.
+
+Spec Kit does not read or write `.agents/hooks.json` through a symlink, so
+`init`, `integration install`, `integration switch`, and `integration upgrade` fail when that file is
+a symlink.
+
 ## Headless Permissions
 
 Automatic tool approval is disabled by default. In headless non-interactive

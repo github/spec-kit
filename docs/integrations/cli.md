@@ -434,9 +434,15 @@ Other agent-specific details are listed in the
 Event-capable integrations accept `--events true|false` through the setup
 `--integration-options` string; the default is enabled. Handler definitions
 come from integration defaults, installed extensions, and
-`.specify/integration-events.yml`. Enabling events does not create handlers
-where none are configured, and an integration emits only the native events
-it supports.
+`.specify/integration-events.yml`. Integrations that declare context delivery
+install a built-in `session_start` handler by default. Otherwise enabling
+events does not create handlers where none are configured. An integration
+emits only the native events it supports.
+
+`integration install`, `switch`, and `upgrade` preflight event and dispatcher
+destinations for symlink and path safety before changing files. Even with
+`--events false`, an unsafe existing hook or dispatcher file that requires
+cleanup is refused.
 
 To configure project overrides, create `.specify/integration-events.yml`.
 Replace `<key>` with your integration key and the example command with an
@@ -476,7 +482,9 @@ Supplying `--integration-options` replaces stored setup options, so repeat other
 options you want to keep. A disabled event set removes previously installed
 Spec Kit hooks rather than merely stopping new hook generation.
 Agent-specific guides identify native event configuration paths and
-limitations. These runtime events are distinct from extension command hooks.
+limitations. For example, [Antigravity](agy.md#runtime-events-and-additional-context)
+supports only `session_start`. These runtime events are distinct from extension
+command hooks.
 
 ## Workflow CLI Dispatch
 
