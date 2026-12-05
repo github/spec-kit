@@ -283,6 +283,58 @@ def test_named_delivery_rejects_deleted_venv(tmp_path):
     assert "outdated" in context_delivery_error(integration, tmp_path)
 
 
+def test_named_delivery_accepts_linked_project_root(tmp_path):
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip
+
+    root = tmp_path / "project"
+    root.mkdir()
+    integration = FakeNamedIntegration()
+    manifest = IntegrationManifest(integration.key, root)
+    install_integration_events(integration, root, manifest, resolve_events(integration.key, None, root, None))
+    (root / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": integration.key, "installed_integrations": [integration.key]}),
+        encoding="utf-8",
+    )
+    alias = tmp_path / "project-alias"
+    _symlink_or_skip(alias, root, directory=True)
+    assert context_delivery_error(integration, alias) is None
+
+
+@pytest.mark.parametrize("link_kind", ["file", "parent"])
+def test_named_delivery_rejects_symlinked_config(tmp_path, link_kind):
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip
+
+    root = tmp_path / "project"
+    root.mkdir()
+    integration = FakeNamedIntegration()
+    manifest = IntegrationManifest(integration.key, root)
+    install_integration_events(integration, root, manifest, resolve_events(integration.key, None, root, None))
+    (root / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": integration.key, "installed_integrations": [integration.key]}),
+        encoding="utf-8",
+    )
+    path = root / integration.events_config_file
+    assert context_delivery_error(integration, root) is None
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if link_kind == "file":
+        target = outside / path.name
+        shutil.move(path, target)
+        _symlink_or_skip(path, target)
+    else:
+        target = outside / path.parent.name
+        shutil.move(path.parent, target)
+        _symlink_or_skip(path.parent, target, directory=True)
+        target = target / path.name
+    original = target.read_bytes()
+
+    assert integration.installed_event_handlers(root) is None
+    error = context_delivery_error(integration, root)
+    assert "native events config '.agents/hooks.json' could not be read" in error
+    assert "Fix '.agents/hooks.json' or move it aside" in error
+    assert target.read_bytes() == original
+
+
 def test_named_removal_rejects_symlinked_config(tmp_path):
     integration = FakeNamedIntegration()
     manifest = IntegrationManifest("fake-named", tmp_path)
@@ -390,7 +442,76 @@ def test_named_delivery_rejects_invalid_installation(tmp_path, damage):
     elif damage == "stale_dispatcher":
         (tmp_path / ".specify/events.py").write_text("# stale", encoding="utf-8")
     path.write_text("{" if damage == "malformed" else json.dumps(data), encoding="utf-8")
-    assert "outdated" in context_delivery_error(integration, tmp_path)
+    error = context_delivery_error(integration, tmp_path)
+    if damage == "malformed":
+        assert "could not be read" in error
+        assert "Fix '.agents/hooks.json' or move it aside" in error
+    else:
+        assert "outdated" in error
+
+
+@pytest.mark.parametrize(
+    "content", [b"{", b"[]", b"\xff"], ids=["malformed", "non-object", "invalid-utf8"]
+)
+def test_named_unreadable_config_requires_repair(tmp_path, content):
+    integration = FakeNamedIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path)
+    events = resolve_events(integration.key, None, tmp_path, None)
+    install_integration_events(integration, tmp_path, manifest, events)
+    (tmp_path / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": integration.key, "installed_integrations": [integration.key]}),
+        encoding="utf-8",
+    )
+    path = tmp_path / integration.events_config_file
+    assert context_delivery_error(integration, tmp_path) is None
+    path.write_bytes(content)
+
+    assert integration.installed_event_handlers(tmp_path) is None
+    error = context_delivery_error(integration, tmp_path)
+    assert "native events config '.agents/hooks.json' could not be read" in error
+    assert "Fix '.agents/hooks.json' or move it aside, then run 'specify integration upgrade fake-named'." in error
+    install_integration_events(integration, tmp_path, manifest, events)
+    assert path.read_bytes() == content
+
+
+def test_named_config_read_error_requires_repair(tmp_path, monkeypatch):
+    from specify_cli.file_helper import FileHelper
+
+    integration = FakeNamedIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path)
+    install_integration_events(integration, tmp_path, manifest, resolve_events(integration.key, None, tmp_path, None))
+    (tmp_path / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": integration.key, "installed_integrations": [integration.key]}),
+        encoding="utf-8",
+    )
+    original_read = FileHelper.read_text
+
+    def read_text(files, path, *, encoding="utf-8"):
+        if str(path) == integration.events_config_file:
+            raise PermissionError("unreadable")
+        return original_read(files, path, encoding=encoding)
+
+    monkeypatch.setattr(FileHelper, "read_text", read_text)
+    assert integration.installed_event_handlers(tmp_path) is None
+    error = context_delivery_error(integration, tmp_path)
+    assert "native events config '.agents/hooks.json' could not be read" in error
+    assert "Fix '.agents/hooks.json' or move it aside" in error
+
+
+def test_named_missing_config_requires_upgrade(tmp_path):
+    integration = FakeNamedIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path)
+    install_integration_events(integration, tmp_path, manifest, resolve_events(integration.key, None, tmp_path, None))
+    (tmp_path / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": integration.key, "installed_integrations": [integration.key]}),
+        encoding="utf-8",
+    )
+    (tmp_path / integration.events_config_file).unlink()
+    assert integration.installed_event_handlers(tmp_path) == {}
+    error = context_delivery_error(integration, tmp_path)
+    assert "missing or outdated" in error
+    assert "Run 'specify integration upgrade fake-named'." in error
+    assert "move it aside" not in error
 
 
 @pytest.mark.parametrize("target", ["host", "posix", "windows"])

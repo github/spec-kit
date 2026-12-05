@@ -2685,13 +2685,31 @@ def _merge_json_fragment(
     return True
 
 
-def _read_json_named_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]]:
+def _read_json_named_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]] | None:
     """Read dispatcher handlers only from the reserved named definition."""
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
         return {}
-    existing = _load_user_json(project_root / config_file)
-    definition = existing.get(_SPECKIT_MARKER) if existing is not None else None
+    try:
+        with FileHelper(project_root) as files:
+            existing = json.loads(files.read_text(config_file, encoding="utf-8"))
+    except FileHelperError:
+        return None
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "Could not read or parse %s (it may be unreadable, contain JSONC "
+            "comments, or be malformed); "
+            "skipping event-config merge to preserve user content.",
+            project_root / config_file,
+        )
+        logger.debug("Read/parse error detail: %s", exc)
+        return None
+    if not isinstance(existing, dict):
+        logger.warning("%s is not a JSON object; skipping event-config merge.", project_root / config_file)
+        return None
+    definition = existing.get(_SPECKIT_MARKER)
     if not isinstance(definition, dict):
         return {}
     result: dict[str, list[str]] = {}
