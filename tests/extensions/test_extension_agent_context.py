@@ -747,6 +747,91 @@ class TestExtensionSelfSeed:
 
 _MDC_CONTEXT_FILE = ".cursor/rules/specify-rules.mdc"
 
+_MDC_INDENTED_TRUE_ONLY = (
+    "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\n---\n\nUser notes\n"
+)
+_MDC_INDENTED_TRUE_ONLY_REPAIRED = (
+    "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\n"
+    "alwaysApply: true\n---\n"
+)
+_MDC_INDENTED_AND_TOP_LEVEL_FALSE = (
+    "---\ndescription: |\n  Disabled example:\n    alwaysApply: false\n"
+    "alwaysApply: false\n---\n\nUser notes\n"
+)
+_MDC_INDENTED_AND_TOP_LEVEL_FALSE_REPAIRED = (
+    "---\ndescription: |\n  Disabled example:\n    alwaysApply: false\n"
+    "alwaysApply: true\n---\n"
+)
+_MDC_ROOT_KEY_CASES = [
+    pytest.param(
+        _MDC_INDENTED_TRUE_ONLY,
+        _MDC_INDENTED_TRUE_ONLY_REPAIRED,
+        id="indented-true-only",
+    ),
+    pytest.param(
+        _MDC_INDENTED_AND_TOP_LEVEL_FALSE,
+        _MDC_INDENTED_AND_TOP_LEVEL_FALSE_REPAIRED,
+        id="indented-and-top-level-false",
+    ),
+    pytest.param(
+        "---\n  description: Rules\n  alwaysApply: true\n---\n\nUser notes\n",
+        "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="indented-root-true",
+    ),
+    pytest.param(
+        "---\n  description: Rules\n  alwaysApply: false\n---\n\nUser notes\n",
+        "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="indented-root-false",
+    ),
+    pytest.param(
+        "---\n  description: Rules\n---\n\nUser notes\n",
+        "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="indented-root-missing",
+    ),
+    pytest.param(
+        "---\n  description: |\n    Cursor reads this key:\n      alwaysApply: true\n"
+        "---\n\nUser notes\n",
+        "---\n  description: |\n    Cursor reads this key:\n      alwaysApply: true\n"
+        "  alwaysApply: true\n---\n",
+        id="indented-root-and-block-scalar",
+    ),
+    pytest.param(
+        "---\n&rules\n  description: Rules\n  alwaysApply: false\n---\n\nUser notes\n",
+        "---\n&rules\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="anchored-root-false",
+    ),
+    pytest.param(
+        "---\n!!map\n  description: Rules\n  alwaysApply: true\n---\n\nUser notes\n",
+        "---\n!!map\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="tagged-root-true",
+    ),
+    pytest.param(
+        "---\n&description description: |\n  Rules\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\n&description description: |\n  Rules\nalwaysApply: true\n---\n",
+        id="anchored-first-key-false",
+    ),
+    pytest.param(
+        "---\n!!str description: |\n  Rules\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\n!!str description: |\n  Rules\nalwaysApply: true\n---\n",
+        id="tagged-first-key-false",
+    ),
+    pytest.param(
+        "---\n# example |\n  description: Rules\n  alwaysApply: false\n---\n\nUser notes\n",
+        "---\n# example |\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="comment-with-indicator-false",
+    ),
+    pytest.param(
+        '---\n? "custom\n  key: value"\n: Rules\n---\n\nUser notes\n',
+        '---\n? "custom\n  key: value"\n: Rules\nalwaysApply: true\n---\n',
+        id="multiline-quoted-key-missing",
+    ),
+    pytest.param(
+        '---\n{\n  description: "foo | #baz",\n    alwaysApply: false\n}\n---\n\nUser notes\n',
+        '---\n{\n  description: "foo | #baz",\n    alwaysApply: true\n}\n---\n',
+        id="flow-mapping-quoted-indicator-false",
+    ),
+]
+
 
 class TestPlanDiscovery:
     """Mtime fallback must find plans in nested spec layouts (#3024).
@@ -856,6 +941,27 @@ class TestMdcFrontmatter:
         assert "User notes" in text
 
     @requires_bash
+    @pytest.mark.parametrize(
+        ("existing", "expected_frontmatter"), _MDC_ROOT_KEY_CASES
+    )
+    def test_bash_script_repairs_only_root_always_apply(
+        self, tmp_path, existing, expected_frontmatter
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        _install_agent_context_config(project, context_file=_MDC_CONTEXT_FILE)
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(existing, encoding="utf-8")
+
+        result = _run_bash_agent_context_script(project)
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith(expected_frontmatter)
+        assert "User notes" in text
+
+    @requires_bash
     def test_bash_script_skips_frontmatter_for_non_mdc(self, tmp_path):
         project = tmp_path / "project"
         project.mkdir()
@@ -900,6 +1006,27 @@ class TestMdcFrontmatter:
         assert "alwaysApply: true" in text
         assert "alwaysApply: false" not in text
         assert "description: My rules" in text
+        assert "User notes" in text
+
+    @pytest.mark.skipif(POWERSHELL is None, reason="PowerShell not available")
+    @pytest.mark.parametrize(
+        ("existing", "expected_frontmatter"), _MDC_ROOT_KEY_CASES
+    )
+    def test_powershell_script_repairs_only_root_always_apply(
+        self, tmp_path, existing, expected_frontmatter
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        _install_agent_context_config(project, context_file=_MDC_CONTEXT_FILE)
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(existing, encoding="utf-8")
+
+        result = _run_powershell_agent_context_script(project)
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith(expected_frontmatter)
         assert "User notes" in text
 
     @pytest.mark.skipif(POWERSHELL is None, reason="PowerShell not available")

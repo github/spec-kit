@@ -246,18 +246,38 @@ def ensure_mdc_frontmatter(content: str) -> str:
     opening, fm_text, closing, sep, rest = match.groups()
     newline = "\r\n" if "\r\n" in opening else "\n"
 
-    if re.search(r"(?m)^[ \t]*alwaysApply[ \t]*:[ \t]*true[ \t]*(?:#.*)?$", fm_text):
-        return content
+    lines = fm_text.split("\n")
+    visible = []
+    block = None
+    for n, line in enumerate(lines):
+        depth = len(line) - len(line.lstrip(" \t"))
+        if block is not None and (not line.strip(" \t\r") or depth > block):
+            continue
+        code = re.sub(r"(?:^|[ \t])#.*", "", line.rstrip("\r"))
+        indicator = r"(?:(?:^|[ \t])(?:[-?]|[&!][^ \t]*)|:)[ \t]+[|>][-+0-9]*[ \t]*$"
+        block = depth if re.search(indicator, code) else None
+        visible.append(n)
 
-    if re.search(r"(?m)^[ \t]*alwaysApply[ \t]*:", fm_text):
-        fm_text = re.sub(
-            r"(?m)^([ \t]*)alwaysApply[ \t]*:.*?([ \t]*(?:#.*)?)$",
+    keys = [n for n in visible if re.match(r"[ \t]*alwaysApply[ \t]*:", lines[n])]
+    for n in keys:
+        if re.match(r"[ \t]*alwaysApply[ \t]*:[ \t]*true[ \t]*(?:#.*)?\r?$", lines[n]):
+            return content
+
+    if keys:
+        lines[keys[0]] = re.sub(
+            r"^([ \t]*)alwaysApply[ \t]*:.*?([ \t]*(?:#.*)?\r?)$",
             r"\1alwaysApply: true\2",
-            fm_text,
-            count=1,
+            lines[keys[0]],
         )
+        fm_text = "\n".join(lines)
     elif fm_text.strip():
-        fm_text = fm_text + newline + "alwaysApply: true"
+        depths = [
+            len(lines[n]) - len(lines[n].lstrip(" "))
+            for n in visible
+            if lines[n].strip(" \t\r") and not lines[n].lstrip(" \t").startswith("#")
+        ]
+        indent = " " * min(depths, default=0)
+        fm_text = fm_text + newline + indent + "alwaysApply: true"
     else:
         fm_text = "alwaysApply: true"
 

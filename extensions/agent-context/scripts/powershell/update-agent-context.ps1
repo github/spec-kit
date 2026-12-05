@@ -54,15 +54,44 @@ function Add-MdcFrontmatter {
     $rest    = $fm.Groups[5].Value
     $newline = if ($opening.Contains("`r`n")) { "`r`n" } else { "`n" }
 
-    if ([regex]::IsMatch($fmText, '(?m)^[ \t]*alwaysApply[ \t]*:[ \t]*true[ \t]*(?:#.*)?$')) {
-        return $Content
+    $lines = $fmText -split "`n"
+    $visible = New-Object System.Collections.Generic.List[int]
+    $block = -1
+    for ($n = 0; $n -lt $lines.Length; $n++) {
+        $line = $lines[$n]
+        $depth = $line.Length - $line.TrimStart([char[]]" `t").Length
+        if ($block -ge 0 -and ($line.Trim([char[]]" `t`r").Length -eq 0 -or $depth -gt $block)) {
+            continue
+        }
+        $code = [regex]::Replace($line.TrimEnd([char[]]"`r"), '(?:^|[ \t])#.*', '')
+        $block = if ([regex]::IsMatch($code, '(?:(?:^|[ \t])(?:[-?]|[&!][^ \t]*)|:)[ \t]+[|>][-+0-9]*[ \t]*$')) { $depth } else { -1 }
+        $visible.Add($n)
     }
 
-    if ([regex]::IsMatch($fmText, '(?m)^[ \t]*alwaysApply[ \t]*:')) {
-        $alwaysApplyRegex = [regex]'(?m)^([ \t]*)alwaysApply[ \t]*:.*?([ \t]*(?:#.*)?)$'
-        $fmText = $alwaysApplyRegex.Replace($fmText, '${1}alwaysApply: true${2}', 1)
+    $keys = @($visible | Where-Object { [regex]::IsMatch($lines[$_], '^[ \t]*alwaysApply[ \t]*:') })
+    foreach ($n in $keys) {
+        if ([regex]::IsMatch($lines[$n], '^[ \t]*alwaysApply[ \t]*:[ \t]*true[ \t]*(?:#.*)?\r?$')) {
+            return $Content
+        }
+    }
+
+    if ($keys.Count -gt 0) {
+        $lines[$keys[0]] = [regex]::Replace($lines[$keys[0]], '^([ \t]*)alwaysApply[ \t]*:.*?([ \t]*(?:#.*)?\r?)$', '${1}alwaysApply: true${2}')
+        $fmText = [string]::Join("`n", $lines)
     } elseif ($fmText.Trim()) {
-        $fmText = $fmText + $newline + 'alwaysApply: true'
+        $minDepth = -1
+        foreach ($n in $visible) {
+            $line = $lines[$n]
+            if ($line.Trim([char[]]" `t`r").Length -eq 0 -or $line.TrimStart([char[]]" `t").StartsWith('#')) {
+                continue
+            }
+            $depth = $line.Length - $line.TrimStart([char[]]" ").Length
+            if ($minDepth -lt 0 -or $depth -lt $minDepth) {
+                $minDepth = $depth
+            }
+        }
+        $indent = ' ' * [Math]::Max($minDepth, 0)
+        $fmText = $fmText + $newline + $indent + 'alwaysApply: true'
     } else {
         $fmText = 'alwaysApply: true'
     }
