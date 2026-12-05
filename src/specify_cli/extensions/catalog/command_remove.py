@@ -58,7 +58,8 @@ def catalog_remove(
         _commands.console.print(f"[red]Error:[/red] Catalog '{safe_name}' not found.")
         raise typer.Exit(1)
 
-    if catalogs:
+    has_usable = any(displayed_catalog_names(catalogs, usable_only=True))
+    if has_usable:
         config["catalogs"] = catalogs
         config_path.write_text(
             _commands.yaml.safe_dump(
@@ -70,8 +71,8 @@ def catalog_remove(
             encoding="utf-8",
         )
     else:
-        # The catalog loader rejects an existing config with no entries, so
-        # delete the file instead of writing ``catalogs: []``.
+        # The catalog loader rejects an existing config with no usable entries,
+        # so delete the file instead of writing an unusable config.
         try:
             config_path.unlink(missing_ok=True)
         except OSError as error:
@@ -85,7 +86,7 @@ def catalog_remove(
             raise typer.Exit(1)
 
     _commands.console.print(f"[green]✓[/green] Removed catalog '{safe_name}'")
-    if not catalogs:
+    if not has_usable:
         if os.environ.get("SPECKIT_CATALOG_URL"):
             fallback = "the SPECKIT_CATALOG_URL environment variable still takes precedence"
         else:
