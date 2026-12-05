@@ -1,0 +1,298 @@
+"""Tests for workflow step hook-interpreter pre-flight checks."""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock, patch
+
+from specify_cli.events import install_integration_events
+from specify_cli.integrations.claude import ClaudeIntegration
+from specify_cli.integrations.copilot import CopilotIntegration
+from specify_cli.integrations.manifest import IntegrationManifest
+from specify_cli.workflows.base import StepContext, StepStatus
+from specify_cli.workflows.step.command import CommandStep
+from specify_cli.workflows.step.prompt import PromptStep
+
+
+class TestCommandStepHookPreflight:
+    """Command steps that depend on event hooks fail fast before CLI startup."""
+
+    def test_fails_before_cli_spawn_when_installed_hook_interpreter_missing(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: "/usr/bin/python3" if name == "python3" else None,
+        )
+        manifest = IntegrationManifest("claude", tmp_path)
+        install_integration_events(
+            ClaudeIntegration(),
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        # Now python3 is absent from PATH when the workflow runs.
+        monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+
+        step = CommandStep()
+        ctx = StepContext(default_integration="claude", project_root=str(tmp_path))
+        config = {"id": "specify", "command": "speckit.specify"}
+
+        with (
+            patch(
+                "specify_cli.workflows.step.command.shutil.which",
+                lambda name: "/usr/local/bin/claude" if name == "claude" else None,
+            ),
+            patch(
+                "specify_cli.integrations.base.IntegrationBase.dispatch_command",
+                side_effect=AssertionError("agent CLI must not start on failed hook preflight"),
+            ) as mock_dispatch,
+        ):
+            result = step.execute(config, ctx)
+
+        assert result.status is StepStatus.FAILED
+        assert result.output["dispatched"] is False
+        assert result.output["exit_code"] == 1
+        assert "specify" in (result.error or "")
+        assert "python3" in (result.error or "")
+        assert "specify integration upgrade claude" in (result.error or "")
+        assert not mock_dispatch.called
+
+    def test_fails_before_cli_spawn_when_installed_venv_was_deleted(
+        self, tmp_path, monkeypatch
+    ):
+        """Even if python3 is on PATH, a hook pinned to a deleted .venv fails preflight."""
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        venv_py = tmp_path / ".venv" / "bin" / "python"
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
+        venv_py.chmod(0o755)
+
+        manifest = IntegrationManifest("claude", tmp_path)
+        install_integration_events(
+            ClaudeIntegration(),
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        # Delete the project venv while leaving python3 available on PATH.
+        venv_py.unlink()
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: "/usr/bin/python3" if name == "python3" else None,
+        )
+
+        step = CommandStep()
+        ctx = StepContext(default_integration="claude", project_root=str(tmp_path))
+        config = {"id": "plan", "command": "speckit.plan"}
+
+        with (
+            patch(
+                "specify_cli.workflows.step.command.shutil.which",
+                lambda name: "/usr/local/bin/claude" if name == "claude" else None,
+            ),
+            patch(
+                "specify_cli.integrations.base.IntegrationBase.dispatch_command",
+                side_effect=AssertionError("agent CLI must not start when venv interpreter is gone"),
+            ) as mock_dispatch,
+        ):
+            result = step.execute(config, ctx)
+
+        assert result.status is StepStatus.FAILED
+        assert result.output["dispatched"] is False
+        assert ".venv/bin/python" in (result.error or "")
+        assert "specify integration upgrade claude" in (result.error or "")
+        assert not mock_dispatch.called
+
+    def test_fails_before_cli_spawn_when_additional_context_requires_hook(
+        self, tmp_path, monkeypatch
+    ):
+        """A step declaring additional_context fails fast even without installed hooks."""
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+
+        step = CommandStep()
+        ctx = StepContext(default_integration="claude", project_root=str(tmp_path))
+        config = {
+            "id": "contextual",
+            "command": "speckit.plan",
+            "additional_context": "Inject workflow context via session_start hook.",
+        }
+
+        with (
+            patch(
+                "specify_cli.workflows.step.command.shutil.which",
+                lambda name: "/usr/local/bin/claude" if name == "claude" else None,
+            ),
+            patch(
+                "specify_cli.integrations.base.IntegrationBase.dispatch_command",
+                side_effect=AssertionError("agent CLI must not start when hook interpreter is missing"),
+            ) as mock_dispatch,
+        ):
+            result = step.execute(config, ctx)
+
+        assert result.status is StepStatus.FAILED
+        assert result.output["dispatched"] is False
+        assert "contextual" in (result.error or "")
+        assert "python3" in (result.error or "")
+        assert "specify integration upgrade claude" in (result.error or "")
+        assert not mock_dispatch.called
+
+    def test_passes_and_dispatches_on_windows_copilot_with_py_launcher_only(
+        self, tmp_path, monkeypatch
+    ):
+        """On Windows without python but with py -3, Copilot hook preflight passes."""
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: r"C:\Windows\py.exe" if name == "py" else None,
+        )
+        monkeypatch.setattr("specify_cli.events._py_launcher_runs", lambda path: True)
+
+        manifest = IntegrationManifest("copilot", tmp_path)
+        install_integration_events(
+            CopilotIntegration(),
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        step = CommandStep()
+        ctx = StepContext(default_integration="copilot", project_root=str(tmp_path))
+        config = {
+            "id": "win-copilot",
+            "command": "speckit.plan",
+            "additional_context": "extra context",
+        }
+
+        with (
+            patch(
+                "specify_cli.workflows.step.command.shutil.which",
+                lambda name: {
+                    "copilot": r"C:\Tools\copilot.exe",
+                    "py": r"C:\Windows\py.exe",
+                }.get(name),
+            ),
+            patch.object(
+                CopilotIntegration,
+                "dispatch_command",
+                return_value={"exit_code": 0, "stdout": "ok", "stderr": ""},
+            ) as mock_dispatch,
+        ):
+            result = step.execute(config, ctx)
+
+        assert result.status is StepStatus.COMPLETED
+        assert result.output["dispatched"] is True
+        assert mock_dispatch.called
+
+    def test_skips_hook_preflight_when_no_hooks_installed_and_no_additional_context(
+        self, tmp_path, monkeypatch
+    ):
+        """Projects without installed hooks do not fail if Python is absent from PATH."""
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+
+        step = CommandStep()
+        ctx = StepContext(default_integration="claude", project_root=str(tmp_path))
+        config = {"id": "plain", "command": "speckit.plan"}
+
+        with (
+            patch(
+                "specify_cli.workflows.step.command.shutil.which",
+                lambda name: "/usr/local/bin/claude" if name == "claude" else None,
+            ),
+            patch.object(
+                ClaudeIntegration,
+                "dispatch_command",
+                return_value={"exit_code": 0, "stdout": "", "stderr": ""},
+            ) as mock_dispatch,
+        ):
+            result = step.execute(config, ctx)
+
+        assert result.status is StepStatus.COMPLETED
+        assert result.output["dispatched"] is True
+        assert mock_dispatch.called
+
+
+class TestPromptStepHookPreflight:
+    """Prompt steps also gate on hook interpreter availability when hooks are active."""
+
+    def test_prompt_step_fails_before_subprocess_when_hooks_lack_interpreter(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: "/usr/bin/python3" if name == "python3" else None,
+        )
+        manifest = IntegrationManifest("claude", tmp_path)
+        install_integration_events(
+            ClaudeIntegration(),
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+
+        step = PromptStep()
+        ctx = StepContext(default_integration="claude", project_root=str(tmp_path))
+        config = {"id": "review", "type": "prompt", "prompt": "Review this diff"}
+
+        with (
+            patch(
+                "specify_cli.workflows.step.prompt.shutil.which",
+                lambda name: "/usr/local/bin/claude" if name == "claude" else None,
+            ),
+            patch(
+                "subprocess.run",
+                side_effect=AssertionError("subprocess.run must not be called"),
+            ) as mock_run,
+        ):
+            result = step.execute(config, ctx)
+
+        assert result.status is StepStatus.FAILED
+        assert result.output["dispatched"] is False
+        assert "review" in (result.error or "")
+        assert "python3" in (result.error or "")
+        assert "specify integration upgrade claude" in (result.error or "")
+        assert not mock_run.called
+
+    def test_prompt_step_dispatches_when_hook_interpreter_is_available(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: "/usr/bin/python3" if name == "python3" else None,
+        )
+        manifest = IntegrationManifest("claude", tmp_path)
+        install_integration_events(
+            ClaudeIntegration(),
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        step = PromptStep()
+        ctx = StepContext(default_integration="claude", project_root=str(tmp_path))
+        config = {"id": "review", "type": "prompt", "prompt": "Review this diff"}
+
+        mock_proc = MagicMock(returncode=0)
+        with (
+            patch(
+                "specify_cli.workflows.step.prompt.shutil.which",
+                lambda name: {
+                    "claude": "/usr/local/bin/claude",
+                    "python3": "/usr/bin/python3",
+                }.get(name),
+            ),
+            patch("subprocess.run", return_value=mock_proc) as mock_run,
+        ):
+            result = step.execute(config, ctx)
+
+        assert result.status is StepStatus.COMPLETED
+        assert result.output["dispatched"] is True
+        assert mock_run.called
