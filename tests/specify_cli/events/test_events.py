@@ -3749,3 +3749,96 @@ class TestNonDestructiveRefresh:
         # The pre-existing config was NOT destroyed before the failure
         # (install handles cleanup atomically; refresh no longer pre-strips).
         assert config_path.read_text() == original
+
+# -- Hook interpreter check (#5619) ------------------------------------------
+
+
+class TestHookInterpreterAvailable:
+    """Resolution tests for the hook interpreter check: PATH command,
+    project-relative venv path, and absolute path (issue acceptance
+    criteria)."""
+
+    def test_bare_name_on_path_is_available(self, tmp_path, monkeypatch):
+        from specify_cli.events import hook_interpreter_available
+        import shutil as _shutil
+
+        monkeypatch.setattr(_shutil, "which", lambda name: "/usr/bin/python3")
+        assert hook_interpreter_available("python3", tmp_path) is True
+
+    def test_bare_name_missing_from_path_is_unavailable(self, tmp_path, monkeypatch):
+        from specify_cli.events import hook_interpreter_available
+        import shutil as _shutil
+
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        assert hook_interpreter_available("python3", tmp_path) is False
+
+    def test_project_venv_path_resolves_against_project_root(self, tmp_path):
+        from specify_cli.events import hook_interpreter_available
+
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+        assert hook_interpreter_available(".venv/bin/python", tmp_path) is True
+        assert hook_interpreter_available(".venv/bin/python", tmp_path.parent) is False
+
+    def test_absolute_path_must_exist(self, tmp_path):
+        from specify_cli.events import hook_interpreter_available
+
+        existing = tmp_path / "python"
+        existing.write_text("#!/bin/sh\n", encoding="utf-8")
+        assert hook_interpreter_available(str(existing), tmp_path) is True
+        assert (
+            hook_interpreter_available(str(tmp_path / "no-such-python"), tmp_path)
+            is False
+        )
+
+    def test_empty_interpreter_is_unavailable(self, tmp_path):
+        from specify_cli.events import hook_interpreter_available
+
+        assert hook_interpreter_available("", tmp_path) is False
+
+
+class TestInstallWarnsOnMissingHookInterpreter:
+    """Install warns (without failing) when the hook interpreter the
+    generated commands would use cannot be resolved on this machine."""
+
+    def _install(self, tmp_path):
+        integration = ClaudeIntegration()
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        manifest.record_file = MagicMock()
+        manifest.record_existing = MagicMock()
+        install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.x.y"}]},
+        )
+        return tmp_path / ".claude/settings.json"
+
+    def test_warns_when_no_interpreter_on_path(self, tmp_path, monkeypatch, capsys):
+        import shutil as _shutil
+
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        config_path = self._install(tmp_path)
+        # The install itself still succeeds; the warning is advisory.
+        assert config_path.is_file()
+        err = capsys.readouterr().err
+        assert "python" in err
+        assert "PATH" in err or ".venv" in err
+
+    def test_no_warning_when_interpreter_resolves(self, tmp_path, capsys):
+        self._install(tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    def test_no_warning_when_project_venv_exists(self, tmp_path, monkeypatch, capsys):
+        import shutil as _shutil
+
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
