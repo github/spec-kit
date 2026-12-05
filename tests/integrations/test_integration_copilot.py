@@ -1914,6 +1914,8 @@ def test_copilot_context_delivery_rejects_damaged_install(tmp_path, context_deli
 def test_copilot_context_delivery_selects_current_platform_command(
     tmp_path, context_delivery_install, monkeypatch, target, selected, other
 ):
+    from types import SimpleNamespace
+
     from specify_cli.events import ADDITIONAL_CONTEXT_HANDLER
 
     copilot = context_delivery_install
@@ -1924,7 +1926,7 @@ def test_copilot_context_delivery_selects_current_platform_command(
     entry[other] = "broken"
     path.write_text(json.dumps(native), encoding="utf-8")
     with monkeypatch.context() as patcher:
-        patcher.setattr("specify_cli.events.os.name", target)
+        patcher.setattr("specify_cli.events.os", SimpleNamespace(name=target))
         assert copilot.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
         entry[other], entry[selected] = valid, "broken"
         path.write_text(json.dumps(native), encoding="utf-8")
@@ -1949,6 +1951,36 @@ def test_copilot_context_delivery_reader_maps_owned_handlers(tmp_path, context_d
         "session_start": [ADDITIONAL_CONTEXT_HANDLER, ADDITIONAL_CONTEXT_HANDLER],
         "session_end": ["end-handler"],
     }
+
+
+@pytest.mark.parametrize("link_kind", ["file", "parent"])
+def test_copilot_context_delivery_rejects_symlinked_config(tmp_path, context_delivery_install, link_kind):
+    import shutil
+
+    from specify_cli.events import context_delivery_error
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip
+
+    copilot = context_delivery_install
+    path = tmp_path / copilot.events_config_file
+    assert context_delivery_error(copilot, tmp_path) is None
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    if link_kind == "file":
+        target = outside / path.name
+        shutil.move(path, target)
+        _symlink_or_skip(path, target)
+    else:
+        target = outside / path.parent.name
+        shutil.move(path.parent, target)
+        _symlink_or_skip(path.parent, target, directory=True)
+        target = target / path.name
+    original = target.read_bytes()
+
+    assert copilot.installed_event_handlers(tmp_path) is None
+    error = context_delivery_error(copilot, tmp_path)
+    assert "native events config '.github/hooks/speckit.json' could not be read" in error
+    assert "Fix '.github/hooks/speckit.json' or move it aside" in error
+    assert target.read_bytes() == original
 
 
 @pytest.mark.parametrize("content", ["{", '{// comment\n"hooks": {}}', "[]"], ids=["malformed", "jsonc", "non-object"])
