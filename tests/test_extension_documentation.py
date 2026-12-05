@@ -80,6 +80,29 @@ def test_current_catalog_has_complete_static_directory_and_details(tmp_path):
     assert path.read_bytes() == original
 
 
+def test_spec_status_catalog_entry_matches_published_0_6_1_release():
+    path = ROOT / "extensions/catalog.community.json"
+    entry = json.loads(path.read_text(encoding="utf-8"))["extensions"]["spec-status"]
+    assert entry["version"] == "0.6.1", (
+        "the community catalog still advertises the superseded spec-status "
+        "release; installed copies will never see the 0.6.1 update"
+    )
+    assert entry["download_url"] == (
+        "https://github.com/tosin2013/spec-status/releases/download/v0.6.1/"
+        "spec-status-extension_0.6.1.zip"
+    )
+    assert entry["sha256"] == (
+        "df73bd09bf2f82f98ce2124c9d596a60893954d58cf25e3f2d1502e7cf6f3978"
+    )
+    assert entry["changelog"] == (
+        "https://github.com/tosin2013/spec-status/releases/tag/v0.6.1"
+    )
+    assert entry["updated_at"] == "2026-12-04T00:00:00Z"
+    assert entry["created_at"] == "2026-11-12T00:00:00Z"
+    assert entry["downloads"] == 0
+    assert entry["stars"] == 0
+
+
 def test_deterministic_sorting_filters_and_deleted_pages(catalog):
     data, path, docs = catalog
     data["extensions"]["sample"].update(name="same", tags=["Review"])
