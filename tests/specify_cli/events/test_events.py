@@ -3762,6 +3762,9 @@ class TestHookInterpreterAvailable:
         from specify_cli.events import hook_interpreter_available
         import shutil as _shutil
 
+        # Pin a POSIX platform so the Windows stub probe does not reject
+        # the fake PATH entry on Windows CI (see TestResolvePythonInterpreter).
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
         monkeypatch.setattr(_shutil, "which", lambda name: "/usr/bin/python3")
         assert hook_interpreter_available("python3", tmp_path) is True
 
@@ -3827,10 +3830,26 @@ class TestInstallWarnsOnMissingHookInterpreter:
         assert "python" in err
         assert "PATH" in err or ".venv" in err
 
-    def test_no_warning_when_interpreter_resolves(self, tmp_path, capsys):
+    def test_no_warning_when_interpreter_resolves(self, tmp_path, monkeypatch, capsys):
+        import shutil as _shutil
+
+        # Mock a successful PATH lookup so the test does not depend on the
+        # runner having a system Python (e.g. a uvx-only install warns).
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: "/usr/bin/python3")
         self._install(tmp_path)
         err = capsys.readouterr().err
         assert "interpreter" not in err.lower()
+
+    def test_warns_when_venv_directory_is_empty(self, tmp_path, monkeypatch, capsys):
+        import shutil as _shutil
+
+        (tmp_path / ".venv").mkdir()
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        config_path = self._install(tmp_path)
+        assert config_path.is_file()
+        err = capsys.readouterr().err
+        assert "Hook interpreter" in err
 
     def test_no_warning_when_project_venv_exists(self, tmp_path, monkeypatch, capsys):
         import shutil as _shutil
