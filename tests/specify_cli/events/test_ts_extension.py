@@ -129,6 +129,32 @@ def test_pi_context_delivery_rejects_outdated_install(tmp_path, damage):
     assert 'specify integration upgrade pi' in error
 
 
+@pytest.mark.parametrize('link_kind', ['file', 'parent'])
+def test_pi_context_delivery_rejects_symlinked_extension(tmp_path, link_kind):
+    project = _init_project(tmp_path, 'pi')
+    integration = PiIntegration()
+    path = project / integration.events_config_file
+    assert context_delivery_error(integration, project) is None
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    if link_kind == 'file':
+        target = outside / path.name
+        shutil.move(path, target)
+        _symlink_or_skip(path, target)
+    else:
+        target = outside / path.parent.name
+        shutil.move(path.parent, target)
+        _symlink_or_skip(path.parent, target, directory=True)
+        target = target / path.name
+    original = target.read_bytes()
+
+    assert integration.installed_event_handlers(project) is None
+    error = context_delivery_error(integration, project)
+    assert "native events config '.pi/extensions/speckit-events.ts' could not be read" in error
+    assert "Fix '.pi/extensions/speckit-events.ts' or move it aside" in error
+    assert target.read_bytes() == original
+
+
 @pytest.mark.parametrize('header', [
     '[]', '{}', '{"session_start": {}}',
     '{"session_start": [{"command": "x", "timeout": true}]}',

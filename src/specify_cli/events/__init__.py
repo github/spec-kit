@@ -2376,13 +2376,19 @@ CALLS
 '''.replace("BUFFER", str(EVENT_TIMEOUT_BUFFER)).replace("CALLS", "\n".join(calls))
 
 
-def _read_ts_extension_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]]:
+def _read_ts_extension_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]] | None:
     """Trust the embedded handler inventory only for an exact generated extension."""
     config_file = getattr(integration, "events_config_file", None)
     if not config_file or "session_start" not in getattr(integration, "CANONICAL_TO_NATIVE", {}):
         return {}
     try:
-        content = (project_root / config_file).read_bytes()
+        with FileHelper(project_root) as files:
+            content = files.read_bytes(config_file)
+    except FileNotFoundError:
+        return {}
+    except (OSError, FileHelperError, RuntimeError):
+        return None
+    try:
         first_line = content.split(b"\n", 1)[0].removesuffix(b"\r").decode("utf-8")
         prefix = "// speckit-events: "
         if not first_line.startswith(prefix):
