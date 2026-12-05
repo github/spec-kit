@@ -140,8 +140,10 @@ def project_dispatch(handler):
     @wraps(handler)
     def invoke(*args, **kwargs):
         context = signature.bind(*args, **kwargs).arguments["context"]
+        from ._context import integration_dispatch
+
         root = Path(context.project_root) if context.project_root else Path.cwd()
-        with project_integrations(root):
+        with integration_dispatch(context.dispatch_location, fresh=True), project_integrations(root):
             return handler(*args, **kwargs)
     return invoke
 

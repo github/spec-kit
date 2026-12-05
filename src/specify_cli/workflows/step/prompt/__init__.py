@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import math
-import shutil
 from pathlib import Path
 from typing import Any
 
 from specify_cli.integrations._capture import run_captured
-from specify_cli.integrations._context import dispatch_environment
+from specify_cli.integrations._context import DispatchPathError, dispatch_which, integration_environment
 from specify_cli.integrations.base import (
     DispatchSettingsError,
     check_dispatch_settings,
@@ -161,6 +160,14 @@ class PromptStep(StepBase):
                     "Prompt", config, exc, dispatch.sources
                 ),
             )
+        except DispatchPathError as exc:
+            output["exit_code"] = 1
+            output["dispatched"] = False
+            return StepResult(
+                status=StepStatus.FAILED,
+                output=output,
+                error=f"Prompt step {config.get('id', '?')!r}: {exc}",
+            )
 
         if dispatch_result is not None:
             output["exit_code"] = dispatch_result["exit_code"]
@@ -299,8 +306,8 @@ class PromptStep(StepBase):
         # Check if the CLI tool is actually installed.
         # Try the integration key first (covers most agents), then fall back
         # to exec_args[0] for agents whose executable differs.
-        cli_path = shutil.which(impl.key)
-        fallback_cli_path = shutil.which(exec_args[0]) if exec_args else None
+        cli_path = dispatch_which(impl.key)
+        fallback_cli_path = dispatch_which(exec_args[0]) if exec_args else None
         if cli_path is None and fallback_cli_path is None:
             return None
 
@@ -321,7 +328,7 @@ class PromptStep(StepBase):
 
         import subprocess
 
-        env = dispatch_environment(None)
+        env = integration_environment(None)
         if capture_max_bytes is not None:
             try:
                 return run_captured(

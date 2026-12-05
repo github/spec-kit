@@ -30,7 +30,7 @@ from typing import Any
 import typer
 
 from .._capture import run_captured
-from .._context import dispatch_environment
+from .._context import integration_environment, scoped_dispatch
 from ..base import (
     IntegrationBase,
     IntegrationOption,
@@ -449,6 +449,7 @@ class CopilotIntegration(IntegrationBase):
             return invocation
         return args or ""
 
+    @scoped_dispatch
     def dispatch_command(
         self,
         command_name: str,
@@ -524,7 +525,7 @@ class CopilotIntegration(IntegrationBase):
             cli_args.extend(["--output-format", "json"])
 
         cwd = str(project_root) if project_root else None
-        env = dispatch_environment(additional_context)
+        env = integration_environment(additional_context)
 
         if stream:
             try:

@@ -587,3 +587,37 @@ they have merged. See the
    and devcontainer setup if the agent needs additional tooling.
 
 Prefer existing bases and shared processing over copied setup loops.
+
+### Workflow dispatch search environment
+
+Command and prompt dispatch capture the caller's working directory at workflow
+run or resume. Each dispatch copies the current environment and anchors relative
+PATH entries to that location for the integration process and its descendants.
+This changes the search locations for **all** programs in that child, including
+native hooks, not only Python. PATH order and duplicates are retained; an
+absent PATH stays absent and an entirely empty PATH remains empty. Direct
+integration dispatch preserves its existing empty-PATH subprocess fallback,
+which can search the child working directory. Individual empty segments in a
+nonempty PATH refer to the caller's directory. If anchoring would insert a PATH
+separator into an entry, dispatch fails rather than search unintended paths.
+The shell step does not use this PATH transformation. No process-global
+environment or working-directory changes are made.
+
+Base command dispatch, Copilot's override and prompt dispatch use the shared
+integration environment. Base and prompt dispatch use the shared executable
+lookup; Copilot retains its existing executable probe and subprocess launch.
+On Windows that launch does not use the child PATH or cwd to locate the CLI,
+so its selection can still differ from workflow preflight. An explicit relative
+Copilot executable override remains relative to the child working directory on
+POSIX. Prompt dispatch also retains its existing fallback when the integration
+key is found but the executable in its argv is not.
+
+Custom adapter `dispatch_command()` overrides starting subprocesses must use
+`integration_dispatch()` as a context manager around the shared
+`integration_environment()` and `dispatch_which()` helpers to obtain the same
+child environment and preserve context isolation; overrides not using them and
+agents started manually are outside this guarantee. Direct base dispatch captures
+its own caller location. Hook files remain portable and contain no machine-specific
+interpreter paths. Strict native-hook verification can still reject a hook if
+the interpreter selected at installation differs from the one selected at
+run time; reinstall or upgrade the integration in that environment.

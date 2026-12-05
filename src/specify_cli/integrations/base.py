@@ -33,7 +33,14 @@ from .._toml_string import escape_toml_basic as _escape_toml_basic
 from .._toml_string import has_illegal_toml_control as _has_illegal_toml_control
 from ..events import install_integration_events, remove_integration_events
 from ._capture import run_captured
-from ._context import dispatch_environment
+from ._context import (
+    dispatch_probe_options,
+    dispatch_which,
+    empty_path_bare_command,
+    fully_qualified_windows_executable,
+    integration_environment,
+    scoped_dispatch,
+)
 
 if TYPE_CHECKING:
     from .manifest import IntegrationManifest
@@ -708,6 +715,7 @@ class IntegrationBase(ABC):
         """
         return self.build_command_invocation(command_name, args)
 
+    @scoped_dispatch
     def dispatch_command(
         self,
         command_name: str,
@@ -761,7 +769,7 @@ class IntegrationBase(ABC):
         ``build_exec_args()``, so builders that predate them keep working.
 
         *additional_context* uses child-only environment transport via
-        ``dispatch_environment()``; an inherited value is removed when unset.
+        ``integration_environment()``; an inherited value is removed when unset.
         Delivery requires a declaration and an installed hook. Overrides must
         preserve this isolation. See ``design/integration.md``, "Context
         delivery for command steps".
@@ -806,15 +814,19 @@ class IntegrationBase(ABC):
         # Windows: ``subprocess.run`` calls ``CreateProcess`` which does not
         # consult ``PATHEXT``, so a bare command name like ``cursor-agent``
         # that resolves to ``cursor-agent.cmd`` fails with ``WinError 2``.
-        # Resolve via ``shutil.which`` (which does honor ``PATHEXT``) so
-        # ``.cmd``/``.bat`` shims work transparently.  On POSIX this is a
-        # no-op for absolute paths and a harmless lookup otherwise.
-        resolved = shutil.which(exec_args[0])
+        # Resolve against the same search environment passed to the child,
+        # including PATHEXT on Windows and caller-relative executable paths.
+        resolved = dispatch_which(exec_args[0])
         if resolved:
             exec_args = [resolved, *exec_args[1:]]
+        elif not (
+            empty_path_bare_command(exec_args[0])
+            or fully_qualified_windows_executable(exec_args[0])
+        ):
+            raise FileNotFoundError(f"Integration executable not found: {exec_args[0]}")
 
         cwd = str(project_root) if project_root else None
-        env = dispatch_environment(additional_context)
+        env = integration_environment(additional_context)
 
         if stream:
             # No timeout when streaming — the user sees live output and
@@ -1154,7 +1166,7 @@ class IntegrationBase(ABC):
                 if candidate.exists():
                     return relative
         for name in ("python3", "python"):
-            found = shutil.which(name)
+            found = dispatch_which(name)
             if not found:
                 continue
             # On Windows, python3/python on PATH may be the Microsoft
@@ -1224,6 +1236,7 @@ class IntegrationBase(ABC):
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     timeout=15,
+                    **dispatch_probe_options(),
                 ).returncode
                 == 0
             )

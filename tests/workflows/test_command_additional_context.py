@@ -114,7 +114,8 @@ def test_expression_dispatch_and_prompt_unchanged(project_dir, installed, monkey
         calls.append((args, kwargs["env"]))
         return Result()
 
-    monkeypatch.setattr("shutil.which", lambda name: name)
+    for module in ("specify_cli.integrations.base", "specify_cli.workflows.step.command"):
+        monkeypatch.setattr(f"{module}.dispatch_which", lambda name: name)
     monkeypatch.setattr("subprocess.run", fake_run)
     step = CommandStep()
     context = StepContext(
@@ -153,7 +154,8 @@ def test_old_override_rejected_only_when_set(project_dir, installed, monkeypatch
         return {"exit_code": 0, "stdout": "", "stderr": ""}
 
     monkeypatch.setattr(cls, "dispatch_command", old)
-    monkeypatch.setattr("shutil.which", lambda name: name)
+    for module in ("specify_cli.integrations.base", "specify_cli.workflows.step.command"):
+        monkeypatch.setattr(f"{module}.dispatch_which", lambda name: name)
     context = StepContext(default_integration="fake-context", project_root=str(project_dir))
     bad = CommandStep().execute(config("SECRET"), context)
     assert bad.status == StepStatus.FAILED and "does not accept" in bad.error
@@ -169,7 +171,8 @@ def test_concurrent_dispatch_isolation(project_dir, installed, monkeypatch):
         seen.append((args[2], kwargs["env"].get(ADDITIONAL_CONTEXT_ENV)))
         return type("Result", (), {"returncode": 0})()
 
-    monkeypatch.setattr("shutil.which", lambda name: name)
+    for module in ("specify_cli.integrations.base", "specify_cli.workflows.step.command"):
+        monkeypatch.setattr(f"{module}.dispatch_which", lambda name: name)
     monkeypatch.setattr("subprocess.run", fake_run)
 
     def run(value):
@@ -193,7 +196,8 @@ def test_resume_and_recording(project_dir, installed, monkeypatch):
         calls.append(kwargs["env"][ADDITIONAL_CONTEXT_ENV])
         return type("Result", (), {"returncode": 1 if len(calls) == 1 else 0})()
 
-    monkeypatch.setattr("shutil.which", lambda name: name)
+    for module in ("specify_cli.integrations.base", "specify_cli.workflows.step.command"):
+        monkeypatch.setattr(f"{module}.dispatch_which", lambda name: name)
     monkeypatch.setattr("subprocess.run", fake_run)
     definition = WorkflowDefinition.from_string(
         yaml.safe_dump(
@@ -230,7 +234,8 @@ def test_fan_out_with_distinct_contexts(project_dir, installed, monkeypatch):
         seen.append((args[2], kwargs["env"][ADDITIONAL_CONTEXT_ENV]))
         return type("Result", (), {"returncode": 0})()
 
-    monkeypatch.setattr("shutil.which", lambda name: name)
+    for module in ("specify_cli.integrations.base", "specify_cli.workflows.step.command"):
+        monkeypatch.setattr(f"{module}.dispatch_which", lambda name: name)
     monkeypatch.setattr("subprocess.run", fake_run)
     definition = WorkflowDefinition.from_string(
         yaml.safe_dump(
@@ -269,7 +274,8 @@ def test_resume_does_not_repeat_completed_command(project_dir, installed, monkey
         calls.append(kwargs["env"][ADDITIONAL_CONTEXT_ENV])
         return type("Result", (), {"returncode": 1 if len(calls) == 2 else 0})()
 
-    monkeypatch.setattr("shutil.which", lambda name: name)
+    for module in ("specify_cli.integrations.base", "specify_cli.workflows.step.command"):
+        monkeypatch.setattr(f"{module}.dispatch_which", lambda name: name)
     monkeypatch.setattr("subprocess.run", fake_run)
     definition = WorkflowDefinition.from_string(
         yaml.safe_dump(

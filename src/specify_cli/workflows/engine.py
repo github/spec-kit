@@ -1163,6 +1163,9 @@ class WorkflowEngine:
         -------
         The final ``RunState`` after execution completes (or pauses).
         """
+        from specify_cli.integrations._context import capture_dispatch_location
+
+        dispatch_location = capture_dispatch_location()
         self._execution_state.set(None)
         self._load_integrations()
         dispatch_default_errors = _dispatch_default_errors(definition)
@@ -1212,6 +1215,7 @@ class WorkflowEngine:
             default_model=definition.default_model,
             default_options=definition.default_options,
             project_root=str(self.project_root),
+            dispatch_location=dispatch_location,
             run_id=state.run_id,
             workflow_dir=workflow_dir,
             default_reasoning_effort=definition.default_reasoning_effort,
@@ -1255,6 +1259,9 @@ class WorkflowEngine:
         workflow inputs. Keys not supplied keep their persisted values; an
         empty/``None`` ``inputs`` leaves the run's inputs unchanged.
         """
+        from specify_cli.integrations._context import capture_dispatch_location
+
+        dispatch_location = capture_dispatch_location()
         self._execution_state.set(None)
         self._load_integrations()
         state = RunState.load(run_id, self.project_root)
@@ -1312,6 +1319,7 @@ class WorkflowEngine:
             default_model=definition.default_model,
             default_options=definition.default_options,
             project_root=str(self.project_root),
+            dispatch_location=dispatch_location,
             run_id=state.run_id,
             is_resume=True,
             workflow_dir=state.workflow_dir,

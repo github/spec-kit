@@ -309,7 +309,7 @@ class TestAgyBuildExecArgs:
         mock_result.stderr = ""
 
         with (
-            patch("specify_cli.integrations.base.shutil.which", return_value="agy"),
+            patch("specify_cli.integrations.base.dispatch_which", return_value="agy"),
             patch("subprocess.run", return_value=mock_result) as mock_run,
         ):
             result = i.dispatch_command(

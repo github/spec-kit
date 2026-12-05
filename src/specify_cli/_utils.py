@@ -27,17 +27,23 @@ def docker_agent_command(executable: str | None = None) -> list[str] | None:
     is verified with a bounded, read-only version probe so a plain Docker CLI
     is not mistaken for an installed Docker Agent.
     """
+    from .integrations._context import dispatch_probe_options, dispatch_which
+
     resolved_from_path = executable is None
     if executable is None:
-        if shutil.which("docker-agent"):
+        if dispatch_which("docker-agent"):
             return ["docker-agent", "run"]
-        executable = shutil.which("docker")
+        executable = dispatch_which("docker")
         if executable is None:
             return None
 
     executable_name = Path(executable).name.lower()
     if executable_name in {"docker", "docker.exe"}:
-        command = [executable, "agent", "version"]
+        options = dispatch_probe_options()
+        probe_executable = dispatch_which(executable) if options else executable
+        if probe_executable is None:
+            return None
+        command = [probe_executable, "agent", "version"]
         run_command = [executable, "agent", "run"]
     else:
         # An explicit non-Docker executable is an operator override. Preserve
@@ -49,6 +55,7 @@ def docker_agent_command(executable: str | None = None) -> list[str] | None:
             capture_output=True,
             check=False,
             timeout=DOCKER_AGENT_CHECK_TIMEOUT,
+            **options,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None

@@ -20,6 +20,7 @@ from specify_cli.integrations.copilot import CopilotIntegration
 @pytest.mark.parametrize("value", [None, "", "private-context"])
 def test_dispatch_environment_all_paths(monkeypatch, integration, path, value):
     monkeypatch.setenv(ADDITIONAL_CONTEXT_ENV, "inherited")
+    monkeypatch.setenv("PATH", "./tools")
     seen = []
 
     def run(args, **kwargs):
@@ -43,6 +44,8 @@ def test_dispatch_environment_all_paths(monkeypatch, integration, path, value):
 
         impl = CopilotIntegration()
     monkeypatch.setattr(module, "run_captured", capture)
+    if integration == "base":
+        monkeypatch.setattr(module, "dispatch_which", lambda name: name)
     kwargs = {"stream": path == "stream"}
     if path == "bounded":
         kwargs["capture_max_bytes"] = 100
@@ -51,6 +54,8 @@ def test_dispatch_environment_all_paths(monkeypatch, integration, path, value):
     )
     assert len(seen) == 1
     assert seen[0][1].get(ADDITIONAL_CONTEXT_ENV) == (value or None)
+    assert seen[0][1]["PATH"] == os.path.join(os.getcwd(), "./tools")
+    assert os.environ["PATH"] == "./tools"
     assert os.environ[ADDITIONAL_CONTEXT_ENV] == "inherited"
 
 

@@ -2,6 +2,8 @@
 
 from urllib.parse import urlparse
 
+import pytest
+
 from specify_cli.integrations import get_integration
 
 from .test_integration_base_skills import SkillsIntegrationTests
@@ -202,7 +204,7 @@ class TestCursorAgentCliDispatch:
 
         fake_path = r"C:\Users\foo\AppData\Local\cursor-agent\cursor-agent.CMD"
         with patch(
-            "specify_cli.integrations.base.shutil.which", return_value=fake_path
+            "specify_cli.integrations.base.dispatch_which", return_value=fake_path
         ), patch("subprocess.run", return_value=mock_result) as mock_run:
             result = i.dispatch_command(
                 "speckit.plan", args="feature-x", stream=False, timeout=5
@@ -214,8 +216,7 @@ class TestCursorAgentCliDispatch:
         assert argv[1:6] == ["-p", "--trust", "--approve-mcps", "--force", "/speckit-plan feature-x"]
 
     def test_dispatch_command_passthrough_when_shutil_which_finds_nothing(self):
-        """If ``shutil.which`` returns ``None``, leave argv unchanged so the
-        existing ``FileNotFoundError`` path remains observable to callers."""
+        """A missing executable must not fall through to the child's cwd."""
         from unittest.mock import patch, MagicMock
         i = get_integration("cursor-agent")
 
@@ -225,9 +226,8 @@ class TestCursorAgentCliDispatch:
         mock_result.stderr = ""
 
         with patch(
-            "specify_cli.integrations.base.shutil.which", return_value=None
+            "specify_cli.integrations.base.dispatch_which", return_value=None
         ), patch("subprocess.run", return_value=mock_result) as mock_run:
-            i.dispatch_command("speckit.plan", stream=False, timeout=5)
-
-        argv = mock_run.call_args[0][0]
-        assert argv[0] == "cursor-agent"
+            with pytest.raises(FileNotFoundError):
+                i.dispatch_command("speckit.plan", stream=False, timeout=5)
+        mock_run.assert_not_called()

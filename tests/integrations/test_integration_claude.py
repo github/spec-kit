@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -1284,6 +1283,7 @@ class TestClaudeDispatchSettings:
             return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr("specify_cli.integrations.base.dispatch_which", lambda name: name)
         return calls
 
     @pytest.mark.parametrize("via", ["dispatch_command", "build_exec_args"])
@@ -1440,7 +1440,11 @@ class TestClaudeDispatchSettings:
 
     @staticmethod
     def _execute(monkeypatch, tmp_path, step, config, *, steps=None, **settings):
-        monkeypatch.setattr(shutil, "which", lambda name, *a, **k: f"/bin/{name}")
+        for module in (
+            "specify_cli.workflows.step.command",
+            "specify_cli.workflows.step.prompt",
+        ):
+            monkeypatch.setattr(f"{module}.dispatch_which", lambda name: name)
         return step().execute(
             {"id": "ask", **config, **settings},
             StepContext(

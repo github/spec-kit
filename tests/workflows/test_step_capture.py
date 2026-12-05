@@ -664,7 +664,7 @@ def test_prompt_dispatch_does_not_inherit_command_context(
     def bounded(args, **kwargs):
         seen.append(kwargs['env'])
         return CapturedProcess(exit_code=0, stdout='', stderr='')
-    monkeypatch.setattr('shutil.which', lambda name: name)
+    monkeypatch.setattr('specify_cli.workflows.step.prompt.dispatch_which', lambda name: name)
     monkeypatch.setattr('subprocess.run', run)
     monkeypatch.setattr('specify_cli.workflows.step.prompt.run_captured', bounded)
     result = _execute('prompt', project_dir, capture=capture)

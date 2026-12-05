@@ -1085,6 +1085,7 @@ class TestBobCliDispatch:
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr("specify_cli.integrations.base.dispatch_which", lambda name: name)
         monkeypatch.chdir(self._legacy_project(tmp_path))
 
         get_integration("bob").dispatch_command("speckit.git.commit")
@@ -1106,6 +1107,7 @@ class TestBobCliDispatch:
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr("specify_cli.integrations.base.dispatch_which", lambda name: name)
         bob = get_integration("bob")
 
         bob.dispatch_command(

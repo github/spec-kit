@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import inspect
-import shutil
 from pathlib import Path
 from typing import Any
 
+from specify_cli.integrations._context import dispatch_which
 from specify_cli.integrations.base import (
     DispatchSettingsError,
     check_dispatch_settings,
@@ -392,8 +392,8 @@ class CommandStep(StepBase):
         # Check if the CLI tool is actually installed.
         # Try the integration key first (covers most agents), then fall back
         # to exec_args[0] for agents whose executable differs.
-        cli_path = shutil.which(impl.key)
-        fallback_cli_path = shutil.which(exec_args[0]) if exec_args else None
+        cli_path = dispatch_which(impl.key)
+        fallback_cli_path = dispatch_which(exec_args[0]) if exec_args else None
         if cli_path is None and fallback_cli_path is None:
             return None
 
