@@ -286,3 +286,24 @@ class TestExtensionCatalogAddIntegrationCLI:
         assert result.exit_code == 0, result.output
         output = _normalize_cli_output(result.output)
         assert f"Added catalog '{catalog_name}'" in output
+
+    def test_catalog_add_ignores_legacy_entry_without_url(self, tmp_path):
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump({"catalogs": [{"name": " team ", "url": "   "}]}),
+            encoding="utf-8",
+        )
+
+        result = self._invoke([
+            "extension", "catalog", "add",
+            "https://example.com/extension-catalog.yml",
+            "--name", "team",
+        ], project)
+
+        assert result.exit_code == 0, result.output
+        saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert [c["url"] for c in saved["catalogs"]] == [
+            "   ",
+            "https://example.com/extension-catalog.yml",
+        ]

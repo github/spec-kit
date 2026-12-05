@@ -37,12 +37,17 @@ def load_catalog_command_config(project_root: Path, config_path: Path) -> dict:
     return config
 
 
-def displayed_catalog_names(catalogs: list) -> list[str]:
+def displayed_catalog_names(catalogs: list, *, usable_only: bool = False) -> list[str]:
     """Return the effective display name for each catalog entry.
 
     Mirrors ``CatalogStackBase._load_catalog_config`` so ``catalog add`` and
     ``catalog remove`` match legacy whitespace-padded or blank entries by the
     same name ``catalog list`` displays (including ``catalog-{n}`` fallbacks).
+
+    Entries without a usable URL are skipped by the loader and never listed. By
+    default they keep their stripped name so ``catalog remove`` can still clean
+    them up; with ``usable_only=True`` they yield ``""`` so ``catalog add`` does
+    not treat an unlisted entry as an existing duplicate.
     """
     valid_count = 0
     names: list[str] = []
@@ -57,5 +62,5 @@ def displayed_catalog_names(catalogs: list) -> list[str]:
             valid_count += 1
             names.append(stripped or f"catalog-{valid_count}")
         else:
-            names.append(stripped)
+            names.append("" if usable_only else stripped)
     return names

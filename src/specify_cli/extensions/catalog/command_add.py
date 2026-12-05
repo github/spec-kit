@@ -75,7 +75,7 @@ def catalog_add(
 
     # Check for duplicate name
     for existing, existing_display_name in zip(
-        catalogs, displayed_catalog_names(catalogs)
+        catalogs, displayed_catalog_names(catalogs, usable_only=True)
     ):
         if isinstance(existing, dict) and existing_display_name == name:
             if all(
