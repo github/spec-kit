@@ -48,6 +48,73 @@ class TestExtensionCatalogAddCLI:
             assert config_path.read_bytes() == original
             assert runner.invoke(app, [*args, "--priority", "11"]).exit_code == 1
 
+    def test_catalog_add_rejects_blank_name_without_creating_config(self, tmp_path):
+        (tmp_path / ".specify").mkdir()
+        with patch.object(Path, "cwd", return_value=tmp_path):
+            result = CliRunner().invoke(
+                app, ["extension", "catalog", "add", "https://example.com/catalog.json", "--name", "   "],
+            )
+
+        assert result.exit_code == 1
+        assert "Catalog name must not be blank" in result.output
+        assert not (tmp_path / ".specify" / "extension-catalogs.yml").exists()
+
+    def test_catalog_add_compares_names_as_the_catalog_loader_displays_them(self, tmp_path):
+        (tmp_path / ".specify").mkdir()
+        config_path = tmp_path / ".specify" / "extension-catalogs.yml"
+        runner = CliRunner()
+        command = ["extension", "catalog", "add"]
+        with patch.object(Path, "cwd", return_value=tmp_path):
+            result = runner.invoke(app, [*command, "https://example.com/a.json", "--name", " team "])
+            assert result.exit_code == 0, result.output
+            config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            assert config["catalogs"][0]["name"] == "team"
+
+            # Older versions could write the padded spelling to the config.
+            config["catalogs"][0]["name"] = " team "
+            config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+            original = config_path.read_bytes()
+            identical = runner.invoke(app, [*command, "https://example.com/a.json", "--name", "team"])
+            duplicate = runner.invoke(app, [*command, "https://example.com/b.json", "--name", "team"])
+
+        assert identical.exit_code == 0, identical.output
+        assert duplicate.exit_code == 1, duplicate.output
+        assert config_path.read_bytes() == original
+
+    def test_catalog_add_detects_legacy_blank_name_by_display_fallback(self, tmp_path):
+        (tmp_path / ".specify").mkdir()
+        config_path = tmp_path / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        {
+                            "name": "   ",
+                            "url": "https://example.com/a.json",
+                            "priority": 10,
+                            "install_allowed": False,
+                            "description": "",
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        original = config_path.read_bytes()
+        runner = CliRunner()
+        command = ["extension", "catalog", "add"]
+        with patch.object(Path, "cwd", return_value=tmp_path):
+            identical = runner.invoke(
+                app, [*command, "https://example.com/a.json", "--name", "catalog-1"]
+            )
+            conflict = runner.invoke(
+                app, [*command, "https://example.com/b.json", "--name", "catalog-1"]
+            )
+
+        assert identical.exit_code == 0, identical.output
+        assert conflict.exit_code == 1, conflict.output
+        assert config_path.read_bytes() == original
+
     def test_catalog_add_escapes_url_markup(self, tmp_path):
         """Catalog add should render user-supplied URLs literally."""
         from specify_cli import app
@@ -219,3 +286,24 @@ class TestExtensionCatalogAddIntegrationCLI:
         assert result.exit_code == 0, result.output
         output = _normalize_cli_output(result.output)
         assert f"Added catalog '{catalog_name}'" in output
+
+    def test_catalog_add_ignores_legacy_entry_without_url(self, tmp_path):
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump({"catalogs": [{"name": " team ", "url": "   "}]}),
+            encoding="utf-8",
+        )
+
+        result = self._invoke([
+            "extension", "catalog", "add",
+            "https://example.com/extension-catalog.yml",
+            "--name", "team",
+        ], project)
+
+        assert result.exit_code == 0, result.output
+        saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert [c["url"] for c in saved["catalogs"]] == [
+            "   ",
+            "https://example.com/extension-catalog.yml",
+        ]

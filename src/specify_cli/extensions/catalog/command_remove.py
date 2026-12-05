@@ -12,7 +12,7 @@ from rich.markup import escape as _escape_markup
 
 from .. import _commands
 from . import catalog_app
-from ._helpers import load_catalog_command_config
+from ._helpers import displayed_catalog_names, load_catalog_command_config
 
 
 @catalog_app.command("remove")
@@ -45,12 +45,13 @@ def catalog_remove(
                 f"expected a mapping, got {type(entry).__name__}"
             )
             raise typer.Exit(1)
-    safe_name = _escape_markup(name)
+    target = name.strip()
+    safe_name = _escape_markup(target or name)
     original_count = len(catalogs)
     catalogs = [
         catalog
-        for catalog in catalogs
-        if catalog.get("name") != name
+        for catalog, display_name in zip(catalogs, displayed_catalog_names(catalogs))
+        if catalog.get("name") != name and (not target or display_name != target)
     ]
 
     if len(catalogs) == original_count:
