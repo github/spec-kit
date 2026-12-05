@@ -111,6 +111,42 @@ setting. An integration that declares support and then ignores the value, for
 example by absorbing it in `**kwargs`, drops it silently: a declaration is a
 promise to translate the setting.
 
+### Context delivery for command steps
+
+An integration may declare `context_delivery_events` as a set or frozenset of
+canonical events. This is a promise that its non-interactive CLI loads the
+project hooks, fires the event, passes its environment to the hook, and feeds
+the envelope output to the model. Effective support also requires a native
+mapping, an envelope other than `suppress`, and a `dispatch_command` accepting
+`additional_context` (or `**kwargs`). Declarations inherit normally; an
+overriding adapter must honor the promise. Test declaration consistency and
+provide live evidence for the agent-side behavior. The integration must also
+report its installed canonical handlers through `installed_event_handlers()`,
+either using a reader for its event format or overriding the method. For
+formats with native event filters, `installed_event_handlers()` must exclude
+handlers whose filter restricts normal fresh-session dispatch (for example, a
+`resume`-only `session_start` matcher); only unfiltered or wildcard handlers
+(absent, `""`, or `"*"`) qualify. `None` means the installation cannot be
+inspected; a missing handler prevents dispatch. The shared dispatcher must
+exactly match the current generated template.
+
+Spec Kit installs the hook, runs the handler and writes the envelope. Agent-side
+preconditions such as trust, feature flags and authentication belong in each
+integration's guide; Spec Kit does not bypass them. The base dispatch removes
+inherited context from the child environment even when unset. Legacy overrides
+that do not accept the keyword cannot receive context and must clear inherited
+context themselves when unset.
+
+Native `json-named` event configs reserve the `__speckit_event__` definition;
+its event arrays contain command handlers directly, while other named
+entries remain user-owned. Integrations whose native hooks run from the config
+file's directory declare `events_cwd_is_config_dir`; dispatcher and
+project-relative interpreter paths are rendered relative to that directory.
+The `ts-extension` event format owns its configured TypeScript file outright;
+it lazily runs session-start handlers and caches their output per session for
+system-prompt projection. The `ts-plugin` format instead owns a separate plugin
+file and merges its reference into the native configuration.
+
 ## Output flavors
 
 Choose the smallest base class that matches the agent's native format. The
@@ -485,7 +521,7 @@ them. Keep agent-specific settings and events consistent with that lifecycle.
 `preflight_setup(project_root, parsed_options, *, script_type)` before they
 write shared templates, scripts or integration files. Override it to reject a
 setup that would fail partway, raising `ValueError` or `OSError`; the CLI then
-exits with the message and changes nothing. The default accepts every setup.
+exits with the message and changes nothing. The default accepts every setup. The lifecycle also runs shared event-destination preflight before writes and passes the resolved event map to setup.
 
 Event cleanup releases only the departing integration's dispatcher claim.
 It deletes `.specify/events.py` only when that integration's current or prior
@@ -555,3 +591,37 @@ they have merged. See the
    and devcontainer setup if the agent needs additional tooling.
 
 Prefer existing bases and shared processing over copied setup loops.
+
+### Workflow dispatch search environment
+
+Command and prompt dispatch capture the caller's working directory at workflow
+run or resume. Each dispatch copies the current environment and anchors relative
+PATH entries to that location for the integration process and its descendants.
+This changes the search locations for **all** programs in that child, including
+native hooks, not only Python. PATH order and duplicates are retained; an
+absent PATH stays absent and an entirely empty PATH remains empty. Direct
+integration dispatch preserves its existing empty-PATH subprocess fallback,
+which can search the child working directory. Individual empty segments in a
+nonempty PATH refer to the caller's directory. If anchoring would insert a PATH
+separator into an entry, dispatch fails rather than search unintended paths.
+The shell step does not use this PATH transformation. No process-global
+environment or working-directory changes are made.
+
+Base command dispatch, Copilot's override and prompt dispatch use the shared
+integration environment. Base and prompt dispatch use the shared executable
+lookup; Copilot retains its existing executable probe and subprocess launch.
+On Windows that launch does not use the child PATH or cwd to locate the CLI,
+so its selection can still differ from workflow preflight. An explicit relative
+Copilot executable override remains relative to the child working directory on
+POSIX. Prompt dispatch also retains its existing fallback when the integration
+key is found but the executable in its argv is not.
+
+Custom adapter `dispatch_command()` overrides starting subprocesses must use
+`integration_dispatch()` as a context manager around the shared
+`integration_environment()` and `dispatch_which()` helpers to obtain the same
+child environment and preserve context isolation; overrides not using them and
+agents started manually are outside this guarantee. Direct base dispatch captures
+its own caller location. Hook files remain portable and contain no machine-specific
+interpreter paths. Strict native-hook verification can still reject a hook if
+the interpreter selected at installation differs from the one selected at
+run time; reinstall or upgrade the integration in that environment.

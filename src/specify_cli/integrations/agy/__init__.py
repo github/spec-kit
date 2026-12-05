@@ -42,6 +42,13 @@ class AgyIntegration(SkillsIntegration):
     """
 
     key: ClassVar[str] = "agy"
+    CANONICAL_TO_NATIVE = {"session_start": "SessionStart"}
+    events_config_file = ".agents/hooks.json"
+    events_format = "json-named"
+    events_cwd_is_config_dir = True
+    events_context_envelope = {"session_start": "injectSteps"}
+    context_delivery_events = frozenset({"session_start"})
+
     config: ClassVar[dict[str, Any]] = {
         "name": "Antigravity",
         "folder": ".agents/",
