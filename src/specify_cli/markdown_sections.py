@@ -133,6 +133,7 @@ def replace_section(
     headings: list[tuple[int, str, int, int, int]] = []
     fence_marker = ""
     fence_length = 0
+    in_html_comment = False
     # Scan past a UTF-8 BOM while keeping offsets in the original content.
     offset = 1 if content.startswith("\ufeff") else 0
     metadata = content.startswith(("---\n", "---\r\n"), offset)
@@ -150,6 +151,9 @@ def replace_section(
             closing = re.fullmatch(r" {0,3}(`+|~+)[ \t]*", text)
             if closing and closing[1][0] == fence_marker and len(closing[1]) >= fence_length:
                 fence_marker = ""
+            continue
+        if in_html_comment or re.match(r" {0,3}<!--", text):
+            in_html_comment = "-->" not in text
             continue
         opening = re.match(r" {0,3}(`{3,}|~{3,})(.*)$", text)
         if opening and not (opening[1][0] == "`" and "`" in opening[2]):
