@@ -4,6 +4,7 @@ Provides:
 - ``resolve_events`` — layered event resolution (CLI flag → YAML override → extension-declared → built-in).
 - ``collect_extension_events`` — scan installed extension.yml files for ``events:``.
 - ``install_integration_events`` / ``remove_integration_events`` — entry points called from ``IntegrationBase.setup()`` / ``teardown()``.
+- ``hook_interpreter_available`` — whether the interpreter a generated hook command would use resolves on this machine (#5619).
 
 The singular CLI namespace intentionally maps to the plural Python package.
 ``specify_cli.events`` is an established domain API and monkeypatch boundary,
@@ -1202,6 +1203,70 @@ def _resolve_interpreter_for_target(target_os: str) -> str:
     return "python3"
 
 
+def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
+    """Return True when *interpreter* resolves to a runnable Python (#5619).
+
+    *interpreter* is the string a generated hook command would use, so it
+    is resolved the same way the hook command does: a bare name is looked
+    up on ``PATH`` (on Windows, a found name must also pass the Store
+    stub probe, matching ``resolve_python_interpreter``); a
+    project-relative path is resolved against *project_root*; an absolute
+    path must exist. An empty string is unavailable.
+    """
+    if not interpreter:
+        return False
+    candidate = Path(interpreter)
+    if candidate.is_absolute():
+        return candidate.exists()
+    if "/" in interpreter or "\\" in interpreter:
+        return (project_root / interpreter).exists()
+    found = shutil.which(interpreter)
+    if found is None:
+        return False
+    if sys.platform == "win32":
+        from ..integrations.base import IntegrationBase
+
+        return IntegrationBase._interpreter_runs(found)
+    return True
+
+
+def _warn_if_hook_interpreter_missing(
+    integration: IntegrationBase, project_root: Path
+) -> None:
+    """Warn when the generated hook commands have no interpreter to run.
+
+    The warning is advisory: install still succeeds, because the hooks
+    may run on another machine (e.g. a config generated here and used on
+    Windows). It names the interpreter and the remedy so the failure
+    does not stay silent until the agent's hook runner drops it.
+    """
+    interpreter = _resolve_interpreter(project_root)
+    if hook_interpreter_available(interpreter, project_root):
+        # ``resolve_python_interpreter`` falls back to the running
+        # interpreter when no venv interpreter and no bare name is on
+        # PATH; the generated command then embeds an absolute path that
+        # may belong to an ephemeral environment (a one-time ``uvx``
+        # run), so warn. An empty ``.venv`` directory does not change
+        # the selected interpreter, so it does not suppress the warning.
+        # Check the bare names with the helper, not ``shutil.which``:
+        # a Windows Store stub is found by ``which`` but fails the
+        # helper's run probe, and must not suppress the warning.
+        if not (
+            Path(interpreter).is_absolute()
+            and not hook_interpreter_available("python3", project_root)
+            and not hook_interpreter_available("python", project_root)
+        ):
+            return
+    print(
+        f"⚠️  Hook interpreter {interpreter!r} could not be resolved on "
+        f"this machine, so the event hooks installed for "
+        f"{integration.key} may fail silently. Put a Python interpreter on "
+        f"PATH, or create a project .venv and rerun "
+        f"`specify integration upgrade {integration.key}`.",
+        file=sys.stderr,
+    )
+
+
 def _native_timeout(integration: IntegrationBase, timeout_seconds: Any) -> int:
     """Return the timeout in the unit the integration's native config expects.
 
@@ -1402,6 +1467,11 @@ def install_integration_events(
         return []
 
     created: list[Path] = []
+
+    # #5619: warn when the hook commands written below would have no
+    # interpreter to run on this machine. Advisory only — install
+    # continues, since the hooks may run elsewhere.
+    _warn_if_hook_interpreter_missing(integration, project_root)
 
     # 1. Generate events.py dispatcher script (#12: validate destination first)
     dispatcher_dir = project_root / EVENTS_DISPATCHER_DIR
