@@ -75,7 +75,8 @@ reviewing each result before continuing.
 
 - `/speckit-bug-assess` and `/speckit-bug-test` **never modify source code**. They read the repository and write only inside `.specify/bugs/<slug>/`.
 - `/speckit-bug-fix` is the only command that edits source code, and it stays within the files listed in the assessment unless new evidence requires expanding scope (which is logged in `fix.md` under **Deviations from Assessment**).
-- None of the commands overwrite an existing report file without explicit confirmation; in automated mode they refuse and pick a new unique slug instead. Confirming an assessment overwrite also deletes any existing `fix.md` and `test.md` for that slug — source-code changes remain untouched, and the fix and test stages must be run again.
+- `/speckit-bug-assess` never modifies an existing bug directory: if `assessment.md`, `fix.md`, or `test.md` already exists for the slug, it informs the user which reports exist and stops before hooks or execution, without modifying anything or automatically switching slugs. A fresh assessment requires a separate invocation with a new slug.
+- `/speckit-bug-fix` and `/speckit-bug-test` never overwrite an existing report file without explicit confirmation; in automated mode they refuse and pick a new unique slug instead.
 - Verdicts and verification results are never over-claimed: a reproduction that was not actually performed is reported as `partial` or `not-run`, not `verified`.
 
 ## Hooks
