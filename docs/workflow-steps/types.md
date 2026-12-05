@@ -73,6 +73,7 @@ handlers you want to keep.
 
 | Integration | Guide and agent-side preconditions |
 | ----------- | ---------------------------------- |
+| `agy` | [Antigravity](../integrations/agy.md#runtime-events-and-additional-context) |
 | `copilot` | [Copilot](../integrations/copilot.md#additional-context-and-folder-trust) |
 
 An integration's agent-side trust, authentication, and feature gates are

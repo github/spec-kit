@@ -16,6 +16,12 @@ class TestAgyIntegration(SkillsIntegrationTests):
     COMMANDS_SUBDIR = "skills"
     REGISTRAR_DIR = ".agents/skills"
 
+    def _expected_files(self, script_variant: str) -> list[str]:
+        return sorted(
+            super()._expected_files(script_variant)
+            + [".agents/hooks.json", ".specify/events.py"]
+        )
+
     def test_options_include_skills_flag(self):
         """Override inherited test: AgyIntegration should not expose a --skills flag because .agents/ is its only layout."""
         i = get_integration(self.KEY)
@@ -59,6 +65,39 @@ class TestAgyInitFlow:
 
         assert result.exit_code == 0, f"init --integration agy failed: {result.output}"
         assert (target / ".agents" / "skills" / "speckit-plan" / "SKILL.md").exists()
+
+    def test_init_with_events_disabled(self, tmp_path):
+        from tests.specify_cli.integrations._helpers import _init_project
+
+        project = _init_project(tmp_path, "agy", "--events false")
+        assert (project / ".agents/skills/speckit-plan/SKILL.md").is_file()
+        assert not (project / ".agents/hooks.json").exists()
+        assert not (project / ".specify/events.py").exists()
+
+    def test_upgrade_disabled_and_uninstall_preserve_user_hooks(self, tmp_path):
+        import json
+
+        from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
+
+        project = _init_project(tmp_path, "agy")
+        hooks = project / ".agents/hooks.json"
+        data = json.loads(hooks.read_text())
+        data["user"] = {"SessionStart": [{"type": "command", "command": "user", "timeout": 10}]}
+        hooks.write_text(json.dumps(data))
+        result = _run_in_project(
+            project, ["integration", "upgrade", "agy", "--force", "--integration-options", "--events false"]
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(hooks.read_text()) == {"user": data["user"]}
+        assert not (project / ".specify/events.py").exists()
+        result = _run_in_project(
+            project, ["integration", "upgrade", "agy", "--force", "--integration-options", "--events true"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "__speckit_event__" in json.loads(hooks.read_text())
+        result = _run_in_project(project, ["integration", "uninstall", "agy", "--force"])
+        assert result.exit_code == 0, result.output
+        assert json.loads(hooks.read_text()) == {"user": data["user"]}
 
     def test_agy_setup_warning(self, tmp_path):
         """Agy integration should print a warning about CLI v1.0.0+ / IDE v2.0.0+ requirement during setup."""
@@ -385,3 +424,158 @@ class TestAgyHookCommandNote:
         note_line = next((ln for ln in lines if "replace dots" in ln), None)
         assert note_line is not None, "Hook note line should be present"
         assert note_line.startswith("   "), "Note should preserve indentation"
+
+
+@pytest.mark.parametrize("action", ["install", "switch", "upgrade"])
+def test_agy_hook_symlink_preflight_before_writes(tmp_path, action):
+    from tests.conftest import strip_ansi
+    from tests.specify_cli.integrations._helpers import _init_project, _run_in_project, _symlink_or_skip, _tree
+
+    project = _init_project(tmp_path, "agy" if action == "upgrade" else "claude")
+    hooks = project / ".agents/hooks.json"
+    hooks.parent.mkdir(parents=True, exist_ok=True)
+    hooks.unlink(missing_ok=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "hooks.json"
+    target.write_text("{}\n", encoding="utf-8")
+    _symlink_or_skip(hooks, target)
+    before, before_outside = _tree(project), _tree(outside)
+    args = ["integration", action, "agy", "--script", "sh"]
+    if action in ("install", "upgrade"):
+        args.append("--force")
+    result = _run_in_project(project, args)
+    output = " ".join(strip_ansi(result.output).split())
+    assert result.exit_code == 1, output
+    assert ".agents/hooks.json" in output
+    assert "No files were changed." in output
+    assert _tree(project) == before
+    assert _tree(outside) == before_outside
+
+
+@pytest.mark.parametrize("disabled", [False, True])
+def test_agy_symlinked_parent_preflight_refuses(tmp_path, disabled):
+    from tests.conftest import strip_ansi
+    from tests.specify_cli.integrations._helpers import _init_project, _run_in_project, _symlink_or_skip, _tree
+
+    project = _init_project(tmp_path, "claude")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if disabled:
+        (outside / "hooks.json").write_text("{}\n", encoding="utf-8")
+    _symlink_or_skip(project / ".agents", outside, directory=True)
+    before, before_outside = _tree(project), _tree(outside)
+    args = ["integration", "switch", "agy"]
+    if disabled:
+        args.append("--integration-options=--events false")
+    result = _run_in_project(project, args)
+    output = " ".join(strip_ansi(result.output).split())
+    assert result.exit_code == 1, output
+    assert ".agents/hooks.json" in output
+    assert "No files were changed." in output
+    assert _tree(project) == before
+    assert _tree(outside) == before_outside
+
+
+@pytest.mark.parametrize("case", ["disabled-dangling", "empty-override"])
+def test_agy_disabled_absent_hook_succeeds(tmp_path, case):
+    from tests.specify_cli.integrations._helpers import _init_project, _run_in_project, _symlink_or_skip, _tree
+
+    project = _init_project(tmp_path, "claude")
+    hooks = project / ".agents/hooks.json"
+    hooks.parent.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    args = ["integration", "switch", "agy"]
+    if case == "disabled-dangling":
+        _symlink_or_skip(hooks, outside / "missing")
+        args.append("--integration-options=--events false")
+    else:
+        (project / ".specify/integration-events.yml").write_text(
+            "integrations:\n  agy:\n    events: {}\n", encoding="utf-8"
+        )
+    before_outside = _tree(outside)
+    result = _run_in_project(project, args)
+    assert result.exit_code == 0, result.output
+    assert not hooks.exists()
+    assert _tree(outside) == before_outside
+
+
+def test_agy_disabled_preflight_accepts_absent_hook_behind_symlink(tmp_path):
+    from specify_cli.events import preflight_integration_events
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip, _tree
+
+    project = tmp_path / "project"
+    project.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _symlink_or_skip(project / ".agents", outside, directory=True)
+    before, before_outside = _tree(project), _tree(outside)
+    assert preflight_integration_events(get_integration("agy"), project, {"events": "false"}) == {}
+    assert _tree(project) == before
+    assert _tree(outside) == before_outside
+
+
+@pytest.mark.parametrize("disable", [False, True])
+def test_agy_dispatcher_symlink_upgrade_preflight(tmp_path, disable):
+    from tests.conftest import strip_ansi
+    from tests.specify_cli.integrations._helpers import _init_project, _run_in_project, _symlink_or_skip, _tree
+
+    project = _init_project(tmp_path, "agy")
+    dispatcher = project / ".specify/events.py"
+    dispatcher.unlink()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "events.py"
+    target.write_text("original\n", encoding="utf-8")
+    _symlink_or_skip(dispatcher, target)
+    before, before_outside = _tree(project), _tree(outside)
+    args = ["integration", "upgrade", "agy", "--force"]
+    if disable:
+        args.append("--integration-options=--events false")
+    result = _run_in_project(project, args)
+    output = " ".join(strip_ansi(result.output).split())
+    assert result.exit_code == 1, output
+    assert ".specify/events.py" in output
+    assert "No files were changed." in output
+    assert _tree(project) == before
+    assert _tree(outside) == before_outside
+
+
+def test_agy_deleted_venv_rejects_context_delivery(tmp_path):
+    import json
+    import os
+    import shlex
+    import shutil
+
+    from specify_cli.events import (
+        ADDITIONAL_CONTEXT_HANDLER,
+        _SPECKIT_MARKER,
+        context_delivery_error,
+        install_integration_events,
+        resolve_events,
+    )
+    from specify_cli.integrations.manifest import IntegrationManifest
+
+    venv_rel = ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python"
+    venv_python = tmp_path / venv_rel
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("", encoding="utf-8")
+
+    agy = get_integration("agy")
+    manifest = IntegrationManifest("agy", tmp_path)
+    install_integration_events(agy, tmp_path, manifest, resolve_events("agy", None, tmp_path, None))
+    (tmp_path / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": "agy", "installed_integrations": ["agy"]}),
+        encoding="utf-8",
+    )
+    handler = json.loads((tmp_path / ".agents/hooks.json").read_text(encoding="utf-8"))[_SPECKIT_MARKER][
+        "SessionStart"
+    ][0]
+    assert shlex.split(handler["command"])[0] == f"../{venv_rel}"
+    assert agy.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
+    assert context_delivery_error(agy, tmp_path) is None
+
+    shutil.rmtree(tmp_path / ".venv")
+    assert agy.installed_event_handlers(tmp_path) == {}
+    assert "outdated" in context_delivery_error(agy, tmp_path)
