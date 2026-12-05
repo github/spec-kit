@@ -931,6 +931,37 @@ def test_run_completion_log_failure_keeps_terminal_state(
     assert probe["work"] == 1
 
 
+def test_run_interrupt_log_failure_persists_paused_state(
+    tmp_path, monkeypatch, probe
+):
+    original = RunState.append_log
+    broken = True
+
+    def log(self, entry):
+        if broken and entry["event"] == "workflow_interrupted":
+            raise OSError("log failed")
+        original(self, entry)
+
+    monkeypatch.setattr(RunState, "append_log", log)
+    fired = _interrupt_state_write(
+        monkeypatch, lambda data: data.get("current_step_id") == "second"
+    )
+    root = definition(
+        "parent",
+        [{"id": "first", "type": "probe"}, {"id": "second", "type": "probe"}],
+    )
+    with pytest.raises(OSError, match="log failed"):
+        WorkflowEngine(tmp_path).execute(root, run_id="interrupt-log")
+
+    assert fired
+    assert RunState.load("interrupt-log", tmp_path).status == RunStatus.PAUSED
+
+    broken = False
+    resumed = WorkflowEngine(tmp_path).resume("interrupt-log")
+    assert resumed.status == RunStatus.COMPLETED
+    assert probe == {"first": 1, "second": 1}
+
+
 @pytest.mark.parametrize("failure", [KeyboardInterrupt, RuntimeError])
 def test_leave_failure_preserves_step_exception(tmp_path, monkeypatch, failure):
     from specify_cli.workflows._execution import Execution
