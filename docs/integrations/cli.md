@@ -482,7 +482,9 @@ Supplying `--integration-options` replaces stored setup options, so repeat other
 options you want to keep. A disabled event set removes previously installed
 Spec Kit hooks rather than merely stopping new hook generation.
 Agent-specific guides identify native event configuration paths and
-limitations. These runtime events are distinct from extension command hooks.
+limitations. For example, [Antigravity](agy.md#runtime-events-and-additional-context)
+supports only `session_start`. These runtime events are distinct from extension
+command hooks.
 
 ## Workflow CLI Dispatch
 

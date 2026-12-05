@@ -572,7 +572,7 @@ def test_copilot_is_a_context_delivery_declarer(tmp_path):
     }
     error = context_delivery_error(copilot, tmp_path)
     assert "not installed" in error
-    assert "Supporting integrations: copilot" in error
+    assert "Supporting integrations: agy, copilot" in error
 
 
 def test_parse_dispatcher_with_project_venv_interpreter(tmp_path):
