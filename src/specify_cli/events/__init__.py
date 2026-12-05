@@ -1922,7 +1922,7 @@ def _remove_native_event_hooks(
         return
     config_path = project_root / config_file
     if fmt in ("ts-plugin", "ts-extension"):
-        _remove_owned_ts_event_file(integration, project_root, manifest)
+        _remove_owned_ts_event_file(integration, project_root, manifest, check_only=check_only)
     if fmt == "ts-extension":
         return
     if not config_path.exists():
@@ -2083,7 +2083,9 @@ def _owned_ts_event_file(integration: IntegrationBase) -> str | None:
 
 
 def _remove_owned_ts_event_file(
-    integration: IntegrationBase, project_root: Path, manifest: IntegrationManifest,
+    integration: IntegrationBase, project_root: Path, manifest: IntegrationManifest | None,
+    *,
+    check_only: bool = False,
 ) -> None:
     from ..integrations.manifest import IntegrationManifest, _prune_empty_parents
 
@@ -2091,22 +2093,28 @@ def _remove_owned_ts_event_file(
     if not rel:
         return
     owner = manifest
-    if rel not in owner.files:
+    if owner is None or rel not in owner.files:
         try:
             owner = IntegrationManifest.load(integration.key, project_root)
         except FileNotFoundError:
             return
         except (OSError, ValueError) as exc:
-            logger.warning("Could not read prior event manifest for '%s': %s", integration.key, exc)
+            if not check_only:
+                logger.warning("Could not read prior event manifest for '%s': %s", integration.key, exc)
             return
+    if owner is None:
+        return
     if rel not in owner.files or owner.is_recovered(rel) or owner.ownership_modes.get(rel) == "partial":
         return
     event_path = project_root / rel
     if event_path.exists():
         _ensure_safe_destination(event_path, project_root)
+        if check_only:
+            return
         _unlink_file(event_path, missing_ok=True)
         _prune_empty_parents(project_root, event_path.parent, {project_root})
-    manifest.remove(rel)
+    if not check_only and manifest is not None:
+        manifest.remove(rel)
 
 
 def events_stale_exclusions(integration_key: str) -> set[str]:

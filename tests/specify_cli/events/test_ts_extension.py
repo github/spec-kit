@@ -18,7 +18,7 @@ from specify_cli.integrations.base import supports_context_delivery
 from specify_cli.integrations.manifest import IntegrationManifest
 from specify_cli.integrations.opencode import OpencodeIntegration
 from specify_cli.integrations.pi import PiIntegration
-from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
+from tests.specify_cli.integrations._helpers import _init_project, _run_in_project, _symlink_or_skip, _tree
 
 
 def test_pi_extension_generation_and_context_declaration(tmp_path, capsys):
@@ -205,9 +205,18 @@ def test_owned_ts_cli_cleanup_with_symlinked_parent(tmp_path, integration_class,
         if file_state != 'absent':
             # Upgrade's existing modified-file preflight rejects a replaced leaf.
             args.append('--force')
+    before, before_outside = _tree(project), _tree(outside)
     result = _run_in_project(project, args)
     if file_state == 'present':
         assert result.exit_code != 0, result.output
+        if operation == 'disable':
+            from tests.conftest import strip_ansi
+
+            output = " ".join(strip_ansi(result.output).split())
+            assert rel in output
+            assert "No files were changed." in output
+            assert _tree(project) == before
+        assert _tree(outside) == before_outside
         assert external.read_text(encoding='utf-8') == '// external'
     else:
         assert result.exit_code == 0, result.output
@@ -350,3 +359,102 @@ def test_pi_empty_override_refresh_removes_extension(tmp_path):
     assert user.read_text() == '// user'
     assert not (project / '.specify/events.py').exists()
     assert 'override' in context_delivery_error(PiIntegration(), project)
+
+
+@pytest.mark.parametrize('integration_class', [OpencodeIntegration, PiIntegration], ids=['opencode', 'pi'])
+def test_owned_ts_preflight_is_read_only_then_upgrade_cleans(tmp_path, integration_class):
+    from specify_cli.events import preflight_integration_events
+
+    integration = integration_class()
+    project = _init_project(tmp_path, integration.key)
+    manifest = IntegrationManifest.load(integration.key, project)
+    install_integration_events(integration, project, manifest, {'session_start': [{'command': 'speckit.boot'}]})
+    manifest.save()
+    rel = ('.opencode/plugin/speckit-events.ts' if integration.key == 'opencode'
+           else '.pi/extensions/speckit-events.ts')
+    path = project / rel
+    manifest_path = project / '.specify/integrations' / f'{integration.key}.manifest.json'
+    manifest_bytes = manifest_path.read_bytes()
+    before = _tree(project)
+    assert preflight_integration_events(integration, project, {'events': 'false'}) == {}
+    assert _tree(project) == before
+    assert manifest_path.read_bytes() == manifest_bytes
+    assert path.is_file()
+    result = _run_in_project(project, [
+        'integration', 'upgrade', integration.key, '--force', '--integration-options=--events false'
+    ])
+    assert result.exit_code == 0, result.output
+    assert not path.exists()
+    assert rel not in IntegrationManifest.load(integration.key, project).files
+
+
+@pytest.mark.parametrize('action', ['install', 'switch', 'upgrade'])
+def test_pi_extension_symlink_preflight_before_writes(tmp_path, action):
+    from tests.conftest import strip_ansi
+
+    integration = PiIntegration()
+    project = _init_project(tmp_path, 'pi' if action == 'upgrade' else 'claude')
+    if action != 'upgrade':
+        manifest = IntegrationManifest('pi', project)
+        install_integration_events(integration, project, manifest, resolve_events('pi', integration.config, project, None))
+        manifest.save()
+    path = project / '.pi/extensions/speckit-events.ts'
+    path.unlink()
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    target = outside / 'events.ts'
+    target.write_text('// original', encoding='utf-8')
+    _symlink_or_skip(path, target)
+    before, before_outside = _tree(project), _tree(outside)
+    args = ['integration', action, 'pi', '--script', 'sh']
+    if action in ('install', 'upgrade'):
+        args.append('--force')
+    result = _run_in_project(project, args)
+    output = ' '.join(strip_ansi(result.output).split())
+    assert result.exit_code == 1, output
+    assert '.pi/extensions/speckit-events.ts' in output
+    assert 'No files were changed.' in output
+    assert _tree(project) == before
+    assert _tree(outside) == before_outside
+
+
+@pytest.mark.parametrize('disable', [False, True])
+def test_pi_dispatcher_symlink_upgrade_preflight(tmp_path, disable):
+    from tests.conftest import strip_ansi
+
+    project = _init_project(tmp_path, 'pi')
+    dispatcher = project / '.specify/events.py'
+    dispatcher.unlink()
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    target = outside / 'events.py'
+    target.write_text('# original', encoding='utf-8')
+    _symlink_or_skip(dispatcher, target)
+    before, before_outside = _tree(project), _tree(outside)
+    args = ['integration', 'upgrade', 'pi', '--force']
+    if disable:
+        args.append('--integration-options=--events false')
+    result = _run_in_project(project, args)
+    output = ' '.join(strip_ansi(result.output).split())
+    assert result.exit_code == 1, output
+    assert '.specify/events.py' in output
+    assert 'No files were changed.' in output
+    assert _tree(project) == before
+    assert _tree(outside) == before_outside
+
+
+def test_pi_disabled_preflight_preserves_unowned_extension(tmp_path):
+    from specify_cli.events import preflight_integration_events
+
+    project = _init_project(tmp_path, 'claude')
+    extension = project / '.pi/extensions/speckit-events.ts'
+    extension.parent.mkdir(parents=True)
+    extension.write_text('// user', encoding='utf-8')
+    before = _tree(project)
+    assert preflight_integration_events(PiIntegration(), project, {'events': 'false'}) == {}
+    assert _tree(project) == before
+    result = _run_in_project(project, [
+        'integration', 'install', 'pi', '--force', '--integration-options=--events false'
+    ])
+    assert result.exit_code == 0, result.output
+    assert extension.read_text(encoding='utf-8') == '// user'
