@@ -46,7 +46,7 @@ also prerequisites. Pi event delivery on Windows has not been verified. See
 [additional context](../workflow-steps/types.md#additional-context-for-command-steps).
 
 Spec Kit does not write its extension through a symlinked `.pi/extensions`
-directory, so `init`, `integration install`, and `integration upgrade` fail
+directory, so `init`, `integration install`, `integration switch`, and `integration upgrade` fail
 there with events enabled. Use `--integration-options="--events false"` to opt
 out of events, disabling `additional_context` delivery and extension event
 hooks for Pi.
