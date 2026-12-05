@@ -12,7 +12,9 @@ import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, NoReturn
+from typing import Any
+
+from .._json import safe_json_loads
 
 
 # -- Custom filters -------------------------------------------------------
@@ -102,26 +104,19 @@ def _filter_contains(value: Any, substring: Any) -> bool:
     return False
 
 
-def _reject_json_constant(value: str) -> NoReturn:
-    """Reject the non-JSON numeric constants accepted by Python's decoder."""
-    raise ValueError(f"from_json: invalid JSON constant: {value}")
-
-
 def _filter_from_json(value: Any) -> Any:
     """Parse a JSON string into a typed value (list/dict/scalar).
 
-    Raises ``ValueError`` on non-string input or invalid JSON — a parse
-    failure here means the pipeline wiring is wrong, and silently
-    passing the unparsed value through would hide it.
+    Raises ``ValueError`` on non-string input, invalid JSON, non-JSON
+    constants, or excessively nested JSON — a parse failure here means the
+    pipeline wiring is wrong, and silently passing the unparsed value through
+    would hide it.
     """
     if not isinstance(value, str):
         raise ValueError(
             f"from_json: expected a JSON string, got {type(value).__name__}"
         )
-    try:
-        return json.loads(value, parse_constant=_reject_json_constant)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"from_json: invalid JSON: {exc}") from exc
+    return safe_json_loads(value, context="from_json")
 
 
 def _filter_upper(value: Any) -> str:

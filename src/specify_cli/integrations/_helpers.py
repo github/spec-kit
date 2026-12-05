@@ -18,7 +18,6 @@ from ..integration_runtime import (
 )
 from ..integration_state import (
     INTEGRATION_JSON,
-    INTEGRATION_STATE_SCHEMA,
     integration_setting as _integration_setting,
     try_read_integration_json as _try_read_integration_json,
     write_integration_json as _write_integration_json_file,
@@ -52,25 +51,11 @@ def _read_integration_json(project_root: Path) -> dict[str, Any]:
     state, error = _try_read_integration_json(project_root)
     if error is None:
         return state or {}
-    if error.kind == "decode":
-        console.print(f"[red]Error:[/red] {path} contains invalid JSON or is not valid UTF-8.")
-        console.print(f"Please fix or delete {INTEGRATION_JSON} and retry.")
-        console.print(f"[dim]Details:[/dim] {error.detail}")
-    elif error.kind == "os":
-        console.print(f"[red]Error:[/red] Could not read {path}.")
-        console.print(f"Please fix file permissions or delete {INTEGRATION_JSON} and retry.")
-        console.print(f"[dim]Details:[/dim] {error.detail}")
-    elif error.kind == "not_object":
-        console.print(
-            f"[red]Error:[/red] {path} must contain a JSON object, got {error.detail}."
-        )
-        console.print(f"Please fix or delete {INTEGRATION_JSON} and retry.")
-    elif error.kind == "schema_too_new":
-        console.print(
-            f"[red]Error:[/red] {path} uses integration state schema {error.schema}, "
-            f"but this CLI only supports schema {INTEGRATION_STATE_SCHEMA}."
-        )
-        console.print("Please upgrade Spec Kit before modifying integrations.")
+    console.print(f"[red]Error:[/red] {escape(error.message(path=path))}")
+    console.print(escape(error.remedy()))
+    detail = error.detail_text()
+    if detail:
+        console.print(f"[dim]Details:[/dim] {escape(detail)}")
     raise typer.Exit(1)
 
 
@@ -252,12 +237,14 @@ def _preflight_setup_or_exit(
     parsed_options: dict[str, Any] | None,
     script_type: str,
     action: str,
-) -> None:
-    """Run ``integration.preflight_setup()`` and exit before any write on refusal."""
+) -> dict[str, list[dict[str, Any]]]:
+    """Run adapter and shared event preflight before any write."""
+    from ..events import preflight_integration_events
     try:
         integration.preflight_setup(
             project_root, parsed_options, script_type=script_type
         )
+        return preflight_integration_events(integration, project_root, parsed_options)
     except (ValueError, OSError) as exc:
         console.print(
             f"[red]Error:[/red] Cannot {action} integration "

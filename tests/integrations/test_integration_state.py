@@ -9,6 +9,8 @@ from specify_cli.file_helper import FileHelper, FileHelperError, SymlinkDeniedEr
 from specify_cli import integration_state
 from specify_cli.integration_state import (
     INTEGRATION_JSON,
+    INTEGRATION_STATE_SCHEMA,
+    IntegrationReadError,
     default_integration_key,
     integration_setting,
     normalize_integration_state,
@@ -398,3 +400,77 @@ def test_read_integration_json_bom_preserves_shape_and_schema_errors(tmp_path, r
     *states, error = reader(tmp_path)
     assert all(state is None for state in states)
     assert error is not None and error.kind == "schema_too_new" and error.schema == 99
+
+
+def test_integration_read_error_formatting_across_all_kinds(tmp_path):
+    """Centralized message, reason, detail, remedy, and summary cover every error kind."""
+    custom_path = tmp_path / INTEGRATION_JSON
+
+    decode_err = IntegrationReadError(kind="decode", detail="Expecting value: line 1")
+    assert decode_err.detail_text() == "Expecting value: line 1"
+    assert "invalid JSON" in decode_err.reason()
+    assert decode_err.message(path=custom_path) == (
+        f"{custom_path} contains invalid JSON or is not valid UTF-8."
+    )
+    assert "Detail: Expecting value: line 1" in decode_err.message(include_detail=True)
+    assert decode_err.remedy() == f"Fix or delete {INTEGRATION_JSON}, then retry."
+    assert decode_err.summary() == (
+        f"{INTEGRATION_JSON} contains invalid JSON or is not valid UTF-8. "
+        f"Detail: Expecting value: line 1. Fix or delete {INTEGRATION_JSON}, then retry."
+    )
+
+    not_obj_err = IntegrationReadError(kind="not_object", detail="list")
+    assert not_obj_err.detail_text() == ""
+    assert not_obj_err.reason() == "the integration state must contain a JSON object, got list"
+    assert not_obj_err.message() == f"{INTEGRATION_JSON} must contain a JSON object, got list."
+    assert not_obj_err.message(include_detail=True) == not_obj_err.message()
+    assert not_obj_err.remedy() == f"Fix or delete {INTEGRATION_JSON}, then retry."
+    assert not_obj_err.summary() == (
+        f"{INTEGRATION_JSON} must contain a JSON object, got list. "
+        f"Fix or delete {INTEGRATION_JSON}, then retry."
+    )
+    assert "non-object" in IntegrationReadError(kind="not_object").message()
+
+    os_err = IntegrationReadError(kind="os", detail="Permission denied.")
+    assert os_err.detail_text() == "Permission denied."
+    assert os_err.reason() == "the integration state cannot be read"
+    assert os_err.message(path=custom_path) == f"Could not read {custom_path}."
+    assert os_err.message(include_detail=True) == (
+        f"Could not read {INTEGRATION_JSON}. Detail: Permission denied."
+    )
+    assert "permissions" in os_err.remedy().lower()
+    assert "delete" not in os_err.remedy().lower()
+    assert os_err.summary().endswith(os_err.remedy())
+    assert ".." not in os_err.summary()
+
+    schema_err = IntegrationReadError(kind="schema_too_new", schema=99)
+    assert schema_err.detail_text() == ""
+    assert f"unsupported schema 99 (supported schema: {INTEGRATION_STATE_SCHEMA})" in schema_err.reason()
+    assert schema_err.message(path=custom_path) == (
+        f"{custom_path} uses unsupported schema 99 (supported schema: {INTEGRATION_STATE_SCHEMA})."
+    )
+    assert "upgrade Spec Kit" in schema_err.remedy()
+    assert "delete" not in schema_err.remedy().lower()
+    assert "fix" not in schema_err.remedy().lower()
+    assert "upgrade Spec Kit" in schema_err.summary()
+    assert "delete" not in schema_err.summary().lower()
+
+    schema_none_err = IntegrationReadError(kind="schema_too_new")
+    assert f"supported schema: {INTEGRATION_STATE_SCHEMA}" in schema_none_err.reason()
+    assert f"supported schema: {INTEGRATION_STATE_SCHEMA}" in schema_none_err.message()
+    assert "upgrade Spec Kit" in schema_none_err.remedy()
+    assert "delete" not in schema_none_err.remedy().lower()
+
+    unknown_err = IntegrationReadError(kind="unexpected_kind", detail="boom")
+    assert unknown_err.detail_text() == "boom"
+    assert unknown_err.reason() == "the integration state cannot be read"
+    assert unknown_err.message() == f"Could not inspect {INTEGRATION_JSON}."
+    assert unknown_err.message(include_detail=True) == (
+        f"Could not inspect {INTEGRATION_JSON}. Detail: boom"
+    )
+    assert unknown_err.remedy() == f"Inspect {INTEGRATION_JSON}, then retry."
+    assert "delete" not in unknown_err.remedy().lower()
+    assert unknown_err.summary() == (
+        f"Could not inspect {INTEGRATION_JSON}. Detail: boom. "
+        f"Inspect {INTEGRATION_JSON}, then retry."
+    )
