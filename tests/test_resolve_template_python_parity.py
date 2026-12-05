@@ -94,6 +94,10 @@ def test_powershell_section_legacy_native_argument_passing(tmp_path):
             id="html_comment_duplicate_anchor",
         ),
         ("---\ndescription: |\n  ## Target\n---\n## Target\nold", "target", "new", "---\ndescription: |\n  ## Target\n---\n## Target\nnew", None),
+        pytest.param(
+            "\ufeff---\ndescription: |\n  ## Target\n---\n# Visible\nbody",
+            "target", "new", None, "SECTION_NOT_FOUND", id="bom-before-frontmatter",
+        ),
         ("# Missing\n", "target", "", None, "SECTION_NOT_FOUND"),
         ("## Target\n### TARGET!\n", "target", "", None, "SECTION_AMBIGUOUS"),
         ("## Target\n## ___Target___\n", "target", "", None, "SECTION_AMBIGUOUS"),
@@ -147,6 +151,15 @@ def test_section_replacement_shared_matrix(
         assert result.returncode == 0, result.stderr
         assert json_stdout(result)["TEMPLATE_CONTENT"] == expected
     assert body.read_bytes() == replacement.encode("utf-8")
+
+
+def test_section_replacement_preserves_bom_on_first_heading(tmp_path):
+    from specify_cli.presets import PresetResolver
+
+    repo = make_repo(tmp_path)
+    name, _ = install_section_stack(repo, "\ufeff## Target\nold", "new")
+
+    assert PresetResolver(repo).resolve_content(name) == "\ufeff## Target\nnew"
 
 
 @pytest.mark.parametrize("winner", ["override", "preset"])
