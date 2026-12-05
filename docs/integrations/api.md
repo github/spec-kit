@@ -364,3 +364,20 @@ see [runtime events](cli.md#runtime-events) for supported events and options.
 - [Descriptor and catalog schemas](catalog.md)
 - [Integration CLI and trust](cli.md)
 - [Per-step workflow integration configuration](../workflow-steps/types.md#per-step-integration-configuration)
+
+## Context delivery declaration
+
+External adapters can declare `context_delivery_events = frozenset({"session_start"})`
+only when their non-interactive CLI loads and fires the hook, passes the
+environment through, and injects its output into the model. The event must be
+mapped to a native event with a non-suppressing envelope, and
+`dispatch_command` must accept and honor `additional_context`. Document trust,
+authentication, or feature-flag preconditions and provide live evidence. Implement
+`installed_event_handlers(project_root)` when the event format has no shared
+reader; return canonical event names mapped to lists of installed handler names,
+or `None` if the installation cannot be inspected. For formats with native event
+filters, exclude handlers on filterable events such as `session_start` whose
+filter restricts normal fresh-session dispatch (for example, a `resume`-only
+matcher), reporting only unfiltered or wildcard handlers (absent, `""`, or
+`"*"`). See
+[the integration contract](https://github.com/github/spec-kit/blob/main/design/integration.md#context-delivery-for-command-steps).
