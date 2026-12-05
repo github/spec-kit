@@ -12,7 +12,7 @@ from rich.markup import escape as _escape_markup
 
 from .. import _commands
 from . import catalog_app
-from ._helpers import load_catalog_command_config
+from ._helpers import displayed_catalog_names, load_catalog_command_config
 
 
 @catalog_app.command("remove")
@@ -45,19 +45,21 @@ def catalog_remove(
                 f"expected a mapping, got {type(entry).__name__}"
             )
             raise typer.Exit(1)
-    safe_name = _escape_markup(name)
+    target = name.strip()
+    safe_name = _escape_markup(target or name)
     original_count = len(catalogs)
     catalogs = [
         catalog
-        for catalog in catalogs
-        if catalog.get("name") != name
+        for catalog, display_name in zip(catalogs, displayed_catalog_names(catalogs))
+        if catalog.get("name") != name and (not target or display_name != target)
     ]
 
     if len(catalogs) == original_count:
         _commands.console.print(f"[red]Error:[/red] Catalog '{safe_name}' not found.")
         raise typer.Exit(1)
 
-    if catalogs:
+    has_usable = any(displayed_catalog_names(catalogs, usable_only=True))
+    if has_usable:
         config["catalogs"] = catalogs
         config_path.write_text(
             _commands.yaml.safe_dump(
@@ -69,8 +71,8 @@ def catalog_remove(
             encoding="utf-8",
         )
     else:
-        # The catalog loader rejects an existing config with no entries, so
-        # delete the file instead of writing ``catalogs: []``.
+        # The catalog loader rejects an existing config with no usable entries,
+        # so delete the file instead of writing an unusable config.
         try:
             config_path.unlink(missing_ok=True)
         except OSError as error:
@@ -84,7 +86,7 @@ def catalog_remove(
             raise typer.Exit(1)
 
     _commands.console.print(f"[green]✓[/green] Removed catalog '{safe_name}'")
-    if not catalogs:
+    if not has_usable:
         if os.environ.get("SPECKIT_CATALOG_URL"):
             fallback = "the SPECKIT_CATALOG_URL environment variable still takes precedence"
         else:

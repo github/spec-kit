@@ -349,3 +349,68 @@ class TestExtensionCatalogRemoveCLI:
         assert yaml.safe_load(cfg_path.read_text(encoding="utf-8")) == {
             "catalogs": [keep]
         }
+
+
+    def test_remove_legacy_padded_and_blank_names_by_displayed_name(self, tmp_path):
+        """Legacy padded or blank entries can be removed using the name shown by catalog list."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        {"name": "   ", "url": "https://example.com/first.json"},
+                        {"name": " team ", "url": "https://example.com/team.json"},
+                        {"name": "keep", "url": "https://example.com/keep.json"},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        remove_blank = self._invoke(["extension", "catalog", "remove", "catalog-1"], project)
+        assert remove_blank.exit_code == 0, remove_blank.output
+        remaining = yaml.safe_load(config_path.read_text(encoding="utf-8"))["catalogs"]
+        assert [entry["url"] for entry in remaining] == [
+            "https://example.com/team.json",
+            "https://example.com/keep.json",
+        ]
+
+        remove_padded = self._invoke(["extension", "catalog", "remove", "team"], project)
+        assert remove_padded.exit_code == 0, remove_padded.output
+        remaining = yaml.safe_load(config_path.read_text(encoding="utf-8"))["catalogs"]
+        assert [entry["url"] for entry in remaining] == ["https://example.com/keep.json"]
+
+    def test_remove_last_usable_entry_prunes_config_with_blank_url_legacy_entry(
+        self, tmp_path, monkeypatch
+    ):
+        """Removing the last usable catalog prunes the file even if a blank-URL entry remains."""
+        project = self._make_project(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.delenv("SPECKIT_CATALOG_URL", raising=False)
+
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        {"name": "legacy", "url": "   "},
+                        {"name": "team", "url": "https://example.com/team.json"},
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        remove = self._invoke(["extension", "catalog", "remove", "team"], project)
+        assert remove.exit_code == 0, remove.output
+        assert not config_path.exists()
+        assert (
+            "Project catalog override removed; user configuration or built-in "
+            "defaults will be used." in _normalize_cli_output(remove.output)
+        )
+
+        listing = self._invoke(["extension", "catalog", "list"], project)
+        assert listing.exit_code == 0, listing.output
+        assert "Using built-in default catalog stack" in _normalize_cli_output(listing.output)
