@@ -383,9 +383,13 @@ def ensure_mdc_frontmatter(content):
     """Ensure ``.mdc`` content has YAML frontmatter with ``alwaysApply: true``.
 
     Cursor only auto-loads ``.mdc`` rule files that carry frontmatter with
-    ``alwaysApply: true``. Prepend it when missing, or repair the value while
-    preserving any existing frontmatter comments/formatting.
+    ``alwaysApply: true``. Prepend it when missing. Otherwise parse the
+    frontmatter with PyYAML and set the root ``alwaysApply`` key in place, so
+    the rest of the frontmatter keeps its bytes. A frontmatter that is not a
+    YAML mapping stays unchanged, with a warning on stderr.
     """
+    import yaml
+
     leading_ws = len(content) - len(content.lstrip())
     leading = content[:leading_ws]
     stripped = content[leading_ws:]
@@ -403,43 +407,78 @@ def ensure_mdc_frontmatter(content):
 
     opening, fm_text, closing, sep, rest = match.groups()
     newline = "\r\n" if "\r\n" in opening else "\n"
+    new_key = "alwaysApply: true"
+    warning = (
+        "agent-context: unable to set alwaysApply: true in the .mdc "
+        "frontmatter; leaving it unchanged."
+    )
 
-    lines = fm_text.split("\n")
-    visible = []
-    block = None
-    for n, line in enumerate(lines):
-        depth = len(line) - len(line.lstrip(" \t"))
-        if block is not None and (not line.strip(" \t\r") or depth > block):
-            continue
-        code = re.sub(r"(?:^|[ \t])#.*", "", line.rstrip("\r"))
-        indicator = r"(?:(?:^|[ \t])(?:[-?]|[&!][^ \t]*)|:)[ \t]+[|>][-+0-9]*[ \t]*$"
-        block = depth if re.search(indicator, code) else None
-        visible.append(n)
+    try:
+        root = yaml.compose(fm_text, Loader=yaml.SafeLoader)
+    except yaml.YAMLError:
+        print(warning, file=sys.stderr)
+        return content
 
-    keys = [n for n in visible if re.match(r"[ \t]*alwaysApply[ \t]*:", lines[n])]
-    for n in keys:
-        if re.match(r"[ \t]*alwaysApply[ \t]*:[ \t]*true[ \t]*(?:#.*)?\r?$", lines[n]):
-            return content
-
-    if keys:
-        lines[keys[0]] = re.sub(
-            r"^([ \t]*)alwaysApply[ \t]*:.*?([ \t]*(?:#.*)?\r?)$",
-            r"\1alwaysApply: true\2",
-            lines[keys[0]],
-        )
-        fm_text = "\n".join(lines)
-    elif fm_text.strip():
-        depths = [
-            len(lines[n]) - len(lines[n].lstrip(" "))
-            for n in visible
-            if lines[n].strip(" \t\r") and not lines[n].lstrip(" \t").startswith("#")
-        ]
-        indent = " " * min(depths, default=0)
-        fm_text = fm_text + newline + indent + "alwaysApply: true"
+    if root is None:
+        if fm_text.strip():
+            edits = [(len(fm_text), len(fm_text), newline + new_key)]
+        else:
+            edits = [(0, len(fm_text), new_key)]
+    elif not isinstance(root, yaml.MappingNode):
+        print(warning, file=sys.stderr)
+        return content
     else:
-        fm_text = "alwaysApply: true"
+        keys = [
+            (key, value)
+            for key, value in root.value
+            if isinstance(key, yaml.ScalarNode) and key.value == "alwaysApply"
+        ]
+        edits = []
+        for key, value in keys:
+            if (
+                isinstance(value, yaml.ScalarNode)
+                and value.style is None
+                and value.value == "true"
+            ):
+                continue
+            if value.start_mark.index == value.end_mark.index:
+                colon = fm_text.index(":", key.end_mark.index) + 1
+                edits.append((colon, colon, " true"))
+            else:
+                edits.append((value.start_mark.index, value.end_mark.index, "true"))
+        if keys and not edits:
+            return content
+        if not keys and root.flow_style:
+            brace = fm_text.index("{", root.start_mark.index) + 1
+            text = new_key
+            if root.value:
+                text += "," if fm_text[brace : brace + 1].isspace() else ", "
+            edits.append((brace, brace, text))
+        elif not keys:
+            first = root.value[0][0].start_mark.index
+            line = fm_text[fm_text.rfind("\n", 0, first) + 1 :]
+            indent = line[: len(line) - len(line.lstrip(" "))]
+            edits.append((len(fm_text), len(fm_text), newline + indent + new_key))
 
-    return f"{leading}{opening}{fm_text}{closing}{sep}{rest}"
+    new_text = fm_text
+    for start, end, text in sorted(edits, reverse=True):
+        new_text = new_text[:start] + text + new_text[end:]
+
+    try:
+        before = yaml.safe_load(fm_text + newline) or {}
+        after = yaml.safe_load(new_text + newline)
+    except yaml.YAMLError:
+        before = after = None
+    if (
+        not isinstance(after, dict)
+        or after.get("alwaysApply") is not True
+        or {k: v for k, v in after.items() if k != "alwaysApply"}
+        != {k: v for k, v in before.items() if k != "alwaysApply"}
+    ):
+        print(warning, file=sys.stderr)
+        return content
+
+    return f"{leading}{opening}{new_text}{closing}{sep}{rest}"
 
 
 if os.path.exists(ctx_path):

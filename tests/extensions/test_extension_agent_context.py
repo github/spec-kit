@@ -811,6 +811,46 @@ _MDC_ROOT_KEY_CASES = [
         '---\n{\n  description: "foo | #baz",\n    alwaysApply: true\n}\n---\n',
         id="flow-mapping-quoted-indicator-false",
     ),
+    pytest.param(
+        "---\ndescription:\n  |\n    alwaysApply: true\nalwaysApply: false\n"
+        "---\n\nUser notes\n",
+        "---\ndescription:\n  |\n    alwaysApply: true\nalwaysApply: true\n---\n",
+        id="standalone-literal-header-true-inside",
+    ),
+    pytest.param(
+        "---\ndescription:\n  >-\n    alwaysApply: false\nalwaysApply: false\n"
+        "---\n\nUser notes\n",
+        "---\ndescription:\n  >-\n    alwaysApply: false\nalwaysApply: true\n---\n",
+        id="standalone-folded-header-false-inside",
+    ),
+    pytest.param(
+        '---\n{\n  description: "foo: | #baz",\n    alwaysApply: false\n}\n'
+        "---\n\nUser notes\n",
+        '---\n{\n  description: "foo: | #baz",\n    alwaysApply: true\n}\n---\n',
+        id="flow-mapping-quoted-header-false",
+    ),
+    pytest.param(
+        '---\n{\n  description: "foo\n  bar: |\n    ",\n    alwaysApply: false\n}\n'
+        "---\n\nUser notes\n",
+        '---\n{\n  description: "foo\n  bar: |\n    ",\n    alwaysApply: true\n}\n'
+        "---\n",
+        id="flow-mapping-multiline-quoted-false",
+    ),
+    pytest.param(
+        '---\n{\n  description: "foo: | #baz"\n}\n---\n\nUser notes\n',
+        '---\n{alwaysApply: true,\n  description: "foo: | #baz"\n}\n---\n',
+        id="flow-mapping-missing",
+    ),
+]
+
+_MDC_UNREPAIRABLE_WARNING = "agent-context: unable to set alwaysApply: true"
+_MDC_UNREPAIRABLE_CASES = [
+    pytest.param(
+        "---\ndescription: [Rules\nalwaysApply: false\n---\n",
+        id="invalid-yaml",
+    ),
+    pytest.param("---\nRules for Cursor\n---\n", id="scalar-root"),
+    pytest.param("---\n- alwaysApply: false\n---\n", id="sequence-root"),
 ]
 
 
@@ -943,6 +983,26 @@ class TestMdcFrontmatter:
         assert "User notes" in text
 
     @requires_bash
+    @pytest.mark.parametrize("frontmatter", _MDC_UNREPAIRABLE_CASES)
+    def test_bash_script_leaves_unrepairable_frontmatter_unchanged(
+        self, tmp_path, frontmatter
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        _install_agent_context_config(project, context_file=_MDC_CONTEXT_FILE)
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(frontmatter + "\nUser notes\n", encoding="utf-8")
+
+        result = _run_bash_agent_context_script(project)
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert _MDC_UNREPAIRABLE_WARNING in result.stderr
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith(frontmatter + "\nUser notes\n")
+        assert "<!-- SPECKIT START -->" in text
+
+    @requires_bash
     def test_bash_script_skips_frontmatter_for_non_mdc(self, tmp_path):
         project = tmp_path / "project"
         project.mkdir()
@@ -1009,6 +1069,76 @@ class TestMdcFrontmatter:
         text = target.read_text(encoding="utf-8")
         assert text.startswith(expected_frontmatter)
         assert "User notes" in text
+
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    @pytest.mark.parametrize("frontmatter", _MDC_UNREPAIRABLE_CASES)
+    def test_powershell_script_leaves_unrepairable_frontmatter_unchanged(
+        self, tmp_path, frontmatter
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        _install_agent_context_config(project, context_file=_MDC_CONTEXT_FILE)
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(frontmatter + "\nUser notes\n", encoding="utf-8")
+
+        result = _run_powershell_agent_context_script(project)
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert _MDC_UNREPAIRABLE_WARNING in result.stderr
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith(frontmatter + "\nUser notes\n")
+        assert "<!-- SPECKIT START -->" in text
+
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    def test_powershell_script_without_python_leaves_mdc_frontmatter(
+        self, tmp_path
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        config = project / ".specify" / "extensions" / "agent-context"
+        config.mkdir(parents=True)
+        (config / "agent-context-config.yml").write_text(
+            json.dumps({"context_file": _MDC_CONTEXT_FILE}), encoding="utf-8"
+        )
+        shim_dir = project / ".no-python-bin"
+        shim_dir.mkdir()
+        for name in ("python", "python3"):
+            shim = shim_dir / name
+            shim.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            shim.chmod(0o755)
+            (shim_dir / f"{name}.cmd").write_text(
+                "@exit /b 1\r\n", encoding="utf-8"
+            )
+        frontmatter = "---\ndescription: My rules\nalwaysApply: false\n---\n"
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(frontmatter + "\nUser notes\n", encoding="utf-8")
+        env = os.environ.copy()
+        env["PATH"] = str(shim_dir) + os.pathsep + env.get("PATH", "")
+        env["SPECKIT_PYTHON"] = str(shim_dir / "python3")
+
+        result = subprocess.run(
+            [
+                PWSH,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(EXT_DIR / "scripts" / "powershell" / "update-agent-context.ps1"),
+            ],
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert "Python 3 with PyYAML is required" in result.stderr
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith(frontmatter + "\nUser notes\n")
+        assert "<!-- SPECKIT START -->" in text
 
     @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     def test_powershell_script_skips_frontmatter_for_non_mdc(self, tmp_path):
