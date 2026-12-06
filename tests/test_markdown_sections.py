@@ -58,6 +58,31 @@ def test_preserves_everything_outside_body(
     ) == expected
 
 
+@pytest.mark.parametrize("closing", ["---", "--- ", "---\t"])
+def test_front_matter_end_with_trailing_whitespace(closing: str) -> None:
+    front = "---\ndescription: |\n  ## Target\n" + closing + "\n"
+    body = "\n# Doc\n## Target\nold\n## Next\nkeep\n"
+    assert replace_section(
+        front + body, "new\n", "target",
+        preset="team", contribution="body.md", artifact="spec-template",
+    ) == front + "\n# Doc\n## Target\nnew\n## Next\nkeep\n"
+
+
+@pytest.mark.parametrize("closing", ["---- ", "--- text"])
+def test_front_matter_end_rejects_non_delimiter_lines(closing: str) -> None:
+    front = "---\ndescription: |\n  ## Target\n" + closing + "\n"
+    body = "\n# Doc\n## Target\nold\n## Next\nkeep\n"
+    with pytest.raises(SectionReplacementError) as caught:
+        replace_section(
+            front + body, "new\n", "target",
+            preset="team", contribution="body.md", artifact="spec-template",
+        )
+    details = caught.value.details
+    assert details["code"] == "SECTION_NOT_FOUND"
+    assert details["match_count"] == 0
+    assert details["candidates"] == []
+
+
 @pytest.mark.parametrize(
     "content,replacement,expected",
     [
@@ -135,6 +160,34 @@ def test_fenced_headings_neither_match_nor_end_section(fence: str, close: str) -
         content, "new\n", "target",
         preset="team", contribution="body.md", artifact="spec-template",
     ) == f"# Doc\n{fence}\n## Target\n{close}\n## Target\nnew\n## Next\nkeep\n"
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "   <!--\n## Target\n```\n--> trailing text\n",
+        "<!-- ## Target -->\n",
+        "```md\n<!--\n```\n",
+        "---\n<!--\n---\n",
+        "    <!--\n",
+        "\t<!--\n",
+        "Text with <!-- inline\n",
+    ],
+    ids=["multiline", "single-line", "fenced", "front-matter", "four-spaces", "tab", "inline"],
+)
+def test_html_comment_block_boundaries(prefix: str) -> None:
+    assert replace_section(
+        prefix + "## Target\nold\n## Next\nkeep\n", "new\n", "target",
+        preset="team", contribution="body.md", artifact="spec-template",
+    ) == prefix + "## Target\nnew\n## Next\nkeep\n"
+
+
+def test_unclosed_html_comment_heading_is_not_selectable() -> None:
+    with pytest.raises(SectionReplacementError, match="SECTION_NOT_FOUND"):
+        replace_section(
+            "<!--\n## Target\nold\n", "new\n", "target",
+            preset="team", contribution="body.md", artifact="spec-template",
+        )
 
 
 @pytest.mark.parametrize(
