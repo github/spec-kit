@@ -18,9 +18,19 @@ from specify_cli.workflows.step.command import CommandStep
 
 
 @pytest.fixture
-def installed(project_dir, monkeypatch):
+def isolated_registry():
+    """Restore derived agent caches after removing test-only integrations."""
+    from specify_cli.integrations.installer import _refresh_configs
+
+    with pytest.MonkeyPatch.context() as registry:
+        yield registry
+    _refresh_configs()
+
+
+@pytest.fixture
+def installed(project_dir, isolated_registry):
     impl = FakeContextIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, impl.key, impl)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, impl.key, impl)
     state = project_dir / ".specify/integration.json"
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(
@@ -89,8 +99,8 @@ def test_unset_skips_capability_check(monkeypatch, value):
     assert "additional_context" not in called[0]
 
 
-def test_missing_root_and_unsupported_fail_before_executable(monkeypatch):
-    monkeypatch.setitem(INTEGRATION_REGISTRY, "fake-context", FakeContextIntegration())
+def test_missing_root_and_unsupported_fail_before_executable(monkeypatch, isolated_registry):
+    isolated_registry.setitem(INTEGRATION_REGISTRY, "fake-context", FakeContextIntegration())
     monkeypatch.setattr(
         "shutil.which",
         lambda _: pytest.fail("capability must precede executable lookup"),
