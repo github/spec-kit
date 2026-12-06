@@ -248,10 +248,12 @@ def _windows_api():
 def _open_windows_handle(
     path: Path, *, directory: bool, overwrite: bool = False,
     create_attributes: int | None = None, parent: int | None = None, traverse: bool = False,
-    pin: bool = True,
+    pin: bool = True, add_file: bool = False,
 ) -> int:
     if parent is not None and (overwrite or create_attributes is not None):
         raise ValueError("Relative Windows handle opens do not support creation or overwrite")
+    if add_file and (not directory or not pin or overwrite or create_attributes is not None):
+        raise ValueError("Only a pinned existing directory can be asked for add-file access")
     import ctypes
     from ctypes import wintypes
 
@@ -264,6 +266,9 @@ def _open_windows_handle(
         access = 0x80
     if overwrite:
         access = 0x40000000 | 0x80
+    if add_file:
+        # FILE_ADD_FILE: the open succeeds only if the directory accepts new files.
+        access |= 0x2
     sharing = 0x3 if pin else 0x7
     if parent is None:
         # FILE_TRAVERSE participates in sharing checks without requiring enumeration.
@@ -297,10 +302,18 @@ def _open_windows_handle(
 @contextmanager
 def _windows_handle(
     path: Path, *, directory: bool, parent: int | None = None, traverse: bool = False,
-    pin: bool = True,
+    pin: bool = True, add_file: bool = False,
 ) -> Iterator[int]:
-    """Open a non-reparse object, optionally relative to a retained parent."""
-    if not pin:
+    """Open a non-reparse object, optionally relative to a retained parent.
+
+    ``add_file`` also requests ``FILE_ADD_FILE`` on a directory, so the open
+    itself reports whether a file could be created there.
+    """
+    if add_file:
+        handle = _open_windows_handle(
+            path, directory=directory, parent=parent, traverse=traverse, pin=pin, add_file=True
+        )
+    elif not pin:
         handle = _open_windows_handle(
             path, directory=directory, parent=parent, traverse=traverse, pin=False
         )

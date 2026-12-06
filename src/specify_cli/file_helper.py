@@ -658,23 +658,26 @@ class FileHelper:
                 self._unlink_atomic_stage(stage, parent_fd)
 
     def check_create(self, path: Path | str) -> None:
-        """Check that ``create_bytes`` could create *path*, leaving nothing behind.
+        """Check that ``create_bytes`` could create *path*, creating nothing.
 
         The destination gets the same validation and its parent is anchored
         the way creation anchors it, which on Windows needs directory-list
-        access that ``write_bytes`` does not. A staging file opened and
-        removed under that anchor shows the parent accepts new entries.
+        access that ``write_bytes`` does not. The anchored parent is then
+        asked for the one right creation still needs: adding an entry. No
+        probe file is created, because removing one needs delete access that
+        exclusive creation never does.
         """
         destination = self._creation_destination(path)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-        flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        with ExitStack() as staging:
-            staging.enter_context(self._creation_directory(destination.parent))
-            fd, stage, parent_fd = self._open_atomic_stage(destination, flags, 0o600, staging)
-            try:
-                os.close(fd)
-            finally:
-                self._unlink_atomic_stage(stage, parent_fd)
+        with self._creation_directory(destination.parent) as directory:
+            if isinstance(directory, Path):
+                with _windows_handle(directory, directory=True, add_file=True):
+                    return
+            if not {os.access} <= os.supports_dir_fd & os.supports_effective_ids:
+                raise OSError(errno.ENOTSUP, "Anchored access checks are unsupported on this platform")
+            if not os.access(".", os.W_OK | os.X_OK, dir_fd=directory, effective_ids=True):
+                raise PermissionError(
+                    errno.EACCES, os.strerror(errno.EACCES), str(destination.parent)
+                )
 
     def _open_atomic_stage(
         self, destination: Path, flags: int, mode: int, staging: ExitStack,
