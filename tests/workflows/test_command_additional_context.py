@@ -1,6 +1,7 @@
 """Command additional_context validation, dispatch and run-state behavior."""
 
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -323,6 +324,63 @@ def test_additional_context_expression_error_continues_without_disclosure(projec
     assert state.step_results["after"]["status"] == "completed"
     assert "NaN" not in state.step_results["ask"]["error"]
     assert "NaN" not in (state.runs_dir / "log.jsonl").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("data", [[[0]], [0]], ids=["index-error", "type-error"])
+@pytest.mark.parametrize("continue_on_error", [False, True], ids=["halt", "continue"])
+def test_chained_context_index_failure_respects_continue_on_error(
+    project_dir, monkeypatch, data, continue_on_error,
+):
+    def unexpected_dispatch(*args, **kwargs):
+        pytest.fail("Invalid additional_context must not reach dispatch")
+
+    monkeypatch.setattr(CommandStep, "_try_dispatch", unexpected_dispatch)
+    script = project_dir / "seed.py"
+    script.write_text(f"print({json.dumps(data)!r})\n", encoding="utf-8")
+    definition = WorkflowDefinition.from_string(yaml.safe_dump({
+        "schema_version": "1.0",
+        "workflow": {"id": "chained-context", "name": "Chained Context", "version": "1.0.0"},
+        "steps": [
+            {"id": "seed", "type": "shell", "run": f'"{sys.executable}" "{script}"', "output_format": "json"},
+            {**config("{{ steps.seed.output.data[0][1] }}"), "continue_on_error": continue_on_error},
+            {"id": "after", "type": "shell", "run": "echo after"},
+        ],
+    }))
+    engine = WorkflowEngine(project_dir)
+    assert engine.validate(definition) == []
+    state = engine.execute(definition)
+    assert state.step_results["ask"]["status"] == "failed"
+    assert state.step_results["ask"]["error"] == "Command step 'ask': additional_context: expression could not be evaluated."
+    assert state.status.value == ("completed" if continue_on_error else "failed")
+    assert ("after" in state.step_results) is continue_on_error
+    if continue_on_error:
+        assert state.step_results["after"]["status"] == "completed"
+    log = (state.runs_dir / "log.jsonl").read_text(encoding="utf-8")
+    assert "list index out of range" not in log
+    assert "Cannot index a non-list value" not in log
+
+
+@pytest.mark.parametrize("error_type", [ValueError, IndexError, TypeError])
+def test_context_expression_exception_does_not_disclose_details(monkeypatch, error_type):
+    def fail_expression(*args, **kwargs):
+        raise error_type("private-context-value")
+
+    monkeypatch.setattr("specify_cli.workflows.step.command.evaluate_expression", fail_expression)
+    result = CommandStep().execute(config("{{ inputs.ctx }}"), StepContext())
+    assert result.status == StepStatus.FAILED
+    assert result.error == "Command step 'ask': additional_context: expression could not be evaluated."
+
+
+def test_chained_context_index_success(monkeypatch):
+    def dispatch(*args, **kwargs):
+        assert kwargs["additional_context"] == "context text"
+        return {"exit_code": 0, "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(CommandStep, "_try_dispatch", dispatch)
+    context = StepContext(steps={"seed": {"output": {"data": [[0, "context text"]]}}})
+    result = CommandStep().execute(config("{{ steps.seed.output.data[0][1] }}"), context)
+    assert result.status == StepStatus.COMPLETED
+    assert result.output["additional_context"] == "context text"
 
 
 def test_additional_context_deeply_nested_json_continues_without_disclosure(
