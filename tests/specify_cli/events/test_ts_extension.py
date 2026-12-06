@@ -56,6 +56,19 @@ def test_pi_extension_generation_and_context_declaration(tmp_path, capsys):
     assert manifest.ownership_modes.get('.pi/extensions/speckit-events.ts') != 'partial'
 
 
+def test_opencode_disabled_events_keep_plugin_from_prior_manifest(tmp_path):
+    """The Pi integration must not alter the framework's OpenCode lifecycle."""
+    integration = OpencodeIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path)
+    rel = '.opencode/plugin/speckit-events.ts'
+    plugin = manifest.record_file(rel, '// existing OpenCode plugin')
+    manifest.save()
+
+    install_integration_events(integration, tmp_path, IntegrationManifest(integration.key, tmp_path), {})
+
+    assert plugin.read_text(encoding='utf-8') == '// existing OpenCode plugin'
+
+
 @pytest.mark.parametrize('operation', ['remove', 'disabled', 'fresh-disabled'])
 @pytest.mark.parametrize('user_file', [False, True])
 def test_pi_removal_prunes_and_preserves_user_files(tmp_path, operation, user_file):
@@ -192,21 +205,17 @@ def test_pi_cli_lifecycle(tmp_path, operation):
     assert not (project / '.specify/events.py').exists()
 
 
-@pytest.mark.parametrize('integration_class', [OpencodeIntegration, PiIntegration], ids=['opencode', 'pi'])
 @pytest.mark.parametrize('operation', ['uninstall', 'disable'])
 @pytest.mark.parametrize('file_state', ['absent', 'dangling', 'present'])
-def test_owned_ts_cli_cleanup_with_symlinked_parent(tmp_path, integration_class, operation, file_state):
-    integration = integration_class()
+def test_pi_ts_cli_cleanup_with_symlinked_parent(tmp_path, operation, file_state):
+    integration = PiIntegration()
     project = _init_project(tmp_path, integration.key)
     manifest = IntegrationManifest.load(integration.key, project)
     install_integration_events(
         integration, project, manifest, {'session_start': [{'command': 'speckit.boot'}]}
     )
     manifest.save()
-    rel = (
-        '.opencode/plugin/speckit-events.ts'
-        if integration.key == 'opencode' else '.pi/extensions/speckit-events.ts'
-    )
+    rel = '.pi/extensions/speckit-events.ts'
     path = project / rel
     path.unlink()
     path.parent.rmdir()
@@ -387,17 +396,15 @@ def test_pi_empty_override_refresh_removes_extension(tmp_path):
     assert 'override' in context_delivery_error(PiIntegration(), project)
 
 
-@pytest.mark.parametrize('integration_class', [OpencodeIntegration, PiIntegration], ids=['opencode', 'pi'])
-def test_owned_ts_preflight_is_read_only_then_upgrade_cleans(tmp_path, integration_class):
+def test_pi_ts_preflight_is_read_only_then_upgrade_cleans(tmp_path):
     from specify_cli.events import preflight_integration_events
 
-    integration = integration_class()
+    integration = PiIntegration()
     project = _init_project(tmp_path, integration.key)
     manifest = IntegrationManifest.load(integration.key, project)
     install_integration_events(integration, project, manifest, {'session_start': [{'command': 'speckit.boot'}]})
     manifest.save()
-    rel = ('.opencode/plugin/speckit-events.ts' if integration.key == 'opencode'
-           else '.pi/extensions/speckit-events.ts')
+    rel = '.pi/extensions/speckit-events.ts'
     path = project / rel
     manifest_path = project / '.specify/integrations' / f'{integration.key}.manifest.json'
     manifest_bytes = manifest_path.read_bytes()

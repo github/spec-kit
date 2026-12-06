@@ -2901,17 +2901,13 @@ class TestSafeWriteDestination:
         assert config.is_symlink()
         assert not config.exists()
 
-    @pytest.mark.parametrize("integration_class", [OpencodeIntegration, PiIntegration], ids=["opencode", "pi"])
     @pytest.mark.parametrize("operation", ["remove", "uninstall", "disable", "fresh-disable"])
     @pytest.mark.parametrize("file_state", ["absent", "dangling", "present"])
-    def test_owned_ts_cleanup_with_symlinked_parent(self, tmp_path, integration_class, operation, file_state):
+    def test_pi_ts_cleanup_with_symlinked_parent(self, tmp_path, operation, file_state):
         project = tmp_path / "project"
         outside = tmp_path / "outside"
-        integration = integration_class()
-        rel = (
-            ".opencode/plugin/speckit-events.ts"
-            if integration.key == "opencode" else ".pi/extensions/speckit-events.ts"
-        )
+        integration = PiIntegration()
+        rel = ".pi/extensions/speckit-events.ts"
         path = project / rel
         manifest = IntegrationManifest(integration.key, project)
         manifest.record_file(rel, "// owned")
@@ -2954,14 +2950,10 @@ class TestSafeWriteDestination:
             assert external.is_symlink() is (file_state == "dangling")
         assert path.parent.is_symlink()
 
-    @pytest.mark.parametrize("integration_class", [OpencodeIntegration, PiIntegration], ids=["opencode", "pi"])
     @pytest.mark.parametrize("operation", ["remove", "uninstall", "disable"])
-    def test_owned_ts_cleanup_with_dangling_leaf(self, tmp_path, integration_class, operation):
-        integration = integration_class()
-        rel = (
-            ".opencode/plugin/speckit-events.ts"
-            if integration.key == "opencode" else ".pi/extensions/speckit-events.ts"
-        )
+    def test_pi_ts_cleanup_with_dangling_leaf(self, tmp_path, operation):
+        integration = PiIntegration()
+        rel = ".pi/extensions/speckit-events.ts"
         path = tmp_path / rel
         manifest = IntegrationManifest(integration.key, tmp_path)
         manifest.record_file(rel, "// owned")
@@ -2989,7 +2981,7 @@ class TestSafeWriteDestination:
             remove_integration_events(integration, tmp_path, manifest)
         else:
             install_integration_events(integration, tmp_path, manifest, {})
-        assert not plugin.exists()
+        assert plugin.exists() is (operation == "disable")
 
     @pytest.mark.parametrize("operation", ["remove", "disable"])
     def test_opencode_cleanup_with_missing_plugin(self, tmp_path, operation):

@@ -1921,9 +1921,8 @@ def _remove_native_event_hooks(
     if not config_file:
         return
     config_path = project_root / config_file
-    if fmt in ("ts-plugin", "ts-extension"):
-        _remove_owned_ts_event_file(integration, project_root, manifest, check_only=check_only)
     if fmt == "ts-extension":
+        _remove_ts_extension_event_file(integration, project_root, manifest, check_only=check_only)
         return
     if not config_path.exists():
         return
@@ -2072,24 +2071,28 @@ def remove_integration_events(
     _remove_native_event_hooks(integration, project_root, manifest)
     _cleanup_shared_dispatcher(integration, project_root, manifest, force=force)
 
+    # Clean up opencode TS plugin (owned solely by the opencode integration).
+    if integration.key == "opencode":
+        plugin_rel = ".opencode/plugin/speckit-events.ts"
+        if plugin_rel in manifest.files:
+            plugin_path = project_root / plugin_rel
+            if plugin_path.exists():
+                _ensure_safe_destination(plugin_path, project_root)
+                _unlink_file(plugin_path, missing_ok=True)
+                from ..integrations.manifest import _prune_empty_parents
 
-def _owned_ts_event_file(integration: IntegrationBase) -> str | None:
-    fmt = getattr(integration, "events_format", None)
-    if fmt == "ts-plugin":
-        return ".opencode/plugin/speckit-events.ts"
-    if fmt == "ts-extension":
-        return getattr(integration, "events_config_file", None)
-    return None
+                _prune_empty_parents(project_root, plugin_path.parent, {project_root})
+            manifest.remove(plugin_rel)
 
 
-def _remove_owned_ts_event_file(
+def _remove_ts_extension_event_file(
     integration: IntegrationBase, project_root: Path, manifest: IntegrationManifest | None,
     *,
     check_only: bool = False,
 ) -> None:
     from ..integrations.manifest import IntegrationManifest, _prune_empty_parents
 
-    rel = _owned_ts_event_file(integration)
+    rel = getattr(integration, "events_config_file", None)
     if not rel:
         return
     owner = manifest
@@ -2127,9 +2130,8 @@ def events_stale_exclusions(integration_key: str) -> set[str]:
     config_file = getattr(integration, "events_config_file", None)
     if config_file:
         exclusions.add(config_file)
-    owned_ts_file = _owned_ts_event_file(integration)
-    if owned_ts_file:
-        exclusions.add(owned_ts_file)
+    if integration_key == "opencode":
+        exclusions.add(".opencode/plugin/speckit-events.ts")
     # C3: the shared dispatcher is written into every event-capable
     # integration's manifest but is reference-counted across them. An upgrade
     # with --events false omits events.py from the new manifest, so the generic
