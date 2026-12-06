@@ -896,9 +896,10 @@ class ExtensionRegistry:
         is replaced atomically through a sibling staging file, so
         ``check_atomic_write`` opens and removes a stage the way the save
         does. A missing registry is created exclusively, which on Windows
-        also needs directory-list access on the registry directory, so
-        ``check_create`` anchors that directory the way creation does. A
-        missing directory passes: saving creates it.
+        also needs directory-list access on the registry directory and never
+        needs delete access, so ``check_create`` anchors that directory the
+        way creation does and checks it accepts a new file without creating
+        one. A missing directory passes: saving creates it.
         """
         try:
             with self._registry_files() as files:

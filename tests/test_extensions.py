@@ -1838,7 +1838,7 @@ class TestExtensionRegistry:
         registry = ExtensionRegistry(extensions_dir)
 
         @contextmanager
-        def handle(path, *, directory, pin=True, parent=None, traverse=False):
+        def handle(path, *, directory, pin=True, parent=None, traverse=False, add_file=False):
             if pin and directory and not traverse:
                 raise PermissionError("directory listing denied")
             yield 123
@@ -1873,6 +1873,46 @@ class TestExtensionRegistry:
             ExtensionRegistry.REGISTRY_FILE
         ]
         assert ExtensionRegistry(extensions_dir).is_installed("second-ext")
+
+    @pytest.mark.skipif(
+        platform.system() != "Darwin", reason="Native macOS directory ACL semantics required"
+    )
+    def test_check_writable_passes_where_only_deletion_is_denied(self, temp_dir):
+        """A missing registry is created exclusively, which needs no delete
+        access. In a directory that accepts new files but denies deleting
+        them, the preflight passes as the first save does, and leaves no
+        probe behind. Later saves replace the registry atomically and so do
+        need delete access: there the preflight refuses what the save
+        refuses."""
+        import subprocess
+
+        extensions_dir = temp_dir / "extensions"
+        extensions_dir.mkdir()
+        acl = subprocess.run(
+            ["chmod", "+a", "everyone deny delete_child", str(extensions_dir)],
+            capture_output=True, text=True, check=False,
+        )
+        if acl.returncode != 0:
+            pytest.skip(f"Directory ACLs unavailable: {acl.stderr.strip()}")
+        try:
+            registry = ExtensionRegistry(extensions_dir)
+            registry.check_writable()
+            assert list(extensions_dir.iterdir()) == []
+            registry.add("first-ext", {"version": "1.0.0"})
+            assert [p.name for p in extensions_dir.iterdir()] == [
+                ExtensionRegistry.REGISTRY_FILE
+            ]
+
+            with pytest.raises(ExtensionError, match="Cannot write extension registry"):
+                registry.check_writable()
+            with pytest.raises(PermissionError):
+                registry.add("second-ext", {"version": "2.0.0"})
+        finally:
+            subprocess.run(["chmod", "-N", str(extensions_dir)], capture_output=True, check=True)
+
+        reloaded = ExtensionRegistry(extensions_dir)
+        assert reloaded.is_installed("first-ext")
+        assert not reloaded.is_installed("second-ext")
 
     def test_save_refuses_a_symlinked_registry(self, temp_dir):
         """A ``.registry`` symlink is neither written through nor replaced:
