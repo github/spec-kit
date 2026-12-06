@@ -33,9 +33,8 @@ def step_requires_hooks(
         return False
     if config and _has_explicit_hook_dependency(config):
         return True
-    if project_root is not None:
-        return has_installed_integration_events(integration, project_root)
-    return False
+    target_root = project_root if project_root is not None else Path.cwd()
+    return has_installed_integration_events(integration, target_root)
 
 
 def _has_explicit_hook_dependency(config: Mapping[str, Any]) -> bool:
@@ -63,8 +62,6 @@ def check_step_hook_interpreter(
     if not integration.supports_events():
         return None
     explicit = bool(config and _has_explicit_hook_dependency(config))
-    if not explicit and project_root is None:
-        return None
     target_root = project_root if project_root is not None else Path.cwd()
     return preflight_hook_interpreter(integration, target_root, required=explicit)
 

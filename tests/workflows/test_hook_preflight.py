@@ -296,3 +296,118 @@ class TestPromptStepHookPreflight:
         assert result.status is StepStatus.COMPLETED
         assert result.output["dispatched"] is True
         assert mock_run.called
+
+
+class TestOmittedProjectRootPreflight:
+    """Omitted context.project_root resolves cwd for hook preflight."""
+
+    def test_command_step_resolves_cwd_when_project_root_is_none(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: "/usr/bin/python3" if name == "python3" else None,
+        )
+        manifest = IntegrationManifest("claude", tmp_path)
+        install_integration_events(
+            ClaudeIntegration(),
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        # Now run from tmp_path with project_root=None while python3 is missing.
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+
+        step = CommandStep()
+        ctx = StepContext(default_integration="claude", project_root=None)
+        config = {"id": "cwd-cmd", "command": "speckit.plan"}
+
+        with (
+            patch(
+                "specify_cli.workflows.step.command.shutil.which",
+                lambda name: "/usr/local/bin/claude" if name == "claude" else None,
+            ),
+            patch(
+                "specify_cli.integrations.base.IntegrationBase.dispatch_command",
+                side_effect=AssertionError("agent CLI must not start when cwd hooks lack python"),
+            ) as mock_dispatch,
+        ):
+            result = step.execute(config, ctx)
+
+        assert result.status is StepStatus.FAILED
+        assert result.output["dispatched"] is False
+        assert "cwd-cmd" in (result.error or "")
+        assert "python3" in (result.error or "")
+        assert not mock_dispatch.called
+
+    def test_prompt_step_resolves_cwd_when_project_root_is_none(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: "/usr/bin/python3" if name == "python3" else None,
+        )
+        manifest = IntegrationManifest("claude", tmp_path)
+        install_integration_events(
+            ClaudeIntegration(),
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+
+        step = PromptStep()
+        ctx = StepContext(default_integration="claude", project_root=None)
+        config = {"id": "cwd-prompt", "type": "prompt", "prompt": "Check cwd hooks"}
+
+        with (
+            patch(
+                "specify_cli.workflows.step.prompt.shutil.which",
+                lambda name: "/usr/local/bin/claude" if name == "claude" else None,
+            ),
+            patch(
+                "subprocess.run",
+                side_effect=AssertionError("subprocess.run must not start when cwd hooks lack python"),
+            ) as mock_run,
+        ):
+            result = step.execute(config, ctx)
+
+        assert result.status is StepStatus.FAILED
+        assert result.output["dispatched"] is False
+        assert "cwd-prompt" in (result.error or "")
+        assert "python3" in (result.error or "")
+        assert not mock_run.called
+
+    def test_omitted_project_root_skips_when_cwd_has_no_hooks(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+        monkeypatch.chdir(tmp_path)
+
+        step = CommandStep()
+        ctx = StepContext(default_integration="claude", project_root=None)
+        config = {"id": "no-hooks-cwd", "command": "speckit.plan"}
+
+        with (
+            patch(
+                "specify_cli.workflows.step.command.shutil.which",
+                lambda name: "/usr/local/bin/claude" if name == "claude" else None,
+            ),
+            patch.object(
+                ClaudeIntegration,
+                "dispatch_command",
+                return_value={"exit_code": 0, "stdout": "", "stderr": ""},
+            ) as mock_dispatch,
+        ):
+            result = step.execute(config, ctx)
+
+        assert result.status is StepStatus.COMPLETED
+        assert result.output["dispatched"] is True
+        assert mock_dispatch.called

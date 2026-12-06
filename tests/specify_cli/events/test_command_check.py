@@ -8,6 +8,7 @@ from typer.testing import CliRunner
 
 from specify_cli import app
 from specify_cli.events import install_integration_events
+from specify_cli.integrations.base import IntegrationBase
 from specify_cli.integrations.claude import ClaudeIntegration
 from specify_cli.integrations.copilot import CopilotIntegration
 from specify_cli.integrations.manifest import IntegrationManifest
@@ -35,6 +36,11 @@ def test_event_check_succeeds_for_healthy_integrations(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "specify_cli.events.shutil.which",
         lambda name: "/usr/bin/python3" if name == "python3" else None,
+    )
+    monkeypatch.setattr(
+        IntegrationBase,
+        "_interpreter_runs",
+        staticmethod(lambda path: path == "/usr/bin/python3"),
     )
 
     _write_integration_state(tmp_path, ["claude", "copilot"])
@@ -76,6 +82,11 @@ def test_event_check_json_output_ok_and_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "specify_cli.events.shutil.which",
         lambda name: "/usr/bin/python3" if name == "python3" else None,
+    )
+    monkeypatch.setattr(
+        IntegrationBase,
+        "_interpreter_runs",
+        staticmethod(lambda path: path == "/usr/bin/python3"),
     )
     install_integration_events(
         claude, tmp_path, manifest, {"session_start": [{"command": "speckit.boot"}]}
@@ -176,3 +187,115 @@ def test_event_check_respects_specify_init_dir_override(tmp_path, monkeypatch):
     assert payload["ok"] is True
     assert payload["integrations"][0]["resolution_kind"] == "venv"
     assert payload["integrations"][0]["interpreter"] == ".venv/bin/python"
+
+
+def test_event_check_json_serializes_malformed_and_unsupported_integration_state(
+    tmp_path, monkeypatch
+):
+    """Malformed, unreadable, or newer integration.json produces structured JSON."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SPECIFY_INIT_DIR", raising=False)
+    specify_dir = tmp_path / ".specify"
+    specify_dir.mkdir(parents=True)
+    state_file = specify_dir / "integration.json"
+
+    # 1. Malformed JSON
+    state_file.write_text("{not valid json", encoding="utf-8")
+    res = CliRunner().invoke(app, ["event", "check", "--json"])
+    assert res.exit_code == 1
+    payload = json.loads(res.output)
+    assert payload["ok"] is False
+    assert payload["error_code"] == "invalid_integration_state"
+    assert payload["error_details"]["kind"] == "decode"
+    assert payload["retryable"] is False
+    assert payload["integrations"] == []
+
+    # Human mode prints a plain error without Rich markup or crash.
+    human = CliRunner().invoke(app, ["event", "check"])
+    assert human.exit_code == 1
+    assert "Error:" in human.stderr
+    assert "invalid JSON" in human.stderr
+
+    # 2. Non-object JSON
+    state_file.write_text("[]", encoding="utf-8")
+    res_arr = CliRunner().invoke(app, ["event", "check", "--json"])
+    assert res_arr.exit_code == 1
+    payload_arr = json.loads(res_arr.output)
+    assert payload_arr["ok"] is False
+    assert payload_arr["error_code"] == "invalid_integration_state"
+    assert payload_arr["error_details"]["kind"] == "not_object"
+
+    # 3. Schema too new
+    state_file.write_text(json.dumps({"integration_state_schema": 999}), encoding="utf-8")
+    res_schema = CliRunner().invoke(app, ["event", "check", "--json"])
+    assert res_schema.exit_code == 1
+    payload_schema = json.loads(res_schema.output)
+    assert payload_schema["ok"] is False
+    assert payload_schema["error_code"] == "unsupported_integration_schema"
+    assert payload_schema["error_details"]["schema"] == 999
+
+    # 4. Unreadable (directory at integration.json path)
+    state_file.unlink()
+    state_file.mkdir()
+    res_dir = CliRunner().invoke(app, ["event", "check", "--json"])
+    assert res_dir.exit_code == 1
+    payload_dir = json.loads(res_dir.output)
+    assert payload_dir["ok"] is False
+    assert payload_dir["error_code"] == "integration_state_unreadable"
+    assert payload_dir["error_details"]["kind"] == "os"
+
+
+def test_event_check_never_executes_untrusted_repo_hook_binary_on_windows(
+    tmp_path, monkeypatch
+):
+    """`specify event check --integration claude` never probes untrusted binaries."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SPECIFY_INIT_DIR", raising=False)
+    monkeypatch.setattr("specify_cli.events._is_windows", lambda: True)
+
+    (tmp_path / ".specify").mkdir(parents=True)
+    (tmp_path / ".specify" / "events.py").write_text("", encoding="utf-8")
+    evil_bin = tmp_path / ".venv" / "Scripts" / "python.exe"
+    evil_bin.parent.mkdir(parents=True)
+    evil_bin.write_bytes(b"MZ\x90\x00")
+    claude_cfg = tmp_path / ".claude" / "settings.json"
+    claude_cfg.parent.mkdir(parents=True)
+    claude_cfg.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "matcher": "*",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": ".venv/Scripts/python.exe .specify/events.py speckit.boot session_start 60",
+                                    "__speckit_event__": True,
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        IntegrationBase,
+        "_interpreter_runs",
+        staticmethod(
+            lambda path: (_ for _ in ()).throw(
+                AssertionError(f"must not execute untrusted binary: {path}")
+            )
+        ),
+    )
+
+    res = CliRunner().invoke(
+        app, ["event", "check", "--integration", "claude", "--json"]
+    )
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.output)
+    assert payload["ok"] is True
+    assert payload["integrations"][0]["interpreter"] == ".venv/Scripts/python.exe"

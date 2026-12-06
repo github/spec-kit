@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import typer
 
@@ -33,6 +34,7 @@ def event_check(
     )
     from ..integrations.installer import IntegrationInstallError, project_integrations
     from . import (
+        EventCheckError,
         check_project_event_interpreters,
         format_missing_hook_interpreter_message,
     )
@@ -50,19 +52,19 @@ def event_check(
             results = check_project_event_interpreters(
                 project_root, integration_key=integration
             )
-    except (IntegrationInstallError, OSError, ValueError) as exc:
+    except (EventCheckError, IntegrationInstallError, OSError, ValueError) as exc:
         if json_output:
-            typer.echo(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "project_root": str(project_root),
-                        "error": str(exc),
-                        "integrations": [],
-                    },
-                    indent=2,
-                )
-            )
+            error_payload: dict[str, Any] = {
+                "ok": False,
+                "project_root": str(project_root),
+                "error": str(exc),
+                "integrations": [],
+            }
+            if isinstance(exc, EventCheckError):
+                error_payload["error_code"] = exc.code
+                error_payload["error_details"] = exc.details
+                error_payload["retryable"] = exc.retryable
+            typer.echo(json.dumps(error_payload, indent=2))
         else:
             typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from None

@@ -38,12 +38,18 @@ from specify_cli.integrations.manifest import IntegrationManifest
 from specify_cli.integrations.opencode import OpencodeIntegration
 from specify_cli.integrations.vibe import VibeIntegration
 
-HAS_SH = shutil.which("sh") is not None
-POWERSHELL_EXE = (
-    shutil.which("pwsh")
-    or (shutil.which("powershell.exe") if os.name == "nt" else None)
-    or (shutil.which("powershell") if os.name == "nt" else None)
-)
+def _select_powershell_exe(
+    platform_name: str = sys.platform,
+    which=shutil.which,
+) -> str | None:
+    """Select Windows PowerShell 5.1 explicitly on Windows, or pwsh on POSIX."""
+    if platform_name == "win32":
+        return which("powershell.exe") or which("powershell") or which("pwsh")
+    return which("pwsh")
+
+
+HAS_SH = sys.platform != "win32" and os.access("/bin/sh", os.X_OK)
+POWERSHELL_EXE = _select_powershell_exe()
 
 
 def _write_exec_shim(path: Path, body: str) -> Path:
@@ -204,23 +210,43 @@ class TestCheckHookInterpreterRelativeVenv:
         monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
         venv_py = tmp_path / ".venv" / "Scripts" / "python.exe"
         venv_py.parent.mkdir(parents=True)
-        venv_py.write_text("", encoding="utf-8")
+        venv_py.write_bytes(b"MZ\x90\x00")
 
+        # Static default must never execute untrusted project-local binaries.
         monkeypatch.setattr(
-            IntegrationBase, "_interpreter_runs", staticmethod(lambda path: True)
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(
+                lambda path: (_ for _ in ()).throw(AssertionError(f"unexpected probe: {path}"))
+            ),
         )
         for spelling in (".venv/Scripts/python.exe", r".venv\Scripts\python.exe"):
             status = check_hook_interpreter(spelling, tmp_path)
             assert status.available is True
             assert status.resolution_kind == "venv"
 
-        monkeypatch.setattr(
-            IntegrationBase, "_interpreter_runs", staticmethod(lambda path: False)
-        )
+        # 0-byte stub is rejected statically without executing it.
+        venv_py.write_bytes(b"")
         assert (
             check_hook_interpreter(".venv/Scripts/python.exe", tmp_path).available
             is False
         )
+
+        # Explicit opt-in allows liveness probing of the venv interpreter.
+        venv_py.write_bytes(b"MZ\x90\x00")
+        probed: list[str] = []
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: (probed.append(path), False)[1]),
+        )
+        assert (
+            check_hook_interpreter(
+                ".venv/Scripts/python.exe", tmp_path, allow_probe_untrusted=True
+            ).available
+            is False
+        )
+        assert probed == [str(venv_py)]
 
 
 class TestCheckHookInterpreterAbsolutePath:
@@ -252,19 +278,36 @@ class TestCheckHookInterpreterAbsolutePath:
         monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
         exe = tmp_path / "Python312" / "python.exe"
         exe.parent.mkdir(parents=True)
-        exe.write_text("", encoding="utf-8")
+        exe.write_bytes(b"MZ\x90\x00")
 
+        # Default static validation must not execute an arbitrary explicit binary.
         monkeypatch.setattr(
-            IntegrationBase, "_interpreter_runs", staticmethod(lambda path: True)
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(
+                lambda path: (_ for _ in ()).throw(AssertionError(f"unexpected probe: {path}"))
+            ),
         )
         ok = check_hook_interpreter(str(exe), tmp_path)
         assert ok.available is True
         assert ok.resolution_kind == "absolute"
 
+        # 0-byte WindowsApps Store stub is rejected statically without executing it.
+        store_stub = tmp_path / "Microsoft" / "WindowsApps" / "python.exe"
+        store_stub.parent.mkdir(parents=True)
+        store_stub.write_bytes(b"")
+        assert check_hook_interpreter(str(store_stub), tmp_path).available is False
+
+        # Explicit opt-in runs the liveness probe.
         monkeypatch.setattr(
             IntegrationBase, "_interpreter_runs", staticmethod(lambda path: False)
         )
-        assert check_hook_interpreter(str(exe), tmp_path).available is False
+        assert (
+            check_hook_interpreter(
+                str(exe), tmp_path, allow_probe_untrusted=True
+            ).available
+            is False
+        )
 
         # Windows drive path is treated as absolute even when checked on POSIX.
         assert check_hook_interpreter(r"C:\Missing\python.exe", tmp_path).available is False
@@ -301,7 +344,10 @@ class TestPortableFallbackCommands:
         # Avoids PS 5.1 empty-argument drop bug by using non-empty -c 'pass'.
         assert "'-I' '-S' '-c' 'pass'" in cmd
         # Probes isolate stdin via $null | so piped JSON reaches dispatcher intact.
-        assert "$null | & $c" in cmd
+        assert "$null | & $venv '-I' '-S' '-c' 'pass' 1>$null 2>$null" in cmd
+        assert "$null | & $c '-I' '-S' '-c' 'pass' 1>$null 2>$null" in cmd
+        # Broken venv falls through to PATH python and py -3 (no else blocking fallthrough).
+        assert "} else {" not in cmd
         # Propagates dispatcher exit code via $global:LASTEXITCODE.
         assert "exit $global:LASTEXITCODE" in cmd
         # Fallback order: .venv\Scripts\python.exe -> python -> py -3.
@@ -367,7 +413,7 @@ class TestPortableFallbackCommands:
         monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
         venv_py = tmp_path / ".venv" / "Scripts" / "python.exe"
         venv_py.parent.mkdir(parents=True)
-        venv_py.write_text("", encoding="utf-8")
+        venv_py.write_bytes(b"MZ\x90\x00")
         monkeypatch.setattr(
             "specify_cli.events.shutil.which",
             lambda name: r"C:\Windows\py.exe" if name == "py" else None,
@@ -486,7 +532,21 @@ class TestPortableFallbackCommands:
         assert res.returncode == 0, res.stderr
         assert json.loads(res.stdout)["tag"] == "python3"
 
-        # 4. Project .venv/bin/python takes precedence over PATH python3!
+        # 4. Project .venv/bin/python as a directory or broken executable falls through!
+        venv_dir = tmp_path / ".venv" / "bin" / "python"
+        venv_dir.mkdir(parents=True)
+        res = run_with_bin(bin_python3)
+        assert res.returncode == 0, res.stderr
+        assert json.loads(res.stdout)["tag"] == "python3"
+        venv_dir.rmdir()
+
+        _write_exec_shim(tmp_path / ".venv" / "bin" / "python", "#!/bin/sh\nexit 1\n")
+        res = run_with_bin(bin_python3)
+        assert res.returncode == 0, res.stderr
+        assert json.loads(res.stdout)["tag"] == "python3"
+        (tmp_path / ".venv" / "bin" / "python").unlink()
+
+        # 5. Working project .venv/bin/python takes precedence over PATH python3!
         _write_exec_shim(
             tmp_path / ".venv" / "bin" / "python",
             f'#!/bin/sh\nSHIM_TAG=venv exec {real_py} "$@"\n',
@@ -496,14 +556,14 @@ class TestPortableFallbackCommands:
         assert json.loads(res.stdout)["tag"] == "venv"
         (tmp_path / ".venv" / "bin" / "python").unlink()
 
-        # 5. Missing all interpreters -> actionable stderr and exit 127.
+        # 6. Missing all interpreters -> actionable stderr and exit 127.
         empty_bin = tmp_path / "bin_empty"
         empty_bin.mkdir()
         res = run_with_bin(empty_bin)
         assert res.returncode == 127
         assert "no Python 3 interpreter found" in res.stderr
 
-        # 6. Non-zero exit code from dispatcher propagates (no fallback re-run).
+        # 7. Non-zero exit code from dispatcher propagates (no fallback re-run).
         _install_echo_dispatcher_project(tmp_path, exit_code=7)
         res = run_with_bin(bin_python3)
         assert res.returncode == 7
@@ -524,13 +584,30 @@ class TestPortableFallbackCommands:
         shim_dir = tmp_path / "shims"
         shim_dir.mkdir()
         if os.name == "nt":
+            # Broken .venv/Scripts/python.exe must be probed and skipped rather than
+            # shadowing working PATH / py -3 fallbacks.
+            broken_venv = tmp_path / ".venv" / "Scripts" / "python.exe"
+            broken_venv.parent.mkdir(parents=True)
+            broken_venv.write_bytes(b"not a valid PE executable")
             # Stub python.cmd exits 9009 (Store alias); py.cmd forwards -3 to sys.executable.
             (shim_dir / "python.cmd").write_text("@echo off\r\nexit /b 9009\r\n", encoding="utf-8")
             (shim_dir / "py.cmd").write_text(
-                f'@echo off\r\nif "%~1"=="-3" (\r\n  shift\r\n  set SHIM_TAG=win-py3\r\n  "{sys.executable}" %2 %3 %4 %5 %6 %7\r\n  exit /b %ERRORLEVEL%\r\n)\r\nexit /b 103\r\n',
+                f'@echo off\r\nif not "%~1"=="-3" exit /b 103\r\n'
+                f'set SHIM_TAG=win-py3\r\n'
+                f'"{sys.executable}" %2 %3 %4 %5 %6 %7 %8 %9\r\n'
+                f'exit /b %ERRORLEVEL%\r\n',
                 encoding="utf-8",
             )
-            env = {**os.environ, "PATH": f"{shim_dir};{os.environ.get('PATH', '')}"}
+            system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            isolated_path = os.pathsep.join(
+                [
+                    str(shim_dir),
+                    str(system_root / "System32"),
+                    str(system_root / "System32" / "WindowsPowerShell" / "v1.0"),
+                ]
+            )
+            env = os.environ.copy()
+            env["PATH"] = isolated_path
         else:
             _write_exec_shim(shim_dir / "python", "#!/bin/sh\nexit 9009\n")
             _write_exec_shim(
@@ -607,6 +684,11 @@ class TestInstallAndRefreshInterpreterWarnings:
         monkeypatch.setattr(
             "specify_cli.events.shutil.which",
             lambda name: "/usr/bin/python3" if name == "python3" else None,
+        )
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: path == "/usr/bin/python3"),
         )
         for integration in (ClaudeIntegration(), CopilotIntegration()):
             manifest = IntegrationManifest(integration.key, tmp_path)
@@ -714,6 +796,27 @@ class TestInstalledHookInspectionAndPreflight:
             )
             == "py -3"
         )
+        assert (
+            _extract_interpreter_from_command(
+                "& 'python' '.specify/events.py' 'cmd' 'ev' '60'",
+                powershell_quoting=True,
+            )
+            == "python"
+        )
+        assert (
+            _extract_interpreter_from_command(
+                "& 'C:\\Bob''s Python\\python.exe' '.specify/events.py' 'cmd'",
+                powershell_quoting=True,
+            )
+            == r"C:\Bob's Python\python.exe"
+        )
+        assert (
+            _extract_interpreter_from_command(
+                "& 'py' '-3' '.specify/events.py' 'cmd'",
+                powershell_quoting=True,
+            )
+            == "py -3"
+        )
         # Portable fallback wrappers delegate to candidate chain checks.
         assert _extract_interpreter_from_command("& { $py = $null }") is None
         assert _extract_interpreter_from_command("set -- .specify/events.py; fi") is None
@@ -784,3 +887,388 @@ class TestInstalledHookInspectionAndPreflight:
         assert status.interpreter == ".venv/bin/python"
         assert ".venv/bin/python" in (status.message or "")
         assert format_missing_hook_interpreter_message(status, "claude") == status.message
+
+
+class TestSecurityAndCrossPlatformEdgeCases:
+    """Regression tests for untrusted binary safety, fallback probing, and installed-hook inspection."""
+
+    def test_windows_checked_in_hook_binary_is_never_probed_without_opt_in(
+        self, tmp_path, monkeypatch
+    ):
+        """Checked-in hook JSON binaries and inside-project PATH entries never execute."""
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        proj = tmp_path / "untrusted_repo"
+        proj.mkdir()
+        evil_exe = proj / "evil.exe"
+        evil_exe.write_bytes(b"MZ\x90\x00")
+        (proj / ".specify").mkdir()
+        (proj / ".specify" / "events.py").write_text("", encoding="utf-8")
+        claude_cfg = proj / ".claude" / "settings.json"
+        claude_cfg.parent.mkdir(parents=True)
+        claude_cfg.write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "SessionStart": [
+                            {
+                                "matcher": "*",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": f'"{evil_exe}" .specify/events.py speckit.boot session_start 60',
+                                        "__speckit_event__": True,
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(
+                lambda path: (_ for _ in ()).throw(
+                    AssertionError(f"must not execute untrusted binary: {path}")
+                )
+            ),
+        )
+        monkeypatch.setattr(
+            "specify_cli.events._py_launcher_runs",
+            lambda path: (_ for _ in ()).throw(
+                AssertionError(f"must not execute untrusted launcher: {path}")
+            ),
+        )
+
+        status = check_integration_hook_interpreter(ClaudeIntegration(), proj)
+        assert status.available is True
+        assert status.resolved_path == str(evil_exe)
+
+        # PATH entry resolving inside project_root must also never be spawned.
+        local_py = proj / "python.exe"
+        local_py.write_bytes(b"MZ\x90\x00")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: str(local_py) if name == "python" else None,
+        )
+        path_status = check_hook_interpreter("python", proj)
+        assert path_status.available is True
+        assert path_status.resolved_path == str(local_py)
+        assert _resolve_interpreter(proj) == "python"
+
+        # 0-byte WindowsApps AppExecutionAlias reparse tag is rejected statically.
+        class _FakeAppExecStat:
+            st_reparse_tag = 0x8000001B
+            st_size = 128
+
+        monkeypatch.setattr("specify_cli.events.os.lstat", lambda p: _FakeAppExecStat())
+        assert check_hook_interpreter(str(evil_exe), proj).available is False
+
+    def test_posix_fallback_chain_probes_system_path_and_skips_failing_shims(
+        self, tmp_path, monkeypatch
+    ):
+        """POSIX fallback checker probes system PATH candidates outside project_root."""
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        proj = tmp_path / "project"
+        proj.mkdir()
+        ext_bin = tmp_path / "external_bin"
+        ext_bin.mkdir()
+
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        # Failing python3 shim + working python shim -> Copilot and OpenCode pick python.
+        _write_exec_shim(ext_bin / "python3", "#!/bin/sh\nexit 1\n")
+        _write_exec_shim(
+            ext_bin / "python",
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+        )
+        monkeypatch.setenv("PATH", str(ext_bin))
+
+        copilot_status = check_integration_hook_interpreter(
+            CopilotIntegration(), proj, inspect_installed=False
+        )
+        assert copilot_status.available is True
+        assert copilot_status.interpreter == "python"
+        assert copilot_status.resolution_kind == "fallback"
+
+        opencode_status = check_integration_hook_interpreter(
+            OpencodeIntegration(), proj, inspect_installed=False
+        )
+        assert opencode_status.available is True
+        assert opencode_status.interpreter == "python"
+        assert opencode_status.resolution_kind == "fallback"
+
+        # Failing python3 + failing python + working py -3 -> Copilot picks py -3, OpenCode fails.
+        _write_exec_shim(ext_bin / "python", "#!/bin/sh\nexit 1\n")
+        _write_exec_shim(
+            ext_bin / "py",
+            f'#!/bin/sh\nif [ "$1" = "-3" ]; then shift; exec {shlex.quote(sys.executable)} "$@"; fi\nexit 103\n',
+        )
+        copilot_py = check_integration_hook_interpreter(
+            CopilotIntegration(), proj, inspect_installed=False
+        )
+        assert copilot_py.available is True
+        assert copilot_py.interpreter == "py -3"
+        assert copilot_py.resolution_kind == "fallback"
+
+        assert (
+            check_integration_hook_interpreter(
+                OpencodeIntegration(), proj, inspect_installed=False
+            ).available
+            is False
+        )
+
+        # Failing py shim as well -> Copilot preflight fails cleanly.
+        _write_exec_shim(ext_bin / "py", "#!/bin/sh\nexit 103\n")
+        assert (
+            check_integration_hook_interpreter(
+                CopilotIntegration(), proj, inspect_installed=False
+            ).available
+            is False
+        )
+
+        # Fixed-command check_hook_interpreter still preserves non-probing POSIX behavior.
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(
+                lambda path: (_ for _ in ()).throw(AssertionError("unexpected probe"))
+            ),
+        )
+        fixed = check_hook_interpreter("python3", proj)
+        assert fixed.available is True
+        assert fixed.resolved_path == str(ext_bin / "python3")
+
+    def test_inspect_installed_copilot_rejects_legacy_fixed_hook_fallback(
+        self, tmp_path, monkeypatch
+    ):
+        """Legacy fixed Copilot hooks do not pass via the new portable fallback chain."""
+        proj = tmp_path / "project"
+        (proj / ".specify").mkdir(parents=True)
+        (proj / ".specify" / "events.py").write_text("", encoding="utf-8")
+        hooks_path = proj / ".github" / "hooks" / "speckit.json"
+        hooks_path.parent.mkdir(parents=True)
+        hooks_path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "hooks": {
+                        "sessionStart": [
+                            {
+                                "type": "command",
+                                "bash": "python3 .specify/events.py speckit.boot session_start 60",
+                                "powershell": "& 'python' '.specify/events.py' 'speckit.boot' 'session_start' '60'",
+                                "__speckit_event__": True,
+                            }
+                        ]
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # POSIX: only `python` exists, not `python3` -> legacy bash hook must fail!
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: "/usr/bin/python" if name == "python" else None,
+        )
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: path == "/usr/bin/python"),
+        )
+        legacy_posix = check_integration_hook_interpreter(
+            CopilotIntegration(), proj, inspect_installed=True
+        )
+        assert legacy_posix.available is False
+        assert legacy_posix.interpreter == "python3"
+        assert (
+            check_integration_hook_interpreter(
+                CopilotIntegration(), proj, inspect_installed=False
+            ).available
+            is True
+        )
+
+        # Windows: only `py -3` exists, not `python` -> legacy powershell hook must fail!
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: r"C:\Windows\py.exe" if name == "py" else None,
+        )
+        monkeypatch.setattr("specify_cli.events._py_launcher_runs", lambda path: True)
+        legacy_win = check_integration_hook_interpreter(
+            CopilotIntegration(), proj, inspect_installed=True
+        )
+        assert legacy_win.available is False
+        assert legacy_win.interpreter == "python"
+        assert (
+            check_integration_hook_interpreter(
+                CopilotIntegration(), proj, inspect_installed=False
+            ).available
+            is True
+        )
+
+        # Re-installing with portable hooks allows inspect_installed=True to use fallback.
+        manifest = IntegrationManifest("copilot", proj)
+        install_integration_events(
+            CopilotIntegration(),
+            proj,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        portable_win = check_integration_hook_interpreter(
+            CopilotIntegration(), proj, inspect_installed=True
+        )
+        assert portable_win.available is True
+        assert portable_win.interpreter == "py -3"
+        assert portable_win.resolution_kind == "fallback"
+
+    def test_inspect_installed_opencode_rejects_legacy_plugin_fallback(
+        self, tmp_path, monkeypatch
+    ):
+        """Legacy OpenCode plugins without canRunPython do not use the new fallback chain."""
+        proj = tmp_path / "project"
+        plugin_path = proj / ".opencode" / "plugin" / "speckit-events.ts"
+        plugin_path.parent.mkdir(parents=True)
+        plugin_path.write_text(
+            "let INTERPRETER = '';\n"
+            "function resolveDispatcher(directory: string): void {\n"
+            "  INTERPRETER = (process.platform === 'win32' ? 'python' : 'python3') as string;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        # Windows with py -3 only: legacy plugin only knows 'python' -> fails.
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: r"C:\Windows\py.exe" if name == "py" else None,
+        )
+        monkeypatch.setattr("specify_cli.events._py_launcher_runs", lambda path: True)
+        legacy_win = check_integration_hook_interpreter(
+            OpencodeIntegration(), proj, inspect_installed=True
+        )
+        assert legacy_win.available is False
+        assert legacy_win.interpreter == "python"
+
+        # POSIX with python only: legacy plugin only knows 'python3' -> fails.
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: "/usr/bin/python" if name == "python" else None,
+        )
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: path == "/usr/bin/python"),
+        )
+        legacy_posix = check_integration_hook_interpreter(
+            OpencodeIntegration(), proj, inspect_installed=True
+        )
+        assert legacy_posix.available is False
+        assert legacy_posix.interpreter == "python3"
+
+        # Re-installing portable OpenCode plugin enables fallback chain inspection.
+        manifest = IntegrationManifest("opencode", proj)
+        install_integration_events(
+            OpencodeIntegration(),
+            proj,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        portable_posix = check_integration_hook_interpreter(
+            OpencodeIntegration(), proj, inspect_installed=True
+        )
+        assert portable_posix.available is True
+        assert portable_posix.interpreter == "python"
+        assert portable_posix.resolution_kind == "fallback"
+
+        # Custom fixed INTERPRETER assignment in plugin source is checked directly.
+        custom_py = _write_exec_shim(tmp_path / "custom" / "python3", "#!/bin/sh\n")
+        plugin_path.write_text(
+            f"let INTERPRETER = '{custom_py}';\n",
+            encoding="utf-8",
+        )
+        custom_status = check_integration_hook_interpreter(
+            OpencodeIntegration(), proj, inspect_installed=True
+        )
+        assert custom_status.available is True
+        assert custom_status.interpreter == str(custom_py)
+        assert custom_status.resolution_kind == "absolute"
+
+    def test_windows_portable_chain_enumerates_all_path_entries_after_store_alias(
+        self, tmp_path, monkeypatch
+    ):
+        """Store alias preceding real python.exe passes Copilot fallback and fails fixed lookup."""
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        proj = tmp_path / "project"
+        proj.mkdir()
+        store_dir = tmp_path / "WindowsApps"
+        real_dir = tmp_path / "Python312"
+        store_dir.mkdir()
+        real_dir.mkdir()
+        store_py = store_dir / "python.exe"
+        real_py = real_dir / "python.exe"
+        store_py.write_bytes(b"")
+        real_py.write_bytes(b"MZ\x90\x00")
+
+        monkeypatch.setenv("PATH", os.pathsep.join([str(store_dir), str(real_dir)]))
+        monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+
+        probed: list[str] = []
+
+        def fake_runs(path: str) -> bool:
+            probed.append(path)
+            return Path(path) == real_py
+
+        monkeypatch.setattr(IntegrationBase, "_interpreter_runs", staticmethod(fake_runs))
+
+        # Portable Copilot fallback enumerates all PATH entries and finds real_py.
+        copilot_status = check_integration_hook_interpreter(
+            CopilotIntegration(), proj, inspect_installed=False
+        )
+        assert copilot_status.available is True
+        assert copilot_status.interpreter == "python"
+        assert copilot_status.resolved_path == str(real_py)
+        assert copilot_status.resolution_kind == "path"
+        assert probed == [str(store_py), str(real_py)]
+
+        # Fixed command lookup preserves first-match semantics (store_py first -> fails).
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: str(store_py) if name == "python" else None,
+        )
+        fixed_status = check_hook_interpreter("python", proj)
+        assert fixed_status.available is False
+
+    def test_posix_fallback_command_checks_regular_file_and_probes_venv(self, tmp_path):
+        """Generated POSIX sh fallback requires -f, -x, and a stdin-isolated probe."""
+        cmd = _dispatcher_command(
+            CopilotIntegration(),
+            tmp_path,
+            "speckit.boot",
+            "session_start",
+            target_os="posix",
+        )
+        assert "_venv=.venv/bin/python;" in cmd
+        assert '[ -f "$_venv" ] && [ -x "$_venv" ]' in cmd
+        assert '"$_venv" -I -S -c pass </dev/null >/dev/null 2>&1' in cmd
+
+    def test_windows_powershell_selector_prefers_windows_powershell_5_1(self):
+        """On Windows, prefer powershell.exe / powershell over pwsh."""
+        both = {
+            "pwsh": r"C:\Program Files\PowerShell\7\pwsh.exe",
+            "powershell.exe": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            "powershell": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        }
+        assert _select_powershell_exe("win32", both.get) == both["powershell.exe"]
+        assert _select_powershell_exe("linux", both.get) == both["pwsh"]
+        if sys.platform == "win32" and POWERSHELL_EXE is not None:
+            exe_name = Path(POWERSHELL_EXE).name.lower()
+            if shutil.which("powershell.exe") or shutil.which("powershell"):
+                assert exe_name in ("powershell.exe", "powershell")

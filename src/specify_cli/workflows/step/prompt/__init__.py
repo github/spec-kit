@@ -334,8 +334,7 @@ class PromptStep(StepBase):
         if fallback_cli_path:
             exec_args = [fallback_cli_path, *exec_args[1:]]
 
-        configured_root = Path(context.project_root) if context.project_root else None
-        check_step_hook_interpreter(step_config, impl, configured_root)
+        check_step_hook_interpreter(step_config, impl, project_root)
 
         import subprocess
 
