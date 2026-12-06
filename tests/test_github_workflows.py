@@ -54,7 +54,7 @@ ARCHIVE_SUBMISSION_WORKFLOWS = (
         "extension",
         "extension-submission",
         "extensions/catalog.community.json",
-        "docs/community/extensions.md",
+        None,
         "Do not modify any other files",
     ),
     (
@@ -1675,6 +1675,36 @@ def test_community_submission_threat_detection_is_fail_closed():
         )
 
 
+@pytest.mark.parametrize("name", ["bug-test", "feature-assess"])
+def test_agentic_workflow_setup_uv_pins_match_action_lock(name):
+    _, compiled_text, source, compiled = _agentic_workflow(name)
+    action_lock = json.loads(
+        (REPO_ROOT / ".github" / "aw" / "actions-lock.json").read_text(encoding="utf-8")
+    )
+    expected = {
+        "repo": "astral-sh/setup-uv",
+        "version": "v10.4.0",
+        "sha": "1db35dd8eee11c5894872e0b383ae6c406cf738d",
+    }
+    assert action_lock["entries"]["astral-sh/setup-uv@v10.4.0"] == expected
+    expected_ref = f'{expected["repo"]}@{expected["sha"]}'
+    assert _workflow_step(source["steps"], "Setup uv")["uses"] == expected_ref
+    assert _workflow_step(compiled["jobs"]["agent"]["steps"], "Setup uv")["uses"] == expected_ref
+    manifest_prefix = "# gh-aw-manifest: "
+    manifest = json.loads(
+        next(
+            line.removeprefix(manifest_prefix)
+            for line in compiled_text.splitlines()
+            if line.startswith(manifest_prefix)
+        )
+    )
+    actions = [action for action in manifest["actions"] if action["repo"] == expected["repo"]]
+    assert len(actions) == 1
+    assert actions[0]["sha"] == expected["sha"]
+    assert actions[0]["version"] in (expected["version"], expected["sha"])
+    assert f"#   - {expected_ref} #" in compiled_text
+
+
 def test_bug_test_workflow_provisions_python_dependencies():
     _, compiled_text, source, compiled = _agentic_workflow("bug-test")
     steps = compiled["jobs"]["agent"]["steps"]
@@ -1695,7 +1725,7 @@ def test_bug_test_workflow_provisions_python_dependencies():
     positions = [names.index(name) for name in expected_names]
     assert positions == sorted(positions)
     assert _workflow_step(steps, "Setup uv")["uses"] == (
-        "astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2"
+        "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d"
     )
     python_step = _workflow_step(steps, "Set up Python")
     assert python_step["uses"] == (

@@ -83,6 +83,16 @@ def test_powershell_section_legacy_native_argument_passing(tmp_path):
         ("## `__init__`\nold", "__init__", "new", "## `__init__`\nnew", None),
         ("```md\n## Target\n```\n## Target\nold\n~~~\n# Not end\n~~~\n## Next\nkeep", "target", "new\n", "```md\n## Target\n```\n## Target\nnew\n## Next\nkeep", None),
         ("## Target\nold\n```\n# Fake end", "target", "", "## Target\n", None),
+        pytest.param(
+            "## Target\nold\n<!--\n## Example\n-->\nmore\n## Next\nkeep\n",
+            "target", "new\n", "## Target\nnew\n## Next\nkeep\n", None,
+            id="html_comment_section_boundary",
+        ),
+        pytest.param(
+            "<!--\r\n## Target\r\nexample\r\n-->\r\n## Target\r\nold\r\n",
+            "target", "new\r\n", "<!--\r\n## Target\r\nexample\r\n-->\r\n## Target\r\nnew\r\n", None,
+            id="html_comment_duplicate_anchor",
+        ),
         ("---\ndescription: |\n  ## Target\n---\n## Target\nold", "target", "new", "---\ndescription: |\n  ## Target\n---\n## Target\nnew", None),
         ("# Missing\n", "target", "", None, "SECTION_NOT_FOUND"),
         ("## Target\n### TARGET!\n", "target", "", None, "SECTION_AMBIGUOUS"),

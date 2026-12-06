@@ -1,6 +1,7 @@
 """Command additional_context validation, dispatch and run-state behavior."""
 
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -17,9 +18,19 @@ from specify_cli.workflows.step.command import CommandStep
 
 
 @pytest.fixture
-def installed(project_dir, monkeypatch):
+def isolated_registry():
+    """Restore derived agent caches after removing test-only integrations."""
+    from specify_cli.integrations.installer import _refresh_configs
+
+    with pytest.MonkeyPatch.context() as registry:
+        yield registry
+    _refresh_configs()
+
+
+@pytest.fixture
+def installed(project_dir, isolated_registry):
     impl = FakeContextIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, impl.key, impl)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, impl.key, impl)
     state = project_dir / ".specify/integration.json"
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(
@@ -88,8 +99,8 @@ def test_unset_skips_capability_check(monkeypatch, value):
     assert "additional_context" not in called[0]
 
 
-def test_missing_root_and_unsupported_fail_before_executable(monkeypatch):
-    monkeypatch.setitem(INTEGRATION_REGISTRY, "fake-context", FakeContextIntegration())
+def test_missing_root_and_unsupported_fail_before_executable(monkeypatch, isolated_registry):
+    isolated_registry.setitem(INTEGRATION_REGISTRY, "fake-context", FakeContextIntegration())
     monkeypatch.setattr(
         "shutil.which",
         lambda _: pytest.fail("capability must precede executable lookup"),
@@ -323,6 +334,135 @@ def test_additional_context_expression_error_continues_without_disclosure(projec
     assert state.step_results["after"]["status"] == "completed"
     assert "NaN" not in state.step_results["ask"]["error"]
     assert "NaN" not in (state.runs_dir / "log.jsonl").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("data", [[[0]], [0]], ids=["index-error", "type-error"])
+@pytest.mark.parametrize("continue_on_error", [False, True], ids=["halt", "continue"])
+def test_chained_context_index_failure_respects_continue_on_error(
+    project_dir, monkeypatch, data, continue_on_error,
+):
+    def unexpected_dispatch(*args, **kwargs):
+        pytest.fail("Invalid additional_context must not reach dispatch")
+
+    monkeypatch.setattr(CommandStep, "_try_dispatch", unexpected_dispatch)
+    script = project_dir / "seed.py"
+    script.write_text(f"print({json.dumps(data)!r})\n", encoding="utf-8")
+    definition = WorkflowDefinition.from_string(yaml.safe_dump({
+        "schema_version": "1.0",
+        "workflow": {"id": "chained-context", "name": "Chained Context", "version": "1.0.0"},
+        "steps": [
+            {"id": "seed", "type": "shell", "run": f'"{sys.executable}" "{script}"', "output_format": "json"},
+            {**config("{{ steps.seed.output.data[0][1] }}"), "continue_on_error": continue_on_error},
+            {"id": "after", "type": "shell", "run": "echo after"},
+        ],
+    }))
+    engine = WorkflowEngine(project_dir)
+    assert engine.validate(definition) == []
+    state = engine.execute(definition)
+    assert state.step_results["ask"]["status"] == "failed"
+    assert state.step_results["ask"]["error"] == "Command step 'ask': additional_context: expression could not be evaluated."
+    assert state.status.value == ("completed" if continue_on_error else "failed")
+    assert ("after" in state.step_results) is continue_on_error
+    if continue_on_error:
+        assert state.step_results["after"]["status"] == "completed"
+    log = (state.runs_dir / "log.jsonl").read_text(encoding="utf-8")
+    assert "list index out of range" not in log
+    assert "Cannot index a non-list value" not in log
+
+
+@pytest.mark.parametrize("error_type", [ValueError, IndexError, TypeError, RecursionError])
+def test_context_expression_exception_does_not_disclose_details(monkeypatch, error_type):
+    def fail_expression(*args, **kwargs):
+        raise error_type("private-context-value")
+
+    monkeypatch.setattr("specify_cli.workflows.step.command.evaluate_expression", fail_expression)
+    result = CommandStep().execute(config("{{ inputs.ctx }}"), StepContext())
+    assert result.status == StepStatus.FAILED
+    assert result.error == "Command step 'ask': additional_context: expression could not be evaluated."
+
+
+def test_context_to_json_recursion_fails_without_disclosure(monkeypatch):
+    from specify_cli.workflows.expressions import evaluate_expression
+
+    # Python 3.14's C encoder can serialize beyond the Python recursion limit.
+    # Exercise the real pure-Python encoder, which can still raise RecursionError.
+    monkeypatch.setattr(json.encoder, "c_make_encoder", None)
+
+    def unexpected_dispatch(*args, **kwargs):
+        pytest.fail("Invalid additional_context must not reach dispatch")
+
+    monkeypatch.setattr(CommandStep, "_try_dispatch", unexpected_dispatch)
+    secret = "secret-nested-marker"
+    data = secret
+    for _ in range(sys.getrecursionlimit() + 50):
+        data = [data]
+    context = StepContext(steps={"seed": {"output": {"data": data}}})
+    expression = "{{ steps.seed.output.data | to_json }}"
+    # Prove this is a real serializer recursion failure, not a mocked exception.
+    with pytest.raises(RecursionError):
+        evaluate_expression(expression, context)
+    result = CommandStep().execute(config(expression), context)
+    assert result.status == StepStatus.FAILED
+    assert result.error == "Command step 'ask': additional_context: expression could not be evaluated."
+    assert result.output == {}
+    assert secret not in result.error
+
+
+@pytest.mark.parametrize("continue_on_error", [False, True], ids=["halt", "continue"])
+def test_context_recursion_respects_continue_on_error_without_disclosure(
+    project_dir, monkeypatch, continue_on_error,
+):
+    def fail_expression(*args, **kwargs):
+        raise RecursionError("private-recursion-detail")
+
+    def unexpected_dispatch(*args, **kwargs):
+        pytest.fail("Invalid additional_context must not reach dispatch")
+
+    monkeypatch.setattr("specify_cli.workflows.step.command.evaluate_expression", fail_expression)
+    monkeypatch.setattr(CommandStep, "_try_dispatch", unexpected_dispatch)
+    definition = WorkflowDefinition.from_string(yaml.safe_dump({
+        "schema_version": "1.0",
+        "workflow": {"id": "context-recursion", "name": "Context Recursion", "version": "1.0.0"},
+        "steps": [
+            {**config("{{ inputs.ctx | to_json }}"), "continue_on_error": continue_on_error},
+            {"id": "after", "type": "shell", "run": "echo after"},
+        ],
+    }))
+    engine = WorkflowEngine(project_dir)
+    assert engine.validate(definition) == []
+    state = engine.execute(definition)
+    assert state.step_results["ask"]["status"] == "failed"
+    assert state.step_results["ask"]["error"] == "Command step 'ask': additional_context: expression could not be evaluated."
+    assert state.status.value == ("completed" if continue_on_error else "failed")
+    assert ("after" in state.step_results) is continue_on_error
+    if continue_on_error:
+        assert state.step_results["after"]["status"] == "completed"
+    assert "private-recursion-detail" not in (state.runs_dir / "log.jsonl").read_text(encoding="utf-8")
+    assert "private-recursion-detail" not in (state.runs_dir / "state.json").read_text(encoding="utf-8")
+
+
+def test_context_to_json_success(monkeypatch):
+    def dispatch(*args, **kwargs):
+        assert kwargs["additional_context"] == '[["context text"]]'
+        return {"exit_code": 0, "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(CommandStep, "_try_dispatch", dispatch)
+    context = StepContext(steps={"seed": {"output": {"data": [["context text"]]}}})
+    result = CommandStep().execute(config("{{ steps.seed.output.data | to_json }}"), context)
+    assert result.status == StepStatus.COMPLETED
+    assert result.output["additional_context"] == '[["context text"]]'
+
+
+def test_chained_context_index_success(monkeypatch):
+    def dispatch(*args, **kwargs):
+        assert kwargs["additional_context"] == "context text"
+        return {"exit_code": 0, "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(CommandStep, "_try_dispatch", dispatch)
+    context = StepContext(steps={"seed": {"output": {"data": [[0, "context text"]]}}})
+    result = CommandStep().execute(config("{{ steps.seed.output.data[0][1] }}"), context)
+    assert result.status == StepStatus.COMPLETED
+    assert result.output["additional_context"] == "context text"
 
 
 def test_additional_context_deeply_nested_json_continues_without_disclosure(

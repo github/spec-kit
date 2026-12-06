@@ -21,15 +21,18 @@ See [integration management](cli.md) for activation, upgrades, and removal.
 
 Copilot CLI loads repository hooks in `-p` mode only in a trusted folder.
 Trust the folder through Copilot's trust prompt or `trustedFolders` in
-`~/.copilot/config.json`, or use `--trust-folder` for a single run.
+`~/.copilot/config.json`, or pass `--trust-folder` on a manual Copilot CLI
+run. For Spec Kit workflow runs—where Copilot workflow steps reject per-step
+`integration_args`—set `SPECKIT_INTEGRATION_COPILOT_EXTRA_ARGS="--trust-folder"`
+to forward `--trust-folder` via [workflow CLI dispatch](cli.md#workflow-cli-dispatch).
 `COPILOT_ALLOW_ALL=true` also trusts the folder but approves all tools. In an
 untrusted folder Copilot skips hooks, drops additional context, and still exits
 successfully. Spec Kit does not add trust flags automatically.
 
 Spec Kit does not write hooks through a symlinked `.github/hooks` directory or
 a symlinked `.specify/events.py` dispatcher. When Copilot hooks are configured,
-`init` fails there, and `integration install`, `switch`, and `upgrade` refuse
-before changing project files. Use `--integration-options="--events false"` to
+`init`, `integration install`, `switch`, and `upgrade` refuse before changing
+project files. Use `--integration-options="--events false"` to
 opt out of `additional_context` delivery and extension event hooks. This allows
 a symlinked `.github/hooks` directory only when no existing `speckit.json`
 target exists there to inspect (regardless of ownership), and allows a

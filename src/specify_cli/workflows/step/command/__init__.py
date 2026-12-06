@@ -158,7 +158,7 @@ class CommandStep(StepBase):
         if isinstance(additional_context, str) and "{{" in additional_context:
             try:
                 additional_context = evaluate_expression(additional_context, context)
-            except ValueError:
+            except (ValueError, IndexError, TypeError, RecursionError):
                 return StepResult(
                     status=StepStatus.FAILED,
                     error=f"Command step {config.get('id', '?')!r}: additional_context: expression could not be evaluated.",

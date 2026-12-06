@@ -32,7 +32,7 @@ import yaml
 import typer
 
 from ..file_helper import FileHelper, FileHelperError, SymlinkDeniedError
-from ..integrations._context import ADDITIONAL_CONTEXT_ENV
+from ..integrations._context import ADDITIONAL_CONTEXT_ENV, env_key_matches
 from ..integrations._file_changes import unlink as _unlink_file, write_text as _write_text
 
 if TYPE_CHECKING:
@@ -401,7 +401,12 @@ def _emit(output, envelope, native_event=""):
     if envelope == "hook_specific_output":
         sys.stdout.write(json.dumps({"decision": "allow", "hook_specific_output": {"additional_context": output}}) + "\\n")
         return
-    sys.stdout.write(output)
+    # Hook hosts decode stdout as UTF-8; Python's text stream may use the
+    # Windows code page instead and reject characters outside it.
+    if hasattr(sys.stdout, "buffer"):
+        sys.stdout.buffer.write(output.encode("utf-8"))
+    else:
+        sys.stdout.write(output)
 
 
 def main():
@@ -911,7 +916,11 @@ def _emit_event_stdout(output: str, envelope: str, native_event: str = "") -> No
         # harmlessly ignored on pre_tool/post_agent).
         sys.stdout.write(json.dumps({"decision": "allow", "hook_specific_output": {"additional_context": output}}) + "\n")
         return
-    sys.stdout.write(output)
+    # Match the generated dispatcher's plain-output path above.
+    if hasattr(sys.stdout, "buffer"):
+        sys.stdout.buffer.write(output.encode("utf-8"))
+    else:
+        sys.stdout.write(output)
 
 
 # -- Sourcing events map (CLI/Orchestration domain) -------------------------
@@ -1601,9 +1610,56 @@ def preflight_integration_events(
         if getattr(integration, "events_format", None) == "ts-plugin":
             _ensure_safe_destination(project_root / ".opencode/plugin/speckit-events.ts", project_root)
     else:
-        _remove_native_event_hooks(integration, project_root, None, check_only=True)
-        _cleanup_shared_dispatcher(integration, project_root, None, check_only=True)
+        preflight_event_cleanup(integration, project_root)
     return events
+
+
+def _cleanup_opencode_plugin(
+    integration: IntegrationBase,
+    project_root: Path,
+    manifest: IntegrationManifest | None,
+    *,
+    check_only: bool = False,
+) -> None:
+    """Validate or remove OpenCode's TS event plugin (owned solely by opencode)."""
+    if getattr(integration, "key", None) != "opencode":
+        return
+    plugin_rel = ".opencode/plugin/speckit-events.ts"
+    if manifest is None or plugin_rel not in manifest.files:
+        return
+    plugin_path = project_root / plugin_rel
+    try:
+        with FileHelper(project_root) as files:
+            files.read_bytes(plugin_rel)
+    except FileNotFoundError:
+        plugin_present = False
+    except (FileHelperError, RuntimeError) as exc:
+        raise ValueError(str(exc)) from exc
+    else:
+        plugin_present = True
+    if plugin_present:
+        if check_only:
+            return
+        _unlink_file(plugin_path, missing_ok=True)
+        from ..integrations.manifest import _prune_empty_parents
+
+        _prune_empty_parents(project_root, plugin_path.parent, {project_root})
+    if not check_only:
+        manifest.remove(plugin_rel)
+
+
+def preflight_event_cleanup(
+    integration: IntegrationBase,
+    project_root: Path,
+    manifest: IntegrationManifest | None = None,
+    *,
+    include_plugin: bool = False,
+) -> None:
+    """Validate event cleanup destinations before mutating any files."""
+    _remove_native_event_hooks(integration, project_root, manifest, check_only=True)
+    _cleanup_shared_dispatcher(integration, project_root, manifest, check_only=True)
+    if include_plugin:
+        _cleanup_opencode_plugin(integration, project_root, manifest, check_only=True)
 
 
 def install_integration_events(
@@ -1633,6 +1689,7 @@ def install_integration_events(
     # event integration doesn't orphan .specify/events.py permanently (the
     # new manifest no longer claims it and stale cleanup excludes it).
     if not filtered:
+        preflight_event_cleanup(integration, project_root, manifest)
         _remove_native_event_hooks(integration, project_root, manifest)
         _cleanup_shared_dispatcher(integration, project_root, manifest, force=force)
         return []
@@ -1730,7 +1787,7 @@ def install_integration_events(
                 )
             copilot_hooks[native] = entries
         # S5: only track when the merge wrote (skips on JSONC/malformed).
-        if _merge_copilot_json(config_path, copilot_hooks, project_root=project_root):
+        if _merge_json_fragment(config_path, copilot_hooks, version=1, project_root=project_root):
             rel = str(config_path.relative_to(project_root))
             manifest.record_existing(rel, ownership="partial")
             created.append(config_path)
@@ -1930,8 +1987,8 @@ def _remove_native_event_hooks(
     if check_only:
         return
     removed = False
-    if fmt == "copilot-json":
-        removed = _remove_copilot_entries(config_path, project_root=project_root)
+    if fmt in ("copilot-json", "json-nested", "json-flat"):
+        removed = _remove_json_entries(config_path, project_root=project_root)
     elif fmt == "toml":
         removed = _remove_toml_entries(config_path, project_root=project_root)
     elif fmt == "toml-vibe":
@@ -1942,8 +1999,6 @@ def _remove_native_event_hooks(
             project_root,
             ensure_safe_destination=lambda path: _ensure_safe_destination(path, project_root),
         )
-    elif fmt in ("json-nested", "json-flat"):
-        removed = _remove_json_entries(config_path, project_root=project_root)
     elif fmt == "json-root-nested":
         removed = _remove_json_root_entries(config_path, project_root=project_root)
     elif fmt == "json-named":
@@ -2068,21 +2123,10 @@ def remove_integration_events(
     other installed integration references it. Modified copies require force;
     unowned or recovered copies are always retained.
     """
+    preflight_event_cleanup(integration, project_root, manifest, include_plugin=True)
     _remove_native_event_hooks(integration, project_root, manifest)
     _cleanup_shared_dispatcher(integration, project_root, manifest, force=force)
-
-    # Clean up opencode TS plugin (owned solely by the opencode integration).
-    if integration.key == "opencode":
-        plugin_rel = ".opencode/plugin/speckit-events.ts"
-        if plugin_rel in manifest.files:
-            plugin_path = project_root / plugin_rel
-            if plugin_path.exists():
-                _ensure_safe_destination(plugin_path, project_root)
-                _unlink_file(plugin_path, missing_ok=True)
-                from ..integrations.manifest import _prune_empty_parents
-
-                _prune_empty_parents(project_root, plugin_path.parent, {project_root})
-            manifest.remove(plugin_rel)
+    _cleanup_opencode_plugin(integration, project_root, manifest)
 
 
 def _remove_ts_extension_event_file(
@@ -2593,7 +2637,8 @@ def _merge_opencode_plugin_ref(config_path: Path, ref: str, *, project_root: Pat
     malformed JSON) instead of resetting user configuration to ``{}``. Returns
     False when skipped so callers avoid tracking the untouched file (S5).
     """
-    existing = _load_user_json(config_path)
+    _ensure_safe_destination(config_path, project_root)
+    existing = _load_user_json(config_path, project_root=project_root)
     if existing is None:
         return False
     plugins = existing.get("plugin", [])
@@ -2613,7 +2658,7 @@ def _remove_opencode_entries(config_path: Path, *, project_root: Path) -> bool:
     otherwise. Aborts without writing when the file cannot be parsed.
     """
     _ensure_safe_destination(config_path, project_root)
-    existing = _load_user_json(config_path)
+    existing = _load_user_json(config_path, project_root=project_root)
     if existing is None:
         return False
     plugins = existing.get("plugin", [])
@@ -2721,14 +2766,31 @@ def _remove_toml_entries(dst: Path, *, project_root: Path) -> bool:
     return False
 
 
+def _extract_hooks_dict(
+    existing: dict[str, Any],
+    config_path: Path,
+) -> dict[str, list[Any]] | None:
+    """Return *existing*['hooks'] when valid, {} when absent, or None when malformed."""
+    if "hooks" not in existing:
+        return {}
+    hooks = existing["hooks"]
+    if not isinstance(hooks, dict) or any(not isinstance(entries, list) for entries in hooks.values()):
+        logger.warning(
+            "Malformed 'hooks' structure in %s; skipping event-config modification to preserve user content.",
+            config_path,
+        )
+        return None
+    return hooks
+
+
 def _copilot_cwd_is_root(cwd: Any, project_root: Path) -> bool:
     """Return True iff *cwd* lexically names the project root without walking paths."""
     if not isinstance(cwd, str) or not cwd or "\x00" in cwd:
         return False
     cwd_path = Path(cwd)
-    if not cwd_path.is_absolute():
-        return not cwd_path.drive and not cwd_path.root and cwd_path.parts == ()
-    return cwd_path == project_root.absolute()
+    if cwd_path.is_absolute():
+        return cwd_path == project_root.absolute()
+    return not cwd_path.drive and not cwd_path.root and cwd_path.parts == ()
 
 
 def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]] | None:
@@ -2736,42 +2798,36 @@ def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
         return {}
-    try:
-        with FileHelper(project_root) as files:
-            existing = json.loads(files.read_text(config_file, encoding="utf-8"))
-    except FileNotFoundError:
+    existing = _load_user_json(config_file, project_root=project_root)
+    if existing is None:
+        return None
+    hooks = _extract_hooks_dict(existing, project_root / config_file)
+    if hooks is None:
+        return None
+    if "version" not in existing:
+        # Upgrade can add a missing version, unlike an invalid existing value.
         return {}
-    except (FileHelperError, RuntimeError):
+    version = existing["version"]
+    if isinstance(version, bool) or version != 1:
         return None
-    except (OSError, ValueError) as exc:
-        logger.warning(
-            "Could not read or parse %s (it may be unreadable, contain JSONC "
-            "comments, or be malformed); "
-            "skipping event-config merge to preserve user content.",
-            project_root / config_file,
-        )
-        logger.debug("Read/parse error detail: %s", exc)
-        return None
-    if not isinstance(existing, dict):
-        logger.warning("%s is not a JSON object; skipping event-config merge.", project_root / config_file)
-        return None
-    hooks = existing.get("hooks", {})
-    if not isinstance(hooks, dict):
-        return {}
     target = "windows" if os.name == "nt" else "posix"
     field = "powershell" if target == "windows" else "bash"
     result: dict[str, list[str]] = {}
     for canonical, native in getattr(integration, "CANONICAL_TO_NATIVE", {}).items():
-        entries = hooks.get(native, [])
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
+        for entry in hooks.get(native, []):
             if not isinstance(entry, dict) or entry.get(_SPECKIT_MARKER) is not True:
                 continue
             if entry.get("type", "command") != "command":
                 continue
             if "cwd" in entry and not _copilot_cwd_is_root(entry["cwd"], project_root):
                 continue
+            if "env" in entry:
+                env = entry["env"]
+                if not isinstance(env, dict) or any(
+                    env_key_matches(key, ADDITIONAL_CONTEXT_ENV, os_name=os.name)
+                    for key in env
+                ):
+                    continue
             command = entry.get(field)
             if not isinstance(command, str):
                 continue
@@ -2782,78 +2838,6 @@ def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path
 
 
 _EVENT_HANDLER_READERS["copilot-json"] = _read_copilot_json_handlers
-
-
-def _merge_copilot_json(dst: Path, new_hooks: dict[str, list], *, project_root: Path) -> bool:
-    """Merge Specify-owned hooks into Copilot's dedicated hooks JSON (#8).
-
-    A pre-existing user-authored ``.github/hooks/speckit.json`` is merged
-    (owned entries replaced via markers) rather than overwritten, and a
-    parse failure aborts instead of resetting user content (#22). Returns
-    False when skipped so callers avoid tracking the untouched file (S5).
-    """
-    existing = _load_user_json(dst)
-    if existing is None:
-        return False
-    if not isinstance(existing, dict):
-        existing = {}
-    existing.setdefault("version", 1)
-    existing_hooks = existing.get("hooks", {})
-    if not isinstance(existing_hooks, dict):
-        existing_hooks = {}
-    # #11: strip ALL Specify-marked entries from every event first.
-    cleaned_hooks: dict[str, list] = {}
-    for event, entries in existing_hooks.items():
-        if not isinstance(entries, list):
-            continue
-        kept_entries = _drop_marked_entries(entries)
-        if kept_entries:
-            cleaned_hooks[event] = kept_entries
-    for event, entries in new_hooks.items():
-        cleaned_hooks.setdefault(event, []).extend(entries)
-    if cleaned_hooks:
-        existing["hooks"] = cleaned_hooks
-    else:
-        existing.pop("hooks", None)
-    _safe_write_json(dst, existing, project_root=project_root)
-    return True
-
-
-def _remove_copilot_entries(dst: Path, *, project_root: Path) -> bool:
-    """Remove Specify-owned hooks from Copilot's hooks JSON (#8, #14).
-
-    Deletes the file when no user-authored hooks remain; otherwise keeps the
-    file with user content. Aborts (no write) on parse failure (#22).
-    """
-    _ensure_safe_destination(dst, project_root)
-    existing = _load_user_json(dst)
-    if existing is None:
-        return False
-    if not isinstance(existing, dict):
-        return False
-    hooks = existing.get("hooks", {})
-    # Nothing Specify-owned to strip: leave the user's file untouched.
-    if not isinstance(hooks, dict) or not _has_marked_entry(hooks.values()):
-        return False
-    cleaned: dict[str, list] = {}
-    for event, entries in hooks.items():
-        if not isinstance(entries, list):
-            continue
-        kept_entries = _drop_marked_entries(entries)
-        if kept_entries:
-            cleaned[event] = kept_entries
-    if cleaned:
-        existing["hooks"] = cleaned
-    else:
-        existing.pop("hooks", None)
-    # Dedicated Spec-Kit file: delete when only the (Spec-Kit-invented)
-    # ``version`` key would remain — no user content to preserve.
-    user_keys = {k for k in existing if k != "version"}
-    if not user_keys:
-        _unlink_file(dst, missing_ok=True)
-        return True
-    _safe_write_json(dst, existing, project_root=project_root)
-    return False
 
 
 def _merge_json_fragment(
@@ -2869,35 +2853,31 @@ def _merge_json_fragment(
     replaced rather than duplicated on every upgrade.
 
     Aborts with a warning (no write) when the existing file cannot be parsed
-    (#22) — e.g. JSONC with comments — instead of resetting user content to
-    ``{}``. Returns False when the merge was skipped so callers avoid tracking
-    the untouched file (S5: otherwise manifest.uninstall() later deletes the
-    user's JSONC/malformed file).
+    (#22) — e.g. JSONC with comments — or has a malformed ``hooks`` structure,
+    instead of resetting user content to ``{}``. Returns False when the merge
+    was skipped so callers avoid tracking the untouched file (S5: otherwise
+    manifest.uninstall() later deletes the user's JSONC/malformed file).
 
     When *version* is given, the top-level ``version`` field is ensured
     (preserving a user's value if present) so formats that require it — e.g.
-    Cursor's ``.cursor/hooks.json`` schema (``version: 1``) — stay valid on a
-    freshly generated file (#7).
+    Cursor's ``.cursor/hooks.json`` or Copilot's ``.github/hooks/speckit.json``
+    schema (``version: 1``) — stay valid on a freshly generated file (#7, #8).
     """
-    existing = _load_user_json(dst)
+    _ensure_safe_destination(dst, project_root)
+    existing = _load_user_json(dst, project_root=project_root)
     if existing is None:
         return False
-    if not isinstance(existing, dict):
-        existing = {}
+
+    existing_hooks = _extract_hooks_dict(existing, dst)
+    if existing_hooks is None:
+        return False
 
     if version is not None:
         existing.setdefault("version", version)
 
-    hooks_key = "hooks"
-    existing_hooks = existing.get(hooks_key, {})
-    if not isinstance(existing_hooks, dict):
-        existing_hooks = {}
-
     # #11: strip ALL Specify-marked entries from every event first.
     cleaned_hooks: dict[str, list] = {}
     for event, entries in existing_hooks.items():
-        if not isinstance(entries, list):
-            continue
         kept_entries = _drop_marked_entries(entries)
         if kept_entries:
             cleaned_hooks[event] = kept_entries
@@ -2907,9 +2887,9 @@ def _merge_json_fragment(
         cleaned_hooks.setdefault(event, []).extend(entries)
 
     if cleaned_hooks:
-        existing[hooks_key] = cleaned_hooks
+        existing["hooks"] = cleaned_hooks
     else:
-        existing.pop(hooks_key, None)
+        existing.pop("hooks", None)
     _safe_write_json(dst, existing, project_root=project_root)
     return True
 
@@ -2919,24 +2899,8 @@ def _read_json_named_handlers(integration: IntegrationBase, project_root: Path) 
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
         return {}
-    try:
-        with FileHelper(project_root) as files:
-            existing = json.loads(files.read_text(config_file, encoding="utf-8"))
-    except FileHelperError:
-        return None
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError) as exc:
-        logger.warning(
-            "Could not read or parse %s (it may be unreadable, contain JSONC "
-            "comments, or be malformed); "
-            "skipping event-config merge to preserve user content.",
-            project_root / config_file,
-        )
-        logger.debug("Read/parse error detail: %s", exc)
-        return None
-    if not isinstance(existing, dict):
-        logger.warning("%s is not a JSON object; skipping event-config merge.", project_root / config_file)
+    existing = _load_user_json(config_file, project_root=project_root)
+    if existing is None:
         return None
     definition = existing.get(_SPECKIT_MARKER)
     if not isinstance(definition, dict):
@@ -2963,7 +2927,8 @@ _EVENT_HANDLER_READERS["json-named"] = _read_json_named_handlers
 
 def _merge_json_named(dst: Path, new_hooks: dict, *, project_root: Path) -> bool:
     """Replace the reserved named definition without changing user definitions."""
-    existing = _load_user_json(dst)
+    _ensure_safe_destination(dst, project_root)
+    existing = _load_user_json(dst, project_root=project_root)
     if existing is None:
         return False
     existing[_SPECKIT_MARKER] = new_hooks
@@ -2974,7 +2939,7 @@ def _merge_json_named(dst: Path, new_hooks: dict, *, project_root: Path) -> bool
 def _remove_json_named(dst: Path, *, project_root: Path) -> bool:
     """Remove the reserved definition, deleting an otherwise empty config."""
     _ensure_safe_destination(dst, project_root)
-    existing = _load_user_json(dst)
+    existing = _load_user_json(dst, project_root=project_root)
     if existing is None or _SPECKIT_MARKER not in existing:
         return False
     del existing[_SPECKIT_MARKER]
@@ -2993,7 +2958,8 @@ def _merge_json_root(dst: Path, new_hooks: dict, *, project_root: Path) -> bool:
     are top-level. Same idempotent strip-all-marked-then-add semantics and
     JSONC-abort behavior as ``_merge_json_fragment``.
     """
-    existing = _load_user_json(dst)
+    _ensure_safe_destination(dst, project_root)
+    existing = _load_user_json(dst, project_root=project_root)
     if existing is None:
         return False
     if not isinstance(existing, dict):
@@ -3032,7 +2998,7 @@ def _remove_json_root_entries(dst: Path, *, project_root: Path) -> bool:
     Deletes the file when no user content remains (C5/#14 mirror).
     """
     _ensure_safe_destination(dst, project_root)
-    existing = _load_user_json(dst)
+    existing = _load_user_json(dst, project_root=project_root)
     if existing is None:
         return False
     # Nothing Specify-owned to strip: leave the user's file untouched.
@@ -3080,28 +3046,54 @@ def _drop_marked_entries(entries: list) -> list:
     return kept
 
 
-def _load_user_json(path: Path) -> dict | None:
-    """Load a user-owned JSON file, aborting (None) on read/parse failure (#22/#23).
+def _load_user_json(
+    path: Path | str,
+    *,
+    project_root: Path | None = None,
+) -> dict | None:
+    """Load a user-owned JSON object, aborting (None) on read/parse failure (#22/#23).
 
-    Returns the parsed dict, ``{}`` when the file is missing, or ``None`` when
-    the file cannot be read or parsed as a JSON object. On ``None``, callers
-    must skip the merge rather than resetting user content to ``{}``.
+    When *project_root* is given, reads *path* relative to it via deny-mode
+    ``FileHelper``. Returns the parsed dict, ``{}`` when the file is missing,
+    or ``None`` when the file is unsafe, unreadable, malformed, or not a JSON
+    object. On ``None``, callers must skip the merge rather than resetting
+    user content to ``{}``.
     """
-    if not path.exists():
-        return {}
+    path_obj = Path(path)
+    if project_root is not None:
+        try:
+            rel = path_obj.relative_to(project_root)
+        except ValueError:
+            if path_obj.is_absolute():
+                return None
+            rel = path_obj
+        display_path = project_root / rel
+    else:
+        rel = path_obj
+        display_path = path_obj
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError, ValueError) as exc:
+        if project_root is not None:
+            with FileHelper(project_root) as files:
+                raw_text = files.read_text(rel, encoding="utf-8")
+        else:
+            with FileHelper(path_obj.parent) as files:
+                raw_text = files.read_text(path_obj.name, encoding="utf-8")
+        data = json.loads(raw_text)
+    except FileNotFoundError:
+        return {}
+    except (FileHelperError, RuntimeError):
+        return None
+    except (OSError, ValueError) as exc:
         logger.warning(
             "Could not read or parse %s (it may be unreadable, contain JSONC "
             "comments, or be malformed); "
             "skipping event-config merge to preserve user content.",
-            path,
+            display_path,
         )
         logger.debug("Read/parse error detail: %s", exc)
         return None
     if not isinstance(data, dict):
-        logger.warning("%s is not a JSON object; skipping event-config merge.", path)
+        logger.warning("%s is not a JSON object; skipping event-config merge.", display_path)
         return None
     return data
 
@@ -3156,19 +3148,15 @@ def _remove_json_entries(dst: Path, *, project_root: Path) -> bool:
     content remains), False otherwise.
     """
     _ensure_safe_destination(dst, project_root)
-    existing = _load_user_json(dst)
+    existing = _load_user_json(dst, project_root=project_root)
     if existing is None:
         return False
-    hooks = existing.get("hooks", {})
-    # Nothing Specify-owned to strip: leave the user's file untouched, so a
-    # no-op event refresh neither reformats nor deletes it (the JSON
-    # counterpart of the TOML guard added for #4563).
-    if not isinstance(hooks, dict) or not _has_marked_entry(hooks.values()):
+    hooks = _extract_hooks_dict(existing, dst)
+    # Nothing Specify-owned to strip or malformed hooks: leave untouched.
+    if hooks is None or not _has_marked_entry(hooks.values()):
         return False
     cleaned: dict[str, list] = {}
     for event, entries in hooks.items():
-        if not isinstance(entries, list):
-            continue
         kept_entries = _drop_marked_entries(entries)
         if kept_entries:
             cleaned[event] = kept_entries
@@ -3178,10 +3166,10 @@ def _remove_json_entries(dst: Path, *, project_root: Path) -> bool:
         existing.pop("hooks", None)
     # #14/C5: if the config is now empty of user content, delete the file
     # rather than leaving a stub that confuses manifest.uninstall(). A
-    # Spec-Kit-created Cursor file retains {"version": 1} after all owned
-    # hooks are removed (we added the version field); treat the version-only
-    # case as empty too, mirroring _remove_copilot_entries, so clean teardown
-    # doesn't leave a generated stub behind.
+    # Spec-Kit-created Cursor or Copilot file retains {"version": 1} after all
+    # owned hooks are removed (we added the version field); treat the
+    # version-only case as empty too for dedicated Copilot/Cursor files, so
+    # clean teardown doesn't leave a generated stub behind.
     user_keys = {k for k in existing if k != "version"}
     if not user_keys:
         _unlink_file(dst, missing_ok=True)

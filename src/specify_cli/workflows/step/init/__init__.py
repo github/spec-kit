@@ -236,6 +236,11 @@ class InitStep(StepBase):
                     or f"specify init exited with code {exit_code}."
                 ),
             )
+
+        from specify_cli._console import show_powershell_support_notice
+
+        show_powershell_support_notice()
+
         return StepResult(status=StepStatus.COMPLETED, output=output)
 
     @staticmethod

@@ -1,6 +1,6 @@
 ---
 name: add-community-extension
-description: 'Add a community extension to the Spec Kit catalog from a GitHub issue submission. USE FOR: processing extension submission issues, validating catalog entries, updating catalog.community.json and docs/community/extensions.md, creating PRs. DO NOT USE FOR: creating new extensions from scratch, or first-party extension work.'
+description: 'Add a community extension to the Spec Kit catalog from a GitHub issue submission. USE FOR: processing extension submission issues, validating catalog entries, updating catalog.community.json, creating PRs. DO NOT USE FOR: creating new extensions from scratch, or first-party extension work.'
 argument-hint: 'GitHub issue URL or number for the extension submission'
 ---
 
@@ -12,7 +12,7 @@ Process an extension submission issue and add or update it in the community cata
 
 - A new `[Extension]` submission issue is filed
 - An existing extension submits an update issue (new version, changed metadata)
-- You need to add or update a community extension in `extensions/catalog.community.json` and `docs/community/extensions.md`
+- You need to add or update a community extension in `extensions/catalog.community.json`
 
 ## Procedure
 
@@ -106,20 +106,13 @@ After editing, **validate the JSON** by running:
 python3 -c "import json; json.load(open('extensions/catalog.community.json')); print('Valid JSON')"
 ```
 
-### 5. Add or update `docs/community/extensions.md` community extensions table
+### 5. Catalog-generated community documentation
 
-**New extension:** Insert a new row into the `# Community Extensions` table in **alphabetical order** by extension name.
-
-**Update:** Find the existing row and update the description or other changed fields in-place.
-
-Determine the category and effect from the extension's behavior:
-
-```
-| <Name> | <Description> | `<category>` | <Effect> | [<repo-name>](<repository-url>) |
-```
-
-**Category** — free-form; common values: `docs`, `code`, `process`, `integration`, `visibility`
-**Effect** — write canonical values `read-only` or `read-write` in `extension.yml` and `catalog.community.json`; use `Read-only`/`Read+Write` only for the docs table display
+The documentation build generates the community extension directory and detail
+pages directly from the catalog. Do not edit `docs/community/extensions.md` or
+generated documentation. Preserve author-declared category and effect in the
+catalog; omit these optional fields when absent rather than inferring them.
+Category is free-form; effect must be `read-only` or `read-write`.
 
 ### 6. Commit, push, and open PR
 
@@ -134,14 +127,13 @@ git checkout -b update-<extension-id>-extension
 ```
 
 ```bash
-git add extensions/catalog.community.json docs/community/extensions.md
+git add extensions/catalog.community.json
 
 # New extension
 git commit -m "Add <Name> extension to community catalog
 
 Add <id> extension submitted by @<issue-author> to:
 - extensions/catalog.community.json (alphabetical order)
-- docs/community/extensions.md community extensions table
 
 Closes #<issue-number>"
 
@@ -150,7 +142,6 @@ git commit -m "Update <Name> extension to v<version>
 
 Update <id> extension submitted by @<issue-author>:
 - extensions/catalog.community.json (version, download_url, etc.)
-- docs/community/extensions.md community extensions table
 
 Closes #<issue-number>"
 
@@ -165,7 +156,7 @@ Then create a PR to `upstream` (`github/spec-kit`) with:
 
 ## Common Pitfalls
 
-- **Alphabetical order matters** — entries must be sorted by ID in the JSON and by name in the docs table.
+- **Alphabetical order matters** — entries must be sorted by ID in the JSON; documentation is sorted automatically during generation.
 - **Don't forget the catalog `updated_at`** — the top-level timestamp in `catalog.community.json` must be refreshed.
 - **Validate JSON after editing** — a trailing comma or missing brace will break the catalog.
 - **Use `Closes` not `Fixes`** — `Closes #N` is the correct keyword for submission issues.

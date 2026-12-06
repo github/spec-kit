@@ -302,6 +302,45 @@ def test_environment_expression_error_fails_before_execution(monkeypatch):
     assert "upper" in result.error
 
 
+@pytest.mark.parametrize(
+    ("data", "diagnostic"), [([[0]], "out of range"), ([0], "Cannot index a non-list value")],
+    ids=["index-error", "type-error"],
+)
+@pytest.mark.parametrize("continue_on_error", [False, True], ids=["halt", "continue"])
+def test_chained_env_index_failure_respects_continue_on_error(
+    project_dir, data, diagnostic, continue_on_error,
+):
+    seed = _python_run(project_dir, f"print({json.dumps(data)!r})")
+    definition = WorkflowDefinition.from_string(yaml.safe_dump({
+        "schema_version": "1.0",
+        "workflow": {"id": "chained-env-index", "name": "Chained Env Index", "version": "1.0.0"},
+        "steps": [
+            {"id": "seed", "type": "shell", "run": seed, "output_format": "json"},
+            {
+                "id": "invalid", "type": "shell", "strict": True,
+                "run": "echo should-not-run",
+                "env": {"VALUE": "{{ steps.seed.output.data[0][1] }}"},
+                "continue_on_error": continue_on_error,
+            },
+            {"id": "after", "type": "shell", "run": "echo after"},
+        ],
+    }))
+    engine = WorkflowEngine(project_dir)
+    assert engine.validate(definition) == []
+    state = engine.execute(definition)
+    failure = state.step_results["invalid"]
+    assert failure["status"] == "failed"
+    assert "env 'VALUE'" in failure["error"]
+    assert diagnostic in failure["error"]
+    assert failure["output"]["stdout"] == ""
+    if continue_on_error:
+        assert state.status == RunStatus.COMPLETED
+        assert state.step_results["after"]["status"] == "completed"
+    else:
+        assert state.status == RunStatus.FAILED
+        assert "after" not in state.step_results
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process environment encoding")
 @pytest.mark.parametrize("value", ["\ud800", "\udc00"])
 @pytest.mark.parametrize("template", ["literal", "{{ inputs.value }}", "value={{ inputs.value }}"])

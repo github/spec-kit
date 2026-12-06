@@ -262,3 +262,129 @@ def test_upgrade_resolves_events_once(tmp_path, caplog):
     assert result.exit_code == 0, result.output
     warnings = [r for r in caplog.records if "Could not read or parse" in r.message]
     assert len(warnings) == 1
+
+
+def test_init_existing_project_preflight_refuses_before_any_write(tmp_path):
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip, _tree
+
+    project = _init_project(tmp_path, "claude")
+    (project / ".specify/integration-events.yml").write_text(
+        "integrations:\n  claude:\n    events:\n      session_start:\n        command: speckit.test\n",
+        encoding="utf-8",
+    )
+    config = project / ".claude/settings.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.unlink(missing_ok=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "settings.json"
+    target.write_text('{"user": true}\n', encoding="utf-8")
+    _symlink_or_skip(config, target)
+    before, before_outside = _tree(project), _tree(outside)
+
+    result = _run_in_project(
+        project,
+        ["init", "--here", "--integration", "claude", "--script", "sh", "--ignore-agent-tools", "--force", "--offline"],
+    )
+
+    output = " ".join(strip_ansi(result.output).split())
+    assert result.exit_code == 1, output
+    assert "Cannot initialize integration 'claude'" in output
+    assert ".claude/settings.json" in output
+    assert "No files were changed." in output
+    assert _tree(project) == before
+    assert _tree(outside) == before_outside
+
+
+def test_init_new_directory_preflight_refusal_removes_created_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(ClaudeIntegration, "preflight_setup", _refuse(ValueError("bad init config")))
+    result = _run_in_project(
+        tmp_path,
+        ["init", "new-proj", "--integration", "claude", "--script", "sh", "--ignore-agent-tools", "--offline"],
+    )
+
+    output = " ".join(strip_ansi(result.output).split())
+    assert result.exit_code == 1, output
+    assert "Cannot initialize integration 'claude': bad init config" in output
+    assert "No files were changed." in output
+    assert not (tmp_path / "new-proj").exists()
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_init_disabled_codex_symlinked_parent_cleanup(tmp_path, present):
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip, _tree
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if present:
+        (outside / "config.toml").write_text("user = true\n", encoding="utf-8")
+    _symlink_or_skip(project / ".codex", outside, directory=True)
+    before, before_outside = _tree(project), _tree(outside)
+
+    result = _run_in_project(
+        project,
+        [
+            "init",
+            "--here",
+            "--integration",
+            "codex",
+            "--script",
+            "sh",
+            "--ignore-agent-tools",
+            "--force",
+            "--offline",
+            "--integration-options=--events false",
+        ],
+    )
+
+    if present:
+        output = " ".join(strip_ansi(result.output).split())
+        assert result.exit_code == 1, output
+        assert ".codex/config.toml" in output
+        assert "No files were changed." in output
+        assert _tree(project) == before
+    else:
+        assert result.exit_code == 0, result.output
+    assert _tree(outside) == before_outside
+
+
+@pytest.mark.parametrize(
+    ("args", "action"),
+    [
+        (["integration", "switch", "codex", "--script", "sh"], "switch from"),
+        (["integration", "uninstall", "claude"], "uninstall"),
+    ],
+)
+def test_switch_and_uninstall_refuse_symlinked_dispatcher_before_teardown(tmp_path, args, action):
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip, _tree
+
+    project = _init_project(tmp_path, "claude")
+    (project / ".specify/integration-events.yml").write_text(
+        "integrations:\n  claude:\n    events:\n      session_start:\n        command: speckit.test\n",
+        encoding="utf-8",
+    )
+    upgrade_result = _run_in_project(project, ["integration", "upgrade", "claude", "--force"])
+    assert upgrade_result.exit_code == 0, upgrade_result.output
+
+    dispatcher = project / ".specify/events.py"
+    assert dispatcher.is_file()
+    dispatcher.unlink()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "events.py"
+    target.write_text("# external\n", encoding="utf-8")
+    _symlink_or_skip(dispatcher, target)
+    before, before_outside = _tree(project), _tree(outside)
+
+    result = _run_in_project(project, args)
+
+    output = " ".join(strip_ansi(result.output).split())
+    assert result.exit_code == 1, output
+    assert f"Cannot {action} integration 'claude'" in output
+    assert ".specify/events.py" in output
+    assert "No files were changed." in output
+    assert "Uninstalling current integration:" not in output
+    assert _tree(project) == before
+    assert _tree(outside) == before_outside
