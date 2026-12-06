@@ -384,6 +384,10 @@ def test_context_expression_exception_does_not_disclose_details(monkeypatch, err
 def test_context_to_json_recursion_fails_without_disclosure(monkeypatch):
     from specify_cli.workflows.expressions import evaluate_expression
 
+    # Python 3.14's C encoder can serialize beyond the Python recursion limit.
+    # Exercise the real pure-Python encoder, which can still raise RecursionError.
+    monkeypatch.setattr(json.encoder, "c_make_encoder", None)
+
     def unexpected_dispatch(*args, **kwargs):
         pytest.fail("Invalid additional_context must not reach dispatch")
 
