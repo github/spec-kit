@@ -50,6 +50,53 @@ class TestPruneEmptyParents:
         assert not leaf.exists()
         assert (tmp_path / "a" / "keep").read_text() == "keep"
 
+    def test_uninstall_checks_only_first_remaining_sibling(self, tmp_path, monkeypatch):
+        import os
+
+        directory = tmp_path / "files"
+        directory.mkdir()
+        manifest = IntegrationManifest("test", tmp_path)
+        for number in range(25):
+            path = directory / f"{number}.txt"
+            path.write_text("content", encoding="utf-8")
+            manifest.record_existing(path.relative_to(tmp_path))
+
+        original_scandir = os.scandir
+        visited = []
+
+        class CountingScandir:
+            def __init__(self, iterator):
+                self.iterator = iterator
+
+            def __enter__(self):
+                self.iterator.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self.iterator.__exit__(*args)
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                entry = next(self.iterator)
+                visited.append(entry.name)
+                return entry
+
+        def counted_scandir(path):
+            iterator = original_scandir(path)
+            if isinstance(path, (str, os.PathLike)) and Path(path) == directory.resolve():
+                return CountingScandir(iterator)
+            return iterator
+
+        monkeypatch.setattr(os, "scandir", counted_scandir)
+        removed, skipped = manifest.uninstall(force=True, remove_manifest=False)
+
+        assert len(removed) == 25
+        assert skipped == []
+        assert not directory.exists()
+        assert len(visited) == 24
+
     def test_does_not_remove_file(self, tmp_path):
         file = tmp_path / "keep"
         file.write_text("keep")

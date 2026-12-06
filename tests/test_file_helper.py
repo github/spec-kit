@@ -4672,6 +4672,40 @@ def test_directory_probe_rejects_a_dangling_link_in_deny_mode(root, link):
             files.directory_exists("alias")
 
 
+def test_empty_directory_probe_checks_type_and_presence(root):
+    directory = root / "directory"
+    directory.mkdir()
+    (root / "file").write_text("data", encoding="utf-8")
+    with FileHelper(root) as files:
+        assert files.is_empty_dir("directory")
+        (directory / "item").write_text("data", encoding="utf-8")
+        assert not files.is_empty_dir("directory")
+        with pytest.raises(FileNotFoundError):
+            files.is_empty_dir("missing")
+        with pytest.raises(NotADirectoryError):
+            files.is_empty_dir("file")
+        with pytest.raises(PathEscapeError):
+            files.is_empty_dir("../outside")
+
+
+def test_empty_directory_probe_respects_directory_links_but_does_not_follow_entries(root, link):
+    directory = root / "directory"
+    directory.mkdir()
+    link(root / "alias", directory)
+    with FileHelper(root) as files:
+        with pytest.raises(SymlinkDeniedError):
+            files.is_empty_dir("alias")
+        link(directory / "child", root / "missing")
+        assert not files.is_empty_dir("directory")
+    with FileHelper(root, allow_symlinks=True) as files:
+        assert not files.is_empty_dir("alias")
+        outside = root.parent / "outside"
+        outside.mkdir()
+        link(root / "external", outside)
+        with pytest.raises(PathEscapeError):
+            files.is_empty_dir("external")
+
+
 def test_iterdir_rejects_missing_and_non_directory_entries(root):
     with pytest.raises(FileNotFoundError):
         FileHelper(root).iterdir("missing")
