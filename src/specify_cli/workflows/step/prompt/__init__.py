@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import math
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from specify_cli.events import HookInterpreterError
 from specify_cli.integrations._capture import run_captured
 from specify_cli.integrations.base import (
     DispatchSettingsError,
@@ -26,6 +28,10 @@ from specify_cli.workflows.step._dispatch_settings import (
     dispatch_setting_errors,
     dispatch_settings_failure,
     resolve_dispatch_settings,
+)
+from specify_cli.workflows.step._hook_preflight import (
+    check_step_hook_interpreter,
+    hook_preflight_failure,
 )
 
 
@@ -148,6 +154,7 @@ class PromptStep(StepBase):
                 context,
                 timeout=timeout,
                 capture_max_bytes=capture_max_bytes,
+                step_config=config,
                 **dispatch.settings,
             )
         except DispatchSettingsError as exc:
@@ -159,6 +166,14 @@ class PromptStep(StepBase):
                 error=dispatch_settings_failure(
                     "Prompt", config, exc, dispatch.sources
                 ),
+            )
+        except HookInterpreterError as exc:
+            output["exit_code"] = 1
+            output["dispatched"] = False
+            return StepResult(
+                status=StepStatus.FAILED,
+                output=output,
+                error=hook_preflight_failure("Prompt", config, exc),
             )
 
         if dispatch_result is not None:
@@ -251,6 +266,7 @@ class PromptStep(StepBase):
         *,
         reasoning_effort: str | None = None,
         context_size: str | None = None,
+        step_config: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Dispatch *prompt* directly through the integration CLI.
 
@@ -317,6 +333,8 @@ class PromptStep(StepBase):
         # step already goes through. On POSIX this is the same executable.
         if fallback_cli_path:
             exec_args = [fallback_cli_path, *exec_args[1:]]
+
+        check_step_hook_interpreter(step_config, impl, project_root)
 
         import subprocess
 

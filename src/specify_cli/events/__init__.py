@@ -4,12 +4,13 @@ Provides:
 - ``resolve_events`` — layered event resolution (CLI flag → YAML override → extension-declared → built-in).
 - ``collect_extension_events`` — scan installed extension.yml files for ``events:``.
 - ``install_integration_events`` / ``remove_integration_events`` — entry points called from ``IntegrationBase.setup()`` / ``teardown()``.
+- ``check_hook_interpreter`` / ``check_integration_hook_interpreter`` / ``preflight_hook_interpreter`` — interpreter availability checks shared by installation, workflow pre-flight, and ``specify event check``.
 
 The singular CLI namespace intentionally maps to the plural Python package.
 ``specify_cli.events`` is an established domain API and monkeypatch boundary,
 so preserving it takes precedence over matching the CLI spelling on disk.
-``command_run`` contains the nested CLI adapter; this module owns the domain
-API, Typer application, and registration.
+``command_run`` and ``command_check`` contain the nested CLI adapters; this
+module owns the domain API, Typer application, and registration.
 """
 
 from __future__ import annotations
@@ -18,19 +19,23 @@ import hashlib
 import json
 import logging
 import os
+import platform
 import re
 import shlex
 import shutil
-import sys
+import stat
 import subprocess
-import platform
+import sys
+import tomllib
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
-import yaml
 import typer
+import yaml
 
-from ..integrations._file_changes import unlink as _unlink_file, write_text as _write_text
+from ..integrations._file_changes import unlink as _unlink_file
+from ..integrations._file_changes import write_text as _write_text
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -461,6 +466,7 @@ import * as path from 'path';
 // another workspace, in which case process.cwd() points at the wrong project.
 let DISPATCHER = '';
 let INTERPRETER = '';
+let INTERPRETER_ARGS: string[] = [];
 
 function canImportSpecifyCli(py: string): boolean {{
   // R2: a project-local venv commonly lacks Spec Kit (installed globally or
@@ -477,18 +483,54 @@ function canImportSpecifyCli(py: string): boolean {{
   }}
 }}
 
+function canRunPython(cmd: string, prefixArgs: string[] = []): boolean {{
+  try {{
+    execFileSync(cmd, [...prefixArgs, '-I', '-S', '-c', 'pass'], {{
+      stdio: ['ignore', 'ignore', 'ignore'],
+      timeout: 10000,
+    }});
+    return true;
+  }} catch (e) {{
+    return false;
+  }}
+}}
+
 function resolveDispatcher(directory: string): void {{
   DISPATCHER = path.join(directory, '.specify', 'events.py');
+  INTERPRETER_ARGS = [];
   // Prefer a project-local venv interpreter that can import specify_cli (R2),
-  // then fall back to a platform-appropriate PATH interpreter (S2: python on
-  // Windows, where python3 is commonly absent; python3 on POSIX).
+  // then a runnable PATH interpreter (S2: python -> py -3 on Windows;
+  // python3 -> python on POSIX), then any runnable project venv interpreter.
+  const fs = require('fs');
   const venvPy = path.join(directory, '.venv', 'bin', 'python');
   const venvWin = path.join(directory, '.venv', 'Scripts', 'python.exe');
-  INTERPRETER = (
-    (require('fs').existsSync(venvPy) && canImportSpecifyCli(venvPy) && venvPy) ||
-    (require('fs').existsSync(venvWin) && canImportSpecifyCli(venvWin) && venvWin) ||
-    (process.platform === 'win32' ? 'python' : 'python3')
-  ) as string;
+  if (fs.existsSync(venvPy) && canImportSpecifyCli(venvPy)) {{
+    INTERPRETER = venvPy;
+    return;
+  }}
+  if (fs.existsSync(venvWin) && canImportSpecifyCli(venvWin)) {{
+    INTERPRETER = venvWin;
+    return;
+  }}
+  const candidates: Array<[string, string[]]> = process.platform === 'win32'
+    ? [['python', []], ['py', ['-3']]]
+    : [['python3', []], ['python', []]];
+  for (const [cmd, args] of candidates) {{
+    if (canRunPython(cmd, args)) {{
+      INTERPRETER = cmd;
+      INTERPRETER_ARGS = args;
+      return;
+    }}
+  }}
+  if (fs.existsSync(venvPy) && canRunPython(venvPy)) {{
+    INTERPRETER = venvPy;
+    return;
+  }}
+  if (fs.existsSync(venvWin) && canRunPython(venvWin)) {{
+    INTERPRETER = venvWin;
+    return;
+  }}
+  INTERPRETER = process.platform === 'win32' ? 'python' : 'python3';
 }}
 
 function runEvent(command: string, event: string, input: any, output: any, timeoutSec: number): string {{
@@ -502,7 +544,7 @@ function runEvent(command: string, event: string, input: any, output: any, timeo
     // returned so context-injection hooks (experimental.chat.system.transform,
     // chat.message) can push it into their outputs; stderr stays inherited so
     // dispatcher errors remain visible (C11).
-    return execFileSync(INTERPRETER, [DISPATCHER, command, event, String(timeoutSec)], {{
+    return execFileSync(INTERPRETER, [...INTERPRETER_ARGS, DISPATCHER, command, event, String(timeoutSec)], {{
       input: JSON.stringify({{ input, output }}),
       stdio: ['pipe', 'pipe', 'inherit'],
       encoding: 'utf-8',
@@ -1172,15 +1214,1176 @@ def collect_extension_events(project_root: Path) -> ResolvedEvents:
 
 # -- Writing/Merging Config (Integration domain) ---------------------------
 
+_PY_LAUNCHER_SENTINEL = "py -3"
+_STDLIB_WHICH = shutil.which
+_IO_REPARSE_TAG_APPEXECLINK = 0x8000001B
+_KNOWN_PYTHON_CMD_RE = re.compile(
+    r"^(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?$", re.IGNORECASE
+)
+
+
+@dataclass(frozen=True)
+class HookInterpreterStatus:
+    """Availability status of the Python interpreter used by generated hooks."""
+
+    available: bool
+    interpreter: str
+    resolved_path: str | None = None
+    resolution_kind: str = "missing"
+    tried: tuple[str, ...] = ()
+    message: str | None = None
+
+
+class HookInterpreterError(RuntimeError):
+    """Raised when a required event hook's Python interpreter cannot be resolved."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: HookInterpreterStatus,
+        integration_key: str,
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.integration_key = integration_key
+
+
+class EventCheckError(ValueError):
+    """Expected transport-neutral error from event interpreter checks."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        details: dict[str, Any] | None = None,
+        retryable: bool = False,
+    ) -> None:
+        self.code = code
+        self.message = message
+        self.details = dict(details) if details is not None else {}
+        self.retryable = retryable
+        super().__init__(message)
+
+
+def _is_windows() -> bool:
+    """Return True when running on Windows."""
+    return sys.platform == "win32"
+
+
+def _is_known_python_command(command: str) -> bool:
+    """Return True when bare *command* names a standard Python interpreter or launcher."""
+    return bool(_KNOWN_PYTHON_CMD_RE.fullmatch(command))
+
+
+def _is_path_inside_project(
+    candidate_path: str | Path, project_root: Path | None
+) -> bool:
+    """Return True when *candidate_path* lies inside *project_root* (or cwd)."""
+    raw = str(candidate_path)
+    if not raw:
+        return False
+    base = project_root if project_root is not None else Path.cwd()
+    # When running mocked-Windows tests on POSIX, a Windows drive/UNC path is
+    # not absolute to POSIX Path and must not be joined against a POSIX root.
+    if (
+        os.name != "nt"
+        and PureWindowsPath(raw).is_absolute()
+        and not Path(raw).is_absolute()
+    ):
+        if (
+            PureWindowsPath(str(base)).is_absolute()
+            and not Path(str(base)).is_absolute()
+        ):
+            cand_win = PureWindowsPath(os.path.normcase(raw))
+            base_win = PureWindowsPath(os.path.normcase(str(base)))
+            return cand_win == base_win or cand_win.is_relative_to(base_win)
+        return False
+
+    cand = Path(raw)
+    if not cand.is_absolute():
+        cand = base / cand
+    try:
+        base_abs = base.absolute()
+        cand_abs = cand.absolute()
+        if cand_abs == base_abs or cand_abs.is_relative_to(base_abs):
+            return True
+    except (OSError, ValueError):
+        pass
+    try:
+        base_res = base.resolve()
+        cand_res = cand.resolve()
+        if cand_res == base_res or cand_res.is_relative_to(base_res):
+            return True
+    except (OSError, RuntimeError, ValueError):
+        # Fail closed so unreadable or looping symlink chains are never probed.
+        return True
+    return False
+
+
+def _is_windows_app_exec_alias(candidate: Path) -> bool:
+    """Return True if *candidate* is a Windows Store AppExecutionAlias stub."""
+    try:
+        lstat_res = os.lstat(candidate)
+    except OSError:
+        return False
+    if getattr(lstat_res, "st_reparse_tag", 0) == _IO_REPARSE_TAG_APPEXECLINK:
+        return True
+    parts_lower = {part.lower() for part in candidate.parts}
+    return "windowsapps" in parts_lower and lstat_res.st_size == 0
+
+
+def _check_executable_path_static(candidate: Path) -> bool:
+    """Validate *candidate* as an executable file without spawning it."""
+    try:
+        if not candidate.is_file():
+            return False
+    except OSError:
+        return False
+    if _is_windows():
+        if _is_windows_app_exec_alias(candidate):
+            return False
+        try:
+            st = candidate.stat()
+        except OSError:
+            return False
+        return stat.S_ISREG(st.st_mode) and st.st_size > 0
+    return os.access(candidate, os.X_OK)
+
+
+def _iter_windows_path_candidates(command: str) -> list[str]:
+    """Enumerate matching PATH/PATHEXT files for *command* (matching Get-Command -All).
+
+    Preserves monkeypatched ``shutil.which`` hooks in tests while enumerating
+    every ``PATH`` directory and ``PATHEXT`` extension in production so a
+    Microsoft Store alias preceding a real ``python.exe`` does not hide it.
+    Unlike ``shutil.which`` on Windows, does not implicitly prepend ``os.curdir``.
+    """
+    if shutil.which is not _STDLIB_WHICH:
+        found = shutil.which(command)
+        return [found] if found else []
+
+    raw_path = os.environ.get("PATH", "")
+    if not raw_path:
+        return []
+    raw_pathext = os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
+    exts = [
+        ext if ext.startswith(".") else f".{ext}"
+        for ext in (segment.strip() for segment in raw_pathext.split(";"))
+        if ext
+    ]
+    if not exts:
+        exts = [".COM", ".EXE", ".BAT", ".CMD"]
+    lower_exts = {ext.lower() for ext in exts}
+    cmd_has_ext = Path(command).suffix.lower() in lower_exts
+
+    seen: set[str] = set()
+    matches: list[str] = []
+    for entry in raw_path.split(os.pathsep):
+        cleaned_dir = entry.strip().strip('"')
+        if not cleaned_dir:
+            continue
+        dir_path = Path(cleaned_dir)
+        raw_names = (
+            [command, *(f"{command}{ext}" for ext in exts)]
+            if cmd_has_ext
+            else [f"{command}{ext}" for ext in exts]
+        )
+        for name in raw_names:
+            variants = (name,) if name == name.lower() else (name.lower(), name)
+            for variant in variants:
+                candidate = dir_path / variant
+                norm = os.path.normpath(str(candidate)).lower()
+                if norm in seen:
+                    continue
+                try:
+                    is_file = candidate.is_file()
+                except OSError:
+                    is_file = False
+                if is_file:
+                    seen.add(norm)
+                    matches.append(str(candidate))
+    return matches
+
+
+def _py_launcher_runs(path: str) -> bool:
+    """Return True when the Windows ``py`` launcher runs a Python 3 interpreter."""
+    try:
+        return (
+            subprocess.run(
+                [path, "-3", "-I", "-S", "-c", "pass"],
+                check=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _find_project_venv_interpreter(project_root: Path | None) -> str | None:
+    """Return the project-relative ``.venv`` Python path if one exists."""
+    if project_root is None:
+        return None
+    posix_entry = (project_root / ".venv" / "bin" / "python", ".venv/bin/python")
+    win_entry = (
+        project_root / ".venv" / "Scripts" / "python.exe",
+        ".venv/Scripts/python.exe",
+    )
+    candidates = (win_entry, posix_entry) if _is_windows() else (posix_entry, win_entry)
+    for candidate, relative in candidates:
+        if candidate.is_file():
+            return relative
+    return None
+
+
+def _interpreter_tokens(interpreter: str) -> list[str]:
+    """Return command tokens for *interpreter*, preserving paths with spaces."""
+    if interpreter == _PY_LAUNCHER_SENTINEL:
+        return ["py", "-3"]
+    return [interpreter]
+
+
+def _is_absolute_interpreter(interpreter: str) -> bool:
+    """Return True when *interpreter* is an absolute POSIX or Windows path."""
+    return (
+        Path(interpreter).is_absolute()
+        or PurePosixPath(interpreter).is_absolute()
+        or PureWindowsPath(interpreter).is_absolute()
+    )
+
+
+def _is_relative_interpreter_path(interpreter: str) -> bool:
+    """Return True when *interpreter* is a project-relative path (contains separators)."""
+    return ("/" in interpreter or "\\" in interpreter) and not _is_absolute_interpreter(interpreter)
+
+
+def _check_executable_path(
+    candidate: Path,
+    *,
+    allow_probe_untrusted: bool = False,
+    probe_posix: bool = False,
+) -> bool:
+    """Return True if *candidate* is a valid interpreter file on this platform.
+
+    Project-controlled and explicit paths are validated statically without
+    spawning them unless *allow_probe_untrusted* is explicitly True.
+    """
+    from ..integrations.base import IntegrationBase
+
+    if not _check_executable_path_static(candidate):
+        return False
+    if not allow_probe_untrusted:
+        return True
+    if _is_windows() or probe_posix:
+        return IntegrationBase._interpreter_runs(str(candidate))
+    return True
+
+
+def _validate_path_match(
+    found: str,
+    *,
+    command_name: str,
+    is_py_launcher: bool,
+    project_root: Path | None,
+    probe_posix: bool,
+    allow_probe_untrusted: bool,
+) -> bool:
+    """Validate one PATH-resolved candidate without probing untrusted project binaries."""
+    from ..integrations.base import IntegrationBase
+
+    inside_project = _is_path_inside_project(found, project_root)
+    known_python = is_py_launcher or _is_known_python_command(command_name)
+    if not allow_probe_untrusted and (inside_project or not known_python):
+        candidate_path = Path(found)
+        if inside_project:
+            return _check_executable_path_static(candidate_path)
+        if candidate_path.exists():
+            return _check_executable_path_static(candidate_path)
+        if _is_windows():
+            parts_lower = {part.lower() for part in PureWindowsPath(found).parts}
+            return "windowsapps" not in parts_lower
+        return True
+
+    if not (_is_windows() or probe_posix):
+        return True
+    if is_py_launcher:
+        return _py_launcher_runs(found)
+    return IntegrationBase._interpreter_runs(found)
+
+
+def check_hook_interpreter(
+    interpreter: str,
+    project_root: Path | None = None,
+    *,
+    allow_probe_untrusted: bool = False,
+) -> HookInterpreterStatus:
+    """Check whether *interpreter* resolves the same way a generated hook invokes it.
+
+    Supports:
+    - ``"py -3"`` — resolved via ``PATH`` lookup for ``py`` (and verified
+      runnable on Windows when resolved outside *project_root*).
+    - Absolute paths — validated statically without executing untrusted
+      binaries unless *allow_probe_untrusted* is explicitly True.
+    - Project-relative paths (e.g. ``.venv/bin/python``,
+      ``.venv/Scripts/python.exe``) — resolved against *project_root* (or
+      ``Path.cwd()`` when omitted) and validated statically unless
+      *allow_probe_untrusted* is explicitly True.
+    - Bare command names (e.g. ``python3``, ``python``) — resolved via
+      ``shutil.which`` (with Microsoft Store AppExecutionAlias stub rejection
+      on Windows for system ``PATH`` binaries outside *project_root*).
+    """
+    cleaned = interpreter.strip()
+    if not cleaned:
+        return HookInterpreterStatus(
+            available=False,
+            interpreter=interpreter,
+            resolution_kind="missing",
+            tried=(),
+        )
+
+    if cleaned == _PY_LAUNCHER_SENTINEL:
+        found = shutil.which("py")
+        if found and _validate_path_match(
+            found,
+            command_name="py",
+            is_py_launcher=True,
+            project_root=project_root,
+            probe_posix=False,
+            allow_probe_untrusted=allow_probe_untrusted,
+        ):
+            return HookInterpreterStatus(
+                available=True,
+                interpreter=cleaned,
+                resolved_path=found,
+                resolution_kind="path",
+                tried=(cleaned,),
+            )
+        return HookInterpreterStatus(
+            available=False,
+            interpreter=cleaned,
+            resolution_kind="missing",
+            tried=(cleaned,),
+        )
+
+    if _is_absolute_interpreter(cleaned):
+        candidate = Path(cleaned)
+        if _check_executable_path(
+            candidate, allow_probe_untrusted=allow_probe_untrusted
+        ):
+            return HookInterpreterStatus(
+                available=True,
+                interpreter=cleaned,
+                resolved_path=str(candidate),
+                resolution_kind="absolute",
+                tried=(cleaned,),
+            )
+        return HookInterpreterStatus(
+            available=False,
+            interpreter=cleaned,
+            resolution_kind="missing",
+            tried=(cleaned,),
+        )
+
+    if _is_relative_interpreter_path(cleaned):
+        base = project_root if project_root is not None else Path.cwd()
+        rel = Path(cleaned.replace("\\", "/")) if os.name != "nt" else Path(cleaned)
+        candidate = base / rel
+        if _check_executable_path(
+            candidate, allow_probe_untrusted=allow_probe_untrusted
+        ):
+            return HookInterpreterStatus(
+                available=True,
+                interpreter=cleaned,
+                resolved_path=str(candidate),
+                resolution_kind="venv",
+                tried=(cleaned,),
+            )
+        return HookInterpreterStatus(
+            available=False,
+            interpreter=cleaned,
+            resolution_kind="missing",
+            tried=(cleaned,),
+        )
+
+    found = shutil.which(cleaned)
+    if found and _validate_path_match(
+        found,
+        command_name=cleaned,
+        is_py_launcher=False,
+        project_root=project_root,
+        probe_posix=False,
+        allow_probe_untrusted=allow_probe_untrusted,
+    ):
+        return HookInterpreterStatus(
+            available=True,
+            interpreter=cleaned,
+            resolved_path=found,
+            resolution_kind="path",
+            tried=(cleaned,),
+        )
+    return HookInterpreterStatus(
+        available=False,
+        interpreter=cleaned,
+        resolution_kind="missing",
+        tried=(cleaned,),
+    )
+
+
+def format_missing_hook_interpreter_message(
+    status: HookInterpreterStatus,
+    integration_key: str,
+) -> str:
+    """Build an actionable message naming the missing hook interpreter and remedy."""
+    tried_detail = ""
+    if len(status.tried) > 1:
+        tried_detail = f" (tried: {', '.join(status.tried)})"
+    return (
+        f"Hook interpreter '{status.interpreter}' for '{integration_key}' "
+        f"could not be resolved{tried_detail}; event hooks will not run. "
+        f"Install Python 3 on PATH, or create a project .venv and rerun "
+        f"'specify integration upgrade {integration_key}'."
+    )
+
+
+def _check_chain_candidate(
+    candidate: str,
+    project_root: Path | None,
+    *,
+    probe_posix: bool,
+    enumerate_windows_path: bool,
+    allow_probe_untrusted: bool,
+) -> HookInterpreterStatus:
+    """Evaluate one entry in a portable fallback chain."""
+    cleaned = candidate.strip()
+    if not cleaned:
+        return HookInterpreterStatus(
+            available=False,
+            interpreter=candidate,
+            resolution_kind="missing",
+            tried=(),
+        )
+    if _is_absolute_interpreter(cleaned):
+        candidate_path = Path(cleaned)
+        if _check_executable_path(
+            candidate_path,
+            allow_probe_untrusted=allow_probe_untrusted,
+            probe_posix=probe_posix,
+        ):
+            return HookInterpreterStatus(
+                available=True,
+                interpreter=cleaned,
+                resolved_path=str(candidate_path),
+                resolution_kind="absolute",
+                tried=(cleaned,),
+            )
+        return HookInterpreterStatus(
+            available=False,
+            interpreter=cleaned,
+            resolution_kind="missing",
+            tried=(cleaned,),
+        )
+    if _is_relative_interpreter_path(cleaned):
+        base = project_root if project_root is not None else Path.cwd()
+        rel = Path(cleaned.replace("\\", "/")) if os.name != "nt" else Path(cleaned)
+        candidate_path = base / rel
+        if _check_executable_path(
+            candidate_path,
+            allow_probe_untrusted=allow_probe_untrusted,
+            probe_posix=probe_posix,
+        ):
+            return HookInterpreterStatus(
+                available=True,
+                interpreter=cleaned,
+                resolved_path=str(candidate_path),
+                resolution_kind="venv",
+                tried=(cleaned,),
+            )
+        return HookInterpreterStatus(
+            available=False,
+            interpreter=cleaned,
+            resolution_kind="missing",
+            tried=(cleaned,),
+        )
+
+    is_py_launcher = cleaned == _PY_LAUNCHER_SENTINEL
+    cmd_name = "py" if is_py_launcher else cleaned
+    if _is_windows() and enumerate_windows_path:
+        path_matches = _iter_windows_path_candidates(cmd_name)
+    else:
+        found = shutil.which(cmd_name)
+        path_matches = [found] if found else []
+
+    for match in path_matches:
+        if _validate_path_match(
+            match,
+            command_name=cmd_name,
+            is_py_launcher=is_py_launcher,
+            project_root=project_root,
+            probe_posix=probe_posix,
+            allow_probe_untrusted=allow_probe_untrusted,
+        ):
+            return HookInterpreterStatus(
+                available=True,
+                interpreter=cleaned,
+                resolved_path=match,
+                resolution_kind="path",
+                tried=(cleaned,),
+            )
+    return HookInterpreterStatus(
+        available=False,
+        interpreter=cleaned,
+        resolution_kind="missing",
+        tried=(cleaned,),
+    )
+
+
+def _check_candidate_chain(
+    candidates: tuple[str, ...],
+    project_root: Path | None,
+    *,
+    primary: str,
+    probe_posix: bool = True,
+    enumerate_windows_path: bool = True,
+    allow_probe_untrusted: bool = False,
+) -> HookInterpreterStatus:
+    """Evaluate a portable fallback chain of interpreters in priority order."""
+    for idx, candidate in enumerate(candidates):
+        status = _check_chain_candidate(
+            candidate,
+            project_root,
+            probe_posix=probe_posix,
+            enumerate_windows_path=enumerate_windows_path,
+            allow_probe_untrusted=allow_probe_untrusted,
+        )
+        if status.available:
+            kind = status.resolution_kind
+            if idx > 0 and kind == "path" and candidate != primary:
+                kind = "fallback"
+            return HookInterpreterStatus(
+                available=True,
+                interpreter=status.interpreter,
+                resolved_path=status.resolved_path,
+                resolution_kind=kind,
+                tried=candidates[: idx + 1],
+            )
+    return HookInterpreterStatus(
+        available=False,
+        interpreter=primary,
+        resolution_kind="missing",
+        tried=candidates,
+    )
+
+
+def _tokenize_powershell_head(command: str, max_tokens: int = 2) -> list[str]:
+    """Tokenize up to *max_tokens* leading PowerShell tokens (handling ``&`` and quotes)."""
+    stripped = command.strip()
+    if stripped.startswith("&") and (len(stripped) == 1 or stripped[1].isspace()):
+        stripped = stripped[1:].lstrip()
+    tokens: list[str] = []
+    i = 0
+    n = len(stripped)
+    while i < n and len(tokens) < max_tokens:
+        while i < n and stripped[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        if stripped[i] == "'":
+            i += 1
+            buf: list[str] = []
+            while i < n:
+                if stripped[i] == "'":
+                    if i + 1 < n and stripped[i + 1] == "'":
+                        buf.append("'")
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                buf.append(stripped[i])
+                i += 1
+            tokens.append("".join(buf))
+        elif stripped[i] == '"':
+            i += 1
+            buf = []
+            while i < n:
+                if stripped[i] == "`" and i + 1 < n:
+                    buf.append(stripped[i + 1])
+                    i += 2
+                    continue
+                if stripped[i] == '"':
+                    if i + 1 < n and stripped[i + 1] == '"':
+                        buf.append('"')
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                buf.append(stripped[i])
+                i += 1
+            tokens.append("".join(buf))
+        else:
+            start = i
+            while i < n and not stripped[i].isspace():
+                i += 1
+            tokens.append(stripped[start:i])
+    return tokens
+
+
+def _extract_interpreter_from_command(
+    command: str, *, cmd_quoting: bool = False, powershell_quoting: bool = False
+) -> str | None:
+    """Extract the leading interpreter token (or ``'py -3'``) from a hook command.
+
+    Returns ``None`` when *command* is a portable runtime fallback script
+    (PowerShell ``& { ... }`` or POSIX ``set -- ...``) or cannot be parsed.
+    """
+    stripped = command.strip()
+    if not stripped:
+        return None
+    if stripped.startswith(("& {", "set -- ")):
+        return None
+    if powershell_quoting:
+        tokens = _tokenize_powershell_head(stripped, max_tokens=2)
+    elif cmd_quoting:
+        tokens = []
+        i = 0
+        n = len(stripped)
+        while i < n and len(tokens) < 2:
+            while i < n and stripped[i].isspace():
+                i += 1
+            if i >= n:
+                break
+            if stripped[i] == '"':
+                i += 1
+                buf: list[str] = []
+                while i < n:
+                    if stripped[i] == '"':
+                        if i + 1 < n and stripped[i + 1] == '"':
+                            buf.append('"')
+                            i += 2
+                            continue
+                        i += 1
+                        break
+                    buf.append(stripped[i])
+                    i += 1
+                tokens.append("".join(buf))
+            else:
+                start = i
+                while i < n and not stripped[i].isspace():
+                    i += 1
+                tokens.append(stripped[start:i])
+    else:
+        try:
+            tokens = shlex.split(stripped)
+        except ValueError:
+            return None
+    if not tokens:
+        return None
+    if len(tokens) >= 2 and tokens[0] == "py" and tokens[1] == "-3":
+        return _PY_LAUNCHER_SENTINEL
+    return tokens[0]
+
+
+def _is_portable_copilot_command(command: str) -> bool:
+    """Return True if *command* uses the generated portable Copilot fallback wrapper."""
+    stripped = command.strip()
+    if _is_windows():
+        return stripped.startswith("& {")
+    return stripped.startswith("set -- ")
+
+
+def _opencode_plugin_supports_portable_fallback(source: str) -> bool:
+    """Return True when installed OpenCode plugin source implements portable fallback."""
+    if "function canRunPython(" not in source or "INTERPRETER_ARGS" not in source:
+        return False
+    if _is_windows():
+        return "['python', []]" in source and "['py', ['-3']]" in source
+    return "['python3', []]" in source and "['python', []]" in source
+
+
+def _extract_opencode_fixed_interpreter(source: str) -> str:
+    """Extract the fixed interpreter configured in a legacy or custom OpenCode plugin."""
+    ternary = re.search(
+        r"process\.platform\s*===\s*['\"]win32['\"]\s*\?\s*(['\"])(.*?)\1\s*:\s*(['\"])(.*?)\3",
+        source,
+    )
+    if ternary:
+        return ternary.group(2) if _is_windows() else ternary.group(4)
+    assigned = re.search(r"\bINTERPRETER\s*=\s*(['\"])([^'\"]+)\1", source)
+    if assigned:
+        return assigned.group(2)
+    return "python" if _is_windows() else "python3"
+
+
+def _collect_installed_hook_commands(
+    integration: IntegrationBase, project_root: Path
+) -> list[str]:
+    """Return Specify-owned native hook command strings installed for *integration*."""
+    fmt = getattr(integration, "events_format", "json-nested")
+    config_file = getattr(integration, "events_config_file", None)
+    if not config_file:
+        return []
+    config_path = project_root / config_file
+    if not config_path.is_file():
+        return []
+
+    if fmt in ("json-nested", "json-flat", "copilot-json", "json-root-nested"):
+        try:
+            data = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, json.JSONDecodeError):
+            return []
+        if not isinstance(data, dict):
+            return []
+        groups = data.values() if fmt == "json-root-nested" else (
+            data.get("hooks", {}).values() if isinstance(data.get("hooks"), dict) else ()
+        )
+        commands: list[str] = []
+        for entries in groups:
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                inner = entry.get("hooks")
+                if isinstance(inner, list):
+                    for item in inner:
+                        if isinstance(item, dict) and item.get(_SPECKIT_MARKER) is True:
+                            cmd = item.get("command")
+                            if isinstance(cmd, str):
+                                commands.append(cmd)
+                elif entry.get(_SPECKIT_MARKER) is True:
+                    if fmt == "copilot-json":
+                        key = "powershell" if _is_windows() else "bash"
+                        cmd = entry.get(key)
+                    else:
+                        cmd = entry.get("command")
+                    if isinstance(cmd, str):
+                        commands.append(cmd)
+        return commands
+
+    if fmt == "toml":
+        try:
+            data = tomllib.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            return []
+        hooks_table = data.get("hooks", {})
+        if not isinstance(hooks_table, dict):
+            return []
+        commands = []
+        for groups in hooks_table.values():
+            if not isinstance(groups, list):
+                continue
+            for group in groups:
+                if not isinstance(group, dict):
+                    continue
+                for item in group.get("hooks", []):
+                    if isinstance(item, dict) and item.get("speckit_marker") is True:
+                        cmd = item.get("command")
+                        if isinstance(cmd, str):
+                            commands.append(cmd)
+        return commands
+
+    if fmt == "toml-vibe":
+        try:
+            data = tomllib.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            return []
+        hooks_list = data.get("hooks", [])
+        if not isinstance(hooks_list, list):
+            return []
+        return [
+            item["command"]
+            for item in hooks_list
+            if isinstance(item, dict)
+            and item.get("speckit_marker") is True
+            and isinstance(item.get("command"), str)
+        ]
+
+    return []
+
+
+def has_installed_integration_events(
+    integration: IntegrationBase, project_root: Path
+) -> bool:
+    """Return True if *integration* has active Specify event hooks in *project_root*."""
+    if not integration.supports_events():
+        return False
+    dispatcher = project_root / EVENTS_DISPATCHER_DIR / EVENTS_DISPATCHER_FILENAME
+    if not dispatcher.is_file():
+        return False
+    fmt = getattr(integration, "events_format", "json-nested")
+    if fmt == "ts-plugin":
+        plugin_path = project_root / ".opencode/plugin/speckit-events.ts"
+        config_file = getattr(integration, "events_config_file", None)
+        if not plugin_path.is_file() or not config_file:
+            return False
+        config_path = project_root / config_file
+        if not config_path.is_file():
+            return False
+        try:
+            data = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, json.JSONDecodeError):
+            return False
+        plugins = data.get("plugin", []) if isinstance(data, dict) else []
+        return isinstance(plugins, list) and "./.opencode/plugin/speckit-events.ts" in plugins
+    return bool(_collect_installed_hook_commands(integration, project_root))
+
+
+def check_integration_hook_interpreter(
+    integration: IntegrationBase,
+    project_root: Path,
+    *,
+    inspect_installed: bool = True,
+    allow_probe_untrusted: bool = False,
+) -> HookInterpreterStatus:
+    """Check hook interpreter availability for *integration* in *project_root*.
+
+    Mirrors the runtime resolution behavior of *integration*'s generated hooks:
+    - ``copilot-json`` inspects installed hooks when *inspect_installed* is True
+      and evaluates the portable fallback chain only when the installed hooks
+      use that wrapper (or no hooks are installed yet); legacy fixed commands
+      are validated directly against their recorded interpreter.
+    - ``ts-plugin`` (OpenCode) inspects ``.opencode/plugin/speckit-events.ts``
+      when *inspect_installed* is True and evaluates the portable fallback chain
+      only when the installed plugin implements it (or no plugin is installed
+      yet); legacy plugins are validated against their fixed interpreter.
+    - Single-command-string formats check the interpreter recorded in installed
+      Specify hooks (when *inspect_installed* is True and hooks exist on disk),
+      or otherwise the interpreter selected by ``_resolve_interpreter``.
+    """
+    fmt = getattr(integration, "events_format", "json-nested")
+    status: HookInterpreterStatus | None = None
+    if fmt == "copilot-json":
+        if _is_windows():
+            candidates = (".venv/Scripts/python.exe", "python", _PY_LAUNCHER_SENTINEL)
+            primary = "python"
+        else:
+            candidates = (".venv/bin/python", "python3", "python", _PY_LAUNCHER_SENTINEL)
+            primary = "python3"
+        if inspect_installed:
+            installed_cmds = _collect_installed_hook_commands(integration, project_root)
+            if installed_cmds:
+                has_portable = False
+                fixed_interps: list[str] = []
+                unparseable_cmd: str | None = None
+                for cmd in installed_cmds:
+                    if _is_portable_copilot_command(cmd):
+                        has_portable = True
+                        continue
+                    interp = _extract_interpreter_from_command(
+                        cmd, powershell_quoting=_is_windows()
+                    )
+                    if interp:
+                        if interp not in fixed_interps:
+                            fixed_interps.append(interp)
+                    else:
+                        unparseable_cmd = cmd
+                first_ok: HookInterpreterStatus | None = None
+                for interp in fixed_interps:
+                    checked = check_hook_interpreter(
+                        interp,
+                        project_root,
+                        allow_probe_untrusted=allow_probe_untrusted,
+                    )
+                    if not checked.available:
+                        status = checked
+                        break
+                    if first_ok is None:
+                        first_ok = checked
+                if status is None and unparseable_cmd is not None:
+                    status = HookInterpreterStatus(
+                        available=False,
+                        interpreter=unparseable_cmd.strip(),
+                        resolution_kind="missing",
+                        tried=(),
+                    )
+                if status is None and has_portable:
+                    portable_status = _check_candidate_chain(
+                        candidates,
+                        project_root,
+                        primary=primary,
+                        probe_posix=True,
+                        enumerate_windows_path=True,
+                        allow_probe_untrusted=allow_probe_untrusted,
+                    )
+                    if not portable_status.available or first_ok is None:
+                        status = portable_status
+                if status is None:
+                    status = first_ok
+        if status is None:
+            status = _check_candidate_chain(
+                candidates,
+                project_root,
+                primary=primary,
+                probe_posix=True,
+                enumerate_windows_path=True,
+                allow_probe_untrusted=allow_probe_untrusted,
+            )
+    elif fmt == "ts-plugin":
+        if _is_windows():
+            candidates = (
+                ".venv/Scripts/python.exe",
+                ".venv/bin/python",
+                "python",
+                _PY_LAUNCHER_SENTINEL,
+            )
+            primary = "python"
+        else:
+            candidates = (
+                ".venv/bin/python",
+                ".venv/Scripts/python.exe",
+                "python3",
+                "python",
+            )
+            primary = "python3"
+        use_portable_chain = True
+        fixed_opencode_interp: str | None = None
+        if inspect_installed:
+            plugin_path = project_root / ".opencode/plugin/speckit-events.ts"
+            if plugin_path.is_file():
+                try:
+                    plugin_source = plugin_path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    plugin_source = ""
+                if not _opencode_plugin_supports_portable_fallback(plugin_source):
+                    use_portable_chain = False
+                    fixed_opencode_interp = _extract_opencode_fixed_interpreter(
+                        plugin_source
+                    )
+        if use_portable_chain:
+            status = _check_candidate_chain(
+                candidates,
+                project_root,
+                primary=primary,
+                probe_posix=True,
+                enumerate_windows_path=False,
+                allow_probe_untrusted=allow_probe_untrusted,
+            )
+        else:
+            status = check_hook_interpreter(
+                fixed_opencode_interp or primary,
+                project_root,
+                allow_probe_untrusted=allow_probe_untrusted,
+            )
+    else:
+        if inspect_installed:
+            cmd_quoting = fmt == "toml-vibe" and _is_windows()
+            installed_cmds = _collect_installed_hook_commands(integration, project_root)
+            seen_interps: list[str] = []
+            for cmd in installed_cmds:
+                interp = _extract_interpreter_from_command(cmd, cmd_quoting=cmd_quoting)
+                if interp and interp not in seen_interps:
+                    seen_interps.append(interp)
+            if seen_interps:
+                first_ok = None
+                for interp in seen_interps:
+                    checked = check_hook_interpreter(
+                        interp,
+                        project_root,
+                        allow_probe_untrusted=allow_probe_untrusted,
+                    )
+                    if not checked.available:
+                        status = checked
+                        break
+                    if first_ok is None:
+                        first_ok = checked
+                if status is None:
+                    status = first_ok
+        if status is None:
+            interpreter = _resolve_interpreter(project_root)
+            status = check_hook_interpreter(
+                interpreter,
+                project_root,
+                allow_probe_untrusted=allow_probe_untrusted,
+            )
+
+    if not status.available and status.message is None:
+        return HookInterpreterStatus(
+            available=False,
+            interpreter=status.interpreter,
+            resolved_path=status.resolved_path,
+            resolution_kind=status.resolution_kind,
+            tried=status.tried,
+            message=format_missing_hook_interpreter_message(status, integration.key),
+        )
+    return status
+
+
+def preflight_hook_interpreter(
+    integration: IntegrationBase,
+    project_root: Path,
+    *,
+    required: bool = False,
+    allow_probe_untrusted: bool = False,
+) -> HookInterpreterStatus | None:
+    """Fail fast before agent CLI dispatch when required event hooks lack Python.
+
+    When *required* is ``False`` (the default), runs only if *integration* has
+    active Specify event hooks installed in *project_root*. When *required* is
+    ``True`` (for workflow steps that explicitly depend on hook-delivered
+    behavior such as ``additional_context``), always validates the hook
+    interpreter for an event-capable integration.
+
+    Raises :class:`HookInterpreterError` with an actionable message if the
+    interpreter cannot be resolved.
+    """
+    if not integration.supports_events():
+        return None
+    if not required and not has_installed_integration_events(integration, project_root):
+        return None
+    status = check_integration_hook_interpreter(
+        integration,
+        project_root,
+        allow_probe_untrusted=allow_probe_untrusted,
+    )
+    if not status.available:
+        message = status.message or format_missing_hook_interpreter_message(
+            status, integration.key
+        )
+        raise HookInterpreterError(
+            message, status=status, integration_key=integration.key
+        )
+    return status
+
+
+def _raise_integration_state_check_error(read_error: Any) -> None:
+    """Translate an ``IntegrationReadError`` into a structured ``EventCheckError``."""
+    from ..integration_state import INTEGRATION_JSON, INTEGRATION_STATE_SCHEMA
+
+    kind = read_error.kind
+    detail = read_error.detail
+    details: dict[str, Any] = {"path": INTEGRATION_JSON, "kind": kind}
+    if kind == "decode":
+        suffix = f": {detail}" if detail else ""
+        raise EventCheckError(
+            "invalid_integration_state",
+            f"{INTEGRATION_JSON} contains invalid JSON or is not valid UTF-8{suffix}",
+            details=details,
+        )
+    if kind == "os":
+        suffix = f": {detail}" if detail else ""
+        raise EventCheckError(
+            "integration_state_unreadable",
+            f"Could not read {INTEGRATION_JSON}{suffix}",
+            details=details,
+        )
+    if kind == "not_object":
+        raise EventCheckError(
+            "invalid_integration_state",
+            f"{INTEGRATION_JSON} must contain a JSON object, got {detail}",
+            details=details,
+        )
+    if kind == "schema_too_new":
+        details["schema"] = read_error.schema
+        details["supported_schema"] = INTEGRATION_STATE_SCHEMA
+        raise EventCheckError(
+            "unsupported_integration_schema",
+            (
+                f"{INTEGRATION_JSON} uses integration state schema {read_error.schema}, "
+                f"which is newer than this CLI supports (supported schema: {INTEGRATION_STATE_SCHEMA})"
+            ),
+            details=details,
+        )
+    raise EventCheckError(
+        "invalid_integration_state",
+        f"Could not inspect {INTEGRATION_JSON}",
+        details=details,
+    )
+
+
+def check_project_event_interpreters(
+    project_root: Path,
+    *,
+    integration_key: str | None = None,
+    allow_probe_untrusted: bool = False,
+) -> list[tuple[str, bool, HookInterpreterStatus]]:
+    """Inspect hook interpreter status for installed event-capable integrations.
+
+    When *integration_key* is provided, inspects only that integration (raising
+    :class:`EventCheckError` if unknown or not event-capable). Otherwise reads
+    ``.specify/integration.json`` via the non-rendering state reader (raising
+    :class:`EventCheckError` on malformed or unreadable state) and inspects
+    every installed event-capable integration.
+    """
+    from ..integration_state import installed_integration_keys, try_read_integration_json
+    from ..integrations import get_integration
+
+    if integration_key is not None:
+        integration = get_integration(integration_key)
+        if integration is None:
+            raise EventCheckError(
+                "unknown_integration",
+                f"Unknown integration '{integration_key}'",
+                details={"integration": integration_key},
+            )
+        if not integration.supports_events():
+            raise EventCheckError(
+                "events_not_supported",
+                f"Integration '{integration_key}' does not support runtime events",
+                details={"integration": integration_key},
+            )
+        targets = [integration]
+    else:
+        state, read_error = try_read_integration_json(project_root)
+        if read_error is not None:
+            _raise_integration_state_check_error(read_error)
+        targets = []
+        for key in installed_integration_keys(state or {}):
+            integration = get_integration(key)
+            if integration is not None and integration.supports_events():
+                targets.append(integration)
+
+    results: list[tuple[str, bool, HookInterpreterStatus]] = []
+    for integration in targets:
+        installed = has_installed_integration_events(integration, project_root)
+        status = check_integration_hook_interpreter(
+            integration,
+            project_root,
+            allow_probe_untrusted=allow_probe_untrusted,
+        )
+        results.append((integration.key, installed, status))
+    return results
+
+
 def _resolve_interpreter(project_root: Path) -> str:
     """Resolve a portable Python interpreter for native hook commands (#16).
 
-    Delegates to ``IntegrationBase.resolve_python_interpreter`` so generated
-    commands honor the project venv and never hard-code ``python3`` (which is
-    commonly absent on Windows even when ``py.exe``/``python.exe`` exist).
+    Prefers a project-local ``.venv`` interpreter (relative to *project_root*),
+    then a runnable ``python3`` or ``python`` on ``PATH``. On Windows, falls
+    back to ``py -3`` when ``python3`` and ``python`` are absent or are
+    Microsoft Store stubs. Avoids embedding a host-specific ``sys.executable``
+    path into generated hook configs so ephemeral environments (such as
+    ``uvx``) surface a diagnostic instead of baking in a transient path.
     """
     from ..integrations.base import IntegrationBase
-    return IntegrationBase.resolve_python_interpreter(project_root)
+
+    venv_rel = _find_project_venv_interpreter(project_root)
+    if venv_rel is not None:
+        return venv_rel
+    for name in ("python3", "python"):
+        found = shutil.which(name)
+        if not found:
+            continue
+        if _is_windows():
+            if _is_path_inside_project(found, project_root):
+                if not _check_executable_path_static(Path(found)):
+                    continue
+            elif not IntegrationBase._interpreter_runs(found):
+                continue
+        return name
+    if _is_windows():
+        py_launcher = shutil.which("py")
+        if py_launcher:
+            if _is_path_inside_project(py_launcher, project_root):
+                if _check_executable_path_static(Path(py_launcher)):
+                    return _PY_LAUNCHER_SENTINEL
+            elif _py_launcher_runs(py_launcher):
+                return _PY_LAUNCHER_SENTINEL
+        return "python"
+    return "python3"
 
 
 def _resolve_interpreter_for_target(target_os: str) -> str:
@@ -1195,11 +2398,90 @@ def _resolve_interpreter_for_target(target_os: str) -> str:
     resolution at runtime.
     """
     if target_os == "windows":
-        # Windows: ``python`` is the most portable on PATH; the py launcher
-        # (``py -3``) is the recommended fallback when ``python`` is absent.
+        # Windows: ``python`` is the primary name on PATH; generated PowerShell
+        # hooks also fall back to ``py -3`` when ``python`` is absent or a stub.
         return "python"
-    # POSIX (bash): ``python3`` is universally available.
+    # POSIX (bash): ``python3`` is the primary name; generated POSIX hooks also
+    # fall back to ``.venv/bin/python``, ``python``, and ``py -3``.
     return "python3"
+
+
+def _build_powershell_fallback_command(
+    dispatcher: str, quoted_args: list[str]
+) -> str:
+    """Build a Windows PowerShell 5.1 command with portable Python 3 fallback.
+
+    Resolution order: runnable ``.venv\\Scripts\\python.exe`` → runnable
+    ``python`` on ``PATH`` (skipping Microsoft Store AppExecutionAlias stubs) →
+    runnable ``py -3`` launcher. Probes pipe ``$null`` into stdin and discard
+    output so piped hook JSON reaches the dispatcher untouched, and the
+    dispatcher's exit code is propagated via ``exit $global:LASTEXITCODE``.
+    """
+    arg_list = " ".join([dispatcher, *quoted_args])
+    return (
+        "& { "
+        "$py = $null; $pre = @(); $venv = '.venv\\Scripts\\python.exe'; "
+        "if (Test-Path -LiteralPath $venv -PathType Leaf) { "
+        "& { $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 1; "
+        "try { $null | & $venv '-I' '-S' '-c' 'pass' 1>$null 2>$null } "
+        "catch { $global:LASTEXITCODE = 1 } }; "
+        "if ($global:LASTEXITCODE -eq 0) { $py = $venv } "
+        "}; "
+        "if (-not $py) { "
+        "foreach ($c in @(Get-Command 'python' -All -ErrorAction SilentlyContinue)) { "
+        "& { $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 1; "
+        "try { $null | & $c '-I' '-S' '-c' 'pass' 1>$null 2>$null } "
+        "catch { $global:LASTEXITCODE = 1 } }; "
+        "if ($global:LASTEXITCODE -eq 0) { $py = $c; break } "
+        "} "
+        "}; "
+        "if (-not $py) { "
+        "foreach ($c in @(Get-Command 'py' -All -ErrorAction SilentlyContinue)) { "
+        "& { $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 1; "
+        "try { $null | & $c '-3' '-I' '-S' '-c' 'pass' 1>$null 2>$null } "
+        "catch { $global:LASTEXITCODE = 1 } }; "
+        "if ($global:LASTEXITCODE -eq 0) { $py = $c; $pre = @('-3'); break } "
+        "} "
+        "}; "
+        "if (-not $py) { "
+        "[Console]::Error.WriteLine('Spec Kit hook error: no Python 3 interpreter found "
+        "(tried .venv\\Scripts\\python.exe, python, py -3).'); "
+        "exit 127 "
+        "}; "
+        "$global:LASTEXITCODE = 0; "
+        f"& $py @pre {arg_list}; "
+        "exit $global:LASTEXITCODE "
+        "}"
+    )
+
+
+def _build_posix_fallback_command(
+    dispatcher: str, quoted_args: list[str]
+) -> str:
+    """Build a POSIX ``sh`` command with portable Python 3 fallback.
+
+    Resolution order: runnable regular file ``.venv/bin/python`` → runnable
+    ``python3`` → runnable ``python`` → runnable ``py -3`` (for Git Bash on
+    Windows). Probes close stdin (``</dev/null``) so piped hook JSON reaches
+    the dispatcher intact, and ``exec`` preserves both stdin and the
+    dispatcher's exit code.
+    """
+    arg_list = " ".join([dispatcher, *quoted_args])
+    return (
+        f"set -- {arg_list}; "
+        "_venv=.venv/bin/python; "
+        'if [ -f "$_venv" ] && [ -x "$_venv" ] '
+        '&& "$_venv" -I -S -c pass </dev/null >/dev/null 2>&1; '
+        'then exec "$_venv" "$@"; '
+        "elif command -v python3 >/dev/null 2>&1 "
+        '&& python3 -I -S -c pass </dev/null >/dev/null 2>&1; then exec python3 "$@"; '
+        "elif command -v python >/dev/null 2>&1 "
+        '&& python -I -S -c pass </dev/null >/dev/null 2>&1; then exec python "$@"; '
+        "elif command -v py >/dev/null 2>&1 "
+        '&& py -3 -I -S -c pass </dev/null >/dev/null 2>&1; then exec py -3 "$@"; '
+        "else echo 'Spec Kit hook error: no Python 3 interpreter found "
+        "(tried .venv/bin/python, python3, python, py -3).' >&2; exit 127; fi"
+    )
 
 
 def _native_timeout(integration: IntegrationBase, timeout_seconds: Any) -> int:
@@ -1300,14 +2582,6 @@ def _dispatcher_command(
     shape the agent's hook protocol requires. Plain-passthrough agents
     (Claude/Codex) declare no envelope and get no extra argument.
     """
-    if target_os in ("host", "cmd"):
-        # "cmd" is host-resolved too (venv-aware): it is selected only when
-        # generating on a Windows host for an agent that runs hooks through
-        # cmd.exe (Vibe), and differs from "host" purely in quoting style.
-        interpreter = _resolve_interpreter(project_root)
-    else:
-        interpreter = _resolve_interpreter_for_target(target_os)
-    q_interp = _shell_quote(interpreter, target_os)
     q_command = _shell_quote(command_name, target_os)
     q_event = _shell_quote(event_name, target_os)
     if integration.key == "claude":
@@ -1317,10 +2591,6 @@ def _dispatcher_command(
         dispatcher = '"${CLAUDE_PROJECT_DIR}/' + EVENTS_DISPATCHER_REL + '"'
     else:
         dispatcher = _shell_quote(EVENTS_DISPATCHER_REL, target_os)
-    # C1: PowerShell won't invoke a single-quoted command without the call
-    # operator. Prefix & for the explicit windows target only.
-    prefix = "& " if target_os == "windows" else ""
-    base = f"{prefix}{q_interp} {dispatcher} {q_command} {q_event}"
     # Always emit the timeout (4th positional arg) so the dispatcher's argv
     # parsing stays aligned when an envelope (5th) or native_event (6th)
     # follows. Without it the envelope would land in the timeout slot and
@@ -1331,10 +2601,10 @@ def _dispatcher_command(
     # Gemini/Qwen/Tabnine and would yield 60000 seconds). The buffer is
     # applied to the native hook timeout field (in the adapter formatters)
     # so the agent's outer cap fires after the inner subprocess timeout.
-    base += f" {_shell_quote(str(resolved_timeout), target_os)}"
+    quoted_args = [q_command, q_event, _shell_quote(str(resolved_timeout), target_os)]
     envelope = _context_envelope_for(integration, event_name)
     if envelope:
-        base += f" {_shell_quote(envelope, target_os)}"
+        quoted_args.append(_shell_quote(envelope, target_os))
         # hookSpecificOutput requires the native hookEventName inside the
         # envelope (Qwen's hooks spec marks it mandatory; the Claude Code
         # hooks spec that Gemini/Tabnine/Devin derive from includes it).
@@ -1343,8 +2613,20 @@ def _dispatcher_command(
         if envelope == "hookSpecificOutput":
             native_event = getattr(integration, "CANONICAL_TO_NATIVE", {}).get(event_name, "")
             if native_event:
-                base += f" {_shell_quote(native_event, target_os)}"
-    return base
+                quoted_args.append(_shell_quote(native_event, target_os))
+
+    if target_os == "windows":
+        return _build_powershell_fallback_command(dispatcher, quoted_args)
+    if target_os == "posix":
+        return _build_posix_fallback_command(dispatcher, quoted_args)
+
+    # "host" and "cmd" resolve against the current project/host (venv-aware,
+    # with Windows py -3 fallback) and differ purely in shell quoting style.
+    interpreter = _resolve_interpreter(project_root)
+    q_interp = " ".join(
+        _shell_quote(token, target_os) for token in _interpreter_tokens(interpreter)
+    )
+    return " ".join([q_interp, dispatcher, *quoted_args])
 
 
 def _context_envelope_for(integration: IntegrationBase, canonical_event: str) -> str | None:
@@ -1633,6 +2915,15 @@ def install_integration_events(
             rel = str(config_path.relative_to(project_root))
             manifest.record_existing(rel, ownership="partial")
             created.append(config_path)
+
+    status = check_integration_hook_interpreter(
+        integration, project_root, inspect_installed=False
+    )
+    if not status.available:
+        message = status.message or format_missing_hook_interpreter_message(
+            status, integration.key
+        )
+        print(f"\u26a0\ufe0f  {message}", file=sys.stderr)
 
     return created
 
@@ -2636,6 +3927,6 @@ def _has_marked_entry(groups: Iterable[Any]) -> bool:
 
 def register(app: typer.Typer) -> None:
     """Attach the event command group to the root application."""
-    from . import command_run  # noqa: F401 -- registers handler
+    from . import command_check, command_run  # noqa: F401 -- registers handlers
 
     app.add_typer(event_app, name="event")

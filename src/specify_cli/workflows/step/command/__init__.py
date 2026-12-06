@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import inspect
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from specify_cli.events import HookInterpreterError
 from specify_cli.integrations.base import (
     DispatchSettingsError,
     check_dispatch_settings,
@@ -26,6 +28,10 @@ from specify_cli.workflows.step._dispatch_settings import (
     dispatch_setting_errors,
     dispatch_settings_failure,
     resolve_dispatch_settings,
+)
+from specify_cli.workflows.step._hook_preflight import (
+    check_step_hook_interpreter,
+    hook_preflight_failure,
 )
 
 _DEFAULT_CAPTURE_TIMEOUT = 600
@@ -211,6 +217,7 @@ class CommandStep(StepBase):
                 integration_options,
                 capture_max_bytes=capture_max_bytes,
                 timeout=timeout,
+                step_config=config,
                 **dispatch.settings,
             )
         except DispatchSettingsError as exc:
@@ -222,6 +229,14 @@ class CommandStep(StepBase):
                 error=dispatch_settings_failure(
                     "Command", config, exc, dispatch.sources
                 ),
+            )
+        except HookInterpreterError as exc:
+            output["exit_code"] = 1
+            output["dispatched"] = False
+            return StepResult(
+                status=StepStatus.FAILED,
+                output=output,
+                error=hook_preflight_failure("Command", config, exc),
             )
         except ValueError as exc:
             output["exit_code"] = 1
@@ -290,6 +305,7 @@ class CommandStep(StepBase):
         timeout: float = _DEFAULT_CAPTURE_TIMEOUT,
         reasoning_effort: str | None = None,
         context_size: str | None = None,
+        step_config: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Invoke *command* by name through the integration CLI.
 
@@ -373,6 +389,8 @@ class CommandStep(StepBase):
                     f"integration {integration_key!r} does not support "
                     f"'capture: true'."
                 )
+
+        check_step_hook_interpreter(step_config, impl, project_root)
 
         try:
             return impl.dispatch_command(
