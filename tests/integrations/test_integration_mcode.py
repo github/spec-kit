@@ -76,7 +76,6 @@ class TestMcodeMetadata:
     def test_dispatch_command_uses_full_permission(self, monkeypatch, tmp_path):
         """The real dispatch path must pass the non-interactive permission mode."""
         import subprocess
-        import shutil
         from types import SimpleNamespace
 
         from specify_cli.integrations import get_integration
@@ -88,7 +87,7 @@ class TestMcodeMetadata:
             return SimpleNamespace(returncode=0, stdout="ok", stderr="")
 
         monkeypatch.setattr(subprocess, "run", run)
-        monkeypatch.setattr(shutil, "which", lambda _: None)
+        monkeypatch.setattr("specify_cli.integrations.base.dispatch_which", lambda name: name)
         result = get_integration("mcode").dispatch_command(
             "specify", "Add a health check", project_root=tmp_path, stream=False
         )
