@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NoReturn
 
 import typer
 from rich.markup import escape
@@ -231,6 +231,15 @@ def _parse_integration_options(integration: Any, raw_options: str) -> dict[str, 
     return parsed or None
 
 
+def _exit_preflight_error(integration: Any, action: str, exc: BaseException) -> NoReturn:
+    console.print(
+        f"[red]Error:[/red] Cannot {action} integration "
+        f"'{escape(integration.key)}': {escape(_cli_error_detail(exc))}"
+    )
+    console.print("No files were changed.")
+    raise typer.Exit(1) from exc
+
+
 def _preflight_setup_or_exit(
     integration: Any,
     project_root: Path,
@@ -246,12 +255,21 @@ def _preflight_setup_or_exit(
         )
         return preflight_integration_events(integration, project_root, parsed_options)
     except (ValueError, OSError) as exc:
-        console.print(
-            f"[red]Error:[/red] Cannot {action} integration "
-            f"'{escape(integration.key)}': {escape(_cli_error_detail(exc))}"
-        )
-        console.print("No files were changed.")
-        raise typer.Exit(1) from exc
+        _exit_preflight_error(integration, action, exc)
+
+
+def _preflight_cleanup_or_exit(
+    integration: Any,
+    project_root: Path,
+    manifest: Any,
+    action: str,
+) -> None:
+    """Run shared event cleanup preflight before teardown mutates files."""
+    from ..events import preflight_event_cleanup
+    try:
+        preflight_event_cleanup(integration, project_root, manifest, include_plugin=True)
+    except (ValueError, OSError) as exc:
+        _exit_preflight_error(integration, action, exc)
 
 
 def _resolve_integration_options(

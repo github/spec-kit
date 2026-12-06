@@ -53,6 +53,14 @@ def _anchored(path: str, location: DispatchLocation) -> str:
     return os.path.join(location.cwd, path)
 
 
+def env_key_matches(key: object, name: str, *, os_name: str | None = None) -> bool:
+    """Return True when *key* names *name* under the active platform's casing rules."""
+    if not isinstance(key, str):
+        return False
+    platform_name = os.name if os_name is None else os_name
+    return key == name or (platform_name == "nt" and key.upper() == name.upper())
+
+
 def dispatch_environment(additional_context: str | None) -> dict[str, str]:
     """Copy the environment without inheriting another dispatch's context.
 
@@ -60,9 +68,7 @@ def dispatch_environment(additional_context: str | None) -> dict[str, str]:
     """
     env = dict(os.environ)
     for key in list(env):
-        if key == ADDITIONAL_CONTEXT_ENV or (
-            os.name == "nt" and key.upper() == ADDITIONAL_CONTEXT_ENV
-        ):
+        if env_key_matches(key, ADDITIONAL_CONTEXT_ENV):
             del env[key]
     if additional_context:
         env[ADDITIONAL_CONTEXT_ENV] = additional_context
@@ -89,7 +95,7 @@ def integration_dispatch(
         return
     location = location or capture_dispatch_location()
     env = dispatch_environment(None)
-    path_key = next((key for key in env if key.upper() == "PATH"), None) if os.name == "nt" else "PATH"
+    path_key = next((key for key in env if env_key_matches(key, "PATH")), None)
     original_path = env.get(path_key) if path_key else None
     windows_prepend_cwd = False
     if os.name == "nt" and original_path != "":
@@ -153,7 +159,7 @@ def empty_path_bare_command(command: str) -> bool:
         return False
     if os.name == "nt" and os.path.splitdrive(command)[0]:
         return False
-    key = next((key for key in dispatch.environment if key.upper() == "PATH"), None) if os.name == "nt" else "PATH"
+    key = next((key for key in dispatch.environment if env_key_matches(key, "PATH")), None)
     return key in dispatch.environment and dispatch.environment[key] == ""
 
 
@@ -219,7 +225,7 @@ def dispatch_which(command: str) -> str | None:
             if found is not None:
                 return found
         return None
-    path_key = next((key for key in env if key.upper() == "PATH"), None) if os.name == "nt" else "PATH"
+    path_key = next((key for key in env if env_key_matches(key, "PATH")), None)
     path = env.get(path_key) if path_key else None
     if os.name != "nt":
         if path is None:

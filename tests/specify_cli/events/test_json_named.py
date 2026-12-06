@@ -532,3 +532,34 @@ def test_named_dispatcher_parser_round_trip(tmp_path, monkeypatch, target):
     )
     assert _parse_dispatcher_command(command + " ; echo bad", integration, tmp_path, target_os=target) is None
     assert _parse_dispatcher_command(command, FakeNamedIntegration(), tmp_path, target_os=target) is None
+
+
+def test_load_user_json_with_project_root_handles_missing_and_runtime_error(tmp_path, monkeypatch):
+    from specify_cli.events import _load_user_json
+    from specify_cli.file_helper import FileHelper
+
+    integration = FakeNamedIntegration()
+    assert _load_user_json(integration.events_config_file, project_root=tmp_path) == {}
+
+    manifest = IntegrationManifest(integration.key, tmp_path)
+    install_integration_events(
+        integration, tmp_path, manifest, resolve_events(integration.key, None, tmp_path, None)
+    )
+    (tmp_path / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": integration.key, "installed_integrations": [integration.key]}),
+        encoding="utf-8",
+    )
+
+    original_read = FileHelper.read_text
+
+    def fail_runtime(files, path, *, encoding="utf-8"):
+        if str(path) == integration.events_config_file:
+            raise RuntimeError("Too many levels of symbolic links")
+        return original_read(files, path, encoding=encoding)
+
+    monkeypatch.setattr(FileHelper, "read_text", fail_runtime)
+    assert _load_user_json(integration.events_config_file, project_root=tmp_path) is None
+    assert integration.installed_event_handlers(tmp_path) is None
+    error = context_delivery_error(integration, tmp_path)
+    assert "native events config '.agents/hooks.json' could not be read" in error
+    assert "Fix '.agents/hooks.json' or move it aside" in error

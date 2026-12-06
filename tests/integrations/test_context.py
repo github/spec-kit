@@ -76,3 +76,13 @@ def test_bounded_capture_receives_explicit_environment():
         env={"ONLY_TEST_VALUE": "ok"},
     )
     assert result.stdout == "ok\n"
+
+
+def test_env_key_matches():
+    from specify_cli.integrations._context import env_key_matches
+
+    assert env_key_matches("PATH", "PATH", os_name="posix")
+    assert not env_key_matches("path", "PATH", os_name="posix")
+    assert env_key_matches("path", "PATH", os_name="nt")
+    assert not env_key_matches(123, "PATH", os_name="nt")
+    assert not env_key_matches(None, "PATH", os_name="posix")
