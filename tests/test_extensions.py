@@ -1818,6 +1818,62 @@ class TestExtensionRegistry:
 
         assert ExtensionRegistry(extensions_dir).is_installed("second-ext")
 
+    def test_check_writable_refuses_missing_registry_under_nonlistable_root(
+        self, temp_dir, monkeypatch
+    ):
+        """On Windows a missing registry is created through ``create_bytes``,
+        which needs directory-list access on ``extensions/``; replacing an
+        existing one does not. Modelled portably at the FileHelper boundary
+        with listing denied on the root itself, the preflight refuses the
+        missing registry the save would refuse, writes nothing, and still
+        passes for an existing registry the save can replace."""
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+
+        from specify_cli import file_helper
+        from specify_cli._file_handles import _WindowsFileIdentity
+
+        extensions_dir = temp_dir / "extensions"
+        extensions_dir.mkdir()
+        registry = ExtensionRegistry(extensions_dir)
+
+        @contextmanager
+        def handle(path, *, directory, pin=True, parent=None, traverse=False):
+            if pin and directory and not traverse:
+                raise PermissionError("directory listing denied")
+            yield 123
+
+        def model_windows():
+            monkeypatch.setattr(
+                file_helper, "os", SimpleNamespace(**{**vars(os), "name": "nt"})
+            )
+            monkeypatch.setattr(file_helper, "_windows_handle", handle)
+            monkeypatch.setattr(
+                file_helper, "_windows_file_id",
+                lambda _, **kwargs: _WindowsFileIdentity("fileid128", 1, b"root"),
+            )
+            monkeypatch.setattr(file_helper, "_windows_stat", lambda _: extensions_dir.stat())
+
+        model_windows()
+        with pytest.raises(PermissionError, match="directory listing denied"):
+            registry.add("first-ext", {"version": "1.0.0"})
+        registry.data["extensions"].clear()
+        with pytest.raises(ExtensionError, match="Cannot write extension registry"):
+            registry.check_writable()
+        assert list(extensions_dir.iterdir()) == []
+        monkeypatch.undo()
+
+        registry.add("first-ext", {"version": "1.0.0"})
+        model_windows()
+        registry.check_writable()
+        registry.add("second-ext", {"version": "2.0.0"})
+        monkeypatch.undo()
+
+        assert sorted(p.name for p in extensions_dir.iterdir()) == [
+            ExtensionRegistry.REGISTRY_FILE
+        ]
+        assert ExtensionRegistry(extensions_dir).is_installed("second-ext")
+
     def test_save_refuses_a_symlinked_registry(self, temp_dir):
         """A ``.registry`` symlink is neither written through nor replaced:
         the save is refused and both the link and its target are unchanged."""

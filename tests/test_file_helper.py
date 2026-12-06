@@ -2504,6 +2504,71 @@ def test_check_atomic_write_validates_the_destination(root, link, allow):
     assert sorted(path.name for path in root.iterdir()) == ["alias", "directory", "target"]
 
 
+def test_windows_check_create_requires_parent_listing_like_create_bytes_portably(
+    root, monkeypatch
+):
+    """Exclusive creation pins the parent with directory-list access, which
+    atomic replacement does not need. With listing denied on the root, the
+    creation preflight fails exactly where ``create_bytes`` does, while the
+    atomic-write preflight still passes; nothing is left behind."""
+    active = []
+    listable = [False]
+
+    @contextmanager
+    def handle(path, *, directory, pin=True, parent=None, traverse=False):
+        if pin and directory and not traverse and not listable[0]:
+            raise PermissionError("directory listing denied")
+        active.append((path, pin))
+        try:
+            yield 123
+        finally:
+            assert active.pop() == (path, pin)
+
+    monkeypatch.setattr(file_helper, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    monkeypatch.setattr(file_helper, "_windows_handle", handle)
+    monkeypatch.setattr(
+        file_helper, "_windows_file_id",
+        lambda _, **kwargs: _WindowsFileIdentity("fileid128", 1, b"root"),
+    )
+    monkeypatch.setattr(file_helper, "_windows_stat", lambda _: root.stat())
+    with FileHelper(root) as files:
+        files.check_atomic_write("registry")
+        with pytest.raises(PermissionError, match="directory listing denied"):
+            files.create_bytes("registry", b"x")
+        with pytest.raises(PermissionError, match="directory listing denied"):
+            files.check_create("registry")
+        assert list(root.iterdir()) == []
+        listable[0] = True
+        files.check_create("registry")
+        assert list(root.iterdir()) == []
+        files.create_bytes("registry", b"x")
+    assert sorted(path.name for path in root.iterdir()) == ["registry"]
+    assert active == []
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_check_create_validates_the_destination(root, link, allow):
+    (root / "directory").mkdir()
+    (root / "target").write_bytes(b"x")
+    link(root / "alias", root / "target")
+    link(root / "dangling", root / "absent")
+    with FileHelper(root, allow_symlinks=allow) as files:
+        files.check_create("missing")
+        files.check_create("directory/missing")
+        for existing in ("target", "directory"):
+            with pytest.raises(FileExistsError):
+                files.check_create(existing)
+        for alias in ("alias", "dangling"):
+            with pytest.raises(FileExistsError if allow else SymlinkDeniedError):
+                files.check_create(alias)
+        with pytest.raises(FileNotFoundError):
+            files.check_create("absent-parent/missing")
+    assert sorted(path.name for path in root.iterdir()) == [
+        "alias", "dangling", "directory", "target"
+    ]
+    assert list((root / "directory").iterdir()) == []
+
+
 @pytest.mark.parametrize("failure", ["open", "identity"])
 def test_windows_read_preserves_native_deletion_capability_error(
     root, monkeypatch, failure, windows_victim_read_fd

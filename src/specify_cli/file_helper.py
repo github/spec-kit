@@ -574,8 +574,7 @@ class FileHelper:
         ) as parent:
             yield parent
 
-    def create_bytes(self, path: Path | str, content: bytes, *, mode: int = 0o644) -> None:
-        """Exclusively create a file; never overwrite an existing entry."""
+    def _creation_destination(self, path: Path | str) -> Path:
         destination = self._path(path, allow_missing=True, follow_leaf=False)
         try:
             self._entry_mode(destination)
@@ -583,6 +582,11 @@ class FileHelper:
             pass
         else:
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination))
+        return destination
+
+    def create_bytes(self, path: Path | str, content: bytes, *, mode: int = 0o644) -> None:
+        """Exclusively create a file; never overwrite an existing entry."""
+        destination = self._creation_destination(path)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         flags |= getattr(os, "O_NOFOLLOW", 0)
         with self._creation_directory(destination.parent) as directory:
@@ -647,6 +651,25 @@ class FileHelper:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
         with ExitStack() as staging:
+            fd, stage, parent_fd = self._open_atomic_stage(destination, flags, 0o600, staging)
+            try:
+                os.close(fd)
+            finally:
+                self._unlink_atomic_stage(stage, parent_fd)
+
+    def check_create(self, path: Path | str) -> None:
+        """Check that ``create_bytes`` could create *path*, leaving nothing behind.
+
+        The destination gets the same validation and its parent is anchored
+        the way creation anchors it, which on Windows needs directory-list
+        access that ``write_bytes`` does not. A staging file opened and
+        removed under that anchor shows the parent accepts new entries.
+        """
+        destination = self._creation_destination(path)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        with ExitStack() as staging:
+            staging.enter_context(self._creation_directory(destination.parent))
             fd, stage, parent_fd = self._open_atomic_stage(destination, flags, 0o600, staging)
             try:
                 os.close(fd)

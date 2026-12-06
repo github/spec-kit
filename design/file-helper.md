@@ -279,6 +279,12 @@ descriptor-relative or change their documented concurrency limitations.
   anchoring; they are not banned. Parents must already exist, and the supplied
   mode remains filtered by the process umask. Unsupported anchoring primitives
   fail explicitly rather than falling back to unanchored creation.
+- `check_create(path)` validates a `create_bytes` destination, anchors its
+  parent the same way, and opens and removes a staging file there, leaving
+  nothing behind. Callers use it to refuse an operation before destructive
+  work when the later exclusive creation would fail. On Windows it needs the
+  same directory-list access as `create_bytes`, which `check_atomic_write`
+  does not.
 - `write_bytes(path, content, mode=0o644)` / `write_text(...)` atomically
   create or update files with existing parents. Text variants also accept
   `encoding="utf-8"`. A short, exclusively created sibling stages the write.
