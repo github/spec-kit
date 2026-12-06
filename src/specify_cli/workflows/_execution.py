@@ -24,7 +24,8 @@ from .composition import (
     resolve_target,
     validate_runtime_call,
 )
-from .expressions import evaluate_condition, evaluate_expression
+from .expressions import ExpressionEvaluationError, evaluate_condition, evaluate_expression
+from .expressions.filters import FromJsonError
 
 HALTING = {"paused", "failed", "aborted"}
 EXECUTION_VERSION = 2
@@ -711,7 +712,19 @@ class Execution:
                 # The node keeps its result so resume can retry after reinstalling.
                 error = unknown_step_error(kind)
                 return MissingImplementation(error)
-            result = impl.execute(config, context)
+            try:
+                result = impl.execute(config, context)
+            except FromJsonError:
+                return StepResult(
+                    StepStatus.FAILED,
+                    error="from_json: invalid JSON input",
+                )
+            except ExpressionEvaluationError:
+                # Evaluated inputs can appear in exception details.
+                return StepResult(
+                    StepStatus.FAILED,
+                    error="Expression evaluation failed: check the workflow inputs.",
+                )
             expansion = {}
             if kind == "fan-out":
                 # Definitions belong to the tree, never to JSON result records.

@@ -675,10 +675,8 @@ steps:
         assert payload["status"] == "failed"
         assert payload.get("error")
 
-    def test_run_json_step_exception_reports_failed_run(self, project_dir):
-        # A step that raises (here `from_json` on invalid JSON) also fails the
-        # run: the engine persists `failed` and the error before re-raising, so
-        # stdout must carry that run's payload rather than nothing at all.
+    def test_run_json_expression_error_reports_failed_run(self, project_dir):
+        # A bad expression becomes a failed step and appears in the JSON run.
         wf = self._write_wf(project_dir, self._WF_RAISE, "raise")
         result = self._invoke(project_dir, ["workflow", "run", str(wf), "--json"])
         assert result.exit_code == 1
@@ -714,12 +712,12 @@ steps:
         assert payload["error"] == "shell step crashed"
         assert result.stderr == ""
 
-    def test_run_step_exception_reports_failed_run_in_text(self, project_dir):
+    def test_run_expression_error_reports_failed_run_in_text(self, project_dir):
         wf = self._write_wf(project_dir, self._WF_RAISE, "raise-text")
         result = self._invoke(project_dir, ["workflow", "run", str(wf)])
         assert result.exit_code == 1
-        assert "Workflow failed:" in result.stdout
-        assert "from_json: invalid JSON" in result.stdout
+        assert "Status: failed" in result.stdout
+        assert "Error: from_json: invalid JSON input" in result.stdout
 
     def test_run_json_missing_required_input_is_not_a_run_outcome(
         self, project_dir
