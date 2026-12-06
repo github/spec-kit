@@ -144,6 +144,33 @@ class TestPruneEmptyParents:
             assert outside.is_dir()
         assert outer.is_dir()
 
+    def test_propagates_integration_install_error_from_journal_observer(self, tmp_path):
+        from specify_cli.integrations._file_changes import file_change_observer
+        from specify_cli.integrations.installer import IntegrationInstallError
+
+        root = tmp_path / "project"
+        empty = root / "empty"
+        empty.mkdir(parents=True)
+        nonempty = root / "nonempty"
+        nonempty.mkdir()
+        (nonempty / "keep.txt").write_text("keep", encoding="utf-8")
+
+        def fail_on_change(path, before, removal):
+            raise IntegrationInstallError(f"conflict on {path}")
+
+        token = file_change_observer.set(fail_on_change)
+        try:
+            # Non-empty directories do not trigger before_file_change at all.
+            _prune_empty_parents(root, nonempty, set())
+            assert (nonempty / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+            # Empty directories invoke before_file_change outside ValueError-swallowing catch.
+            with pytest.raises(IntegrationInstallError, match="conflict on"):
+                _prune_empty_parents(root, empty, set())
+            assert empty.is_dir()
+        finally:
+            file_change_observer.reset(token)
+
 
 class TestManifestRecordFile:
     def test_record_file_writes_and_hashes(self, tmp_path):

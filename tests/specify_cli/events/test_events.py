@@ -862,6 +862,45 @@ class TestCopilotAgentStop:
 class TestContextInjectionEnvelopes:
     """C13: context-injection envelope resolution and emission."""
 
+    @pytest.mark.parametrize("inline", [False, True], ids=["delegated", "inline"])
+    def test_plain_output_is_utf8_with_non_utf8_stdout(self, tmp_path, inline):
+        """The agent receives UTF-8 context even when Python defaults to cp1252."""
+        import subprocess
+        import sys
+
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        install_integration_events(
+            ClaudeIntegration(), tmp_path, manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        dispatcher = tmp_path / EVENTS_DISPATCHER_REL
+        cmd_dir = tmp_path / ".specify" / "templates" / "commands"
+        cmd_dir.mkdir(parents=True)
+        (cmd_dir / "boot.md").write_text(
+            "---\ndescription: Boot\nscripts:\n  py: scripts/boot.py\n---\nBody\n",
+            encoding="utf-8",
+        )
+        script_dir = tmp_path / ".specify" / "scripts"
+        script_dir.mkdir(parents=True)
+        (script_dir / "boot.py").write_text(
+            "import sys\nsys.stdout.buffer.write('Größe α'.encode('utf-8'))\n",
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "cp1252"
+        if inline:
+            fake_dir = tmp_path / "_fake"
+            (fake_dir / "specify_cli").mkdir(parents=True)
+            (fake_dir / "specify_cli" / "__init__.py").write_text("", encoding="utf-8")
+            env["PYTHONPATH"] = str(fake_dir)
+        result = subprocess.run(
+            [sys.executable, str(dispatcher), "speckit.boot", "session_start", "60"],
+            input=b"{}", capture_output=True, cwd=tmp_path, env=env,
+        )
+        assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+        assert result.stdout == "Größe α".encode("utf-8")
+
     def test_emit_event_stdout_wrapping(self, capsys):
         from specify_cli.events import _emit_event_stdout
 
@@ -3025,7 +3064,7 @@ class TestNativeEventDirectoryCleanup:
             pytest.skip("Directory links are unavailable")
         probe.unlink()
         hook_dir = tmp_path / ".github/hooks"
-        original = events_module._remove_copilot_entries
+        original = events_module._remove_json_entries
 
         def remove_then_swap(path, **kwargs):
             deleted = original(path, **kwargs)
@@ -3033,7 +3072,7 @@ class TestNativeEventDirectoryCleanup:
             hook_dir.symlink_to(outside, target_is_directory=True)
             return deleted
 
-        monkeypatch.setattr(events_module, "_remove_copilot_entries", remove_then_swap)
+        monkeypatch.setattr(events_module, "_remove_json_entries", remove_then_swap)
         remove_integration_events(integration, tmp_path, manifest)
         assert hook_dir.is_symlink()
         assert user_file.read_text() == "user content"
@@ -3929,3 +3968,153 @@ class TestNonDestructiveRefresh:
         # The pre-existing config was NOT destroyed before the failure
         # (install handles cleanup atomically; refresh no longer pre-strips).
         assert config_path.read_text() == original
+
+
+class TestMalformedHooksPreservation:
+    """Malformed ``hooks`` structures warn and skip without overwriting or deleting."""
+
+    MALFORMED_PAYLOADS = [
+        pytest.param(b'{"hooks": []}', id="hooks-list"),
+        pytest.param(b'{"hooks": null}', id="hooks-null"),
+        pytest.param(b'{"hooks": {"PreToolUse": {"command": "x"}}}', id="entry-not-list"),
+        pytest.param(
+            b'{"hooks": {"PreToolUse": [{"type": "command", "command": "old", "__speckit_event__": true}], "unrelated": {"not": "a list"}}}',
+            id="marked-plus-non-list-sibling",
+        ),
+    ]
+
+    @pytest.mark.parametrize("payload", MALFORMED_PAYLOADS)
+    @pytest.mark.parametrize("integration_cls", [ClaudeIntegration, CursorAgentIntegration])
+    def test_merge_json_fragment_skips_malformed_hooks(
+        self, tmp_path, caplog, payload, integration_cls
+    ):
+        integration = integration_cls()
+        config_path = tmp_path / integration.events_config_file
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_bytes(payload)
+        manifest = IntegrationManifest(integration.key, tmp_path)
+
+        caplog.clear()
+        created = install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"pre_tool_use": [{"command": "speckit.tdd.validate"}]},
+        )
+
+        assert config_path not in created
+        assert config_path.read_bytes() == payload
+        assert integration.events_config_file not in manifest.files
+        assert any(
+            "Malformed 'hooks' structure" in rec.message and str(config_path) in rec.message
+            for rec in caplog.records
+        )
+
+    @pytest.mark.parametrize("payload", MALFORMED_PAYLOADS)
+    @pytest.mark.parametrize("operation", ["remove", "disable"])
+    def test_remove_json_entries_skips_malformed_hooks(
+        self, tmp_path, caplog, payload, operation
+    ):
+        integration = ClaudeIntegration()
+        config_path = tmp_path / integration.events_config_file
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_bytes(payload)
+        manifest = IntegrationManifest(integration.key, tmp_path)
+
+        caplog.clear()
+        if operation == "remove":
+            remove_integration_events(integration, tmp_path, manifest)
+        else:
+            install_integration_events(integration, tmp_path, manifest, {})
+
+        assert config_path.is_file()
+        assert config_path.read_bytes() == payload
+        assert any(
+            "Malformed 'hooks' structure" in rec.message and str(config_path) in rec.message
+            for rec in caplog.records
+        )
+
+
+class TestAtomicEventRemovalPreflight:
+    """remove_integration_events preflights all cleanup targets before mutating hooks."""
+
+    def test_remove_checks_dispatcher_before_stripping_native_hooks(self, tmp_path):
+        from tests.specify_cli.integrations._helpers import _symlink_or_skip
+
+        integration = ClaudeIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"pre_tool_use": [{"command": "speckit.tdd.validate"}]},
+        )
+        config_path = tmp_path / ".claude/settings.json"
+        dispatcher = tmp_path / ".specify/events.py"
+        original_config = config_path.read_bytes()
+
+        outside = tmp_path / "outside.py"
+        outside.write_text("# user\n", encoding="utf-8")
+        dispatcher.unlink()
+        _symlink_or_skip(dispatcher, outside)
+
+        with pytest.raises(ValueError, match=r"\.specify/events\.py"):
+            remove_integration_events(integration, tmp_path, manifest)
+
+        assert config_path.read_bytes() == original_config
+        assert outside.read_text(encoding="utf-8") == "# user\n"
+        assert ".claude/settings.json" in manifest.files
+        assert ".specify/events.py" in manifest.files
+
+    def test_remove_checks_opencode_plugin_before_stripping_config(self, tmp_path):
+        from tests.specify_cli.integrations._helpers import _symlink_or_skip
+
+        integration = OpencodeIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        config_path = tmp_path / "opencode.json"
+        plugin_path = tmp_path / ".opencode/plugin/speckit-events.ts"
+        original_config = config_path.read_bytes()
+
+        outside = tmp_path / "outside.ts"
+        outside.write_text("// external\n", encoding="utf-8")
+        plugin_path.unlink()
+        _symlink_or_skip(plugin_path, outside)
+
+        with pytest.raises(ValueError, match="speckit-events\\.ts"):
+            remove_integration_events(integration, tmp_path, manifest)
+
+        assert config_path.read_bytes() == original_config
+        assert outside.read_text(encoding="utf-8") == "// external\n"
+        assert "opencode.json" in manifest.files
+        assert ".opencode/plugin/speckit-events.ts" in manifest.files
+
+    def test_preflight_event_cleanup_include_plugin_flag(self, tmp_path):
+        from specify_cli.events import preflight_event_cleanup
+        from tests.specify_cli.integrations._helpers import _symlink_or_skip
+
+        integration = OpencodeIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        plugin_path = tmp_path / ".opencode/plugin/speckit-events.ts"
+        outside = tmp_path / "outside.ts"
+        outside.write_text("// external\n", encoding="utf-8")
+        plugin_path.unlink()
+        _symlink_or_skip(plugin_path, outside)
+
+        # include_plugin defaults to False (events-disable path)
+        preflight_event_cleanup(integration, tmp_path, manifest)
+
+        # include_plugin=True (teardown path) rejects the symlinked plugin
+        with pytest.raises(ValueError, match="speckit-events\\.ts"):
+            preflight_event_cleanup(integration, tmp_path, manifest, include_plugin=True)

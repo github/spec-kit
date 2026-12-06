@@ -262,3 +262,52 @@ def test_transaction_reports_schema_upgrade_error_for_newer_integration_state(tm
     decode_message = str(decode_exc.value)
     assert "invalid JSON" in decode_message
     assert "Fix or delete .specify/integration.json, then retry." in decode_message
+
+
+def test_builtin_journal_restores_pruned_empty_parent_directory_and_mode(tmp_path):
+    """Rollback recreates pruned parent directories with their original mode and files."""
+    import sys
+
+    from specify_cli.events import install_integration_events
+    from specify_cli.integrations import _lifecycle
+    from specify_cli.integrations.claude import ClaudeIntegration
+    from specify_cli.integrations.manifest import IntegrationManifest
+
+    project = tmp_path / "project"
+    project.mkdir()
+    integration = ClaudeIntegration()
+    manifest = IntegrationManifest("claude", project)
+    install_integration_events(
+        integration,
+        project,
+        manifest,
+        {"pre_tool_use": [{"command": "speckit.tdd.validate"}]},
+    )
+    manifest.save()
+    (project / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": "claude", "installed_integrations": ["claude"]}),
+        encoding="utf-8",
+    )
+
+    hook_parent = project / ".claude"
+    config_path = hook_parent / "settings.json"
+    if sys.platform != "win32":
+        os.chmod(hook_parent, 0o700)
+    original_bytes = config_path.read_bytes()
+
+    with pytest.raises(OSError, match="disk full"):
+        with _lifecycle.builtin_journal(project, "claude", manifest.files):
+            install_integration_events(
+                integration,
+                project,
+                IntegrationManifest("claude", project),
+                {},
+            )
+            assert not config_path.exists()
+            assert not hook_parent.exists()
+            raise OSError("disk full")
+
+    assert hook_parent.is_dir()
+    if sys.platform != "win32":
+        assert hook_parent.stat().st_mode & 0o777 == 0o700
+    assert config_path.read_bytes() == original_bytes

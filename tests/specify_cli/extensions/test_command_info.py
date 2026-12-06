@@ -28,6 +28,27 @@ class TestExtensionInfoRendering:
     """Rendering tests for ``specify extension info``."""
 
     @pytest.mark.parametrize(
+        ("downloads", "stars", "expected"),
+        [(0, 0, False), (12, 3, True)],
+    )
+    def test_info_omits_unmeasured_statistics(
+        self, capsys, downloads, stars, expected
+    ):
+        from specify_cli.extensions._commands import _print_extension_info
+
+        manager = MagicMock()
+        manager.registry.is_installed.return_value = False
+        ext_info = {
+            "id": "example", "name": "Example", "version": "1.0.0",
+            "description": "Example extension", "_catalog_name": "community",
+            "downloads": downloads, "stars": stars,
+        }
+        _print_extension_info(ext_info, manager)
+        output = capsys.readouterr().out
+        assert ("Statistics:" in output) is expected
+        assert ("Downloads:" in output) is expected
+
+    @pytest.mark.parametrize(
         "downloads",
         [
             "1500",          # plain string: crashed the ``:,`` format

@@ -75,6 +75,9 @@ specify init my-project --integration copilot --preset compliance
 
 ### Environment Variables
 
+For variables used by other parts of Specify, see the
+[environment variables reference](../env-vars.md).
+
 | Variable          | Description                                                              |
 | ----------------- | ------------------------------------------------------------------------ |
 | `SPECKIT_INTEGRATION_DEFAULT` | Override the fallback integration used by `specify init` when `--integration` is omitted (interactive prompt default and non-interactive fallback). Set it to any registered integration key (e.g. `gemini`, `claude`). An unrecognized value is ignored with a warning and the built-in default (`copilot`) is used. An explicit `--integration <key>` always takes precedence. |

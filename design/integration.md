@@ -513,11 +513,14 @@ partial and shared files are preserved by manifest-only uninstall.
 `teardown()` preserves modified tracked files by default; `--force` can remove
 them. Keep agent-specific settings and events consistent with that lifecycle.
 
-`integration install`, `switch` and `upgrade` call
+`init`, `integration install`, `switch` and `upgrade` call
 `preflight_setup(project_root, parsed_options, *, script_type)` before they
 write shared templates, scripts or integration files. Override it to reject a
 setup that would fail partway, raising `ValueError` or `OSError`; the CLI then
-exits with the message and changes nothing. The default accepts every setup. The lifecycle also runs shared event-destination preflight before writes and passes the resolved event map to setup.
+exits with the message and changes nothing. The default accepts every setup. The
+lifecycle also runs shared event-destination preflight before writes and passes
+the resolved event map to setup, and `switch` and `uninstall` preflight outgoing
+event cleanup before teardown mutates or deletes files.
 
 Event cleanup releases only the departing integration's dispatcher claim.
 It deletes `.specify/events.py` only when that integration's current or prior

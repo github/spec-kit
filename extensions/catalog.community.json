@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-01T00:00:00Z",
+  "updated_at": "2026-12-04T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/extensions/catalog.community.json",
   "extensions": {
     "ado": {
@@ -1404,6 +1404,45 @@
       "created_at": "2026-04-11T18:00:00Z",
       "updated_at": "2026-04-11T18:00:00Z"
     },
+    "checkwright": {
+      "name": "Checkwright",
+      "id": "checkwright",
+      "description": "Deterministic gates over your specs and code: broken links, dangling citations, unclosed fences, missing scripts and ticked tasks naming absent files fail CI; a pre-commit hook catches them early.",
+      "author": "Checkwright",
+      "version": "0.67.0",
+      "download_url": "https://github.com/checkwright/checkwright/releases/download/v0.67.0/checkwright-companion-0.67.0.zip",
+      "sha256": "fb8bda605cfdb2f5ff9937b0023af74ea80c64b823261fb303c094bb9aade68f",
+      "repository": "https://github.com/checkwright/checkwright",
+      "homepage": "https://checkwright.dev",
+      "documentation": "https://checkwright.dev/speckit.html",
+      "changelog": "https://github.com/checkwright/checkwright/releases/tag/v0.67.0",
+      "license": "Apache-2.0",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.4.5",
+        "tools": [
+          {
+            "name": "git",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 2,
+        "hooks": 1
+      },
+      "tags": [
+        "quality",
+        "gates",
+        "docs"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-04T00:00:00Z",
+      "updated_at": "2026-12-04T00:00:00Z"
+    },
     "charter": {
       "name": "Charter",
       "id": "charter",
@@ -2098,9 +2137,9 @@
       "id": "docguard",
       "description": "Documentation integrity for AI-assisted repositories: lifecycle registry, drift validation, traceability, safe archival, SARIF/JUnit, MCP, GitHub Actions, and Spec Kit hooks.",
       "author": "raccioly",
-      "version": "0.49.0",
-      "download_url": "https://github.com/raccioly/docguard/releases/download/v0.49.0/spec-kit-docguard-v0.49.0.zip",
-      "sha256": "d9daa012fc95321aac30f5973b2fcd829c8f62338578fa8b5acdac4405205983",
+      "version": "0.51.0",
+      "download_url": "https://github.com/raccioly/docguard/releases/download/v0.51.0/spec-kit-docguard-v0.51.0.zip",
+      "sha256": "9895c77d713f875247a936292e581862b4536014e9b137e2346ba7b7e48508f0",
       "repository": "https://github.com/raccioly/docguard",
       "homepage": "https://www.npmjs.com/package/docguard-cli",
       "documentation": "https://github.com/raccioly/docguard/blob/main/extensions/spec-kit-docguard/README.md",
@@ -2141,7 +2180,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-03-13T00:00:00Z",
-      "updated_at": "2026-11-17T00:00:00Z"
+      "updated_at": "2026-12-02T00:00:00Z"
     },
     "doctor": {
       "name": "Project Health Check",
@@ -6441,15 +6480,15 @@
     "spec-status": {
       "name": "Spec Status",
       "id": "spec-status",
-      "description": "Agent skills that turn spec status output into next actions: review a roadmap (with pm, developer, qa and architect views), explain findings, reconcile recorded statuses with tasks and evidence, unblock dependencies, and check readiness before marking work verified. Proposes changes; applies them only through Spec Kit commands after the user approves each one.",
+      "description": "Agent skills that turn spec status output into next actions: review a roadmap (with pm, developer, qa and architect views), explain findings, reconcile recorded statuses with tasks and evidence, unblock dependencies, check readiness before marking work verified, and reconcile GitHub issues with the roadmap. Proposes changes; applies them only through Spec Kit commands after the user approves each one.",
       "author": "tosin2013",
-      "version": "0.4.1",
-      "download_url": "https://github.com/tosin2013/spec-status/releases/download/v0.4.1/spec-status-extension_0.4.1.zip",
-      "sha256": "75e21767efda8bf9d9307b643d1d1c8dc6450b2467da2393c0d8fb104bfdfb37",
+      "version": "0.6.0",
+      "download_url": "https://github.com/tosin2013/spec-status/releases/download/v0.6.0/spec-status-extension_0.6.0.zip",
+      "sha256": "2f8fc9296df745e5e14b1c6e5e0aa91c24083fadb03d5fc7a232c4a140467629",
       "repository": "https://github.com/tosin2013/spec-status",
       "homepage": "https://github.com/tosin2013/spec-status/tree/main/extensions/spec-status",
       "documentation": "https://github.com/tosin2013/spec-status/blob/main/extensions/spec-status/README.md",
-      "changelog": "https://github.com/tosin2013/spec-status/releases/tag/v0.4.1",
+      "changelog": "https://github.com/tosin2013/spec-status/releases/tag/v0.6.0",
       "license": "Apache-2.0",
       "category": "visibility",
       "effect": "read-write",
@@ -6464,7 +6503,7 @@
         ]
       },
       "provides": {
-        "commands": 6,
+        "commands": 7,
         "hooks": 1
       },
       "tags": [
@@ -6472,13 +6511,14 @@
         "status",
         "review",
         "verification",
-        "spec-alignment"
+        "spec-alignment",
+        "issues"
       ],
       "verified": false,
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-11-12T00:00:00Z",
-      "updated_at": "2026-11-25T00:00:00Z"
+      "updated_at": "2026-12-03T00:00:00Z"
     },
     "speckit-inventory": {
       "name": "Spec Inventory",
@@ -6520,9 +6560,9 @@
       "id": "speckit-superpowers-bridge",
       "description": "Thin orchestrator between Spec Kit design artifacts and Superpowers implementation discipline. Cross-agent; verified for Codex and Claude Code.",
       "author": "lihan3238",
-      "version": "1.3.0",
-      "download_url": "https://github.com/lihan3238/speckit-superpowers-bridge/releases/download/v1.3.0/speckit-superpowers-bridge-v1.3.0.zip",
-      "sha256": "2caba4377f003a6229585f1d559de6dedc1d5654e7f2566dcf9b98462c154525",
+      "version": "1.4.0",
+      "download_url": "https://github.com/lihan3238/speckit-superpowers-bridge/releases/download/v1.4.0/speckit-superpowers-bridge-v1.4.0.zip",
+      "sha256": "a0d31fd8aca13d6eb476567780e372c57091053607838dbd82782e70a5092420",
       "repository": "https://github.com/lihan3238/speckit-superpowers-bridge",
       "homepage": "https://github.com/lihan3238/speckit-superpowers-bridge",
       "documentation": "https://github.com/lihan3238/speckit-superpowers-bridge#readme",
@@ -6552,7 +6592,7 @@
       },
       "provides": {
         "commands": 3,
-        "hooks": 5
+        "hooks": 6
       },
       "tags": [
         "bridge",
@@ -6565,7 +6605,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-05-15T00:00:00Z",
-      "updated_at": "2026-09-29T00:00:00Z"
+      "updated_at": "2026-12-02T00:00:00Z"
     },
     "speckit-utils": {
       "name": "SDD Utilities",
