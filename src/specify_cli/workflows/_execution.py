@@ -24,7 +24,7 @@ from .composition import (
     resolve_target,
     validate_runtime_call,
 )
-from .expressions import evaluate_condition, evaluate_expression
+from .expressions import ExpressionEvaluationError, evaluate_condition, evaluate_expression
 from .expressions.filters import FromJsonError
 
 HALTING = {"paused", "failed", "aborted"}
@@ -718,6 +718,12 @@ class Execution:
                 return StepResult(
                     StepStatus.FAILED,
                     error="from_json: invalid JSON input",
+                )
+            except ExpressionEvaluationError:
+                # Evaluated inputs can appear in exception details.
+                return StepResult(
+                    StepStatus.FAILED,
+                    error="Expression evaluation failed: check the workflow inputs.",
                 )
             expansion = {}
             if kind == "fan-out":

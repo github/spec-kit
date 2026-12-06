@@ -16,6 +16,7 @@ from specify_cli.workflows.engine import (
     WorkflowEngine,
     validate_workflow,
 )
+from specify_cli.workflows.expressions import ExpressionEvaluationError
 
 
 def definition(name, steps, **fields):
@@ -100,6 +101,61 @@ def test_expression_failure_is_a_step_result(
     else:
         assert state.step_results["parse"]["error"] == "from_json: invalid JSON input"
         assert "workflow_failed" not in _logged_events(state)
+
+
+@pytest.mark.parametrize("continue_on_error", [False, True])
+def test_non_json_expression_failure_is_contained(tmp_path, probe, continue_on_error):
+    state = WorkflowEngine(tmp_path).execute(
+        definition(
+            "non-json-expression-error",
+            [
+                {"id": "emit", "type": "probe", "value": 12},
+                {
+                    "id": "invalid",
+                    "type": "probe",
+                    "value": "{{ steps.emit.output.value | length }}",
+                    "continue_on_error": continue_on_error,
+                },
+                {"id": "after", "type": "probe", "value": "continued"},
+            ],
+        )
+    )
+
+    assert state.step_results["invalid"]["status"] == "failed"
+    assert state.status == (
+        RunStatus.COMPLETED if continue_on_error else RunStatus.FAILED
+    )
+    assert probe["after"] == int(continue_on_error)
+
+
+@pytest.mark.parametrize("continue_on_error", [False, True])
+def test_expression_error_keeps_exception_contents_out_of_storage(
+    tmp_path, monkeypatch, continue_on_error
+):
+    private_marker = "fixture-value-outside-workflow-inputs"
+
+    class InvalidExpressionStep(StepBase):
+        type_key = "invalid-expression"
+
+        def execute(self, config, context):
+            raise ExpressionEvaluationError(private_marker)
+
+    monkeypatch.setitem(STEP_REGISTRY, "invalid-expression", InvalidExpressionStep())
+    state = WorkflowEngine(tmp_path).execute(
+        definition(
+            "private-expression-error",
+            [
+                {
+                    "id": "invalid",
+                    "type": "invalid-expression",
+                    "continue_on_error": continue_on_error,
+                },
+            ],
+        )
+    )
+    assert state.step_results["invalid"]["status"] == "failed"
+    for name in ("state.json", "log.jsonl"):
+        assert private_marker not in (state.runs_dir / name).read_text(encoding="utf-8")
 
 
 def test_unrelated_step_value_error_preserves_exception_handling(tmp_path, monkeypatch):
