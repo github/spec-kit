@@ -2010,6 +2010,69 @@ def test_copilot_context_delivery_unreadable_config_requires_repair(tmp_path, co
     assert path.read_text(encoding="utf-8") == content
 
 
+@pytest.mark.parametrize("version", [0, 2, -1, "1", None, True, False, [], {}])
+def test_copilot_context_delivery_invalid_version_requires_repair(
+    tmp_path, context_delivery_install, version
+):
+    from specify_cli.events import context_delivery_error
+
+    copilot = context_delivery_install
+    path = tmp_path / copilot.events_config_file
+    native = json.loads(path.read_text(encoding="utf-8"))
+    native["version"] = version
+    content = json.dumps(native)
+    path.write_text(content, encoding="utf-8")
+
+    assert copilot.installed_event_handlers(tmp_path) is None
+    error = context_delivery_error(copilot, tmp_path)
+    assert "native events config '.github/hooks/speckit.json' could not be read" in error
+    assert "Fix '.github/hooks/speckit.json' or move it aside" in error
+    assert path.read_text(encoding="utf-8") == content
+
+
+@pytest.mark.parametrize("version", [1, 1.0])
+def test_copilot_context_delivery_accepts_version_one(tmp_path, context_delivery_install, version):
+    from specify_cli.events import context_delivery_error
+
+    copilot = context_delivery_install
+    path = tmp_path / copilot.events_config_file
+    native = json.loads(path.read_text(encoding="utf-8"))
+    native["version"] = version
+    path.write_text(json.dumps(native), encoding="utf-8")
+    assert context_delivery_error(copilot, tmp_path) is None
+
+
+def test_copilot_context_delivery_missing_version_requires_upgrade(tmp_path, context_delivery_install):
+    from specify_cli.events import context_delivery_error
+
+    copilot = context_delivery_install
+    path = tmp_path / copilot.events_config_file
+    native = json.loads(path.read_text(encoding="utf-8"))
+    del native["version"]
+    path.write_text(json.dumps(native), encoding="utf-8")
+    error = context_delivery_error(copilot, tmp_path)
+    assert "missing or outdated" in error
+    assert "Run 'specify integration upgrade copilot'." in error
+
+
+def test_copilot_upgrade_with_invalid_hook_version_requires_repair(tmp_path):
+    from specify_cli.events import context_delivery_error
+
+    project = _init_project(tmp_path, "copilot", "--events false")
+    path = project / ".github/hooks/speckit.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"version": 0, "hooks": {}}\n', encoding="utf-8")
+
+    result = _run_in_project(project, ["integration", "upgrade", "copilot", "--integration-options="])
+    assert result.exit_code == 0, result.output
+    content = path.read_text(encoding="utf-8")
+    assert json.loads(content)["version"] == 0
+    assert "sessionStart" in json.loads(content)["hooks"]
+    error = context_delivery_error(get_integration("copilot"), project)
+    assert "Fix '.github/hooks/speckit.json' or move it aside" in error
+    assert path.read_text(encoding="utf-8") == content
+
+
 def test_copilot_context_delivery_missing_config_only_requires_upgrade(tmp_path, context_delivery_install):
     from specify_cli.events import context_delivery_error
 

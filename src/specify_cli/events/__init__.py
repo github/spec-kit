@@ -2638,6 +2638,12 @@ def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path
     hooks = _extract_hooks_dict(existing, project_root / config_file)
     if hooks is None:
         return None
+    if "version" not in existing:
+        # Upgrade can add a missing version, unlike an invalid existing value.
+        return {}
+    version = existing["version"]
+    if isinstance(version, bool) or version != 1:
+        return None
     target = "windows" if os.name == "nt" else "posix"
     field = "powershell" if target == "windows" else "bash"
     result: dict[str, list[str]] = {}

@@ -117,10 +117,10 @@ def _prune_empty_parents(root: Path, parent: Path, stop_dirs: set[Path]) -> None
                     relative = current.relative_to(root_abs)
                     if not relative.parts or ".." in relative.parts:
                         break
-                    entries = files.iterdir(relative)
+                    empty = files.is_empty_dir(relative)
                 except (ValueError, OSError, FileHelperError, RuntimeError):
                     break
-                if entries:
+                if not empty:
                     break
                 before_file_change(current, removal=True)
                 try:

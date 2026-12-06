@@ -409,6 +409,13 @@ class FileHelper:
         destination = self._path(path, allow_missing=True)
         destination.mkdir(parents=parents, exist_ok=exist_ok)
 
+    def is_empty_dir(self, path: Path | str) -> bool:
+        """Check whether a scoped directory contains any entries."""
+        destination = self._path(path)
+        self._require_directory(destination)
+        with os.scandir(destination) as entries:
+            return next(entries, None) is None
+
     def iterdir(
         self, path: Path | str, *, select: Callable[[str], bool] | None = None,
     ) -> tuple[Path, ...]:
