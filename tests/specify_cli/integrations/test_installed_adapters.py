@@ -3145,7 +3145,10 @@ def test_round2_workflow_dispatch_keeps_project_adapter_after_registry_switch(tm
     engine.on_step_start = lambda *args: load_installed_integrations(second)
     calls = []
     original_which = shutil.which
-    monkeypatch.setattr(shutil, "which", lambda name: "/sample-agent-process" if name == "sample-agent-process" else original_which(name))
+    monkeypatch.setattr(
+        shutil, "which",
+        lambda name, **kwargs: "/sample-agent-process" if name == "sample-agent-process" else original_which(name, **kwargs),
+    )
 
     def harmless_process(argv, **kwargs):
         calls.append(argv)
@@ -3220,7 +3223,7 @@ def test_round2_overlapping_dispatch_pins_lazy_imports_and_project_lookup(
     original_which = shutil.which
     monkeypatch.setattr(
         shutil, "which",
-        lambda name: "/sample-agent-process" if name == "sample-agent-process" else original_which(name),
+        lambda name, **kwargs: "/sample-agent-process" if name == "sample-agent-process" else original_which(name, **kwargs),
     )
     calls = []
 
