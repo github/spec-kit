@@ -348,6 +348,31 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             '---\n{\n  description: "foo | #baz",\n    alwaysApply: false\n}\n---\n\n# Rules\n',
             '---\n{\n  description: "foo | #baz",\n    alwaysApply: true\n}\n---\n',
         ),
+        (
+            "---\ndescription:\n  |\n    alwaysApply: true\nalwaysApply: false\n"
+            "---\n\n# Rules\n",
+            "---\ndescription:\n  |\n    alwaysApply: true\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\ndescription:\n  >-\n    alwaysApply: false\nalwaysApply: false\n"
+            "---\n\n# Rules\n",
+            "---\ndescription:\n  >-\n    alwaysApply: false\nalwaysApply: true\n---\n",
+        ),
+        (
+            '---\n{\n  description: "foo: | #baz",\n    alwaysApply: false\n}\n'
+            "---\n\n# Rules\n",
+            '---\n{\n  description: "foo: | #baz",\n    alwaysApply: true\n}\n---\n',
+        ),
+        (
+            '---\n{\n  description: "foo\n  bar: |\n    ",\n    alwaysApply: false\n}\n'
+            "---\n\n# Rules\n",
+            '---\n{\n  description: "foo\n  bar: |\n    ",\n    alwaysApply: true\n}\n'
+            "---\n",
+        ),
+        (
+            '---\n{\n  description: "foo: | #baz"\n}\n---\n\n# Rules\n',
+            '---\n{alwaysApply: true,\n  description: "foo: | #baz"\n}\n---\n',
+        ),
     ],
     ids=[
         "indented-true-only",
@@ -363,6 +388,11 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "comment-with-indicator-false",
         "multiline-quoted-key-missing",
         "flow-mapping-quoted-indicator-false",
+        "standalone-literal-header-true-inside",
+        "standalone-folded-header-false-inside",
+        "flow-mapping-quoted-header-false",
+        "flow-mapping-multiline-quoted-false",
+        "flow-mapping-missing",
     ],
 )
 def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
@@ -383,6 +413,37 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
     content = (repo_b / mdc).read_text(encoding="utf-8")
     assert content == (repo_a / mdc).read_text(encoding="utf-8")
     assert content.startswith(expected_frontmatter)
+
+
+@requires_posix_bash
+@pytest.mark.parametrize(
+    "frontmatter",
+    [
+        "---\ndescription: [Rules\nalwaysApply: false\n---\n",
+        "---\nRules for Cursor\n---\n",
+        "---\n- alwaysApply: false\n---\n",
+    ],
+    ids=["invalid-yaml", "scalar-root", "sequence-root"],
+)
+def test_python_mdc_frontmatter_leaves_unrepairable_matching_bash(
+    tmp_path: Path, frontmatter: str
+) -> None:
+    mdc = ".cursor/rules/specify-rules.mdc"
+    repo_a, repo_b = twin_projects(tmp_path, context_file=mdc)
+    for repo in (repo_a, repo_b):
+        add_plan(repo)
+        target = repo / mdc
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(frontmatter + "\n# Rules\n", encoding="utf-8")
+
+    bash = run_bash(repo_a)
+    py = run_python(repo_b)
+
+    assert_parity(bash, py, repo_a, repo_b)
+    assert "agent-context: unable to set alwaysApply: true" in py.stderr
+    content = (repo_b / mdc).read_text(encoding="utf-8")
+    assert content == (repo_a / mdc).read_text(encoding="utf-8")
+    assert content.startswith(frontmatter + "\n# Rules\n")
 
 
 # ── Plan-path resolution ─────────────────────────────────────────────────────
