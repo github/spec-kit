@@ -234,6 +234,11 @@ descriptor-relative or change their documented concurrency limitations.
   policy. A missing path returns false; regular and special files raise
   `NotADirectoryError`. Denied links and unsupported reparse points retain
   their policy errors rather than appearing absent.
+- `is_empty_dir(path)` validates the selected directory under the helper's link
+  policy, then stops at the first entry. Any entry, including a symlink or
+  special file, makes the directory non-empty; entries are not followed or
+  validated. Like `iterdir`, this is a pathname-based check, not an atomic
+  guarantee that the directory will remain empty before a later operation.
 - `iterdir(path, select=None)` enumerates the selected directory's immediate
   entries in deterministic name order. The optional caller-supplied predicate
   receives each bare name before its entry is inspected. Only included entries
