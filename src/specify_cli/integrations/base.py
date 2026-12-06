@@ -33,6 +33,14 @@ from .._toml_string import escape_toml_basic as _escape_toml_basic
 from .._toml_string import has_illegal_toml_control as _has_illegal_toml_control
 from ..events import install_integration_events, remove_integration_events
 from ._capture import run_captured
+from ._context import (
+    dispatch_probe_options,
+    dispatch_which,
+    empty_path_bare_command,
+    fully_qualified_windows_executable,
+    integration_environment,
+    scoped_dispatch,
+)
 
 if TYPE_CHECKING:
     from .manifest import IntegrationManifest
@@ -211,6 +219,20 @@ def _accepts_keyword(function: Any, name: str) -> bool:
     )
 
 
+def supports_context_delivery(integration: IntegrationBase, event: str) -> bool:
+    """Whether the integration promises context delivery on this event."""
+    from ..events import CONTEXT_DELIVERY_ENVELOPES, context_envelope_for
+
+    declared = integration.context_delivery_events
+    return (
+        isinstance(declared, (set, frozenset))
+        and event in declared
+        and event in getattr(integration, "CANONICAL_TO_NATIVE", {})
+        and context_envelope_for(integration, event) in CONTEXT_DELIVERY_ENVELOPES
+        and _accepts_keyword(integration.dispatch_command, "additional_context")
+    )
+
+
 def _dispatch_setting_supporters(name: str, via: str) -> list[str]:
     from . import INTEGRATION_REGISTRY
     from .installer import dispatch_registry
@@ -361,6 +383,9 @@ class IntegrationBase(ABC):
     Safe integrations must emit no files or use a static, unique agent root
     and command directory. Registry tests enforce these invariants.
     """
+
+    context_delivery_events: frozenset[str] = frozenset()
+    """Canonical events on which non-interactive dispatch delivers context."""
 
     supported_dispatch_settings: frozenset[str] = frozenset()
     """Per-step dispatch settings (``DISPATCH_SETTINGS``) this integration translates.
@@ -690,6 +715,7 @@ class IntegrationBase(ABC):
         """
         return self.build_command_invocation(command_name, args)
 
+    @scoped_dispatch
     def dispatch_command(
         self,
         command_name: str,
@@ -705,6 +731,7 @@ class IntegrationBase(ABC):
         capture_max_bytes: int | None = None,
         reasoning_effort: str | None = None,
         context_size: str | None = None,
+        additional_context: str | None = None,
     ) -> dict[str, Any]:
         """Dispatch a Spec Kit command through this integration's CLI.
 
@@ -740,6 +767,12 @@ class IntegrationBase(ABC):
         settings. When either is passed, :func:`check_dispatch_settings`
         validates it first and only the passed settings are forwarded to
         ``build_exec_args()``, so builders that predate them keep working.
+
+        *additional_context* uses child-only environment transport via
+        ``integration_environment()``; an inherited value is removed when unset.
+        Delivery requires a declaration and an installed hook. Overrides must
+        preserve this isolation. See ``design/integration.md``, "Context
+        delivery for command steps".
 
         Returns a dict with ``exit_code``, ``stdout``, and ``stderr``.
         Raises ``NotImplementedError`` if the integration does not
@@ -781,14 +814,19 @@ class IntegrationBase(ABC):
         # Windows: ``subprocess.run`` calls ``CreateProcess`` which does not
         # consult ``PATHEXT``, so a bare command name like ``cursor-agent``
         # that resolves to ``cursor-agent.cmd`` fails with ``WinError 2``.
-        # Resolve via ``shutil.which`` (which does honor ``PATHEXT``) so
-        # ``.cmd``/``.bat`` shims work transparently.  On POSIX this is a
-        # no-op for absolute paths and a harmless lookup otherwise.
-        resolved = shutil.which(exec_args[0])
+        # Resolve against the same search environment passed to the child,
+        # including PATHEXT on Windows and caller-relative executable paths.
+        resolved = dispatch_which(exec_args[0])
         if resolved:
             exec_args = [resolved, *exec_args[1:]]
+        elif not (
+            empty_path_bare_command(exec_args[0])
+            or fully_qualified_windows_executable(exec_args[0])
+        ):
+            raise FileNotFoundError(f"Integration executable not found: {exec_args[0]}")
 
         cwd = str(project_root) if project_root else None
+        env = integration_environment(additional_context)
 
         if stream:
             # No timeout when streaming — the user sees live output and
@@ -799,6 +837,7 @@ class IntegrationBase(ABC):
                     exec_args,
                     text=True,
                     cwd=cwd,
+                    env=env,
                 )
             except KeyboardInterrupt:
                 return {
@@ -818,6 +857,7 @@ class IntegrationBase(ABC):
                 cwd=cwd,
                 timeout=timeout,
                 max_bytes=capture_max_bytes,
+                env=env,
             ).as_dispatch_result()
 
         result = subprocess.run(
@@ -828,6 +868,7 @@ class IntegrationBase(ABC):
             errors="replace",
             cwd=cwd,
             timeout=timeout,
+            env=env,
         )
         return {
             "exit_code": result.returncode,
@@ -1125,7 +1166,7 @@ class IntegrationBase(ABC):
                 if candidate.exists():
                     return relative
         for name in ("python3", "python"):
-            found = shutil.which(name)
+            found = dispatch_which(name)
             if not found:
                 continue
             # On Windows, python3/python on PATH may be the Microsoft
@@ -1195,6 +1236,7 @@ class IntegrationBase(ABC):
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     timeout=15,
+                    **dispatch_probe_options(),
                 ).returncode
                 == 0
             )
@@ -1425,9 +1467,26 @@ class IntegrationBase(ABC):
         """Remove Specify-authored event entries from native config."""
         remove_integration_events(self, project_root, manifest, force=force)
 
+    def installed_event_handlers(self, project_root: Path) -> dict[str, list[str]] | None:
+        """Report installed canonical handlers, or None if the format cannot be read.
+
+        For context-delivery events (such as ``session_start``), format readers
+        and overrides for formats with native event filters must report a
+        handler only when its native filter permits normal fresh-session
+        dispatch (unfiltered or wildcard, e.g. absent, ``""``, or ``"*"``).
+        """
+        from ..events import _EVENT_HANDLER_READERS
+
+        reader = _EVENT_HANDLER_READERS.get(getattr(self, "events_format", None))
+        return reader(self, project_root) if reader is not None else None
+
     def supports_events(self) -> bool:
         """Return True if this integration supports agent-native events."""
         return bool(getattr(self, "CANONICAL_TO_NATIVE", None) and getattr(self, "events_config_file", None))
+
+    # Native hook commands normally run from the project root. Set this when
+    # the agent instead runs them from the native config file's directory.
+    events_cwd_is_config_dir: bool = False
 
     # Context-injection envelope for hook stdout, keyed by canonical event
     # (with "*" as the fallback). Not every agent injects a hook's plain-text
@@ -1437,6 +1496,7 @@ class IntegrationBase(ABC):
     #   "hookSpecificOutput" → {"hookSpecificOutput": {"additionalContext": ...}}
     #   "additionalContext"  → {"additionalContext": ...}   (top-level, Copilot)
     #   "additional_context" → {"additional_context": ...}  (top-level, Cursor)
+    #   "injectSteps"        → {"injectSteps": [{"systemMessage": {"systemMessage": ...}}]}
     #   "suppress"           → emit nothing (strict-JSON agents on events whose
     #                          output can't be used)
     # Absent (no matching key and no "*") → plain stdout passthrough

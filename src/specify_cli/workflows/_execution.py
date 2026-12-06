@@ -375,6 +375,7 @@ def child_context_for_call(parent, binding, definition):
     return StepContext(
         inputs=binding["inputs"],
         project_root=parent.project_root,
+        dispatch_location=parent.dispatch_location,
         run_id=parent.run_id,
         is_resume=parent.is_resume,
         inside_fan_out=parent.inside_fan_out,

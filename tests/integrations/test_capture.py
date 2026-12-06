@@ -234,7 +234,7 @@ class TestRunCaptured:
         self, monkeypatch
     ):
         class InterruptedSetup:
-            def __init__(self, args, cwd):
+            def __init__(self, args, cwd, env=None):
                 raise KeyboardInterrupt
 
         monkeypatch.setattr(_capture, "_ProcessTree", InterruptedSetup)

@@ -972,6 +972,35 @@ class FileHelper:
                 else:
                     os.unlink(selected.path.name, dir_fd=selected_parent)
 
+    def _require_rmdir_directory(self, path: Path, mode: int) -> None:
+        if stat.S_ISLNK(mode):
+            if not self.allow_symlinks:
+                raise SymlinkDeniedError(f"Refusing to delete symlink: {path}")
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path))
+        if stat.S_ISREG(mode):
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path))
+        if not stat.S_ISDIR(mode):
+            raise UnsupportedPathError(f"Unsupported filesystem object: {path}")
+
+    def rmdir(self, path: Path | str) -> None:
+        """Remove an empty directory without unlinking files or leaf links."""
+        with self._deletion_root() as root:
+            destination = self._path(path, follow_leaf=False, root_handle=root)
+            if destination == self._canonical_root:
+                raise FileHelperError(f"Refusing to delete the established root: {self.root}")
+            with self._deletion_directory(destination.parent, root=root) as parent:
+                if isinstance(parent, int):
+                    self._require_rmdir_directory(
+                        destination, self._deletion_entry_mode(destination, parent=parent)
+                    )
+                    os.rmdir(destination.name, dir_fd=parent)
+                else:
+                    with _windows_entry(parent.handle, destination.name, deleting=True) as handle:
+                        self._require_rmdir_directory(
+                            destination, self._windows_entry_mode(handle, destination)
+                        )
+                        _windows_delete(handle)
+
     def delete(self, path: Path | str, *, recursive: bool = False) -> None:
         """Delete an entry; recursive deletion never follows descendant links."""
         with self._deletion_root() as root:
