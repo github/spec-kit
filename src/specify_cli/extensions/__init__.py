@@ -892,14 +892,20 @@ class ExtensionRegistry:
 
         Callers that remove or write extension files before saving run this
         first, so a refused save cannot strand an entry whose files are gone.
-        Atomic replacement creates a sibling staging file, so the directory
-        must accept new entries; ``check_atomic_write`` opens and removes a
-        stage the way the save does. A missing directory passes: saving
-        creates it.
+        The check follows the path the save will take. An existing registry
+        is replaced atomically through a sibling staging file, so
+        ``check_atomic_write`` opens and removes a stage the way the save
+        does. A missing registry is created exclusively, which on Windows
+        also needs directory-list access on the registry directory, so
+        ``check_create`` anchors that directory the way creation does. A
+        missing directory passes: saving creates it.
         """
         try:
             with self._registry_files() as files:
-                files.check_atomic_write(self.REGISTRY_FILE)
+                if self._existing_mode(files) is None:
+                    files.check_create(self.REGISTRY_FILE)
+                else:
+                    files.check_atomic_write(self.REGISTRY_FILE)
         except FileNotFoundError:
             pass
         except OSError as exc:
