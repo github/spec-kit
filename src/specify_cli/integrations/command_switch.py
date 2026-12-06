@@ -16,7 +16,7 @@ from ..integration_state import (
 )
 from ._commands import integration_app
 from ._lifecycle import external_lifecycle, lifecycle_owns_rollback, lifecycle_success
-from ._helpers import _MANIFEST_READ_ERRORS, _SharedTemplateRefreshError, _clear_init_options_for_integration, _cli_error_detail, _cli_phase_label, _get_speckit_version, _preflight_setup_or_exit, _read_integration_json, _register_extensions_for_agent, _register_presets_for_agent, _remove_integration_json, _resync_manifest_after_registration, _resolve_integration_options, _resolve_script_type, _set_default_integration, _set_default_integration_or_exit, _snapshot_manifest_before_registration, _unregister_extensions_for_agent, _unregister_presets_for_agent, _write_integration_json
+from ._helpers import _MANIFEST_READ_ERRORS, _SharedTemplateRefreshError, _clear_init_options_for_integration, _cli_error_detail, _cli_phase_label, _get_speckit_version, _preflight_cleanup_or_exit, _preflight_setup_or_exit, _read_integration_json, _register_extensions_for_agent, _register_presets_for_agent, _remove_integration_json, _resync_manifest_after_registration, _resolve_integration_options, _resolve_script_type, _set_default_integration, _set_default_integration_or_exit, _snapshot_manifest_before_registration, _unregister_extensions_for_agent, _unregister_presets_for_agent, _write_integration_json
 
 
 def _missing_required_options(integration, parsed_options) -> list[str]:
@@ -161,7 +161,7 @@ def integration_switch(
         )
         console.print("No files were changed.")
         raise typer.Exit(1)
-    _preflight_setup_or_exit(
+    events_map = _preflight_setup_or_exit(
         target_integration,
         project_root,
         target_parsed_options,
@@ -175,7 +175,6 @@ def integration_switch(
         manifest_path = project_root / ".specify" / "integrations" / f"{installed_key}.manifest.json"
 
         if current_integration and manifest_path.exists():
-            console.print(f"Uninstalling current integration: [cyan]{installed_key}[/cyan]")
             try:
                 old_manifest = IntegrationManifest.load(installed_key, project_root)
             except _MANIFEST_READ_ERRORS as exc:
@@ -186,6 +185,13 @@ def integration_switch(
                     f"run [cyan]specify integration uninstall {installed_key}[/cyan], then retry."
                 )
                 raise typer.Exit(1)
+            _preflight_cleanup_or_exit(
+                current_integration,
+                project_root,
+                old_manifest,
+                "switch from",
+            )
+            console.print(f"Uninstalling current integration: [cyan]{installed_key}[/cyan]")
             removed, skipped = current_integration.teardown(
                 project_root, old_manifest, force=force,
             )
@@ -301,13 +307,6 @@ def integration_switch(
         target_integration.key, project_root, version=_get_speckit_version()
     )
 
-    from ..events import resolve_events
-    events_map = resolve_events(
-        target_integration.key,
-        target_integration.config,
-        project_root,
-        target_parsed_options,
-    )
     try:
         target_integration.setup(
             project_root, manifest,

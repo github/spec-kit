@@ -4832,3 +4832,188 @@ def test_temporary_directory_propagates_cleanup_failure_after_success(root, monk
         with pytest.raises(PermissionError, match="cleanup failed"):
             with files.temporary_directory("."):
                 monkeypatch.setattr(FileHelper, "delete", fail_cleanup)
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_rmdir_removes_only_empty_directories(root, link, allow):
+    (root / "empty").mkdir()
+    (root / "nonempty/child").mkdir(parents=True)
+    (root / "regular").write_text("keep")
+    (root / "target-dir").mkdir()
+    leaf_link = link(root / "leaf-link", root / "target-dir")
+    (root / "real-parent/nested").mkdir(parents=True)
+    parent_link = link(root / "parent-link", root / "real-parent")
+
+    with FileHelper(root, allow_symlinks=allow) as files:
+        files.rmdir("empty")
+        assert not (root / "empty").exists()
+
+        with pytest.raises(FileHelperError, match="established root"):
+            files.rmdir(".")
+
+        with pytest.raises(FileNotFoundError):
+            files.rmdir("missing")
+
+        with pytest.raises(OSError):
+            files.rmdir("nonempty")
+        assert (root / "nonempty/child").is_dir()
+
+        with pytest.raises(NotADirectoryError):
+            files.rmdir("regular")
+        assert (root / "regular").read_text() == "keep"
+
+        expected_leaf_error = NotADirectoryError if allow else SymlinkDeniedError
+        with pytest.raises(expected_leaf_error):
+            files.rmdir("leaf-link")
+        assert leaf_link.is_symlink()
+        assert (root / "target-dir").is_dir()
+
+        if allow:
+            files.rmdir("parent-link/nested")
+            assert parent_link.is_symlink()
+            assert not (root / "real-parent/nested").exists()
+        else:
+            with pytest.raises(SymlinkDeniedError):
+                files.rmdir("parent-link/nested")
+            assert (root / "real-parent/nested").is_dir()
+
+
+@pytest.mark.parametrize("allow", [False, True])
+@pytest.mark.parametrize("replacement", ["file", "symlink"])
+@pytest.mark.parametrize("stage", ["after_path", "after_mode"])
+def test_rmdir_preserves_replacement_at_mutation_time(root, link, monkeypatch, allow, replacement, stage):
+    if stage == "after_mode" and os.name == "nt":
+        pytest.skip("POSIX descriptor-relative rmdir race boundary")
+    victim = root / "victim"
+    victim.mkdir()
+    target_dir = root / "target-dir"
+    target_dir.mkdir()
+    if replacement == "symlink":
+        probe = root / "probe-link"
+        link(probe, target_dir)
+        probe.unlink()
+
+    swapped = False
+
+    def swap():
+        nonlocal swapped
+        swapped = True
+        victim.rmdir()
+        if replacement == "file":
+            victim.write_text("keep")
+        else:
+            victim.symlink_to(target_dir, target_is_directory=True)
+
+    if stage == "after_path":
+        original_path = FileHelper._path
+
+        def swap_after_path(self, path, *args, **kwargs):
+            resolved = original_path(self, path, *args, **kwargs)
+            if not swapped and kwargs.get("root_handle") is not None and resolved == victim:
+                swap()
+            return resolved
+
+        monkeypatch.setattr(FileHelper, "_path", swap_after_path)
+        expected = (
+            NotADirectoryError
+            if replacement == "file" or allow
+            else SymlinkDeniedError
+        )
+    else:
+        original_mode = FileHelper._deletion_entry_mode
+
+        def swap_after_mode(self, path, **kwargs):
+            mode = original_mode(self, path, **kwargs)
+            if not swapped and path == victim:
+                swap()
+            return mode
+
+        monkeypatch.setattr(FileHelper, "_deletion_entry_mode", swap_after_mode)
+        expected = NotADirectoryError
+
+    with FileHelper(root, allow_symlinks=allow) as files:
+        with pytest.raises(expected):
+            files.rmdir("victim")
+
+    assert swapped
+    if replacement == "file":
+        assert victim.is_file()
+        assert victim.read_text() == "keep"
+    else:
+        assert victim.is_symlink()
+        assert target_dir.is_dir()
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_windows_rmdir_validates_opened_leaf_handle_portably(
+    root, link, monkeypatch, windows_delete_model, allow
+):
+    (root / "empty").mkdir()
+    (root / "regular").write_text("keep")
+    (root / "target-dir").mkdir()
+    leaf_link = link(root / "leaf-link", root / "target-dir")
+    (root / "swapped").mkdir()
+    (root / "junction").mkdir()
+
+    @contextmanager
+    def handle(path, *, directory, pin=True, parent=None):
+        assert directory
+        with windows_delete_model.opened(path, parent=parent) as value:
+            yield value
+
+    deleted_paths = []
+    original_remove = windows_delete_model.remove
+
+    def record_remove(value):
+        deleted_paths.append(windows_delete_model.locations[value])
+        original_remove(value)
+
+    original_mode = file_helper._windows_mode
+
+    def mode_with_junction(value):
+        if windows_delete_model.locations[value] == root / "junction":
+            raise OSError(errno.ELOOP, "Unsupported Windows reparse point")
+        return original_mode(value)
+
+    monkeypatch.setattr(file_helper, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    monkeypatch.setattr(file_helper, "_windows_handle", handle)
+    monkeypatch.setattr(
+        file_helper, "_windows_file_id",
+        lambda *args, **kwargs: _WindowsFileIdentity("fileid128", 1, b"\x01" * 16),
+    )
+    monkeypatch.setattr(file_helper, "_windows_stat", lambda _: root.stat())
+    monkeypatch.setattr(file_helper, "_windows_delete", record_remove)
+    monkeypatch.setattr(file_helper, "_windows_mode", mode_with_junction)
+
+    with FileHelper(root, allow_symlinks=allow) as files:
+        files.rmdir("empty")
+        assert deleted_paths == [root / "empty"]
+
+        with pytest.raises(NotADirectoryError):
+            files.rmdir("regular")
+        assert (root / "regular").read_text() == "keep"
+
+        expected_leaf_error = NotADirectoryError if allow else SymlinkDeniedError
+        with pytest.raises(expected_leaf_error):
+            files.rmdir("leaf-link")
+        assert leaf_link.is_symlink()
+        assert (root / "target-dir").is_dir()
+
+        with pytest.raises(UnsupportedPathError):
+            files.rmdir("junction")
+        assert (root / "junction").is_dir()
+
+        original_path = FileHelper._path
+
+        def swap_after_path(self, path, *args, **kwargs):
+            resolved = original_path(self, path, *args, **kwargs)
+            if kwargs.get("root_handle") is not None and resolved == root / "swapped":
+                resolved.rmdir()
+                resolved.write_text("replaced")
+            return resolved
+
+        monkeypatch.setattr(FileHelper, "_path", swap_after_path)
+        with pytest.raises(NotADirectoryError):
+            files.rmdir("swapped")
+        assert (root / "swapped").read_text() == "replaced"
+        assert deleted_paths == [root / "empty"]

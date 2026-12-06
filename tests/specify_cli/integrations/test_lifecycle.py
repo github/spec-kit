@@ -229,3 +229,85 @@ def test_builtin_journal_removes_a_new_directory_whose_pending_write_never_lande
             raise OSError("disk full")
 
     assert sorted(path.name for path in project.iterdir()) == ["README.md"]
+
+
+def test_transaction_reports_schema_upgrade_error_for_newer_integration_state(tmp_path):
+    """_lifecycle._transaction must report a non-empty schema upgrade error on schema_too_new."""
+    from specify_cli.integrations import _lifecycle, installer
+
+    project = tmp_path / "project"
+    specify_dir = project / ".specify"
+    specify_dir.mkdir(parents=True)
+    state_path = specify_dir / "integration.json"
+    state_path.write_text(
+        json.dumps({"integration_state_schema": 99, "integration": "claude"}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(installer.IntegrationInstallError) as exc_info:
+        with _lifecycle._transaction(project, "claude", None, {}):
+            pass
+
+    message = str(exc_info.value)
+    assert "unsupported schema 99" in message
+    assert "supported schema: 1" in message
+    assert "upgrade Spec Kit" in message
+    assert "delete" not in message.lower()
+
+    state_path.write_text("{", encoding="utf-8")
+    with pytest.raises(installer.IntegrationInstallError) as decode_exc:
+        with _lifecycle._transaction(project, "claude", None, {}):
+            pass
+
+    decode_message = str(decode_exc.value)
+    assert "invalid JSON" in decode_message
+    assert "Fix or delete .specify/integration.json, then retry." in decode_message
+
+
+def test_builtin_journal_restores_pruned_empty_parent_directory_and_mode(tmp_path):
+    """Rollback recreates pruned parent directories with their original mode and files."""
+    import sys
+
+    from specify_cli.events import install_integration_events
+    from specify_cli.integrations import _lifecycle
+    from specify_cli.integrations.claude import ClaudeIntegration
+    from specify_cli.integrations.manifest import IntegrationManifest
+
+    project = tmp_path / "project"
+    project.mkdir()
+    integration = ClaudeIntegration()
+    manifest = IntegrationManifest("claude", project)
+    install_integration_events(
+        integration,
+        project,
+        manifest,
+        {"pre_tool_use": [{"command": "speckit.tdd.validate"}]},
+    )
+    manifest.save()
+    (project / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": "claude", "installed_integrations": ["claude"]}),
+        encoding="utf-8",
+    )
+
+    hook_parent = project / ".claude"
+    config_path = hook_parent / "settings.json"
+    if sys.platform != "win32":
+        os.chmod(hook_parent, 0o700)
+    original_bytes = config_path.read_bytes()
+
+    with pytest.raises(OSError, match="disk full"):
+        with _lifecycle.builtin_journal(project, "claude", manifest.files):
+            install_integration_events(
+                integration,
+                project,
+                IntegrationManifest("claude", project),
+                {},
+            )
+            assert not config_path.exists()
+            assert not hook_parent.exists()
+            raise OSError("disk full")
+
+    assert hook_parent.is_dir()
+    if sys.platform != "win32":
+        assert hook_parent.stat().st_mode & 0o777 == 0o700
+    assert config_path.read_bytes() == original_bytes
