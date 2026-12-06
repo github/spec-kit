@@ -32,7 +32,7 @@ import yaml
 import typer
 
 from ..file_helper import FileHelper, FileHelperError, SymlinkDeniedError
-from ..integrations._context import ADDITIONAL_CONTEXT_ENV
+from ..integrations._context import ADDITIONAL_CONTEXT_ENV, env_key_matches
 from ..integrations._file_changes import unlink as _unlink_file, write_text as _write_text
 
 if TYPE_CHECKING:
@@ -2622,9 +2622,9 @@ def _copilot_cwd_is_root(cwd: Any, project_root: Path) -> bool:
     if not isinstance(cwd, str) or not cwd or "\x00" in cwd:
         return False
     cwd_path = Path(cwd)
-    if not cwd_path.is_absolute():
-        return not cwd_path.drive and not cwd_path.root and cwd_path.parts == ()
-    return cwd_path == project_root.absolute()
+    if cwd_path.is_absolute():
+        return cwd_path == project_root.absolute()
+    return not cwd_path.drive and not cwd_path.root and cwd_path.parts == ()
 
 
 def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]] | None:
@@ -2632,42 +2632,30 @@ def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
         return {}
-    try:
-        with FileHelper(project_root) as files:
-            existing = json.loads(files.read_text(config_file, encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (FileHelperError, RuntimeError):
+    existing = _load_user_json(config_file, project_root=project_root)
+    if existing is None:
         return None
-    except (OSError, ValueError) as exc:
-        logger.warning(
-            "Could not read or parse %s (it may be unreadable, contain JSONC "
-            "comments, or be malformed); "
-            "skipping event-config merge to preserve user content.",
-            project_root / config_file,
-        )
-        logger.debug("Read/parse error detail: %s", exc)
+    hooks = _extract_hooks_dict(existing, project_root / config_file)
+    if hooks is None:
         return None
-    if not isinstance(existing, dict):
-        logger.warning("%s is not a JSON object; skipping event-config merge.", project_root / config_file)
-        return None
-    hooks = existing.get("hooks", {})
-    if not isinstance(hooks, dict):
-        return {}
     target = "windows" if os.name == "nt" else "posix"
     field = "powershell" if target == "windows" else "bash"
     result: dict[str, list[str]] = {}
     for canonical, native in getattr(integration, "CANONICAL_TO_NATIVE", {}).items():
-        entries = hooks.get(native, [])
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
+        for entry in hooks.get(native, []):
             if not isinstance(entry, dict) or entry.get(_SPECKIT_MARKER) is not True:
                 continue
             if entry.get("type", "command") != "command":
                 continue
             if "cwd" in entry and not _copilot_cwd_is_root(entry["cwd"], project_root):
                 continue
+            if "env" in entry:
+                env = entry["env"]
+                if not isinstance(env, dict) or any(
+                    env_key_matches(key, ADDITIONAL_CONTEXT_ENV, os_name=os.name)
+                    for key in env
+                ):
+                    continue
             command = entry.get(field)
             if not isinstance(command, str):
                 continue

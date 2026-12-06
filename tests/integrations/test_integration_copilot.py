@@ -28,6 +28,13 @@ from specify_cli.workflows.base import RunStatus, StepContext, StepStatus
 from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
 from specify_cli.workflows.step.command import CommandStep
 from specify_cli.workflows.step.prompt import PromptStep
+from tests.conftest import strip_ansi
+from tests.specify_cli.integrations._helpers import (
+    _init_project,
+    _run_in_project,
+    _symlink_or_skip,
+    _tree,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -1692,8 +1699,6 @@ class TestCopilotDispatchSettings:
 @pytest.mark.parametrize("action", ["install", "switch", "upgrade"])
 @pytest.mark.parametrize("case", ["default", "disabled-present", "disabled-absent", "disabled-dangling", "empty-override"])
 def test_copilot_hook_preflight_with_symlinked_directory(tmp_path, action, case):
-    from tests.specify_cli.integrations._helpers import _init_project, _run_in_project, _symlink_or_skip, _tree
-
     if action in ("install", "switch"):
         project = _init_project(tmp_path, "claude")
         if action == "install":
@@ -1751,55 +1756,10 @@ def test_copilot_hook_preflight_with_symlinked_directory(tmp_path, action, case)
     assert _tree(outside) == before_outside
 
 
-def test_copilot_hook_preflight_rejects_symlinked_dispatcher(tmp_path):
-    from tests.specify_cli.integrations._helpers import _init_project, _run_in_project, _symlink_or_skip, _tree
-
-    project = _init_project(tmp_path, "copilot", "--events false")
-    outside = tmp_path / "outside.py"
-    outside.write_bytes(b"# outside\n")
-    _symlink_or_skip(project / ".specify/events.py", outside)
-    (project / ".specify/templates/plan-template.md").write_text("local template\n", encoding="utf-8")
-    before = _tree(project)
-
-    result = _run_in_project(project, ["integration", "upgrade", "copilot", "--force", "--integration-options="])
-
-    assert result.exit_code == 1, result.output
-    assert _tree(project) == before
-    assert outside.read_bytes() == b"# outside\n"
-    assert "No files were changed." in result.output
-
-
-def test_copilot_hook_preflight_rejects_owned_symlinked_dispatcher_on_disable(tmp_path):
-    from tests.specify_cli.integrations._helpers import _init_project, _run_in_project, _symlink_or_skip, _tree
-
-    project = _init_project(tmp_path, "copilot")
-    sibling = tmp_path / "sibling.py"
-    sibling.write_bytes(b"# benign sibling\n")
-    dispatcher = project / ".specify/events.py"
-    dispatcher.unlink()
-    _symlink_or_skip(dispatcher, sibling)
-    (project / ".github/skills/speckit-plan/SKILL.md").write_text("local skill\n", encoding="utf-8")
-    before = _tree(project)
-
-    result = _run_in_project(
-        project,
-        ["integration", "upgrade", "copilot", "--force", "--integration-options=--events false"],
-    )
-
-    assert result.exit_code == 1, result.output
-    assert _tree(project) == before
-    assert sibling.read_bytes() == b"# benign sibling\n"
-    assert (project / ".github/hooks/speckit.json").is_file()
-    output = " ".join(result.output.replace("\\", "/").split())
-    assert ".specify/events.py" in output
-    assert "No files were changed." in output
-
-
 @pytest.mark.parametrize("case", ["unowned", "referenced"])
 def test_copilot_hook_preflight_allows_preserved_symlinked_dispatcher_on_disable(tmp_path, case):
     from specify_cli.events import EVENTS_DISPATCHER_REL, install_integration_events
     from specify_cli.integrations.claude import ClaudeIntegration
-    from tests.specify_cli.integrations._helpers import _init_project, _run_in_project, _symlink_or_skip
 
     if case == "unowned":
         project = _init_project(tmp_path, "copilot", "--events false")
@@ -1841,6 +1801,60 @@ def test_copilot_hook_preflight_allows_preserved_symlinked_dispatcher_on_disable
     assert dispatcher.is_symlink()
     assert sibling.read_bytes() == b"# preserved sibling\n"
     assert not (project / ".github/hooks/speckit.json").exists()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"hooks": {"sessionStart": {"bash": "user-hook"}}}',
+        '{"hooks": []}',
+    ],
+    ids=["non-list-event-entry", "non-dict-hooks"],
+)
+def test_copilot_upgrade_preserves_malformed_hooks_config(tmp_path, caplog, content):
+    project = _init_project(tmp_path, "copilot")
+    hooks_path = project / ".github/hooks/speckit.json"
+    hooks_path.write_text(content, encoding="utf-8")
+    caplog.clear()
+
+    result = _run_in_project(project, ["integration", "upgrade", "copilot", "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert hooks_path.read_text(encoding="utf-8") == content
+    assert "Malformed 'hooks' structure" in caplog.text
+
+
+def test_copilot_switch_to_claude_refuses_symlinked_dispatcher_before_deleting_hooks(tmp_path):
+    project = _init_project(tmp_path, "copilot")
+    hooks_path = project / ".github/hooks/speckit.json"
+    manifest_path = project / ".specify/integrations/copilot.manifest.json"
+    state_path = project / ".specify/integration.json"
+    assert hooks_path.is_file()
+    assert manifest_path.is_file()
+    assert state_path.is_file()
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "events.py"
+    target.write_text("# external\n", encoding="utf-8")
+    dispatcher = project / ".specify/events.py"
+    dispatcher.unlink()
+    _symlink_or_skip(dispatcher, target)
+    before, before_outside = _tree(project), _tree(outside)
+
+    result = _run_in_project(project, ["integration", "switch", "claude", "--script", "sh"])
+
+    output = " ".join(strip_ansi(result.output).split()).replace("\\", "/")
+    assert result.exit_code == 1, output
+    assert "Cannot switch from integration 'copilot'" in output
+    assert ".specify/events.py" in output
+    assert "No files were changed." in output
+    assert "Uninstalling current integration:" not in output
+    assert _tree(project) == before
+    assert _tree(outside) == before_outside
+    assert hooks_path.is_file()
+    assert manifest_path.is_file()
+    assert json.loads(state_path.read_text(encoding="utf-8"))["default_integration"] == "copilot"
 
 
 @pytest.fixture
@@ -1958,7 +1972,6 @@ def test_copilot_context_delivery_rejects_symlinked_config(tmp_path, context_del
     import shutil
 
     from specify_cli.events import context_delivery_error
-    from tests.specify_cli.integrations._helpers import _symlink_or_skip
 
     copilot = context_delivery_install
     path = tmp_path / copilot.events_config_file
@@ -2008,16 +2021,34 @@ def test_copilot_context_delivery_missing_config_only_requires_upgrade(tmp_path,
     assert copilot.installed_event_handlers(tmp_path) == {}
 
 
-@pytest.mark.parametrize("content", ['{"hooks": []}', '{"hooks": {"sessionStart": {}}}'])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"hooks": []}',
+        '{"hooks": null}',
+        '{"hooks": {"sessionStart": {}}}',
+        "mixed-sibling",
+    ],
+    ids=["non-dict-hooks", "null-hooks", "non-list-session-start", "valid-session-start-with-non-list-sibling"],
+)
 def test_copilot_context_delivery_reader_rejects_invalid_hooks(
-    tmp_path, context_delivery_install, content
+    tmp_path, context_delivery_install, payload
 ):
     from specify_cli.events import context_delivery_error
 
     copilot = context_delivery_install
-    (tmp_path / copilot.events_config_file).write_text(content, encoding="utf-8")
-    assert copilot.installed_event_handlers(tmp_path) == {}
-    assert "missing or outdated" in context_delivery_error(copilot, tmp_path)
+    path = tmp_path / copilot.events_config_file
+    if payload == "mixed-sibling":
+        native = json.loads(path.read_text(encoding="utf-8"))
+        native["hooks"]["postToolUse"] = {}
+        content = json.dumps(native)
+    else:
+        content = payload
+    path.write_text(content, encoding="utf-8")
+    assert copilot.installed_event_handlers(tmp_path) is None
+    error = context_delivery_error(copilot, tmp_path)
+    assert "native events config '.github/hooks/speckit.json' could not be read" in error
+    assert "Fix '.github/hooks/speckit.json' or move it aside, then run 'specify integration upgrade copilot'." in error
 
 
 def test_copilot_context_delivery_accepts_root_cwd_variants(tmp_path, context_delivery_install):
@@ -2053,7 +2084,6 @@ def test_copilot_context_delivery_rejects_non_root_or_invalid_cwd(
     tmp_path, context_delivery_install, cwd
 ):
     from specify_cli.events import context_delivery_error
-    from tests.specify_cli.integrations._helpers import _symlink_or_skip
 
     copilot = context_delivery_install
     (tmp_path / "docs").mkdir(exist_ok=True)
@@ -2068,3 +2098,55 @@ def test_copilot_context_delivery_rejects_non_root_or_invalid_cwd(
     error = context_delivery_error(copilot, tmp_path)
     assert "missing or outdated" in error
     assert "specify integration upgrade copilot" in error
+
+
+@pytest.mark.parametrize(
+    ("target_os", "env_value", "accepted"),
+    [
+        ("posix", {"SPECKIT_ADDITIONAL_CONTEXT": "stale"}, False),
+        ("nt", {"SPECKIT_ADDITIONAL_CONTEXT": "stale"}, False),
+        ("nt", {"speckit_additional_context": "stale"}, False),
+        ("posix", [], False),
+        ("posix", None, False),
+        ("posix", "bad", False),
+        ("posix", {"OTHER_VAR": "ok"}, True),
+        ("nt", {"OTHER_VAR": "ok"}, True),
+        ("posix", {"speckit_additional_context": "ok"}, True),
+    ],
+    ids=[
+        "posix-exact-override",
+        "nt-exact-override",
+        "nt-case-insensitive-override",
+        "list-env",
+        "null-env",
+        "string-env",
+        "posix-unrelated",
+        "nt-unrelated",
+        "posix-lowercase-distinct",
+    ],
+)
+def test_copilot_context_delivery_env_handling(
+    tmp_path, context_delivery_install, monkeypatch, target_os, env_value, accepted
+):
+    from types import SimpleNamespace
+
+    from specify_cli.events import ADDITIONAL_CONTEXT_HANDLER, context_delivery_error
+
+    copilot = context_delivery_install
+    path = tmp_path / copilot.events_config_file
+    native = json.loads(path.read_text(encoding="utf-8"))
+    native["hooks"]["sessionStart"][0]["env"] = env_value
+    path.write_text(json.dumps(native), encoding="utf-8")
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr("specify_cli.events.os", SimpleNamespace(name=target_os))
+        if accepted:
+            assert copilot.installed_event_handlers(tmp_path) == {
+                "session_start": [ADDITIONAL_CONTEXT_HANDLER]
+            }
+            assert context_delivery_error(copilot, tmp_path) is None
+        else:
+            assert copilot.installed_event_handlers(tmp_path) == {}
+            error = context_delivery_error(copilot, tmp_path)
+            assert "missing or outdated" in error
+            assert "specify integration upgrade copilot" in error
