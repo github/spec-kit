@@ -19,9 +19,8 @@ See [integration management](cli.md) for activation, upgrades, and removal.
 
 ## Installed Commands
 
-Markdown commands are installed under `.forge/commands/`, using dotted
-filenames such as `speckit.specify.md`. Their frontmatter command names are
-hyphenated, such as `speckit-specify`; filenames and invocation names differ.
+Markdown commands are installed under `.forge/commands/`, using hyphenated
+filenames such as `speckit-specify.md`.
 Invoke them in the agent's chat as `/speckit-specify` or
 `/speckit-bug-assess` for the installed bug extension, not dotted commands.
 

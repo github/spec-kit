@@ -92,6 +92,10 @@ class ForgeIntegration(MarkdownIntegration):
     }
     invoke_separator = "-"
 
+    def command_filename(self, template_name: str) -> str:
+        """Match the hyphenated filenames presets and extensions are written to."""
+        return format_forge_command_name(template_name) + ".md"
+
     def build_exec_args(
         self,
         prompt: str,

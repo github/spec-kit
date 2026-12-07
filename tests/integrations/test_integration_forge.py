@@ -58,7 +58,7 @@ class TestForgeIntegration:
 
     def test_command_filename_md(self):
         forge = get_integration("forge")
-        assert forge.command_filename("plan") == "speckit.plan.md"
+        assert forge.command_filename("plan") == "speckit-plan.md"
 
     def test_setup_creates_md_files(self, tmp_path):
         from specify_cli.integrations.forge import ForgeIntegration
@@ -133,9 +133,9 @@ class TestForgeIntegration:
         assert len(expected_commands) > 0, "No command templates found"
 
         # Check generated files match templates
-        command_files = sorted(commands_dir.glob("speckit.*.md"))
+        command_files = sorted(commands_dir.glob("speckit-*.md"))
         assert len(command_files) == len(expected_commands)
-        actual_commands = {f.name.removeprefix("speckit.").removesuffix(".md") for f in command_files}
+        actual_commands = {f.name.removeprefix("speckit-").removesuffix(".md") for f in command_files}
         assert actual_commands == expected_commands
 
     def test_templates_are_processed(self, tmp_path):
@@ -145,7 +145,7 @@ class TestForgeIntegration:
         m = IntegrationManifest("forge", tmp_path)
         forge.setup(tmp_path, m)
         commands_dir = tmp_path / ".forge" / "commands"
-        for cmd_file in commands_dir.glob("speckit.*.md"):
+        for cmd_file in commands_dir.glob("speckit-*.md"):
             content = cmd_file.read_text(encoding="utf-8")
             # Check standard replacements
             assert "{SCRIPT}" not in content, f"{cmd_file.name} has unprocessed {{SCRIPT}}"
@@ -169,7 +169,7 @@ class TestForgeIntegration:
         forge = ForgeIntegration()
         m = IntegrationManifest("forge", tmp_path)
         forge.setup(tmp_path, m)
-        plan_file = tmp_path / ".forge" / "commands" / "speckit.plan.md"
+        plan_file = tmp_path / ".forge" / "commands" / "speckit-plan.md"
         assert plan_file.exists()
         content = plan_file.read_text(encoding="utf-8")
         assert "__CONTEXT_FILE__" not in content
@@ -184,7 +184,7 @@ class TestForgeIntegration:
         commands_dir = tmp_path / ".forge" / "commands"
 
         registrar = CommandRegistrar()
-        for cmd_file in commands_dir.glob("speckit.*.md"):
+        for cmd_file in commands_dir.glob("speckit-*.md"):
             content = cmd_file.read_text(encoding="utf-8")
             frontmatter, _ = registrar.parse_frontmatter(content)
 
@@ -209,7 +209,7 @@ class TestForgeIntegration:
         commands_dir = tmp_path / ".forge" / "commands"
 
         # Check all generated command files
-        for cmd_file in commands_dir.glob("speckit.*.md"):
+        for cmd_file in commands_dir.glob("speckit-*.md"):
             content = cmd_file.read_text(encoding="utf-8")
             # $ARGUMENTS should be replaced with {{parameters}}
             assert "$ARGUMENTS" not in content, (
@@ -219,7 +219,7 @@ class TestForgeIntegration:
             # We'll check the checklist file specifically as it has a User Input section
 
         # Verify checklist specifically has {{parameters}} in the User Input section
-        checklist = commands_dir / "speckit.checklist.md"
+        checklist = commands_dir / "speckit-checklist.md"
         if checklist.exists():
             content = checklist.read_text(encoding="utf-8")
             assert "{{parameters}}" in content, (
@@ -237,7 +237,7 @@ class TestForgeIntegration:
 
         files_with_refs = []
         files_with_dot_refs = []
-        for cmd_file in commands_dir.glob("speckit.*.md"):
+        for cmd_file in commands_dir.glob("speckit-*.md"):
             content = cmd_file.read_text(encoding="utf-8")
             if re.search(r"/speckit-[a-z]", content):
                 files_with_refs.append(cmd_file.name)
@@ -264,7 +264,7 @@ class TestForgeIntegration:
 
         # Check that name fields use hyphenated format
         registrar = CommandRegistrar()
-        for cmd_file in commands_dir.glob("speckit.*.md"):
+        for cmd_file in commands_dir.glob("speckit-*.md"):
             content = cmd_file.read_text(encoding="utf-8")
             # Extract the name field from frontmatter using the parser
             frontmatter, _ = registrar.parse_frontmatter(content)
@@ -593,3 +593,48 @@ class TestForgeCommandRegistrar:
             "Found '/speckit.specify' (dot notation) in generated Forge git.feature command body. "
             "Forge requires hyphen notation for ZSH compatibility."
         )
+
+
+class TestForgePresetCommands:
+    """Presets and core setup must agree on Forge command filenames."""
+
+    def test_preset_replaces_core_commands_and_removal_restores_them(self, tmp_path):
+        from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
+
+        project = _init_project(tmp_path, "forge")
+        commands_dir = project / ".forge" / "commands"
+        installed = {path.name for path in commands_dir.iterdir()}
+        plan = commands_dir / "speckit-plan.md"
+        core_body = plan.read_text(encoding="utf-8").split("## User Input", 1)[1].strip()
+
+        result = _run_in_project(project, ["preset", "add", "lean"])
+        assert result.exit_code == 0, result.output
+        assert {path.name for path in commands_dir.iterdir()} == installed
+        assert core_body not in plan.read_text(encoding="utf-8")
+
+        result = _run_in_project(project, ["preset", "remove", "lean"])
+        assert result.exit_code == 0, result.output
+        assert {path.name for path in commands_dir.iterdir()} == installed
+        assert core_body in plan.read_text(encoding="utf-8")
+
+    def test_upgrade_replaces_dotted_command_files(self, tmp_path, monkeypatch):
+        """Projects set up with dotted filenames move over on a plain upgrade."""
+        from specify_cli.integrations.base import MarkdownIntegration
+        from specify_cli.integrations.forge import ForgeIntegration
+        from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                ForgeIntegration, "command_filename", MarkdownIntegration.command_filename
+            )
+            project = _init_project(tmp_path, "forge")
+        commands_dir = project / ".forge" / "commands"
+        dotted = {path.name for path in commands_dir.iterdir()}
+        assert "speckit.plan.md" in dotted
+
+        result = _run_in_project(project, ["integration", "upgrade", "--script", "sh"])
+
+        assert result.exit_code == 0, result.output
+        assert {path.name for path in commands_dir.iterdir()} == {
+            name.replace("speckit.", "speckit-", 1) for name in dotted
+        }
