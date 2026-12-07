@@ -54,8 +54,19 @@ class _WindowsFileIdentity(NamedTuple):
     file_id: bytes
 
 
+def _nt_path(path: str) -> str:
+    """The NT object-manager name of an absolute Win32 path (drive or UNC)."""
+    if path.startswith("\\\\?\\"):
+        return "\\??\\" + path[4:]
+    if path.startswith("\\\\"):
+        return "\\??\\UNC\\" + path[2:]
+    if not PureWindowsPath(path).is_absolute():
+        raise ValueError(f"Expected an absolute Windows path: {path!r}")
+    return "\\??\\" + path
+
+
 def _open_windows_child(
-    parent: int, name: str, *, directory: bool | None, access: int,
+    parent: int | None, name: str, *, directory: bool | None, access: int,
     sharing: int, allow_reparse: bool = False, reopen: bool = False,
     synchronous: bool = True,
 ) -> int:
@@ -63,9 +74,15 @@ def _open_windows_child(
 
     With ``reopen``, ``name`` must be empty and ``parent``'s own object is
     opened again. Without ``synchronous`` the handle is for no I/O, so it asks
-    for exactly ``access``, not also ``SYNCHRONIZE``.
+    for exactly ``access``, not also ``SYNCHRONIZE``. With no ``parent``,
+    ``name`` is an absolute path whose object-manager links must be followed,
+    so ``allow_reparse`` is required; the leaf is still opened as itself.
     """
-    if reopen:
+    if parent is None:
+        if reopen or not allow_reparse:
+            raise ValueError("An absolute open follows the path's links and opens no parent")
+        name = _nt_path(name)
+    elif reopen:
         if name:
             raise ValueError(f"A reopen takes no name: {name!r}")
     elif PureWindowsPath(name).parts != (name,) or PureWindowsPath(name).anchor or name == ".." or "\0" in name:
@@ -118,6 +135,34 @@ def _open_windows_child(
     if not handle.value:
         raise OSError(errno.EBADF, "Native child open returned no handle", name)
     return handle.value
+
+
+@contextmanager
+def windows_probe_directory(path: Path, *, parent: int | None = None) -> Iterator[int]:
+    """Pin a directory for a DACL probe, asking only for ``FILE_READ_ATTRIBUTES``.
+
+    No traverse, list or ``SYNCHRONIZE`` right is requested, so a directory
+    whose DACL denies those still opens, and a relative open through the
+    handle needs none of them. Without ``parent``, ``path`` is absolute; with
+    it, ``path`` is one component under that handle. The object is refused if
+    it is a reparse point or not a directory, as other anchored opens refuse
+    it. The handle shares fully, so it does not stop the directory being
+    renamed: compare its identity where that matters.
+    """
+    if parent is None:
+        handle = _open_windows_child(
+            None, str(path), directory=None, access=0x80, sharing=0x7,
+            allow_reparse=True, synchronous=False,
+        )
+    else:
+        handle = _open_windows_child(
+            parent, str(path), directory=True, access=0x80, sharing=0x7, synchronous=False,
+        )
+    try:
+        _check_windows_object(handle, path, directory=True)
+        yield handle
+    finally:
+        _windows_api().CloseHandle(handle)
 
 
 @contextmanager
@@ -321,9 +366,6 @@ def _open_windows_handle(
     import ctypes
     from ctypes import wintypes
 
-    class AttributeTagInfo(ctypes.Structure):
-        _fields_ = [("attributes", wintypes.DWORD), ("tag", wintypes.DWORD)]
-
     kernel = _windows_api()
     access = (0x80 | (0x20 if traverse else 0x1)) if directory else 0x80000000
     if not pin:
@@ -345,19 +387,30 @@ def _open_windows_handle(
             parent, str(path), directory=directory, access=access, sharing=sharing
         )
     try:
-        attributes = AttributeTagInfo()
-        if not kernel.GetFileInformationByHandleEx(
-            handle, 9, ctypes.byref(attributes), ctypes.sizeof(attributes)
-        ):
-            raise ctypes.WinError(ctypes.get_last_error())
-        if attributes.attributes & 0x400:
-            raise OSError(errno.ELOOP, "Refusing a reparse-point filesystem path", str(path))
-        if bool(attributes.attributes & 0x10) != directory:
-            raise OSError(errno.EINVAL, "Unexpected filesystem object type", str(path))
+        _check_windows_object(handle, path, directory=directory)
         return handle
     except BaseException:
         kernel.CloseHandle(handle)
         raise
+
+
+def _check_windows_object(handle: int, path: Path, *, directory: bool) -> None:
+    """Refuse a reparse point, or an object of the other kind."""
+    import ctypes
+    from ctypes import wintypes
+
+    class AttributeTagInfo(ctypes.Structure):
+        _fields_ = [("attributes", wintypes.DWORD), ("tag", wintypes.DWORD)]
+
+    attributes = AttributeTagInfo()
+    if not _windows_api().GetFileInformationByHandleEx(
+        handle, 9, ctypes.byref(attributes), ctypes.sizeof(attributes)
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if attributes.attributes & 0x400:
+        raise OSError(errno.ELOOP, "Refusing a reparse-point filesystem path", str(path))
+    if bool(attributes.attributes & 0x10) != directory:
+        raise OSError(errno.EINVAL, "Unexpected filesystem object type", str(path))
 
 
 @contextmanager

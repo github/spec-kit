@@ -19,7 +19,8 @@ from specify_cli._file_handles import (
     _WindowsFileIdentity, _has_inherited_allow_entry, _windows_create_private_fd,
     _windows_delete, _windows_directory_names, _windows_entry, _windows_file_id,
     _windows_handle, _windows_mode, _windows_overwrite_fd, _windows_readlink,
-    _windows_stat, rename_noreplace, windows_access_rights, windows_grants, windows_read_fd,
+    _windows_stat, rename_noreplace, windows_access_rights, windows_grants, windows_probe_directory,
+    windows_read_fd,
 )
 
 
@@ -501,13 +502,17 @@ class FileHelper:
             # The root's own handle refuses a root since replaced by a reparse point.
             parts = destination.relative_to(self._canonical_root).parts
             with ExitStack() as stack:
-                parent = stack.enter_context(_windows_handle(
-                    self._canonical_root, directory=True, traverse=True,
-                ))
+                # Read-attributes only, with no SYNCHRONIZE: a directory denying
+                # traverse or synchronize can still grant the rights asked.
+                parent = stack.enter_context(windows_probe_directory(self._canonical_root))
+                if self._windows_root_id is not None and _windows_file_id(
+                    parent, kind=self._windows_root_id.kind
+                ) != self._windows_root_id:
+                    raise FileHelperError(f"Established root changed: {self._canonical_root}")
                 for part in parts[:-1]:
-                    parent = stack.enter_context(_windows_handle(
-                        Path(part), directory=True, parent=parent, traverse=True,
-                    ))
+                    parent = stack.enter_context(
+                        windows_probe_directory(Path(part), parent=parent)
+                    )
                 if not os.access(destination, mode):
                     return False
                 rights = windows_access_rights(mode)

@@ -12,6 +12,7 @@ from contextlib import contextmanager
 import pytest
 
 from specify_cli import _file_handles
+from specify_cli import file_helper as file_helper_module
 from specify_cli.file_helper import (
     FileHelper, FileHelperError, SymlinkDeniedError, UnsupportedPathError,
 )
@@ -1470,6 +1471,71 @@ def test_windows_grants_asks_the_native_open_for_exactly_the_rights(monkeypatch,
     assert closed == [88]
 
 
+
+@pytest.mark.parametrize(
+    ("path", "parent", "expected"),
+    [
+        ("C:\\work\\root", None, {
+            "root": None, "name": "\\??\\C:\\work\\root", "attributes": 0x40,
+            "options": 0x00200000,
+        }),
+        ("\\\\server\\share\\root", None, {
+            "root": None, "name": "\\??\\UNC\\server\\share\\root", "attributes": 0x40,
+            "options": 0x00200000,
+        }),
+        ("child", 51, {
+            "root": 51, "name": "child", "attributes": 0x1040, "options": 0x00200001,
+        }),
+    ],
+    ids=["drive-root", "unc-root", "relative-child"],
+)
+def test_windows_probe_directory_asks_only_to_read_attributes(monkeypatch, path, parent, expected):
+    import ctypes
+
+    seen = {}
+    closed = []
+
+    def create(output, access, attributes, status, allocation, file_attributes,
+               sharing, disposition, options, ea, ea_length):
+        seen.update(
+            access=access, root=attributes._obj.RootDirectory,
+            attributes=attributes._obj.Attributes,
+            name=attributes._obj.ObjectName.contents.Buffer,
+            sharing=sharing, disposition=disposition, options=options,
+        )
+        output._obj.value = 88
+        return 0
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args: types.SimpleNamespace(
+        NtCreateFile=create, RtlNtStatusToDosError=lambda status: pytest.fail("unexpected error"),
+    ), raising=False)
+    monkeypatch.setattr(
+        _file_handles, "_windows_api", lambda: types.SimpleNamespace(CloseHandle=closed.append),
+    )
+    checked = []
+    monkeypatch.setattr(
+        _file_handles, "_check_windows_object",
+        lambda handle, checked_path, *, directory: checked.append((handle, directory)),
+    )
+    with _file_handles.windows_probe_directory(path, parent=parent) as handle:
+        assert handle == 88
+    # FILE_READ_ATTRIBUTES alone: no traverse, no SYNCHRONIZE (0x100000) and no
+    # synchronous I/O option (0x20). The leaf is opened as itself, shared fully.
+    assert seen == {"access": 0x80, "sharing": 0x7, "disposition": 1, **expected}
+    assert checked == [(88, True)]
+    assert closed == [88]
+
+
+def test_open_windows_child_absolute_requires_following_links():
+    with pytest.raises(ValueError, match="follows the path's links"):
+        _file_handles._open_windows_child(
+            None, "C:\\root", directory=None, access=0x80, sharing=0x7,
+        )
+    with pytest.raises(ValueError, match="absolute Windows path"):
+        _file_handles._open_windows_child(
+            None, "relative", directory=None, access=0x80, sharing=0x7, allow_reparse=True,
+        )
+
 def _current_sid() -> str:
     return _file_handles._windows_current_user_sid()
 
@@ -1588,6 +1654,49 @@ def test_access_reports_a_root_whose_acl_denies_creating_entries(tmp_path):
             assert not files.access(".", os.W_OK)
             assert files.access(".", os.R_OK)
 
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
+@pytest.mark.parametrize("denied", ["S", "X", "S,X"])
+def test_access_of_a_root_denying_synchronize_or_traverse(tmp_path, denied):
+    # Creating an entry needs neither right on the root, so pinning the root
+    # must not ask for them.
+    root = tmp_path / "root"
+    root.mkdir()
+    with FileHelper(root) as files, _denied(root, denied):
+        (root / "new").write_bytes(b"x")
+        assert files.access(".", os.W_OK)
+        assert files.access(".", os.R_OK)
+        assert files.access("new", os.R_OK | os.W_OK)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
+@pytest.mark.parametrize("denied", ["S", "X", "S,X"])
+def test_access_through_a_parent_denying_synchronize_or_traverse(tmp_path, denied):
+    parent = tmp_path / "parent"
+    child = parent / "child"
+    child.mkdir(parents=True)
+    with FileHelper(tmp_path) as files, _denied(parent, denied):
+        (child / "new").write_bytes(b"x")
+        assert files.access("parent/child", os.W_OK | os.X_OK)
+        assert files.access("parent/child/new", os.W_OK)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file identities")
+def test_access_refuses_a_root_replaced_by_another_directory_on_windows(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    with FileHelper(root) as files:
+        # The probe pins the path it is given; point it at another directory.
+        real = _file_handles.windows_probe_directory
+        monkeypatch.setattr(
+            file_helper_module, "windows_probe_directory",
+            lambda path, *, parent=None: real(other if parent is None else path, parent=parent),
+        )
+        with pytest.raises(FileHelperError, match="Established root changed"):
+            files.access(".", os.R_OK)
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing modes")
 def test_access_does_not_report_a_file_another_program_holds_open_as_denied(tmp_path):
