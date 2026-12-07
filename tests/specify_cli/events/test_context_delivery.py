@@ -12,12 +12,14 @@ from specify_cli.events import (
     ADDITIONAL_CONTEXT_HANDLER,
     CANONICAL_EVENTS,
     EVENT_CONTEXT_ENVELOPES,
+    InstalledEventHandler,
     _EVENTS_DISPATCHER_TEMPLATE,
     _EVENT_HANDLER_READERS,
     _dispatcher_command,
     _parse_dispatcher_command,
     context_delivery_error,
     install_integration_events,
+    preflight_integration_events,
     resolve_and_run_event_command,
     resolve_events,
 )
@@ -173,6 +175,163 @@ def test_resolution_and_override(tmp_path, monkeypatch):
         resolve_events("fake-context", None, tmp_path, None)["session_start"][0]["command"]
         == ADDITIONAL_CONTEXT_HANDLER
     )
+
+
+@pytest.mark.parametrize("source", ["defaults", "extension", "override", "restricted_override", "both_restricted"])
+@pytest.mark.parametrize("boundary", ["dispatch", "setup", "install"])
+def test_duplicate_resolved_context_handlers_are_rejected_before_writes(tmp_path, installed, monkeypatch, source, boundary):
+    if source == "defaults":
+        monkeypatch.setattr(installed, "config", {
+            **installed.config, "events": {"session_start": {"command": ADDITIONAL_CONTEXT_HANDLER}}
+        })
+    else:
+        extension = tmp_path / ".specify/extensions/extra/extension.yml"
+        extension.parent.mkdir(parents=True)
+        extension.write_text(
+            f"events:\n  session_start:\n    command: {ADDITIONAL_CONTEXT_HANDLER}\n",
+            encoding="utf-8",
+        )
+    override = tmp_path / ".specify/integration-events.yml"
+    if source in ("override", "restricted_override", "both_restricted"):
+        matcher = "          matcher: resume\n" if source != "override" else ""
+        second_matcher = "          matcher: compact\n" if source == "both_restricted" else ""
+        override.write_text(
+            "integrations:\n  fake-context:\n    events:\n      session_start:\n"
+            f"        - command: {ADDITIONAL_CONTEXT_HANDLER}\n"
+            f"{matcher}"
+            f"        - command: {ADDITIONAL_CONTEXT_HANDLER}\n"
+            f"{second_matcher}",
+            encoding="utf-8",
+        )
+    native = tmp_path / installed.events_config_file
+    dispatcher = tmp_path / ".specify/events.py"
+    before = (native.read_bytes(), dispatcher.read_bytes())
+    events = resolve_events(installed.key, installed.config, tmp_path, None)
+    assert len(events["session_start"]) == 2
+
+    if boundary == "dispatch":
+        error = context_delivery_error(installed, tmp_path)
+        assert "duplicate" in error and ADDITIONAL_CONTEXT_HANDLER in error
+        assert "event configuration" in error and "upgrade" not in error
+    else:
+        with pytest.raises(ValueError, match="duplicate.*__speckit_additional_context__"):
+            if boundary == "setup":
+                preflight_integration_events(installed, tmp_path)
+            else:
+                install_integration_events(installed, tmp_path, IntegrationManifest(installed.key, tmp_path), events)
+    assert (native.read_bytes(), dispatcher.read_bytes()) == before
+
+    # An explicit valid override still replaces lower-priority duplicates.
+    override.write_text(
+        "integrations:\n  fake-context:\n    events:\n      session_start:\n"
+        f"        command: {ADDITIONAL_CONTEXT_HANDLER}\n",
+        encoding="utf-8",
+    )
+    assert context_delivery_error(installed, tmp_path) is None
+    assert len(preflight_integration_events(installed, tmp_path)["session_start"]) == 1
+    assert preflight_integration_events(installed, tmp_path, {"events": "false"}) == {}
+
+
+def test_ordinary_duplicate_handlers_remain_ordered_and_installed(tmp_path, installed):
+    override = tmp_path / ".specify/integration-events.yml"
+    override.write_text(
+        "integrations:\n  fake-context:\n    events:\n      session_start:\n"
+        "        - command: speckit.other\n"
+        "          matcher: resume\n"
+        "        - command: speckit.other\n"
+        "          matcher: '*'\n"
+        f"        - command: {ADDITIONAL_CONTEXT_HANDLER}\n",
+        encoding="utf-8",
+    )
+    events = preflight_integration_events(installed, tmp_path)
+    assert [entry["command"] for entry in events["session_start"]] == [
+        "speckit.other", "speckit.other", ADDITIONAL_CONTEXT_HANDLER
+    ]
+    assert [entry.get("matcher") for entry in events["session_start"]] == ["resume", "*", None]
+    install_integration_events(installed, tmp_path, IntegrationManifest(installed.key, tmp_path), events)
+    assert installed.installed_event_handlers(tmp_path)["session_start"] == [
+        InstalledEventHandler("speckit.other", True), InstalledEventHandler("speckit.other", True),
+        InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True),
+    ]
+    assert context_delivery_error(installed, tmp_path) is None
+
+
+def test_ordinary_duplicate_matchers_are_preserved_in_nested_native_config(tmp_path, monkeypatch):
+    class NestedContext(FakeContextIntegration):
+        key = "nested-context"
+        CANONICAL_TO_NATIVE = {"session_start": "SessionStart"}
+        events_format = "json-nested"
+        events_config_file = ".nested/settings.json"
+
+    integration = NestedContext()
+    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    override = tmp_path / ".specify/integration-events.yml"
+    override.parent.mkdir()
+    override.write_text(
+        "integrations:\n  nested-context:\n    events:\n      session_start:\n"
+        "        - command: speckit.other\n          matcher: resume\n"
+        "        - command: speckit.other\n          matcher: '*'\n"
+        f"        - command: {ADDITIONAL_CONTEXT_HANDLER}\n",
+        encoding="utf-8",
+    )
+    events = preflight_integration_events(integration, tmp_path)
+    install_integration_events(integration, tmp_path, IntegrationManifest(integration.key, tmp_path), events)
+    native = json.loads((tmp_path / integration.events_config_file).read_text(encoding="utf-8"))
+    groups = {group["matcher"]: group["hooks"] for group in native["hooks"]["SessionStart"]}
+    assert len(groups["resume"]) == 1 and "speckit.other" in groups["resume"][0]["command"]
+    assert len(groups["*"]) == 2
+    assert "speckit.other" in groups["*"][0]["command"]
+    assert ADDITIONAL_CONTEXT_HANDLER in groups["*"][1]["command"]
+
+
+def test_duplicate_installed_native_context_handlers_are_rejected(tmp_path, installed):
+    path = tmp_path / installed.events_config_file
+    native = json.loads(path.read_text(encoding="utf-8"))
+    entries = native["hooks"]["sessionStart"]
+    entries.append(dict(entries[0]))
+    path.write_text(json.dumps(native), encoding="utf-8")
+    assert installed.installed_event_handlers(tmp_path)["session_start"] == [
+        InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True), InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True),
+    ]
+    before = path.read_bytes()
+    error = context_delivery_error(installed, tmp_path)
+    assert "duplicate" in error and ADDITIONAL_CONTEXT_HANDLER in error
+    assert "native" in error and "specify integration upgrade fake-context" in error
+    assert path.read_bytes() == before
+
+
+def test_duplicate_installed_json_named_context_handlers_are_rejected(tmp_path, monkeypatch):
+    class NamedContext(FakeContextIntegration):
+        key = "named-context"
+        events_format = "json-named"
+        events_config_file = ".named/hooks.json"
+        installed_event_handlers = IntegrationBase.installed_event_handlers
+
+    integration = NamedContext()
+    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    state = tmp_path / ".specify/integration.json"
+    state.parent.mkdir()
+    state.write_text(json.dumps({"installed_integrations": [integration.key]}), encoding="utf-8")
+    install_integration_events(
+        integration, tmp_path, IntegrationManifest(integration.key, tmp_path),
+        resolve_events(integration.key, integration.config, tmp_path, None),
+    )
+    assert context_delivery_error(integration, tmp_path) is None
+    path = tmp_path / integration.events_config_file
+    native = json.loads(path.read_text(encoding="utf-8"))
+    entries = native["__speckit_event__"]["sessionStart"]
+    # The shared reader inspects only its reserved definition, not user definitions.
+    native["user_hook"] = {"sessionStart": [dict(entries[0])]}
+    path.write_text(json.dumps(native), encoding="utf-8")
+    assert context_delivery_error(integration, tmp_path) is None
+    entries.append(dict(entries[0]))
+    path.write_text(json.dumps(native), encoding="utf-8")
+    assert integration.installed_event_handlers(tmp_path)["session_start"] == [
+        InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True), InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True),
+    ]
+    error = context_delivery_error(integration, tmp_path)
+    assert "duplicate" in error and ADDITIONAL_CONTEXT_HANDLER in error
+    assert "native" in error and "specify integration upgrade named-context" in error
 
 
 def test_event_context_envelopes_inventory():
@@ -545,6 +704,14 @@ def test_installed_handlers_must_be_a_list(tmp_path, installed, monkeypatch):
     assert "outdated" in context_delivery_error(installed, tmp_path)
 
 
+@pytest.mark.parametrize("entry", [ADDITIONAL_CONTEXT_HANDLER, InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, "yes")])
+def test_invalid_installed_handler_report_fails_closed(tmp_path, installed, monkeypatch, entry):
+    monkeypatch.setattr(installed, "installed_event_handlers", lambda root: {"session_start": [entry]})
+    error = context_delivery_error(installed, tmp_path)
+    assert "invalid installed handler report" in error
+    assert "Update the integration adapter" in error
+
+
 def test_dispatcher_crlf_matches_generated_template(tmp_path, installed):
     (tmp_path / ".specify/events.py").write_bytes(_EVENTS_DISPATCHER_TEMPLATE.replace("\n", "\r\n").encode("utf-8"))
     assert context_delivery_error(installed, tmp_path) is None
@@ -552,7 +719,7 @@ def test_dispatcher_crlf_matches_generated_template(tmp_path, installed):
 
 def test_default_handler_reader_dispatches_by_format(tmp_path, monkeypatch):
     integration = FakeContextIntegration()
-    expected = {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
+    expected = {"session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]}
     seen = []
 
     def reader(adapter, root):
@@ -628,7 +795,7 @@ def test_override_unfiltered_matcher_is_accepted(tmp_path, installed, matcher_li
     assert context_delivery_error(installed, tmp_path) is None
 
 
-def test_override_list_with_filtered_and_unfiltered_handlers_is_accepted(tmp_path, installed):
+def test_override_list_with_ordinary_filtered_handler_and_duplicate_context(tmp_path, installed):
     override = tmp_path / ".specify/integration-events.yml"
     override.write_text(
         "integrations:\n"
@@ -653,7 +820,9 @@ def test_override_list_with_filtered_and_unfiltered_handlers_is_accepted(tmp_pat
         '          matcher: "*"\n',
         encoding="utf-8",
     )
-    assert context_delivery_error(installed, tmp_path) is None
+    error = context_delivery_error(installed, tmp_path)
+    assert "duplicate" in error and ADDITIONAL_CONTEXT_HANDLER in error
+    assert "event configuration" in error
 
 
 def test_json_nested_native_matcher_filter_contract(tmp_path, monkeypatch):
@@ -672,7 +841,7 @@ def test_json_nested_native_matcher_filter_contract(tmp_path, monkeypatch):
                     return {}
                 handlers = []
                 for group in groups:
-                    if not isinstance(group, dict) or group.get("matcher") not in (None, "", "*"):
+                    if not isinstance(group, dict):
                         continue
                     inner = group.get("hooks")
                     if not isinstance(inner, list):
@@ -685,7 +854,7 @@ def test_json_nested_native_matcher_filter_contract(tmp_path, monkeypatch):
                             continue
                         parsed = _parse_dispatcher_command(command, self, project_root)
                         if parsed and parsed[1:] == ("session_start", "hookSpecificOutput"):
-                            handlers.append(parsed[0])
+                            handlers.append(InstalledEventHandler(parsed[0], group.get("matcher") in (None, "", "*")))
                 return {"session_start": handlers}
             except (OSError, UnicodeError, ValueError, KeyError, TypeError):
                 return {}
@@ -709,23 +878,81 @@ def test_json_nested_native_matcher_filter_contract(tmp_path, monkeypatch):
     config_path = tmp_path / nested.events_config_file
     native = json.loads(config_path.read_text(encoding="utf-8"))
     assert native["hooks"]["SessionStart"][0]["matcher"] == "*"
-    assert nested.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
+    assert nested.installed_event_handlers(tmp_path) == {
+        "session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]
+    }
     assert context_delivery_error(nested, tmp_path) is None
+
+    group = native["hooks"]["SessionStart"][0]
+    native["hooks"]["SessionStart"].append({**group, "matcher": "resume"})
+    config_path.write_text(json.dumps(native), encoding="utf-8")
+    assert nested.installed_event_handlers(tmp_path) == {"session_start": [
+        InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True),
+        InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, False),
+    ]}
+    error = context_delivery_error(nested, tmp_path)
+    assert "duplicate" in error and ADDITIONAL_CONTEXT_HANDLER in error
+    assert "native" in error and f"specify integration upgrade {nested.key}" in error
+
+    from specify_cli.workflows.base import StepContext, StepStatus
+    from specify_cli.workflows.step.command import CommandStep
+
+    monkeypatch.setattr(
+        "specify_cli.workflows.step.command.dispatch_which",
+        lambda _: pytest.fail("duplicate hooks must fail before executable lookup"),
+    )
+    result = CommandStep().execute(
+        {"id": "ask", "command": "speckit.plan", "additional_context": "secret"},
+        StepContext(default_integration=nested.key, project_root=str(tmp_path)),
+    )
+    assert result.status == StepStatus.FAILED
+    assert "duplicate" in result.error and ADDITIONAL_CONTEXT_HANDLER in result.error
+    assert "secret" not in result.error
+    native["hooks"]["SessionStart"][1]["matcher"] = "*"
+    config_path.write_text(json.dumps(native), encoding="utf-8")
+    error = context_delivery_error(nested, tmp_path)
+    assert "duplicate" in error and ADDITIONAL_CONTEXT_HANDLER in error
+    assert "native" in error and "upgrade" in error
+    native["hooks"]["SessionStart"][0]["matcher"] = "resume"
+    native["hooks"]["SessionStart"][1]["matcher"] = "compact"
+    config_path.write_text(json.dumps(native), encoding="utf-8")
+    assert "duplicate" in context_delivery_error(nested, tmp_path)
+    native["hooks"]["SessionStart"].pop()
 
     native["hooks"]["SessionStart"][0]["matcher"] = "resume"
     config_path.write_text(json.dumps(native), encoding="utf-8")
-    assert nested.installed_event_handlers(tmp_path) == {"session_start": []}
+    assert nested.installed_event_handlers(tmp_path) == {
+        "session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, False)]
+    }
     error = context_delivery_error(nested, tmp_path)
     assert "outdated" in error and f"specify integration upgrade {nested.key}" in error
 
     native["hooks"]["SessionStart"][0]["matcher"] = ""
     config_path.write_text(json.dumps(native), encoding="utf-8")
-    assert nested.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
+    assert nested.installed_event_handlers(tmp_path) == {
+        "session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]
+    }
     assert context_delivery_error(nested, tmp_path) is None
 
     native["hooks"]["SessionStart"][0].pop("matcher")
     config_path.write_text(json.dumps(native), encoding="utf-8")
-    assert nested.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
+    assert nested.installed_event_handlers(tmp_path) == {
+        "session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]
+    }
+    assert context_delivery_error(nested, tmp_path) is None
+
+    ordinary = dict(group["hooks"][0])
+    ordinary["command"] = ordinary["command"].replace(ADDITIONAL_CONTEXT_HANDLER, "speckit.other")
+    native["hooks"]["SessionStart"].extend([
+        {"matcher": "resume", "hooks": [ordinary]},
+        {"matcher": "*", "hooks": [ordinary]},
+    ])
+    config_path.write_text(json.dumps(native), encoding="utf-8")
+    assert nested.installed_event_handlers(tmp_path) == {"session_start": [
+        InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True),
+        InstalledEventHandler("speckit.other", False),
+        InstalledEventHandler("speckit.other", True),
+    ]}
     assert context_delivery_error(nested, tmp_path) is None
 
 

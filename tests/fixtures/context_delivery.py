@@ -3,7 +3,7 @@
 import json
 import os
 
-from specify_cli.events import _parse_dispatcher_command
+from specify_cli.events import InstalledEventHandler, _parse_dispatcher_command
 from specify_cli.integrations.base import MarkdownIntegration
 
 
@@ -42,7 +42,7 @@ class FakeContextIntegration(MarkdownIntegration):
                     target_os="windows" if os.name == "nt" else "posix",
                 )
                 if parsed and parsed[1:] == ("session_start", "additionalContext"):
-                    handlers.append(parsed[0])
+                    handlers.append(InstalledEventHandler(parsed[0], True))
             return {"session_start": handlers}
         except (OSError, UnicodeError, ValueError, KeyError, TypeError):
             return {}
