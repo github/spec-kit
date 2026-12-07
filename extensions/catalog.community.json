@@ -3753,6 +3753,45 @@
       "created_at": "2026-10-27T00:00:00Z",
       "updated_at": "2026-10-27T00:00:00Z"
     },
+    "kodrudder": {
+      "name": "Kodrudder",
+      "id": "kodrudder",
+      "description": "Pull a reviewed Kodrudder spec into Spec Kit, get the next task with its criteria, and check the code against the spec.",
+      "author": "SMARTENA",
+      "version": "0.1.0",
+      "download_url": "https://github.com/Youbena/kodrudder-spec-kit/archive/refs/tags/v0.1.0.zip",
+      "sha256": "8f1c8ba5852f5f6b6e60884fd3c1d8fcb47e248cf48a881cd5cbc4279968d536",
+      "repository": "https://github.com/Youbena/kodrudder-spec-kit",
+      "homepage": "https://kodrudder.com",
+      "documentation": "https://github.com/Youbena/kodrudder-spec-kit#readme",
+      "changelog": "https://github.com/Youbena/kodrudder-spec-kit/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "requires": {
+        "speckit_version": ">=0.1.0",
+        "tools": [
+          {
+            "name": "node",
+            "version": ">=20",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 3,
+        "hooks": 1
+      },
+      "tags": [
+        "spec",
+        "verification",
+        "tasks",
+        "drift"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-07T00:00:00Z",
+      "updated_at": "2026-12-07T00:00:00Z"
+    },
     "learn": {
       "name": "Learning Extension",
       "id": "learn",
