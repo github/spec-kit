@@ -35,6 +35,20 @@ def _find_project_root(start: Path) -> Path | None:
         current = current.parent
 
 
+def _strip_yaml_comment(value: str) -> str:
+    """Drop a trailing YAML comment from a scalar value.
+
+    A ``#`` inside a quoted value, or not preceded by whitespace, is part of
+    the value.
+    """
+    quoted = re.match(r"""("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s+#""", value)
+    if quoted:
+        return quoted[1]
+    if value.startswith(('"', "'")):
+        return value
+    return re.sub(r"(^|\s+)#.*$", "", value)
+
+
 def _read_commit_message(repo_root: Path) -> str:
     """Read init_commit_message from git-config.yml, mirroring the bash sed pipeline."""
     default = "[Spec Kit] Initial commit"
@@ -47,7 +61,7 @@ def _read_commit_message(repo_root: Path) -> str:
         return default
     for line in lines:
         if line.startswith("init_commit_message:"):
-            value = re.sub(r"^init_commit_message:\s*", "", line)
+            value = _strip_yaml_comment(re.sub(r"^init_commit_message:\s*", "", line))
             value = re.sub(r"^[\"']", "", value)
             value = re.sub(r"[\"']*$", "", value)
             if value:
