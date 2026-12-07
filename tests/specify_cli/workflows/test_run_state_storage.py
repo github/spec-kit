@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,215 @@ def _state(project_dir, run_id="run-1"):
     state = RunState(run_id=run_id, workflow_id="workflow", project_root=project_dir)
     state.status = RunStatus.PAUSED
     return state
+
+
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "mkfifo"), reason="POSIX FIFO required")
+@pytest.mark.parametrize("portable", [False, True])
+@pytest.mark.parametrize("operation", ["state", "listing", "definition", "log", "snapshot"])
+@pytest.mark.parametrize("case", ["preflight", "swap_no_peer", "swap_with_peer"])
+def test_fifo_artifact_is_rejected_without_blocking(tmp_path, portable, operation, case):
+    """Exercise the actual persisted artifact in a bounded subprocess."""
+    script = r'''
+import errno
+import os
+import sys
+from pathlib import Path
+from specify_cli.file_helper import FileHelper, UnsupportedPathError
+from specify_cli.workflows.engine import RunState, WorkflowDefinition, WorkflowEngine
+
+root = Path(sys.argv[1])
+portable, operation, case = sys.argv[2:]
+if portable == "True":
+    FileHelper._supports_scoped_descriptors = staticmethod(lambda: False)
+run = root / ".specify/workflows/runs/run-1"
+run.mkdir(parents=True)
+name = {"state": "state.json", "listing": "state.json", "definition": "workflow.yml",
+        "log": "log.jsonl", "snapshot": "workflow.yml"}[operation]
+path = run / name
+original_open = os.open
+reader = None
+swapped = False
+if case != "preflight":
+    path.write_text("original", encoding="utf-8")
+    def replace(name_arg, flags, *args, **kwargs):
+        global reader, swapped
+        if str(name_arg) in (name, str(path)) and not swapped:
+            path.rename(run / "original")
+            os.mkfifo(path)
+            swapped = True
+            if case == "swap_with_peer":
+                reader = original_open(path, os.O_RDWR | os.O_NONBLOCK)
+        return original_open(name_arg, flags, *args, **kwargs)
+    os.open = replace
+else:
+    os.mkfifo(path)
+
+state = RunState(run_id="run-1", workflow_id="workflow", project_root=root)
+try:
+    if operation == "state":
+        RunState.load("run-1", root)
+    elif operation == "listing":
+        WorkflowEngine(root).list_runs()
+    elif operation == "definition":
+        state.load_definition()
+    elif operation == "log":
+        state.append_log({"event": "test"})
+    else:
+        definition = WorkflowDefinition({"workflow": {"id": "workflow", "name": "Workflow"}, "steps": []})
+        state._persist_startup(definition)
+except UnsupportedPathError as exc:
+    assert "regular file" in str(exc) and str(path) in str(exc), str(exc)
+    assert case != "swap_no_peer" or operation not in ("log", "snapshot"), str(exc)
+except OSError as exc:
+    assert case == "swap_no_peer" and operation in ("log", "snapshot"), repr(exc)
+    assert exc.errno == errno.ENXIO, repr(exc)
+else:
+    raise AssertionError("FIFO artifact was accepted")
+if case != "preflight":
+    assert swapped, "did not exercise replacement at open"
+    if reader is not None:
+        try:
+            try:
+                data = os.read(reader, 100)
+            except BlockingIOError:
+                data = b""
+            assert data == b"", data
+        finally:
+            os.close(reader)
+    assert (run / "original").read_text(encoding="utf-8") == "original"
+assert path.exists()
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), str(portable), operation, case],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "mkfifo"), reason="POSIX FIFO required")
+@pytest.mark.parametrize("portable", [False, True])
+@pytest.mark.parametrize("single", [False, True])
+@pytest.mark.parametrize("json_output", [False, True])
+def test_status_rejects_fifo_artifact_promptly(tmp_path, portable, single, json_output):
+    script = r'''
+import os
+import sys
+from pathlib import Path
+from unittest.mock import patch
+from typer.testing import CliRunner
+from specify_cli import app
+from specify_cli.file_helper import FileHelper
+
+root = Path(sys.argv[1])
+portable, single, json_output = sys.argv[2:]
+if portable == "True":
+    FileHelper._supports_scoped_descriptors = staticmethod(lambda: False)
+run = root / ".specify/workflows/runs/run-1"
+run.mkdir(parents=True)
+path = run / "state.json"
+os.mkfifo(path)
+args = ["workflow", "status"]
+if single == "True":
+    args.append("run-1")
+if json_output == "True":
+    args.append("--json")
+with patch.object(Path, "cwd", return_value=root):
+    result = CliRunner().invoke(app, args, catch_exceptions=False)
+assert result.exit_code == 1, (result.exit_code, result.stdout, result.stderr)
+if json_output == "True":
+    assert result.stdout == "", result.stdout
+    error = result.stderr
+else:
+    assert result.stderr == "", result.stderr
+    error = result.stdout
+assert "regular file" in error and str(path) in error.replace("\n", ""), error
+'''
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), str(portable), str(single), str(json_output)],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "mkfifo"), reason="POSIX FIFO required")
+@pytest.mark.parametrize("portable", [False, True])
+@pytest.mark.parametrize("artifact", ["state.json", "inputs.json"])
+def test_startup_rejects_fifo_checkpoint_before_writing_snapshot(
+    project_dir, monkeypatch, portable, artifact
+):
+    from specify_cli.file_helper import UnsupportedPathError
+    from specify_cli.workflows.engine import WorkflowDefinition
+
+    if portable:
+        monkeypatch.setattr(
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+        )
+    run = _run_dir(project_dir)
+    snapshot = run / "workflow.yml"
+    snapshot.write_text("original", encoding="utf-8")
+    os.mkfifo(run / artifact)
+    definition = WorkflowDefinition({"workflow": {"id": "workflow", "name": "Workflow"}, "steps": []})
+
+    with pytest.raises(UnsupportedPathError, match="regular file"):
+        _state(project_dir)._persist_startup(definition)
+
+    assert snapshot.read_text(encoding="utf-8") == "original"
+    assert stat.S_ISFIFO((run / artifact).lstat().st_mode)
+
+
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "mkfifo"), reason="POSIX FIFO required")
+@pytest.mark.parametrize("portable", [False, True])
+@pytest.mark.parametrize("artifact", ["state.json", "inputs.json"])
+def test_save_rejects_fifo_checkpoint_without_replacing_it(project_dir, monkeypatch, portable, artifact):
+    from specify_cli.workflows._execution import CheckpointError
+
+    if portable:
+        monkeypatch.setattr(
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+        )
+    run = _run_dir(project_dir)
+    os.mkfifo(run / artifact)
+    with pytest.raises(CheckpointError, match="regular file"):
+        _state(project_dir).save()
+    assert stat.S_ISFIFO((run / artifact).lstat().st_mode)
+
+
+@pytest.mark.skipif(os.name != "posix" or not hasattr(os, "mkfifo"), reason="POSIX FIFO required")
+@pytest.mark.parametrize("portable", [False, True])
+def test_save_late_fifo_respects_atomic_replacement_policy(project_dir, monkeypatch, portable):
+    from specify_cli.workflows._execution import CheckpointError
+    from specify_cli.workflows.engine import RunState
+
+    if not portable and not FileHelper._supports_scoped_descriptors():
+        pytest.skip("directory descriptors are unavailable")
+    if portable:
+        monkeypatch.setattr(
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+        )
+    state = _state(project_dir)
+    state.save()
+    artifact = state.runs_dir / "state.json"
+    write = RunState._atomic_write_json
+    swapped = False
+
+    def swap(path, data, **kwargs):
+        nonlocal swapped
+        if path.name == "state.json" and not swapped:
+            path.unlink()
+            os.mkfifo(path)
+            swapped = True
+        return write(path, data, **kwargs)
+
+    monkeypatch.setattr(RunState, "_atomic_write_json", staticmethod(swap))
+    if portable:
+        with pytest.raises(CheckpointError, match="regular file"):
+            state.save()
+        assert stat.S_ISFIFO(artifact.lstat().st_mode)
+    else:
+        state.save()
+        assert stat.S_ISREG(artifact.lstat().st_mode)
+        assert json.loads(artifact.read_text(encoding="utf-8"))["run_id"] == "run-1"
+    assert swapped
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits are required")

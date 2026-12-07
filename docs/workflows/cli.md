@@ -109,11 +109,12 @@ Shows the status of a specific run, or lists all runs if no ID is given. Run sta
 
 Persisted-run storage rejects symlinked storage ancestors, per-run directories,
 and known artifact files (as well as Windows reparse points, including directory
-junctions) when those paths are accessed. This applies to reads
-and writes of state, inputs, workflow snapshots, and logs. Listing runs treats
-every entry whose name is a valid run ID as a run directory, so a symlinked or
-junctioned entry with such a name fails the listing; entries with other names
-and unused artifacts are ignored rather than scanned. Workflow storage cannot be
+junctions) when those paths are accessed. Existing special-file artifacts such
+as named pipes are also rejected. This applies to reads and writes of state,
+inputs, workflow snapshots, and logs. Listing runs treats every entry whose name
+is a valid run ID as a run directory, so a symlinked or junctioned entry with
+such a name, or a special-file `state.json`, fails the listing; entries with
+other names and unused artifacts are ignored rather than scanned. Workflow storage cannot be
 relocated through symlinks or junctions; move the files and directories into the
 project-owned runs directory instead.
 

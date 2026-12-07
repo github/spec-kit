@@ -195,6 +195,24 @@ class _DeletionDirectories:
         return parent
 
 
+def _open_regular_posix(opener, flags: int, path: Path, *, directory_error: bool = False) -> int:
+    """Open without FIFO blocking and validate the actual descriptor before use."""
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    if not nonblock:
+        raise OSError(errno.ENOTSUP, "Safe regular-file access is unsupported on this platform")
+    fd = opener(flags | nonblock | getattr(os, "O_CLOEXEC", 0))
+    try:
+        mode = os.fstat(fd).st_mode
+        if directory_error and stat.S_ISDIR(mode):
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+        if not stat.S_ISREG(mode):
+            raise UnsupportedPathError(f"Expected a regular file: {path}")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 @dataclass
 class _DirectoryLifetime:
     parent: "_DirectoryLifetime | None" = None
@@ -294,19 +312,28 @@ class _ScopedDirectory:
         flags = {
             "r": os.O_RDONLY,
             "a": os.O_WRONLY | os.O_CREAT | os.O_APPEND,
-            "w": os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            "w": os.O_WRONLY | os.O_CREAT,
         }.get(mode)
         if flags is None:
             raise ValueError(f"Unsupported scoped file open mode: {mode!r}")
         path = self.path / name
         self._validate_fallback(path)
-        if self.fd is None:
+        if self.fd is None and os.name == "nt":
             return open(path, mode, **kwargs)
-        nofollow = getattr(os, "O_NOFOLLOW", None)
-        if nofollow is None or _POSIX_OPEN not in os.supports_dir_fd:
-            raise OSError("Secure scoped file access is unavailable")
-        fd = self._open(name, flags, mode=0o666, on_open_error=on_open_error)
+        if self.fd is not None:
+            nofollow = getattr(os, "O_NOFOLLOW", None)
+            if nofollow is None or _POSIX_OPEN not in os.supports_dir_fd:
+                raise OSError("Secure scoped file access is unavailable")
+
+        def opener(selected):
+            if self.fd is None:
+                return os.open(path, selected | getattr(os, "O_NOFOLLOW", 0), 0o666)
+            return self._open(name, selected, mode=0o666, on_open_error=on_open_error)
+
+        fd = _open_regular_posix(opener, flags, path, directory_error=True)
         try:
+            if mode == "w":
+                os.ftruncate(fd, 0)
             return os.fdopen(fd, mode, **kwargs)
         except IsADirectoryError as exc:
             os.close(fd)
@@ -873,13 +900,13 @@ class FileHelper:
                 if not getattr(os, "O_NONBLOCK", 0):
                     raise OSError(errno.ENOTSUP, unsupported)
                 with self._posix_directory(destination.parent, unsupported_message=unsupported) as parent:
-                    fd = os.open(
-                        destination.name,
-                        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
-                        dir_fd=parent,
+                    fd = _open_regular_posix(
+                        lambda flags: os.open(destination.name, flags, dir_fd=parent),
+                        os.O_RDONLY | os.O_NOFOLLOW,
+                        destination,
                     )
                     stack.callback(os.close, fd)
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            if os.name == "nt" and not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise UnsupportedPathError(f"Expected a regular file: {destination}")
             with os.fdopen(fd, "rb", closefd=False) as stream:
                 return stream.read()
@@ -1106,11 +1133,11 @@ class FileHelper:
             if not getattr(os, "O_NONBLOCK", 0):
                 raise OSError(errno.ENOTSUP, unsupported)
             with self._posix_directory(destination.parent, unsupported_message=unsupported) as parent:
-                flags = (
-                    os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
-                    | getattr(os, "O_CLOEXEC", 0)
+                fd = _open_regular_posix(
+                    lambda flags: os.open(destination.name, flags, 0o666, dir_fd=parent),
+                    os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW,
+                    destination,
                 )
-                fd = os.open(destination.name, flags, 0o666, dir_fd=parent)
                 try:
                     yield fd
                 finally:

@@ -738,6 +738,19 @@ class RunState:
             )
         return mode
 
+    @classmethod
+    def _reject_special_artifact(
+        cls, path: Path, *, dir_fd: int | None = None, logical_path: Path | None = None
+    ) -> None:
+        mode = cls._reject_symlink(
+            path, f"workflow run artifact {path.name!r}",
+            dir_fd=dir_fd, logical_path=logical_path,
+        )
+        # Preserve the existing directory-specific OS errors at the actual open.
+        if mode is not None and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            display_path = path if logical_path is None else logical_path
+            raise UnsupportedPathError(f"Expected a regular file: {display_path}")
+
     @staticmethod
     def _report_open_error(
         exc: OSError, *, dir_fd: int, label: str, path: Path
@@ -830,9 +843,7 @@ class RunState:
         try:
             cls._validate_runs_path(root, logical_root=logical_root)
             cls._reject_symlink(actual.parent, "workflow run", logical_path=path.parent)
-            cls._reject_symlink(
-                actual, f"workflow run artifact {path.name!r}", logical_path=path
-            )
+            cls._reject_special_artifact(actual, logical_path=path)
         except OSError as exc:
             if files is not None:
                 files._rewrite_logical_os_error(exc, logical_root)
@@ -846,7 +857,7 @@ class RunState:
             raise ValueError(f"Unknown workflow run artifact: {name}")
         run_dir = cls._run_directory(project_root, run_id, create=create)
         artifact = run_dir / name
-        cls._reject_symlink(artifact, f"workflow run artifact {name!r}")
+        cls._reject_special_artifact(artifact)
         return artifact
 
     @classmethod
@@ -1171,19 +1182,13 @@ class RunState:
                 self.project_root, self.run_id, create=False
             )
             for name in self._STARTUP_ARTIFACTS:
-                self._reject_symlink(
-                    run_dir / name, f"workflow run artifact {name!r}"
-                )
+                self._reject_special_artifact(run_dir / name)
 
             with self._open_run_directory(
                 self.project_root, self.run_id, create=True
             ) as run_fd:
                 for name in self._STARTUP_ARTIFACTS:
-                    self._reject_symlink(
-                        run_fd.path / name,
-                        f"workflow run artifact {name!r}",
-                        dir_fd=run_fd.fd,
-                    )
+                    self._reject_special_artifact(run_fd.path / name, dir_fd=run_fd.fd)
 
                 snapshot = yaml.safe_dump(
                     definition.data, sort_keys=False, allow_unicode=True
@@ -1993,10 +1998,7 @@ class WorkflowEngine:
                         else:
                             with runs.open_directory(name, on_open_error=run_open_error) as run:
                                 state_path = run_dir / "state.json"
-                                RunState._reject_symlink(
-                                    state_path, "workflow run artifact 'state.json'",
-                                    dir_fd=run.fd,
-                                )
+                                RunState._reject_special_artifact(state_path, dir_fd=run.fd)
                                 with RunState._open_artifact(
                                     state_path, "r", dir_fd=run, encoding="utf-8"
                                 ) as f:

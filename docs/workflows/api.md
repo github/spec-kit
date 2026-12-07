@@ -282,7 +282,11 @@ real filesystem objects rather than symlinks or Windows reparse points
 (including directory junctions). `RunState` uses `FileHelper`'s deny-mode
 entry classification and scoped directory owner before reading or writing
 `state.json`, `inputs.json`, `workflow.yml`, or `log.jsonl`; artifact opens
-also use no-follow flags and directory descriptors where supported.
+also use no-follow flags and directory descriptors where supported. Existing
+special-file artifacts, including named pipes, are rejected. On POSIX, artifact
+opens use nonblocking flags and verify that the opened descriptor is a regular
+file before reading, appending, or truncating it, including when a leaf is
+replaced after preflight.
 The descriptor-backed path opens the project root and walks `.specify`,
 `workflows`, and `runs` one component at a time with no-follow directory opens.
 Directory creation, run enumeration, in-place snapshot writes, atomic JSON
@@ -295,9 +299,9 @@ A symlink encountered by one of those no-follow opens after the pre-access
 checks is reported with the same policy error as one that existed beforehand;
 once a directory descriptor is open, descriptor-relative accesses continue
 against that directory even if its path is replaced. Run listing keeps the
-opened `runs` directory through entry validation and reads, atomic JSON writes
-replace a late artifact symlink in that directory without following it, and the
-no-follow snapshot write refuses one.
+opened `runs` directory through entry validation and reads. Descriptor-backed
+atomic JSON writes replace a late artifact symlink or special-file entry in that
+directory without opening it; the no-follow snapshot write refuses one.
 On Windows, artifact reads reuse the scoped directory's deny-mode `FileHelper`
 for parent-relative handle-backed reads, so changing a trusted project-root
 alias during that scope does not select a different project for the read. This
