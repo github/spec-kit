@@ -333,7 +333,7 @@ _INCOMPLETE_WARNING = "timestamps, extended attributes or file flags"
 def _record_rollback_backups(monkeypatch):
     from specify_cli.integrations import _lifecycle
 
-    original_mkdtemp = _lifecycle.private_mkdtemp
+    original_mkdtemp = _lifecycle.pinned_private_mkdtemp
     backups = []
 
     def record_backup(*args, **kwargs):
@@ -342,7 +342,7 @@ def _record_rollback_backups(monkeypatch):
             backups.append(Path(path))
         return path
 
-    monkeypatch.setattr(_lifecycle, "private_mkdtemp", record_backup)
+    monkeypatch.setattr(_lifecycle, "pinned_private_mkdtemp", record_backup)
     return backups
 
 
@@ -1821,7 +1821,7 @@ def test_journal_explains_a_temp_dir_that_cannot_hold_private_snapshots(tmp_path
         error.add_note("Could not remove empty directory /tmp/speckit-x")
         raise error
 
-    monkeypatch.setattr(_lifecycle, "private_mkdtemp", refuse)
+    monkeypatch.setattr(_lifecycle, "pinned_private_mkdtemp", refuse)
     root = tmp_path / "project"
     (root / ".specify").mkdir(parents=True)
     ran = []
@@ -1842,7 +1842,7 @@ def test_journal_reports_a_replaced_snapshot_directory_as_an_install_error(tmp_p
     def replaced(**kwargs):
         raise FileHelperError("Another process replaced the new directory speckit-x")
 
-    monkeypatch.setattr(_lifecycle, "private_mkdtemp", replaced)
+    monkeypatch.setattr(_lifecycle, "pinned_private_mkdtemp", replaced)
     root = tmp_path / "project"
     (root / ".specify").mkdir(parents=True)
     with pytest.raises(installer.IntegrationInstallError, match="replaced the new directory") as raised:
@@ -1860,7 +1860,7 @@ def test_journal_passes_on_other_temp_dir_failures_unchanged(tmp_path, monkeypat
     def full(**kwargs):
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(_lifecycle, "private_mkdtemp", full)
+    monkeypatch.setattr(_lifecycle, "pinned_private_mkdtemp", full)
     root = tmp_path / "project"
     (root / ".specify").mkdir(parents=True)
     with pytest.raises(OSError, match="No space left") as raised:

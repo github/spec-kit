@@ -13,7 +13,7 @@ from specify_cli import _file_handles
 from specify_cli import file_helper
 from specify_cli.file_helper import (
     FileHelper, FileHelperError, PathEscapeError, SymlinkDeniedError, UnsupportedPathError,
-    private_mkdtemp,
+    pinned_private_mkdtemp, private_mkdtemp,
 )
 from tests._windows_acl import grant_everyone_inheritable_read, windows_acl
 
@@ -250,13 +250,13 @@ def test_private_mkdtemp_raises_a_refusal_without_retrying(tmp_path, monkeypatch
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     attempts = []
 
-    def create(self, path):
+    def create(self, path, *, hold=False):
         attempts.append(path)
         error = PermissionError(13, "volume does not keep access-control lists")
         error.winerror = 5
         raise error
 
-    monkeypatch.setattr(FileHelper, "create_private_directory", create)
+    monkeypatch.setattr(FileHelper, "_create_private_directory", create)
     with pytest.raises(PermissionError, match="access-control lists"):
         private_mkdtemp(prefix="speckit-test-")
     assert len(attempts) == 1
@@ -353,3 +353,75 @@ def test_windows_private_directory_refuses_a_volume_without_persistent_acls(tmp_
     with pytest.raises(PermissionError, match="does not keep access-control lists"):
         _file_handles._windows_create_private_directory(tmp_path / "private")
     assert not (tmp_path / "private").exists()
+
+
+def test_pinned_private_mkdtemp_removes_its_empty_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    pin = pinned_private_mkdtemp(prefix="speckit-test-")
+    assert pin.path.parent == tmp_path and pin.path.is_dir()
+    if os.name != "nt":
+        assert stat.S_IMODE(pin.path.stat().st_mode) == 0o700
+    pin.remove()
+    assert not pin.path.exists()
+    pin.release()  # releasing again is harmless
+
+
+def test_pinned_private_mkdtemp_release_keeps_the_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    pin = pinned_private_mkdtemp(prefix="speckit-test-")
+    pin.release()
+    assert pin.path.is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing modes")
+def test_pinned_private_mkdtemp_cannot_be_renamed_or_removed_while_held(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    pin = pinned_private_mkdtemp(prefix="speckit-test-")
+    try:
+        # Entries inside are created and removed as usual.
+        (pin.path / "nested").mkdir()
+        (pin.path / "nested" / "file").write_bytes(b"content")
+        with pytest.raises(PermissionError):
+            pin.path.rename(tmp_path / "moved")
+        with pytest.raises(OSError):
+            pin.path.rmdir()
+        (pin.path / "nested" / "file").unlink()
+        (pin.path / "nested").rmdir()
+        assert pin.path.is_dir()
+    finally:
+        pin.remove()
+    assert not pin.path.exists()
+    assert not (tmp_path / "moved").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
+@pytest.mark.parametrize(
+    "sddl",
+    [
+        "O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FR;;;WD)",  # also allows Everyone
+        "O:{sid}D:(A;OICI;FA;;;{sid})",  # not protected: inherits the parent's entries
+    ],
+    ids=["allows-everyone", "unprotected"],
+)
+def test_windows_private_directory_refuses_and_removes_one_open_to_others(
+    tmp_path, monkeypatch, sddl
+):
+    sid = _file_handles._windows_current_user_sid()
+    monkeypatch.setattr(
+        _file_handles, "_windows_private_directory_sddl", lambda: sddl.format(sid=sid),
+    )
+    with FileHelper(tmp_path) as files, pytest.raises(PermissionError, match="Refusing"):
+        files.create_private_directory("private")
+    assert not (tmp_path / "private").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
+def test_windows_private_directory_accepts_a_deny_entry(tmp_path, monkeypatch):
+    sid = _file_handles._windows_current_user_sid()
+    monkeypatch.setattr(
+        _file_handles, "_windows_private_directory_sddl",
+        lambda: f"O:{sid}D:P(D;;WO;;;WD)(A;OICI;FA;;;{sid})",
+    )
+    with FileHelper(tmp_path) as files:
+        files.create_private_directory("private")
+    assert (tmp_path / "private").is_dir()

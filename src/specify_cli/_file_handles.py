@@ -540,6 +540,13 @@ def _windows_creation_attributes() -> int:
 
 _GENERIC_WRITE = 0x40000000
 _DELETE = 0x00010000
+_READ_CONTROL = 0x00020000
+_SE_FILE_OBJECT = 1
+_OWNER_SECURITY_INFORMATION = 0x1
+_DACL_SECURITY_INFORMATION = 0x4
+_SE_DACL_PROTECTED = 0x1000
+_ACCESS_ALLOWED_ACE_TYPE = 0
+_ACCESS_DENIED_ACE_TYPE = 1
 _CREATE_NEW = 1
 _FILE_ATTRIBUTE_NORMAL = 0x80
 _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
@@ -639,13 +646,21 @@ def _windows_private_directory_sddl() -> str:
     return f"O:{sid}D:P(A;OICI;FA;;;{sid})"
 
 
-def _windows_create_private_directory(path: Path) -> None:
+def _windows_create_private_directory(path: Path, *, hold: bool = False) -> int | None:
     """Create directory ``path`` owned by, and only accessible to, the current user.
 
     The owner and protected, inheritable access-control list are set by the
     call that creates it, so nothing is ever created inside under an inherited
     list. A volume that does not persist access-control lists would drop that
-    list, so the empty directory is removed and the call refused.
+    list, so the empty directory is removed and the call refused. The object
+    reopened by name is checked to have that owner and a protected list that
+    allows no one else, so a directory swapped in before the reopen is refused.
+
+    With ``hold``, the checked handle is returned instead of closed. It has
+    ``DELETE`` access and withholds delete sharing, so until it is closed
+    nothing can rename or remove the directory, and paths inside it keep
+    reaching the checked directory. Remove the directory with
+    ``_windows_delete`` on that handle before closing it.
     """
     import ctypes
     from ctypes import wintypes
@@ -667,7 +682,8 @@ def _windows_create_private_directory(path: Path) -> None:
     # what this handle opened. It is opened by name after creation, so it must
     # be a plain directory; one swapped in that quickly is not told apart.
     handle = kernel.CreateFileW(
-        str(path), _DELETE | 0x80, 0x3, None, 3,  # FILE_READ_ATTRIBUTES, OPEN_EXISTING
+        # FILE_READ_ATTRIBUTES, READ_CONTROL; OPEN_EXISTING
+        str(path), _DELETE | 0x80 | _READ_CONTROL, 0x3, None, 3,
         0x02000000 | _FILE_FLAG_OPEN_REPARSE_POINT, None,  # BACKUP_SEMANTICS opens a directory
     )
     if handle is None or handle == wintypes.HANDLE(-1).value:
@@ -690,14 +706,109 @@ def _windows_create_private_directory(path: Path) -> None:
             raise error
         try:
             _require_persistent_acls(kernel, handle, path)
+            _require_windows_owner_only(handle, path)
         except BaseException as error:
             try:
                 _windows_delete(handle)
             except OSError as cleanup_error:
                 error.add_note(f"Could not remove empty directory {path}: {cleanup_error}")
             raise
-    finally:
+    except BaseException:
         kernel.CloseHandle(handle)
+        raise
+    if hold:
+        return handle
+    kernel.CloseHandle(handle)
+    return None
+
+
+def _require_windows_owner_only(handle: int, path: Path) -> None:
+    """Refuse an object not owned by the current user, or whose DACL lets anyone else in.
+
+    The DACL must be present and protected from inheritance, and every entry
+    that allows access must name the current user; deny entries are allowed.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    kernel, advapi, _ = _windows_security_api()
+    owner = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    descriptor = ctypes.c_void_p()
+    result = advapi.GetSecurityInfo(
+        handle, _SE_FILE_OBJECT, _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
+        ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(descriptor),
+    )
+    if result:
+        raise ctypes.WinError(result)
+    try:
+        user = _windows_current_user_sid()
+        found = _windows_sid_string(advapi, kernel, owner.value)
+        if found != user:
+            raise PermissionError(
+                errno.EACCES, f"Refusing {path}: it is owned by {found}, not the caller",
+            )
+        control = wintypes.WORD()
+        revision = wintypes.DWORD()
+        if not advapi.GetSecurityDescriptorControl(
+            descriptor, ctypes.byref(control), ctypes.byref(revision),
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not dacl.value or not control.value & _SE_DACL_PROTECTED:
+            raise PermissionError(
+                errno.EACCES,
+                f"Refusing {path}: its access-control list is missing or not protected",
+            )
+        for entry in _windows_acl_entries(advapi, dacl.value):
+            kind, sid_address = entry
+            if kind == _ACCESS_DENIED_ACE_TYPE:
+                continue
+            if kind != _ACCESS_ALLOWED_ACE_TYPE:
+                raise PermissionError(
+                    errno.EACCES, f"Refusing {path}: unexpected access-control entry type {kind}",
+                )
+            grantee = _windows_sid_string(advapi, kernel, sid_address)
+            if grantee != user:
+                raise PermissionError(
+                    errno.EACCES, f"Refusing {path}: its access-control list allows {grantee}",
+                )
+    finally:
+        kernel.LocalFree(descriptor)
+
+
+def _windows_acl_entries(advapi, acl: int) -> Iterator[tuple[int, int]]:
+    """Each entry's type and the address of its SID (valid for the standard entry types)."""
+    import ctypes
+
+    class AclHeader(ctypes.Structure):
+        _fields_ = [
+            ("revision", ctypes.c_ubyte), ("sbz1", ctypes.c_ubyte), ("size", ctypes.c_uint16),
+            ("count", ctypes.c_uint16), ("sbz2", ctypes.c_uint16),
+        ]
+
+    count = AclHeader.from_address(acl).count
+    for index in range(count):
+        entry = ctypes.c_void_p()
+        if not advapi.GetAce(acl, index, ctypes.byref(entry)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        kind = ctypes.c_ubyte.from_address(entry.value).value
+        # ACE_HEADER (4 bytes) then ACCESS_MASK (4 bytes), then the SID.
+        yield kind, entry.value + 8
+
+
+def _windows_sid_string(advapi, kernel, sid: int | None) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    if not sid:
+        return "no owner"
+    text = wintypes.LPWSTR()
+    if not advapi.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return text.value
+    finally:
+        kernel.LocalFree(text)
 
 
 @functools.lru_cache(maxsize=1)
@@ -789,4 +900,17 @@ def _windows_security_api():
     advapi.GetTokenInformation.restype = wintypes.BOOL
     advapi.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
     advapi.ConvertSidToStringSidW.restype = wintypes.BOOL
+    advapi.GetSecurityInfo.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi.GetSecurityInfo.restype = wintypes.DWORD
+    advapi.GetSecurityDescriptorControl.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(wintypes.WORD), ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi.GetSecurityDescriptorControl.restype = wintypes.BOOL
+    advapi.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    advapi.GetAce.restype = wintypes.BOOL
     return kernel, advapi, SecurityAttributes

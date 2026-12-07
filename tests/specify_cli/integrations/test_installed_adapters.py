@@ -346,7 +346,7 @@ def test_round9_pending_write_preserves_unattributed_changes(tmp_path, server, m
         target.write_text("original bytes")
     before = snapshot(project)
     backups = []
-    original_mkdtemp = _lifecycle.private_mkdtemp
+    original_mkdtemp = _lifecycle.pinned_private_mkdtemp
 
     def record_backup(*args, **kwargs):
         directory = original_mkdtemp(*args, **kwargs)
@@ -354,7 +354,7 @@ def test_round9_pending_write_preserves_unattributed_changes(tmp_path, server, m
             backups.append(Path(directory))
         return directory
 
-    monkeypatch.setattr(_lifecycle, "private_mkdtemp", record_backup)
+    monkeypatch.setattr(_lifecycle, "pinned_private_mkdtemp", record_backup)
     conflict = change in {"partial", "concurrent"} or (change == "deleted" and existing)
     try:
         result = run(project, ["integration", "install", KEY, "--trust-integration", "--script", "py"])
@@ -1261,7 +1261,7 @@ def test_round4_failed_settings_merge_preserves_concurrent_user_edit(tmp_path, s
     settings = project / ".vscode/settings.json"
     settings.parent.mkdir()
     settings.write_text('{"user.setting": true}')
-    original_mkdtemp = _lifecycle.private_mkdtemp
+    original_mkdtemp = _lifecycle.pinned_private_mkdtemp
     backups = []
 
     def record_backup(*args, **kwargs):
@@ -1274,7 +1274,7 @@ def test_round4_failed_settings_merge_preserves_concurrent_user_edit(tmp_path, s
         settings.write_text('{"concurrent.user.edit": true}')
         raise OSError("sample package commit failure")
 
-    monkeypatch.setattr(_lifecycle, "private_mkdtemp", record_backup)
+    monkeypatch.setattr(_lifecycle, "pinned_private_mkdtemp", record_backup)
     monkeypatch.setattr(installer, "write_records", fail_commit)
     result = run(project, ["integration", "switch", "copilot", "--integration-options=--commands"])
     assert result.exit_code == 1, result.output
@@ -2235,7 +2235,7 @@ def test_failed_filesystem_recovery_retains_and_reports_snapshots(tmp_path, serv
     project = catalog_project(tmp_path, server)
     install(project)
     publish(server, version="2.0.0")
-    original_mkdtemp = _lifecycle.private_mkdtemp
+    original_mkdtemp = _lifecycle.pinned_private_mkdtemp
     backups = []
 
     def record_backup(*args, **kwargs):
@@ -2250,7 +2250,7 @@ def test_failed_filesystem_recovery_retains_and_reports_snapshots(tmp_path, serv
     def fail_restore(*args, **kwargs):
         raise OSError("sample recovery error")
 
-    monkeypatch.setattr(_lifecycle, "private_mkdtemp", record_backup)
+    monkeypatch.setattr(_lifecycle, "pinned_private_mkdtemp", record_backup)
     monkeypatch.setattr(_lifecycle, "_restore_snapshots", fail_restore)
     monkeypatch.setattr(installer, "write_records", fail_commit)
     result = run(project, ["integration", "upgrade", KEY, "--trust-integration"])
@@ -2439,7 +2439,7 @@ def test_rollback_never_follows_a_replaced_metadata_symlink(tmp_path, server, mo
 '''
     publish(server, code=implementation(body=body))
     project = catalog_project(tmp_path, server)
-    original_mkdtemp = _lifecycle.private_mkdtemp
+    original_mkdtemp = _lifecycle.pinned_private_mkdtemp
     backups = []
 
     def record_backup(*args, **kwargs):
@@ -2448,7 +2448,7 @@ def test_rollback_never_follows_a_replaced_metadata_symlink(tmp_path, server, mo
             backups.append(Path(path))
         return path
 
-    monkeypatch.setattr(_lifecycle, "private_mkdtemp", record_backup)
+    monkeypatch.setattr(_lifecycle, "pinned_private_mkdtemp", record_backup)
     result = run(project, ["integration", "install", KEY, "--trust-integration"])
     assert result.exit_code == 1
     assert marker.read_text() == "Outside data"
@@ -3511,7 +3511,7 @@ def test_failed_operation_preserves_concurrent_edits_to_a_managed_file(tmp_path,
     install(project)
     path = project / ".sample-agent/skills/speckit-plan/SKILL.md"
     publish(server, version="2.0.0")
-    original_mkdtemp = _lifecycle.private_mkdtemp
+    original_mkdtemp = _lifecycle.pinned_private_mkdtemp
     backups = []
 
     def record_backup(*args, **kwargs):
@@ -3524,7 +3524,7 @@ def test_failed_operation_preserves_concurrent_edits_to_a_managed_file(tmp_path,
         path.write_text("concurrent managed-file edit")
         raise OSError("sample commit failure")
 
-    monkeypatch.setattr(_lifecycle, "private_mkdtemp", record_backup)
+    monkeypatch.setattr(_lifecycle, "pinned_private_mkdtemp", record_backup)
     monkeypatch.setattr(installer, "write_records", fail_commit)
     result = run(project, ["integration", "upgrade", KEY, "--trust-integration"])
     assert result.exit_code == 1, result.output
@@ -3602,7 +3602,7 @@ def test_adapter_cannot_overwrite_a_concurrent_managed_edit_with_a_second_write(
 '''
     publish(server, code=implementation(body=body))
     project = catalog_project(tmp_path, server)
-    original = _lifecycle.private_mkdtemp
+    original = _lifecycle.pinned_private_mkdtemp
     backups = []
 
     def record_backup(*args, **kwargs):
@@ -3611,7 +3611,7 @@ def test_adapter_cannot_overwrite_a_concurrent_managed_edit_with_a_second_write(
             backups.append(Path(directory))
         return directory
 
-    monkeypatch.setattr(_lifecycle, "private_mkdtemp", record_backup)
+    monkeypatch.setattr(_lifecycle, "pinned_private_mkdtemp", record_backup)
     try:
         result = run(project, ["integration", "install", KEY, "--trust-integration", "--script", "py"])
         assert result.exit_code == 1, result.output
@@ -3651,7 +3651,7 @@ def test_failed_setup_preserves_pending_tracked_changes(tmp_path, server, monkey
     if existing:
         target.write_text("original bytes")
     backups = []
-    original_mkdtemp = _lifecycle.private_mkdtemp
+    original_mkdtemp = _lifecycle.pinned_private_mkdtemp
 
     def record_backup(*args, **kwargs):
         directory = original_mkdtemp(*args, **kwargs)
@@ -3659,7 +3659,7 @@ def test_failed_setup_preserves_pending_tracked_changes(tmp_path, server, monkey
             backups.append(Path(directory))
         return directory
 
-    monkeypatch.setattr(_lifecycle, "private_mkdtemp", record_backup)
+    monkeypatch.setattr(_lifecycle, "pinned_private_mkdtemp", record_backup)
     conflict = change == "concurrent" or existing
     try:
         result = run(project, ["integration", operation, KEY, "--trust-integration", "--script", "py"])

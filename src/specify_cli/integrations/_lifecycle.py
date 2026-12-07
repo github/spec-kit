@@ -23,7 +23,7 @@ import typer
 from rich.markup import escape
 
 from .._console import console
-from ..file_helper import FileHelper, FileHelperError, futime, private_mkdtemp
+from ..file_helper import FileHelper, FileHelperError, futime, pinned_private_mkdtemp
 from ..integration_state import (
     default_integration_key,
     installed_integration_keys,
@@ -1117,7 +1117,9 @@ def _journalled(
     # Owner-only before any snapshot is copied in: the system temp directory
     # can be shared, and snapshots hold the originals of the files they save.
     try:
-        backup = private_mkdtemp(prefix="speckit-integration-rollback-")
+        # Pinned until cleanup, so snapshots written and removed by path inside
+        # it always reach this directory, not one renamed onto its name.
+        pin = pinned_private_mkdtemp(prefix="speckit-integration-rollback-")
     except (PermissionError, FileHelperError) as error:
         # PermissionError: the temp directory refused an owner-only directory
         # (a volume without ACLs, a mount that ignores modes or maps owners).
@@ -1132,6 +1134,7 @@ def _journalled(
             f"Could not create a private directory for rollback snapshots in {where} "
             f"({error}).{notes}{advice}"
         ) from error
+    backup = pin.path
     journal = None
     try:
         journal = _FileJournal(root, paths, backup, initial, tuple(home_scopes))
@@ -1182,35 +1185,43 @@ def _journalled(
             if directory_token is not None:
                 directory_creation_observer.reset(directory_token)
     finally:
-        if journal is not None:
-            journal.release()
-        if not outcome["retained"]:
-            # Snapshots keep their source's modes, so make a read-only one
-            # writable; a removal failure must not fail a committed operation.
-            # Only retry removals, and only chmod real entries inside the
-            # snapshot: os.chmod follows a snapshotted symlink to its live
-            # target, and the backup root's parent is the system temp dir.
-            def inside_backup(path) -> bool:
-                path = Path(path)
-                return path == backup or backup in path.parents
+        try:
+            if journal is not None:
+                journal.release()
+            if not outcome["retained"]:
+                # Snapshots keep their source's modes, so make a read-only one
+                # writable; a removal failure must not fail a committed operation.
+                # Only retry removals, and only chmod real entries inside the
+                # snapshot: os.chmod follows a snapshotted symlink to its live
+                # target, and the backup root's parent is the system temp dir.
+                def inside_backup(path) -> bool:
+                    path = Path(path)
+                    return path == backup or backup in path.parents
 
-            def writable_and_retry(function, path, _exc_info):
+                def writable_and_retry(function, path, _exc_info):
+                    try:
+                        if inside_backup(path) and not os.path.islink(path):
+                            os.chmod(path, stat.S_IRWXU)
+                        parent = os.path.dirname(path)
+                        if inside_backup(parent):
+                            os.chmod(parent, stat.S_IRWXU)
+                        if function in (os.unlink, os.remove, os.rmdir):
+                            function(path)
+                    except OSError:
+                        pass
+
                 try:
-                    if inside_backup(path) and not os.path.islink(path):
-                        os.chmod(path, stat.S_IRWXU)
-                    parent = os.path.dirname(path)
-                    if inside_backup(parent):
-                        os.chmod(parent, stat.S_IRWXU)
-                    if function in (os.unlink, os.remove, os.rmdir):
-                        function(path)
+                    shutil.rmtree(backup, onerror=writable_and_retry)
+                    # A directory rmtree could not open was made readable above; a
+                    # second pass removes what the first had to leave. On Windows
+                    # the pin keeps ``backup`` itself, which it then removes.
+                    if os.path.lexists(backup):
+                        shutil.rmtree(backup, onerror=writable_and_retry)
+                    pin.remove()
                 except OSError:
                     pass
-
-            shutil.rmtree(backup, onerror=writable_and_retry)
-            # A directory rmtree could not open was made readable above; a
-            # second pass removes what the first had to leave.
-            if os.path.lexists(backup):
-                shutil.rmtree(backup, onerror=writable_and_retry)
+        finally:
+            pin.release()
 
 
 @contextmanager

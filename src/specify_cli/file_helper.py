@@ -56,6 +56,57 @@ def private_mkdtemp(*, prefix: str) -> Path:
     supported Python, including Windows versions whose ``mkdtemp`` leaves it
     with the temp directory's inherited access-control list.
     """
+    return _private_mkdtemp(prefix, hold=False).path
+
+
+def pinned_private_mkdtemp(*, prefix: str) -> "PinnedDirectory":
+    """Like ``private_mkdtemp``, but keep the directory in place until released.
+
+    On Windows the checked directory's handle is held, without delete sharing,
+    so nothing can rename or replace it while paths inside it are used. On
+    POSIX the temp parent is already one where no other user can replace it.
+    """
+    return _private_mkdtemp(prefix, hold=True)
+
+
+@dataclass
+class PinnedDirectory:
+    """A private directory, and on Windows the handle that keeps it in place."""
+
+    path: Path
+    _handle: int | None = field(default=None, repr=False)
+
+    def __fspath__(self) -> str:
+        return str(self.path)
+
+    def release(self) -> None:
+        """Stop holding the directory in place; it stays on disk."""
+        handle, self._handle = self._handle, None
+        if handle is not None:
+            _close_windows_handle(handle)
+
+    def remove(self) -> None:
+        """Remove the directory, which must be empty by now, then release it.
+
+        On Windows it is removed through the held handle, so it is the checked
+        directory whatever its name now leads to.
+        """
+        try:
+            if self._handle is not None:
+                _windows_delete(self._handle)
+            elif os.path.lexists(self.path):
+                os.rmdir(self.path)
+        finally:
+            self.release()
+
+
+def _close_windows_handle(handle: int) -> None:
+    from specify_cli._file_handles import _windows_api
+
+    _windows_api().CloseHandle(handle)
+
+
+def _private_mkdtemp(prefix: str, *, hold: bool) -> PinnedDirectory:
     if any(character in prefix for character in "/\\:\0"):
         raise PathEscapeError(f"Temporary directory prefix must be a name prefix: {prefix!r}")
     parent = Path(tempfile.gettempdir())
@@ -64,12 +115,11 @@ def private_mkdtemp(*, prefix: str) -> Path:
         for _ in range(tempfile.TMP_MAX):
             name = f"{prefix}{secrets.token_hex(8)}"
             try:
-                files.create_private_directory(name)
+                handle = files._create_private_directory(name, hold=hold)
             except FileExistsError:
                 continue
-            return parent / name
+            return PinnedDirectory(parent / name, handle)
     raise FileExistsError(errno.EEXIST, "No usable temporary directory name found", str(parent))
-
 
 
 def _require_trusted_temp_parent(parent: Path) -> None:
@@ -851,6 +901,10 @@ class FileHelper:
         search it, whatever modes its entries have. A directory that comes out
         open to others is removed and refused.
         """
+        self._create_private_directory(path)
+
+    def _create_private_directory(self, path: Path | str, *, hold: bool = False) -> int | None:
+        """``create_private_directory``; with ``hold``, return the Windows handle that pins it."""
         if os.name == "nt" and ":" in Path(path).name:
             raise UnsupportedPathError(f"Refusing to create a named stream: {path}")
         destination = self._path(path, allow_missing=True, follow_leaf=False)
@@ -862,9 +916,9 @@ class FileHelper:
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination))
         with self._creation_directory(destination.parent) as directory:
             if isinstance(directory, Path):
-                _windows_create_private_directory(directory / destination.name)
-            else:
-                self._posix_create_private_directory(directory, destination.name)
+                return _windows_create_private_directory(directory / destination.name, hold=hold)
+            self._posix_create_private_directory(directory, destination.name)
+            return None
 
     @staticmethod
     def _posix_create_private_directory(directory: int, name: str) -> None:
