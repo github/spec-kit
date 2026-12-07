@@ -520,10 +520,10 @@ class FileHelper:
                     )
                 # Answered by opening the leaf relative to the pinned parent, never
                 # by pathname, so a parent renamed meanwhile cannot mix answers
-                # from two entries. No rights (F_OK) asks only that it opens.
-                # An empty name asks about the pinned root itself.
+                # from two entries. F_OK asks for read attributes, which listing
+                # the parent already grants. An empty name asks about the root.
                 return windows_grants(
-                    parent, parts[-1] if parts else "", windows_access_rights(mode)
+                    parent, parts[-1] if parts else "", windows_access_rights(mode) or 0x80
                 )
         unsupported = "Anchored access check is unsupported on this platform"
         if os.access not in os.supports_dir_fd:

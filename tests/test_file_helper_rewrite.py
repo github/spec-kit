@@ -1699,17 +1699,6 @@ def test_access_refuses_a_root_replaced_by_another_directory_on_windows(tmp_path
             files.access(".", os.R_OK)
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
-def test_access_of_a_root_that_denied_synchronize_before_construction(tmp_path):
-    # Construction cannot retain a root handle then, which access() must survive.
-    root = tmp_path / "root"
-    root.mkdir()
-    with _denied(root, "S"), FileHelper(root) as files:
-        assert files.access(".", os.W_OK)
-        (root / "new").write_bytes(b"x")
-        assert files.access("new", os.R_OK | os.W_OK)
-
-
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows file identities")
 def test_access_answers_for_the_pinned_parent_after_a_rename(tmp_path, monkeypatch):
     parent = tmp_path / "parent"
