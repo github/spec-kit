@@ -45,6 +45,19 @@ def test_create_private_directory_removes_a_directory_that_came_out_shared(tmp_p
     assert not (tmp_path / "private").exists()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS reads the temp directory's ACL")
+def test_private_mkdtemp_accepts_a_temp_dir_that_cannot_be_read(tmp_path, monkeypatch):
+    unreadable = tmp_path / "unreadable"
+    unreadable.mkdir()
+    unreadable.chmod(0o300)
+    monkeypatch.setattr(tempfile, "tempdir", str(unreadable))
+    try:
+        created = private_mkdtemp(prefix="speckit-test-")
+        assert created.parent == unreadable.resolve()
+    finally:
+        unreadable.chmod(0o700)
+
+
 @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX ownership")
 def test_create_private_directory_removes_a_directory_owned_by_someone_else(tmp_path, monkeypatch):
     # A filesystem that maps ownership, simulated by a different caller uid.

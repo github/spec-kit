@@ -206,7 +206,8 @@ def _trusted_temp_parent(parent: Path) -> Path:
                 "it lacks the sticky bit, so they could replace entries in it",
             )
     if sys.platform == "darwin":
-        fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        # Search-only, so a temp directory without read permission (mode 0300) opens.
+        fd = os.open(resolved, FileHelper._directory_flags())
         try:
             if _has_inherited_allow_entry(fd):
                 raise PermissionError(
