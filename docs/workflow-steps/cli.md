@@ -51,6 +51,15 @@ request; declining cancels with no request and no error. HTTPS is required
 (HTTP is permitted only for loopback hosts), redirects must remain secure, and
 downloads are size-bounded.
 
+Before installation, compute the downloaded archive's SHA-256 and compare it
+with a publisher-provided digest from a source you trust where available.
+If none is available, obtain a trusted digest first; stop on a mismatch.
+The direct installer does not accept or verify an archive digest, and the step
+catalog's `sha256` mapping covers individual files, not archive bytes.
+To install the exact bytes you verified, inspect and unpack the archive and
+use `--dev` on its complete local package directory. A later `--from` command
+downloads again. A digest establishes integrity, not code safety.
+
 ### Install from the catalog
 
 ```bash
@@ -62,7 +71,7 @@ then go through the same validation and commit path as `--dev` and `--from`.
 Discovery-only catalogs cannot be installed from.
 
 To submit a custom step type to the discovery-only community catalog, follow
-[Community Workflow Steps](../community/workflow-steps.md). Submissions use
+[Publishing workflow steps](publishing.md). Submissions use
 tag-pinned individual file URLs and per-file digests; maintainers validate
 metadata and distribution evidence, not submitted code.
 
@@ -87,8 +96,10 @@ automatic rollback is attempted.
 ### Listing, running, and removing
 
 Installed custom steps appear in `specify workflow step list` and are loaded
-automatically by `workflow add`, `workflow run`, and `workflow resume`. Remove
-one with:
+automatically by `workflow add`, `workflow update`, `workflow run`, and
+`workflow resume`. Loading executes import-time Python with your privileges,
+even before checking for workflow updates or executing a particular custom
+step. Remove one with:
 
 ```bash
 specify workflow step remove my-step

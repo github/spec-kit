@@ -15,6 +15,83 @@ import yaml
 from tests.specify_cli.workflows.helpers import force_gate_stdin as _force_gate_stdin
 
 
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize(
+    ("script", "variants", "integration", "exit_code", "notice_expected"),
+    [
+        ("ps", None, "none", 0, True),
+        ("sh", None, "none", 0, True),
+        ("py", ("python", "powershell"), "none", 0, True),
+        ("py", ("python", "bash"), "none", 0, True),
+        (None, None, "none", 0, True),
+        ("ps", None, "no-such-agent", 1, False),
+    ],
+)
+def test_init_step_powershell_notice(
+    tmp_path, monkeypatch, json_output, script, variants, integration, exit_code, notice_expected
+):
+    from typer.testing import CliRunner
+
+    from specify_cli import app
+
+    if variants is not None:
+        from specify_cli import shared_infra
+
+        original_variants = shared_infra.script_variant_dirs
+
+        def selected_variants(value):
+            return variants if value == "py" else original_variants(value)
+
+        monkeypatch.setattr(shared_infra, "script_variant_dirs", selected_variants)
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
+    project = tmp_path / "project"
+    project.mkdir()
+    workflow = tmp_path / "workflow.yml"
+    workflow.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": "1.0",
+                "workflow": {"id": "init-notice", "name": "Init notice", "version": "1.0.0"},
+                "steps": [
+                    {
+                        "id": "bootstrap",
+                        "type": "init",
+                        "project": "demo",
+                        "integration": integration,
+                        "script": script,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(project)
+
+    result = CliRunner().invoke(
+        app,
+        ["workflow", "run", str(workflow), *(["--json"] if json_output else [])],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == exit_code, result.output
+    assert (project / "demo" / ".specify").is_dir() is (exit_code == 0)
+    if json_output:
+        assert json.loads(result.stdout)["status"] == ("completed" if exit_code == 0 else "failed")
+        assert "PowerShell Support Notice" not in result.stdout
+    assert result.stderr.count("PowerShell Support Notice") == int(notice_expected)
+    if notice_expected:
+        notice = " ".join(result.stderr.replace("│", " ").replace("|", " ").split())
+        assert "Windows PowerShell 5.1 support will be deprecated in the next point release" in notice
+        assert "PowerShell 5.1 remains supported for now" in notice
+
+
 class TestWorkflowStartupArtifacts:
     @pytest.fixture(params=["missing", "numeric", "enum"])
     def invalid_input(self, request):

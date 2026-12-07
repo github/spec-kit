@@ -53,6 +53,11 @@ handler, so resume is at-least-once.
 
 This is a dedicated expression language, not full Jinja2 or Python.
 
+Numeric literals accept scientific notation such as `1e3` and `-2E-3`.
+A list from a named value can be indexed repeatedly, including with negative
+indices, as in `{{ inputs.matrix[0][-1] }}`. A chain raises `IndexError` for an
+out-of-range index and `TypeError` for indexing a non-list value.
+
 ## Filters
 
 | Filter   | Example                                    | Behavior                                                                                        |
@@ -91,7 +96,9 @@ Notes on the newer filters:
 
 `and` and `or` return `true` or `false` and evaluate their right side only when the left side does not decide the result: `and` skips it when the left side is false, and `or` skips it when the left side is true. A condition can therefore guard a filter that would fail on an empty value. `{{ inputs.payload != '' and (inputs.payload | from_json | length) }}` is false for an empty optional `payload` instead of failing the run on invalid JSON. When the right side is evaluated, its errors still fail the run.
 
-Operators bind from loosest to tightest as `or`, `and`, `not`, then the comparisons. All comparisons (`==`, `!=`, `>`, `<`, `>=`, `<=`, `in`, `not in`) share one level and are evaluated left to right; none has priority over another. `{{ a == b > 0 }}` therefore means `{{ (a == b) > 0 }}`. To combine comparisons, use parentheses or `and`/`or`.
+Operators bind from loosest to tightest as `or`, `and`, `not`, then the comparisons. All comparisons (`==`, `!=`, `>`, `<`, `>=`, `<=`, `in`, `not in`) share one level and chain as in Python and Jinja2: `{{ 0 <= inputs.n <= 10 }}` means `{{ 0 <= inputs.n and inputs.n <= 10 }}`, with the shared operand evaluated once and evaluation stopping at the first false pair — a later operand is evaluated only when every pair before it held, with the same guard behavior as `and`. Explicit parentheses end a chain: `{{ (0 <= inputs.n) <= 10 }}` compares the grouped `true`/`false` result with `10`, exactly as in Python.
+
+Comparisons follow Python's equality and ordering semantics, with numeric-string coercion applied when both operands are numbers or numeric strings (for example, captured stdout `"10"` compared with `10` or `"9"`). Booleans are not coerced against strings, so `"0" == false` and `"1" == true` evaluate to `false`, while `true == 1` remains `true` as in Python. Ordering comparisons between incompatible types (such as `"2" > true` or `10 > "abc"`) evaluate to `false` rather than raising an error.
 
 The body of every `{{ }}` block must be a valid expression. Text that is not one, such as prose (`{{ some text }}`), a key with characters other than letters, digits, `_` and `-` (`{{ inputs.weird:key }}`), or arithmetic (`{{ count + 1 }}`), raises a `ValueError` naming the offending token. Numbers may be written as `5`, `-5`, `+5`, `1_000`, `0.5`, `.5`, `5.`, or `1.5e3`.
 

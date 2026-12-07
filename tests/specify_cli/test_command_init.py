@@ -91,27 +91,86 @@ def _strip(text: str) -> str:
     return _ANSI.sub("", text or "")
 
 
-def _init(tmp_path: Path, name: str):
+def _init(
+    tmp_path: Path, name: str, script: str | None = None, extension: str | None = None
+):
     """Run a fully offline, non-interactive `specify init <name>`."""
     previous = os.getcwd()
     os.chdir(tmp_path)
     try:
+        args = [
+            "init",
+            name,
+            "--integration",
+            "generic",
+            "--integration-options",
+            "--commands-dir .agent/commands",
+            "--ignore-agent-tools",
+            "--offline",
+        ]
+        if script:
+            args.extend(["--script", script])
+        if extension:
+            args.extend(["--extension", extension])
         return CliRunner().invoke(
             app,
-            [
-                "init",
-                name,
-                "--integration",
-                "generic",
-                "--integration-options",
-                "--commands-dir .agent/commands",
-                "--ignore-agent-tools",
-                "--offline",
-            ],
+            args,
             catch_exceptions=True,
         )
     finally:
         os.chdir(previous)
+
+
+def test_powershell_deprecation_notice_for_powershell_scaffold(tmp_path: Path):
+    ps_result = _init(tmp_path, "powershell-project", script="ps")
+    assert ps_result.exit_code == 0, _strip(ps_result.output)
+    ps_scripts = tmp_path / "powershell-project" / ".specify" / "scripts" / "powershell"
+    assert (ps_scripts / "common.ps1").is_file()
+    ps_output = " ".join(_strip(ps_result.output).replace("│", " ").replace("|", " ").split())
+    assert (
+        "Windows PowerShell 5.1 support will be deprecated in the next point release"
+        in ps_output
+    )
+    assert "PowerShell 5.1 remains supported for now" in ps_output
+    assert ps_result.stderr.count("PowerShell Support Notice") == 1
+
+    sh_result = _init(tmp_path, "shell-project", script="sh")
+    assert sh_result.exit_code == 0, _strip(sh_result.output)
+    assert sh_result.stderr.count("PowerShell Support Notice") == 1
+
+
+def test_powershell_notice_for_shell_scaffold_with_git_extension(tmp_path: Path):
+    result = _init(tmp_path, "shell-git-project", script="sh", extension="git")
+
+    assert result.exit_code == 0, result.output
+    ps_script = (
+        tmp_path
+        / "shell-git-project"
+        / ".specify"
+        / "extensions"
+        / "git"
+        / "scripts"
+        / "powershell"
+        / "initialize-repo.ps1"
+    )
+    assert ps_script.is_file()
+    assert result.stderr.count("PowerShell Support Notice") == 1
+
+
+def test_python_init_warns_when_powershell_fallback_is_installed(tmp_path, monkeypatch):
+    from specify_cli import shared_infra
+
+    original_variants = shared_infra.script_variant_dirs
+
+    def windows_variants(script):
+        return ("python", "powershell") if script == "py" else original_variants(script)
+
+    monkeypatch.setattr(shared_infra, "script_variant_dirs", windows_variants)
+    result = _init(tmp_path, "python-project", script="py")
+
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "python-project" / ".specify" / "scripts" / "powershell").is_dir()
+    assert "PowerShell Support Notice" in result.output
 
 
 @pytest.mark.parametrize("numbering", ["timestamp", "sequential", None])
@@ -255,6 +314,119 @@ def test_invalid_integration_value_is_rendered_literally(tmp_path: Path):
 
     assert result.exit_code != 0
     assert "nope[/red]" in _strip(result.stdout)
+    assert "PowerShell Support Notice" not in result.stderr
+
+
+def _fail_shared_infra(monkeypatch, unowned: str | None = None, probe=None):
+    """Make the shared-infrastructure step fail part-way, as a full disk would.
+
+    ``_install_shared_infra_or_exit`` turns the ``OSError`` into
+    ``typer.Exit(1)``, which is how init sees a real shared-infra failure.
+    ``unowned`` names a project-root file written outside any journalled
+    scope, standing in for a concurrent write the rollback must preserve.
+    ``probe`` is called with the project path init passed to the installer.
+    """
+    import specify_cli
+
+    def partial_install(project_path, *args, **kwargs):
+        if probe is not None:
+            probe(Path(project_path))
+        scripts = Path(project_path) / ".specify" / "scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
+        (scripts / "partial.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        if unowned:
+            (Path(project_path) / unowned).write_text("unowned\n", encoding="utf-8")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(specify_cli, "_install_shared_infra", partial_install)
+
+
+def test_shared_infra_failure_removes_new_project_dir(tmp_path: Path, monkeypatch):
+    """A failed init into a new directory removes it, so a retry can succeed.
+
+    The shared-infrastructure failure arrives as ``typer.Exit(1)``. It used to
+    be re-raised before the cleanup ran, leaving a half-initialized project
+    that made the retry fail with "Directory already exists".
+    """
+    # Scope only the failing installer, so the retry keeps the home and
+    # environment isolation fixtures.
+    with monkeypatch.context() as failing:
+        _fail_shared_infra(failing)
+        result = _init(tmp_path, "proj")
+
+    assert result.exit_code == 1, _strip(result.stdout)
+    assert "Failed to install shared infrastructure" in _strip(result.stdout)
+    assert not (tmp_path / "proj").exists()
+
+    retry = _init(tmp_path, "proj")
+    assert retry.exit_code == 0, _strip(retry.stdout)
+    assert (tmp_path / "proj" / ".specify").is_dir()
+
+
+def test_shared_infra_failure_leaves_noncanonical_target_to_lifecycle(
+    tmp_path: Path, monkeypatch
+):
+    """Lifecycle rollback, not init's cleanup, owns a noncanonical new target.
+
+    The lifecycle records ``anchor/../proj`` as spelled while init works with
+    the resolved path. The lookup must still match, so init leaves the
+    directory to journal rollback, which preserves files it does not own
+    instead of deleting the whole target.
+    """
+    from specify_cli.integrations import installer
+    from specify_cli.integrations._lifecycle import initial_directory_state
+
+    (tmp_path / "anchor").mkdir()
+    monkeypatch.setattr(installer, "read_records", lambda root: {"generic": {}})
+    monkeypatch.setattr(installer, "load_installed_integrations", lambda root: None)
+    lookups: dict[str, object] = {}
+
+    def probe(project_path: Path) -> None:
+        # The deletion guard also checks lifecycle_owns_rollback(), so assert
+        # the lookup itself: it must match the resolved target init uses and
+        # still reject an unrelated directory.
+        lookups["target"] = project_path
+        lookups["resolved"] = initial_directory_state(project_path)
+        lookups["unrelated"] = initial_directory_state(tmp_path / "anchor")
+
+    _fail_shared_infra(monkeypatch, unowned="concurrent.txt", probe=probe)
+
+    result = _init(tmp_path, str(Path("anchor") / ".." / "proj"))
+
+    assert result.exit_code == 1, _strip(result.stdout)
+    project = tmp_path / "proj"
+    assert lookups["target"] == project.resolve()
+    assert lookups["resolved"] == (False, [])
+    assert lookups["unrelated"] is None
+    assert (project / "concurrent.txt").read_text(encoding="utf-8") == "unowned\n"
+
+
+def test_shared_infra_failure_keeps_existing_project_dir(tmp_path: Path, monkeypatch):
+    """A failed init never deletes a directory that existed before it ran."""
+    existing = tmp_path / "proj"
+    existing.mkdir()
+    keep = existing / "notes.txt"
+    keep.write_text("user data\n", encoding="utf-8")
+    _fail_shared_infra(monkeypatch)
+
+    previous = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        result = CliRunner().invoke(
+            app,
+            [
+                "init", "proj", "--force",
+                "--integration", "generic",
+                "--integration-options", "--commands-dir .agent/commands",
+                "--ignore-agent-tools", "--offline",
+            ],
+            catch_exceptions=True,
+        )
+    finally:
+        os.chdir(previous)
+
+    assert result.exit_code == 1, _strip(result.stdout)
+    assert keep.read_text(encoding="utf-8") == "user data\n"
 
 
 def _cd_argument(stdout: str) -> str:

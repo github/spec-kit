@@ -51,7 +51,6 @@ safe-outputs:
     max: 1
     allowed-files:
       - extensions/catalog.community.json
-      - docs/community/extensions.md
     protected-files:
       policy: blocked
       exclude:
@@ -302,6 +301,8 @@ Insert the entry in **alphabetical order by extension ID** within the
     "documentation": "<documentation or repository README>",
     "changelog": "<changelog or empty string>",
     "license": "<license>",
+    "category": "<category, if declared>",
+    "effect": "<read-only or read-write, if declared>",
     "requires": {
       "speckit_version": "<speckit_version>"
     },
@@ -345,33 +346,13 @@ python3 -c "import json; json.load(open('extensions/catalog.community.json')); p
 
 If validation fails, fix the JSON and re-validate before continuing.
 
-## Step 5 — Update `docs/community/extensions.md`
+## Step 5 — Catalog-Generated Community Documentation
 
-Edit `docs/community/extensions.md` to add or update a row in the Community
-Extensions table.
-
-### For a new extension
-
-Insert a new row in **alphabetical order by extension name**:
-
-```
-| <Name> | <Description> | `<category>` | <Effect> | [<repo-name>](<repository-url>) |
-```
-
-Determine the category from the extension's behavior:
-- `docs` — reads, validates, or generates spec artifacts
-- `code` — reviews, validates, or modifies source code
-- `process` — orchestrates workflow across phases
-- `integration` — syncs with external platforms
-- `visibility` — reports on project health or progress
-
-Determine the effect:
-- `Read-only` — produces reports only
-- `Read+Write` — modifies project files
-
-### For an update
-
-Find the existing row and update any changed fields in-place.
+The documentation build generates the community extension directory and detail
+pages directly from the catalog. Do not edit `docs/community/extensions.md` or
+generated documentation. Preserve author-declared `category` and `effect` in the
+catalog; omit these optional fields when absent rather than inferring them.
+Category is free-form; effect must be `read-only` or `read-write`.
 
 ## Step 6 — Create Pull Request
 
@@ -379,7 +360,7 @@ Create a pull request with the changes. Use this branch naming convention:
 
 This repository-owned gh-aw maintenance workflow does not perform the contributor
 open-PR count check or request confirmation. After successful validation and
-allowed catalog/docs file updates, emit the configured draft `create_pull_request`
+allowed catalog updates, emit the configured draft `create_pull_request`
 safe output regardless of the submitter's or filing account's open PR count.
 
 - **New extension:** `add-<extension-id>-extension`
@@ -393,7 +374,6 @@ Add <Name> extension to community catalog
 
 Add <id> extension submitted by @<issue-author> to:
 - extensions/catalog.community.json (alphabetical order)
-- docs/community/extensions.md community extensions table
 
 Closes #<issue-number>
 ```
@@ -404,7 +384,6 @@ Update <Name> extension to v<version>
 
 Update <id> extension submitted by @<issue-author>:
 - extensions/catalog.community.json (version, download_url, etc.)
-- docs/community/extensions.md community extensions table
 
 Closes #<issue-number>
 ```
@@ -419,8 +398,8 @@ Include:
 
 ## Important Rules
 
-- **Alphabetical order matters** — entries must be sorted by ID in the JSON and
-  by name in the docs table
+- **Alphabetical order matters** — entries must be sorted by ID in the JSON;
+  documentation is sorted automatically during generation
 - **Always validate JSON** after editing — a trailing comma or missing brace
   will break the catalog
 - **Use `Closes` not `Fixes`** — `Closes #N` is the correct keyword for
@@ -433,4 +412,3 @@ Include:
 - **Preserve `downloads` and `stars` on updates** — these reflect usage metrics
   and must not be reset
 - **Do not modify any other files** — only `extensions/catalog.community.json`
-  and `docs/community/extensions.md`
