@@ -282,6 +282,41 @@
       "created_at": "2026-03-31T00:00:00Z",
       "updated_at": "2026-03-31T00:00:00Z"
     },
+    "agent-bdd": {
+      "name": "Agent BDD",
+      "id": "agent-bdd",
+      "description": "Turn Spec Kit specs into Gherkin acceptance tests for AI agents: draft feature files, bind them to pytest-agent-bdd steps on outputs, tool calls and judges, and check FR coverage.",
+      "author": "Bernard Paques",
+      "version": "26.12.5",
+      "download_url": "https://github.com/bernard357/pytest-agent-bdd/releases/download/agent-bdd-v26.12.5/agent-bdd-26.12.5.zip",
+      "sha256": "67053d5492275e8fa45e14148c97a289853c72bfca413660e5c9c6c4b7f022bc",
+      "repository": "https://github.com/bernard357/pytest-agent-bdd",
+      "homepage": "https://bernard357.github.io/pytest-agent-bdd/",
+      "documentation": "https://bernard357.github.io/pytest-agent-bdd/spec-kit-guide",
+      "changelog": "https://github.com/bernard357/pytest-agent-bdd/blob/v261205/CHANGES.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.0.0"
+      },
+      "provides": {
+        "commands": 3,
+        "hooks": 1
+      },
+      "tags": [
+        "ai-agents",
+        "bdd",
+        "gherkin",
+        "acceptance-testing",
+        "testing"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-07T00:00:00Z",
+      "updated_at": "2026-12-07T00:00:00Z"
+    },
     "agent-governance": {
       "name": "Agent Governance",
       "id": "agent-governance",
