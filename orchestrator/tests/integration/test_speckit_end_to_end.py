@@ -84,6 +84,46 @@ def test_bridge_reports_a_failed_implement_inside_a_completed_run(speckit_projec
     assert finished["evidence"]["implement"]["exit_code"] != 0
 
 
+@pytest.mark.skipif(os.name == "nt", reason="uses POSIX symlinks for PATH isolation")
+def test_engine_drives_a_real_task_and_refuses_to_trust_the_run(speckit_project, capsys):
+    proj = str(speckit_project)
+    feature = speckit_project / "specs" / "001-demo"
+    feature.mkdir(parents=True)
+    (feature / "tasks.md").write_text(
+        "## Phase 1: Setup\n"
+        "- [ ] T001 Create src/app.py\n"
+        "- [X] T002 Add tests in tests/test_app.py\n", encoding="utf-8")
+
+    assert _sdlc(capsys, "install-bridge", "--project", proj)[0] == 0
+    assert _sdlc(capsys, "init", "--project", proj)[0] == 0
+    code, loaded = _sdlc(capsys, "load-tasks", "001-demo", "--project", proj)
+    assert code == 0 and loaded["created"] == ["T001", "T002"]
+
+    code, refused = _sdlc(capsys, "release", "implementation", "--actor", "ana", "--project", proj)
+    assert code == 2 and refused["error"]["code"] == "stage_gate_failed"
+    code, _ = _sdlc(capsys, "release", "implementation", "--actor", "ana",
+                    "--exception", "pilot without planning tasks", "--project", proj)
+    assert code == 0
+
+    validator = f'{sys.executable} -c "pass"'
+    code, worked = _sdlc(capsys, "work", "--validate", validator, "--project", proj)
+    assert code == 0
+    (ran,) = worked["ran"]
+    # Spec Kit's run completed, but the agent step failed: the task is retried, not completed.
+    assert ran["ref"] == "T001" and ran["state"] == "ready" and ran["problem"] == "agent step failed"
+
+    code, tasks = _sdlc(capsys, "tasks", "--project", proj)
+    by_ref = {t["external_ref"]: t for t in tasks}
+    assert by_ref["T001"]["attempt"] == 1
+    # T002's ticked box is only a hint; the engine still has it waiting on T001.
+    assert by_ref["T002"]["state"] == "pending" and by_ref["T002"]["claimed_done_hint"] == 1
+
+    code, status = _sdlc(capsys, "status", "--project", proj)
+    assert status["overall"]["percent"] == 0 and status["current_stage"] == "implementation"
+    code, audit = _sdlc(capsys, "audit-verify", "--project", proj)
+    assert audit == {"broken_at": None}
+
+
 def test_expected_errors_exit_2_with_a_code(tmp_path, capsys):
     code, payload = _sdlc(capsys, "features", "--project", str(tmp_path))
     assert code == 2 and payload["error"]["code"] == "not_a_speckit_project"

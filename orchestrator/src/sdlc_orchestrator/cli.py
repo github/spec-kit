@@ -7,6 +7,10 @@
     sdlc run-task        TASK_ID [--integration KEY] [--project DIR]
     sdlc ingest          [--project DIR]
 
+Phase 2 (engine): init, load-tasks, release, status, tasks, work, decide,
+skip, cancel, retry, flag-approval, project, recover, events, audit-verify.
+Run ``sdlc <command> --help`` for each.
+
 Exit status: 0 on success, 2 on an expected adapter error (JSON ``error``
 object on stdout), 1 on an unexpected failure.
 """
@@ -20,6 +24,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Sequence
 
+from .domain import STAGES, Decision, OrchestratorError, ProjectState, TaskState
+from .engine import Orchestrator
 from .ports import AdapterError
 from .speckit import SpecKitAdapter
 from .speckit.bridge import install_bridge, read_inbox
@@ -77,16 +83,169 @@ def _cmd_ingest(args, adapter: SpecKitAdapter) -> Any:
     return {"read": len(inbox.reports), "new": new, "problems": inbox.problems}
 
 
+# -- Phase 2: orchestration engine -------------------------------------------
+
+def _engine(args, adapter: SpecKitAdapter, fn):
+    from .speckit.features import require_project
+    root = require_project(args.project)
+    with Store.for_project(root) as store:
+        engine = Orchestrator(store)
+        return fn(engine, root)
+
+
+def _pid(engine: Orchestrator, root: Path) -> str:
+    return engine.project_for_root(root)
+
+
+def _cmd_init(args, adapter):
+    return _engine(args, adapter, lambda e, root: {
+        "project_id": e.ensure_project(root, name=args.name, actor=args.actor)})
+
+
+def _cmd_load(args, adapter):
+    imported = adapter.import_tasks(args.project, args.feature)
+
+    def go(e: Orchestrator, root: Path):
+        summary = e.import_tasks(_pid(e, root), imported, stage=args.stage, skill=args.skill,
+                                 actor=args.actor)
+        return {**asdict(summary), "issues": [asdict(i) for i in imported.issues]}
+    return _engine(args, adapter, go)
+
+
+def _cmd_release(args, adapter):
+    return _engine(args, adapter, lambda e, root: {
+        "stage": args.stage, "exception_for": e.release_stage(
+            _pid(e, root), args.stage, args.actor, exception_reason=args.exception)})
+
+
+def _cmd_status(args, adapter):
+    return _engine(args, adapter, lambda e, root: e.progress(_pid(e, root)))
+
+
+def _cmd_tasks(args, adapter):
+    keep = ("external_ref", "title", "stage", "state", "priority", "skill", "depends_on",
+            "attempt", "max_attempts", "not_before", "reason", "requires_approval", "claimed_done_hint")
+    return _engine(args, adapter, lambda e, root: [
+        {k: t[k] for k in keep} for t in e.tasks(_pid(e, root))
+        if args.state is None or t["state"] == args.state])
+
+
+def _cmd_work(args, adapter):
+    from .worker import CommandValidator, SpecKitWorker
+    validators = [CommandValidator.parse(v) for v in args.validate]
+
+    def go(e: Orchestrator, root: Path):
+        worker = SpecKitWorker(e, adapter, project_root=root, project_id=_pid(e, root),
+                               executor=args.executor, validators=validators,
+                               integration=args.integration)
+        results = []
+        while len(results) < args.max_tasks:
+            result = worker.run_once()
+            if result is None:
+                break
+            results.append(asdict(result))
+        return {"ran": results}
+    return _engine(args, adapter, go)
+
+
+def _cmd_decide(args, adapter):
+    return _engine(args, adapter, lambda e, root: {"state": e.decide(
+        _pid(e, root), args.task, Decision(args.decision), args.actor, args.comment).value})
+
+
+def _cmd_skip(args, adapter):
+    return _engine(args, adapter, lambda e, root: e.skip(_pid(e, root), args.task, args.actor, args.reason)
+                   or {"skipped": args.task})
+
+
+def _cmd_retry(args, adapter):
+    return _engine(args, adapter, lambda e, root: e.retry(_pid(e, root), args.task, args.actor)
+                   or {"restarted": args.task})
+
+
+def _cmd_cancel(args, adapter):
+    return _engine(args, adapter, lambda e, root: e.cancel(_pid(e, root), args.task, args.actor, args.reason)
+                   or {"cancelled": args.task})
+
+
+def _cmd_flag(args, adapter):
+    return _engine(args, adapter, lambda e, root: e.set_requires_approval(
+        _pid(e, root), args.task, not args.off, args.actor) or {"task": args.task, "requires_approval": not args.off})
+
+
+def _cmd_project(args, adapter):
+    target = {"pause": ProjectState.PAUSED, "resume": ProjectState.RUNNING,
+              "cancel": ProjectState.CANCELLED, "restart": ProjectState.RUNNING}[args.action]
+    return _engine(args, adapter, lambda e, root: e.set_project_state(_pid(e, root), target, args.actor)
+                   or {"state": target.value})
+
+
+def _cmd_recover(args, adapter):
+    return _engine(args, adapter, lambda e, root: {"recovered": e.expire_leases()})
+
+
+def _cmd_events(args, adapter):
+    return _engine(args, adapter, lambda e, root: e.events(_pid(e, root), after=args.after, limit=args.limit))
+
+
+def _cmd_audit(args, adapter):
+    return _engine(args, adapter, lambda e, root: {"broken_at": e.verify_audit()})
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sdlc", description="SDLC orchestrator for Spec Kit projects.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    def add(name: str, func, help_text: str) -> argparse.ArgumentParser:
+    def add(name: str, func, help_text: str, *, actor: bool = False) -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=help_text)
         p.add_argument("--project", type=Path, default=Path.cwd(),
                        help="Spec Kit project directory (default: current directory)")
+        if actor:
+            p.add_argument("--actor", required=True, help="Who is doing this, for the audit log")
         p.set_defaults(func=func)
         return p
+
+    stages = [s.key for s in STAGES]
+    init = add("init", _cmd_init, "Register this project with the orchestrator.")
+    init.add_argument("--name")
+    init.add_argument("--actor", default="system")
+    load = add("load-tasks", _cmd_load, "Create or update engine tasks from a feature's tasks.md.")
+    load.add_argument("feature")
+    load.add_argument("--stage", choices=stages, default="implementation")
+    load.add_argument("--skill")
+    load.add_argument("--actor", default="system")
+    rel = add("release", _cmd_release, "Release a stage once its gate passes.", actor=True)
+    rel.add_argument("stage", choices=stages)
+    rel.add_argument("--exception", help="Release despite a failed gate; the reason is audited")
+    add("status", _cmd_status, "Project and stage progress, from engine state only.")
+    tl = add("tasks", _cmd_tasks, "List engine tasks.")
+    tl.add_argument("--state", choices=[s.value for s in TaskState])
+    work = add("work", _cmd_work, "Claim and run ready tasks through Spec Kit.")
+    work.add_argument("--executor", default="speckit-worker")
+    work.add_argument("--validate", action="append", default=[], metavar="CMD",
+                      help="Validator command run after a clean agent exit (repeatable)")
+    work.add_argument("--integration", default="auto")
+    work.add_argument("--max-tasks", type=int, default=1)
+    dec = add("decide", _cmd_decide, "Decide a task waiting for approval.", actor=True)
+    dec.add_argument("task")
+    dec.add_argument("--decision", required=True, choices=[d.value for d in Decision])
+    dec.add_argument("--comment", default="")
+    for name, func, text in (("skip", _cmd_skip, "Skip a task (reason required)."),
+                             ("cancel", _cmd_cancel, "Cancel a task.")):
+        p = add(name, func, text, actor=True)
+        p.add_argument("task")
+        p.add_argument("--reason", required=True)
+    add("retry", _cmd_retry, "Restart a failed, skipped or cancelled task.", actor=True).add_argument("task")
+    flag = add("flag-approval", _cmd_flag, "Require approval for a task (for example a critical change).", actor=True)
+    flag.add_argument("task")
+    flag.add_argument("--off", action="store_true")
+    proj = add("project", _cmd_project, "Pause, resume, cancel or restart the whole workflow.", actor=True)
+    proj.add_argument("action", choices=["pause", "resume", "cancel", "restart"])
+    add("recover", _cmd_recover, "Return tasks with expired leases to the queue.")
+    ev = add("events", _cmd_events, "Read the event outbox.")
+    ev.add_argument("--after", type=int, default=0)
+    ev.add_argument("--limit", type=int, default=100)
+    add("audit-verify", _cmd_audit, "Check the audit log's hash chain.")
 
     add("features", _cmd_features, "List features under specs/.")
     add("import-tasks", _cmd_import, "Parse a feature's tasks.md into tasks and dependencies.") \
@@ -108,6 +267,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except AdapterError as exc:
         _emit({"error": {"code": exc.code, "message": str(exc),
                          "retryable": exc.retryable, "details": exc.details}})
+        return 2
+    except OrchestratorError as exc:
+        _emit({"error": {"code": exc.code, "message": str(exc), "retryable": False, "details": {}}})
         return 2
     return 0
 

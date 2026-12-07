@@ -68,3 +68,20 @@ def test_refuses_a_newer_schema(project):
     db.close()
     with pytest.raises(RuntimeError, match="newer"):
         Store(path)
+
+
+def test_phase1_database_upgrades_in_place(tmp_path):
+    from sdlc_orchestrator import store as store_module
+
+    path = tmp_path / "state.db"
+    db = sqlite3.connect(path, isolation_level=None)
+    for statement in filter(str.strip, store_module._MIGRATIONS[0].split(";")):
+        db.execute(statement)
+    db.execute("PRAGMA user_version = 1")
+    db.execute("INSERT INTO execution_report VALUES ('r1','s','task_started','T001','t',0,'{}','t')")
+    db.close()
+
+    with Store(path) as upgraded:
+        assert upgraded.db.execute("PRAGMA user_version").fetchone()[0] == len(store_module._MIGRATIONS)
+        assert upgraded.reports_for_task("T001") == [("r1", "task_started", "{}")]
+        assert upgraded.db.execute("SELECT COUNT(*) FROM task").fetchone()[0] == 0

@@ -44,6 +44,108 @@ _MIGRATIONS: tuple[str, ...] = (
         PRIMARY KEY (run_id, step_id, event)
     );
     """,
+    # 2: orchestration engine (Phase 2)
+    """
+    CREATE TABLE project (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        root TEXT NOT NULL UNIQUE,
+        provider TEXT NOT NULL,
+        state TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE stage_release (
+        project_id TEXT NOT NULL REFERENCES project(id),
+        stage TEXT NOT NULL,
+        released_at TEXT NOT NULL,
+        released_by TEXT NOT NULL,
+        exception_reason TEXT,
+        PRIMARY KEY (project_id, stage)
+    );
+    CREATE TABLE task (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES project(id),
+        stage TEXT NOT NULL,
+        external_ref TEXT NOT NULL,
+        title TEXT NOT NULL,
+        state TEXT NOT NULL,
+        priority TEXT,
+        skill TEXT,
+        feature TEXT,
+        story TEXT,
+        requires_approval INTEGER NOT NULL DEFAULT 0,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 3,
+        backoff_seconds REAL NOT NULL DEFAULT 30,
+        not_before TEXT,
+        reason TEXT,
+        claimed_done_hint INTEGER NOT NULL DEFAULT 0,
+        version INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (project_id, external_ref)
+    );
+    CREATE INDEX task_ready ON task(project_id, state, not_before);
+    CREATE TABLE task_dependency (
+        task_id TEXT NOT NULL REFERENCES task(id),
+        depends_on_id TEXT NOT NULL REFERENCES task(id),
+        PRIMARY KEY (task_id, depends_on_id)
+    );
+    CREATE INDEX task_dependency_reverse ON task_dependency(depends_on_id);
+    CREATE TABLE execution (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES task(id),
+        attempt INTEGER NOT NULL,
+        executor TEXT NOT NULL,
+        status TEXT NOT NULL,
+        lease_until TEXT NOT NULL,
+        run_id TEXT,
+        exit_code INTEGER,
+        error TEXT,
+        evidence_json TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT
+    );
+    CREATE INDEX execution_open ON execution(status, lease_until);
+    CREATE TABLE validation (
+        id INTEGER PRIMARY KEY,
+        execution_id TEXT NOT NULL REFERENCES execution(id),
+        name TEXT NOT NULL,
+        passed INTEGER NOT NULL,
+        details TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+    );
+    CREATE TABLE approval (
+        id INTEGER PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES task(id),
+        execution_id TEXT REFERENCES execution(id),
+        requested_at TEXT NOT NULL,
+        decision TEXT,
+        decided_by TEXT,
+        comment TEXT,
+        decided_at TEXT
+    );
+    CREATE TABLE audit_log (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        at TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        prev_hash TEXT NOT NULL,
+        hash TEXT NOT NULL
+    );
+    CREATE TABLE outbox (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL UNIQUE,
+        type TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        published_at TEXT
+    );
+    """,
 )
 
 
