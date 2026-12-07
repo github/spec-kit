@@ -264,10 +264,16 @@ descriptor-relative or change their documented concurrency limitations.
   anchored as `stat` finds it; the policy walk refuses or resolves a leaf link.
   POSIX checks relative to the anchored parent descriptor with a plain
   `faccessat` (no `AT_SYMLINK_NOFOLLOW`, which libc emulates from mode bits
-  where `faccessat2` is missing); Windows pins the parent hierarchy first. The
-  root is checked against the one established on construction: on POSIX by
-  path, after a no-follow `lstat` shows it is still that directory, and on
-  Windows through a non-reparse handle. A missing root raises and a root
+  where `faccessat2` is missing). Windows pins the root and each parent with
+  `FILE_READ_ATTRIBUTES` alone and no `SYNCHRONIZE`, so a directory denying
+  traverse or synchronize still answers, and then opens the leaf relative to
+  its pinned parent with the rights the mode stands for; nothing is asked by
+  pathname. Those pins share fully, so they do not stop a rename: the answer
+  is for the entries pinned. The root is checked against the one established
+  on construction: on POSIX by path, after a no-follow `lstat` shows it is
+  still that directory, and on Windows through a non-reparse handle whose
+  live file identity must match the handle retained on construction (not
+  compared when construction could not retain one). A missing root raises and a root
   replaced by a link or another directory is refused. The POSIX root check is
   not atomic, since querying `.` under a descriptor would also need search
   permission: a root swapped for a link after the check can be answered for its
@@ -551,7 +557,8 @@ under concurrent renames, nor does parent anchoring make every leaf preflight
 atomic with the subsequent open.
 On Windows, exclusive creation (including `create_private_bytes`), text
 overwrite and `open_rewrite` still open their leaf by pathname after pinning
-the parent hierarchy, and `stat` and `access` query their leaf the same way.
+the parent hierarchy, and `stat` queries its leaf the same way; `access` opens
+its leaf relative to its pinned parent instead.
 Attribute-only reparse updates can redirect those opens and queries; they do not have the read path's
 parent-relative handle protection.
 The helper does not constrain subprocesses or third-party code.

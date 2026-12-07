@@ -1698,6 +1698,63 @@ def test_access_refuses_a_root_replaced_by_another_directory_on_windows(tmp_path
         with pytest.raises(FileHelperError, match="Established root changed"):
             files.access(".", os.R_OK)
 
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
+def test_access_of_a_root_that_denied_synchronize_before_construction(tmp_path):
+    # Construction cannot retain a root handle then, which access() must survive.
+    root = tmp_path / "root"
+    root.mkdir()
+    with _denied(root, "S"), FileHelper(root) as files:
+        assert files.access(".", os.W_OK)
+        (root / "new").write_bytes(b"x")
+        assert files.access("new", os.R_OK | os.W_OK)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file identities")
+def test_access_answers_for_the_pinned_parent_after_a_rename(tmp_path, monkeypatch):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    (parent / "leaf").write_bytes(b"x")
+    real = _file_handles.windows_probe_directory
+
+    @contextmanager
+    def rename_after_pinning(path, *, parent=None):
+        with real(path, parent=parent) as handle:
+            if parent is not None and str(path) == "parent":
+                # The pin shares fully, so the directory can move; a read-only
+                # leaf now sits at the old name.
+                (tmp_path / "parent").rename(tmp_path / "moved")
+                (tmp_path / "parent").mkdir()
+                (tmp_path / "parent" / "leaf").write_bytes(b"y")
+                (tmp_path / "parent" / "leaf").chmod(0o444)
+            yield handle
+
+    with FileHelper(tmp_path) as files:
+        monkeypatch.setattr(file_helper_module, "windows_probe_directory", rename_after_pinning)
+        try:
+            assert files.access("parent/leaf", os.W_OK)
+        finally:
+            (tmp_path / "parent" / "leaf").chmod(0o666)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file identities")
+def test_access_compares_a_legacy_root_identity_live(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    with FileHelper(root) as files:
+        legacy = _file_handles._windows_file_id(files._windows_root_handle, kind="legacy64")
+        object.__setattr__(files, "_windows_root_id", legacy)
+        assert files.access(".", os.R_OK)
+        real = _file_handles.windows_probe_directory
+        monkeypatch.setattr(
+            file_helper_module, "windows_probe_directory",
+            lambda path, *, parent=None: real(other if parent is None else path, parent=parent),
+        )
+        with pytest.raises(FileHelperError, match="Established root changed"):
+            files.access(".", os.R_OK)
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing modes")
 def test_access_does_not_report_a_file_another_program_holds_open_as_denied(tmp_path):
     import _winapi

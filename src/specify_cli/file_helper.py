@@ -488,9 +488,9 @@ class FileHelper:
         refused or resolved by the normal policy walk; a leaf swapped for a link
         after that walk is followed (on Windows, the DACL asked is the link's
         own). Like ``os.access``, the answer uses the real user and group ids
-        on POSIX. On Windows it also asks the entry's DACL, by opening it with
-        the rights ``mode`` stands for, since ``os.access`` there reads only
-        existence and the read-only attribute.
+        on POSIX. On Windows it opens the entry relative to its pinned parent
+        with the rights ``mode`` stands for, so its DACL counts as well as the
+        read-only attribute, the only thing ``os.access`` reads there.
         It is advisory: act through a
         descriptor and handle its errors. On POSIX the root is checked by path
         after confirming it is still the established root, so a root swapped for
@@ -505,24 +505,26 @@ class FileHelper:
                 # Read-attributes only, with no SYNCHRONIZE: a directory denying
                 # traverse or synchronize can still grant the rights asked.
                 parent = stack.enter_context(windows_probe_directory(self._canonical_root))
-                # Only a 128-bit file ID is stable across renames and not reused;
-                # a FAT-family ``legacy64`` index is neither, so it is not compared.
+                # These pins share fully, so the root is compared, by the
+                # identity scheme chosen on construction, with the handle
+                # retained then; both are read live, as deletion does.
+                retained = self._windows_root_handle
                 root_id = self._windows_root_id
-                if root_id is not None and root_id.kind == "fileid128" and _windows_file_id(
+                if retained is not None and root_id is not None and _windows_file_id(
                     parent, kind=root_id.kind
-                ) != root_id:
+                ) != _windows_file_id(retained, kind=root_id.kind):
                     raise FileHelperError(f"Established root changed: {self._canonical_root}")
                 for part in parts[:-1]:
                     parent = stack.enter_context(
                         windows_probe_directory(Path(part), parent=parent)
                     )
-                if not os.access(destination, mode):
-                    return False
-                rights = windows_access_rights(mode)
-                if not rights:
-                    return True
+                # Answered by opening the leaf relative to the pinned parent, never
+                # by pathname, so a parent renamed meanwhile cannot mix answers
+                # from two entries. No rights (F_OK) asks only that it opens.
                 # An empty name asks about the pinned root itself.
-                return windows_grants(parent, parts[-1] if parts else "", rights)
+                return windows_grants(
+                    parent, parts[-1] if parts else "", windows_access_rights(mode)
+                )
         unsupported = "Anchored access check is unsupported on this platform"
         if os.access not in os.supports_dir_fd:
             raise OSError(errno.ENOTSUP, unsupported)

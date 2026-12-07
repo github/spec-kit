@@ -208,7 +208,8 @@ def windows_grants(parent: int, name: str, rights: int) -> bool:
     and privileges count, which a reading of the read-only attribute misses.
     Another program holding the entry open is not a refusal, since Windows
     checks sharing only after access; nor is an entry removed meanwhile, which
-    answers ``False`` like ``os.access``.
+    answers ``False`` like ``os.access``. With no ``rights`` it asks only
+    that the entry can be opened at all.
     """
     try:
         handle = _open_windows_child(
