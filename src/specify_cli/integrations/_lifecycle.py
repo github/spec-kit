@@ -1213,10 +1213,14 @@ def _journalled(
                 try:
                     shutil.rmtree(backup, onerror=writable_and_retry)
                     # A directory rmtree could not open was made readable above; a
-                    # second pass removes what the first had to leave. On Windows
-                    # the pin keeps ``backup`` itself, which it then removes.
+                    # second pass removes what the first had to leave.
                     if os.path.lexists(backup):
                         shutil.rmtree(backup, onerror=writable_and_retry)
+                except OSError:
+                    pass
+                # On Windows the pin keeps ``backup`` itself, which rmtree cannot
+                # remove; it is removed through the pin once rmtree has emptied it.
+                try:
                     pin.remove()
                 except OSError:
                     pass

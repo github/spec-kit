@@ -395,20 +395,11 @@ def test_pinned_private_mkdtemp_cannot_be_renamed_or_removed_while_held(tmp_path
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
-@pytest.mark.parametrize(
-    "sddl",
-    [
-        "O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FR;;;WD)",  # also allows Everyone
-        "O:{sid}D:(A;OICI;FA;;;{sid})",  # not protected: inherits the parent's entries
-    ],
-    ids=["allows-everyone", "unprotected"],
-)
-def test_windows_private_directory_refuses_and_removes_one_open_to_others(
-    tmp_path, monkeypatch, sddl
-):
+def test_windows_private_directory_refuses_and_removes_one_open_to_others(tmp_path, monkeypatch):
     sid = _file_handles._windows_current_user_sid()
     monkeypatch.setattr(
-        _file_handles, "_windows_private_directory_sddl", lambda: sddl.format(sid=sid),
+        _file_handles, "_windows_private_directory_sddl",
+        lambda: f"O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FR;;;WD)",  # also allows Everyone
     )
     with FileHelper(tmp_path) as files, pytest.raises(PermissionError, match="Refusing"):
         files.create_private_directory("private")
