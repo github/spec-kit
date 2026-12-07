@@ -4007,6 +4007,35 @@ class TestInstallWarnsOnFormatHookInterpreter:
         self, tmp_path, monkeypatch, capsys
     ):
         import shutil as _shutil
+        import subprocess as _subprocess
+
+        # The import probe is faked (platform-neutral): native Windows
+        # cannot execute the POSIX shell wrapper the real-interpreter
+        # variant below uses, so the success path is covered here with a
+        # mocked probe and there with the real wrapper.
+        self._make_venv_python(tmp_path)
+        real_run = _subprocess.run
+
+        def fake_run(cmd, **kwargs):
+            if "import specify_cli" in cmd:
+                return _subprocess.CompletedProcess(cmd, 0)
+            return real_run(cmd, **kwargs)
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fake_run)
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX shell wrapper cannot run on native Windows",
+    )
+    def test_opencode_no_warning_when_venv_imports_specify_cli_real_wrapper(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
         import sys as _sys
 
         # The venv interpreter is a wrapper around the test interpreter, so
@@ -4050,19 +4079,113 @@ class TestInstallWarnsOnFormatHookInterpreter:
         assert "OpenCode" in err
         assert "'python'" in err
 
-    def test_venv_interpreter_imports_specify_cli(self, tmp_path):
-        import sys as _sys
+    def test_venv_interpreter_imports_specify_cli(self, tmp_path, monkeypatch):
+        import subprocess as _subprocess
 
         from specify_cli.events import _venv_interpreter_imports_specify_cli
 
         assert _venv_interpreter_imports_specify_cli(tmp_path) is False
-        venv_python = self._make_venv_python(tmp_path)
+        self._make_venv_python(tmp_path)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+        # The success case is covered with a mocked probe (platform-
+        # neutral): native Windows cannot execute the POSIX shell wrapper
+        # the real-interpreter variant below uses.
+        real_run = _subprocess.run
+
+        def fake_run(cmd, **kwargs):
+            if "import specify_cli" in cmd:
+                return _subprocess.CompletedProcess(cmd, 0)
+            return real_run(cmd, **kwargs)
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fake_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is True
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX shell wrapper cannot run on native Windows",
+    )
+    def test_venv_interpreter_imports_specify_cli_real_wrapper(self, tmp_path):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
         # A wrapper around the test interpreter imports specify_cli, like a
         # project venv with Spec Kit installed (see the test above).
-        venv_python.unlink()
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
         venv_python.write_text(
             f"#!/bin/sh\nexec {_sys.executable} \"$@\"\n", encoding="utf-8"
         )
         os.chmod(venv_python, 0o755)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is True
+
+    def test_venv_interpreter_tries_both_candidates(self, tmp_path, monkeypatch):
+        import subprocess as _subprocess
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Both candidates exist: the POSIX one cannot import Spec Kit
+        # (probe fails) while the Windows one can. The OpenCode plugin
+        # tries both, so the helper must too instead of stopping after
+        # the first failure.
+        self._make_venv_python(tmp_path)
+        scripts_python = tmp_path / ".venv" / "Scripts" / "python.exe"
+        scripts_python.parent.mkdir(parents=True, exist_ok=True)
+        scripts_python.write_text("", encoding="utf-8")
+        real_run = _subprocess.run
+
+        def fake_run(cmd, **kwargs):
+            if "import specify_cli" in cmd:
+                code = 0 if "Scripts" in cmd[0] else 1
+                return _subprocess.CompletedProcess(cmd, code)
+            return real_run(cmd, **kwargs)
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fake_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is True
+
+    def test_venv_interpreter_false_when_no_candidate_imports(
+        self, tmp_path, monkeypatch
+    ):
+        import subprocess as _subprocess
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Negative case for the fallback: both candidates exist but
+        # neither can import Spec Kit, so the helper stays False.
+        self._make_venv_python(tmp_path)
+        scripts_python = tmp_path / ".venv" / "Scripts" / "python.exe"
+        scripts_python.parent.mkdir(parents=True, exist_ok=True)
+        scripts_python.write_text("", encoding="utf-8")
+        real_run = _subprocess.run
+
+        def fake_run(cmd, **kwargs):
+            if "import specify_cli" in cmd:
+                return _subprocess.CompletedProcess(cmd, 1)
+            return real_run(cmd, **kwargs)
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fake_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_runs_isolated(self, tmp_path, monkeypatch):
+        import subprocess as _subprocess
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # The probe must run with -I so a repository-local specify_cli.py
+        # cannot shadow the installed tool through the working directory
+        # or PYTHONPATH (Copilot review 4 on #5714).
+        self._make_venv_python(tmp_path)
+        seen: list[list[str]] = []
+        real_run = _subprocess.run
+
+        def fake_run(cmd, **kwargs):
+            seen.append(list(cmd))
+            if "import specify_cli" in cmd:
+                return _subprocess.CompletedProcess(cmd, 0)
+            return real_run(cmd, **kwargs)
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fake_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is True
+        assert seen, "probe was never run"
+        assert "-I" in seen[0], f"probe is not isolated: {seen[0]}"
+        assert seen[0][-2:] == ["-c", "import specify_cli"]

@@ -402,6 +402,25 @@ class FileHelper:
         self._require_directory(directory)
         return True
 
+    def file_exists(self, path: Path | str) -> bool:
+        """Return False for absence only; reject wrong types and forbidden paths.
+
+        A leaf symlink is not followed while walking, so it may name a
+        regular file outside the root (a venv interpreter); the type check
+        stats through it. A dangling leaf link counts as absent.
+        """
+        try:
+            entry = self._path(path, follow_leaf=False)
+        except FileNotFoundError:
+            return False
+        except _SpecialFileError as exc:
+            raise UnsupportedPathError(str(exc)) from exc
+        try:
+            self._require_file(entry)
+        except FileNotFoundError:
+            return False
+        return True
+
     def mkdir(
         self, path: Path | str, *, parents: bool = False, exist_ok: bool = False
     ) -> None:

@@ -1203,6 +1203,24 @@ def _resolve_interpreter_for_target(target_os: str) -> str:
     return "python3"
 
 
+def _path_is_file(path: Path) -> bool:
+    """Return True when *path* names an existing regular file.
+
+    Probed through FileHelper: the migration guard forbids direct
+    ``Path.exists``/``stat`` calls in this module. The helper is rooted
+    at the path's parent with leaf symlinks allowed, so a venv
+    interpreter that is a symlink to a system interpreter still counts.
+    Any policy or OS failure counts as absent.
+    """
+    from ..file_helper import FileHelper, FileHelperError
+
+    try:
+        with FileHelper(path.parent, allow_symlinks=True) as files:
+            return files.file_exists(path.name)
+    except (OSError, FileHelperError):
+        return False
+
+
 def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
     """Return True when *interpreter* resolves to a runnable Python (#5619).
 
@@ -1217,9 +1235,9 @@ def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
         return False
     candidate = Path(interpreter)
     if candidate.is_absolute():
-        return candidate.exists()
+        return _path_is_file(candidate)
     if "/" in interpreter or "\\" in interpreter:
-        return (project_root / interpreter).exists()
+        return _path_is_file(project_root / interpreter)
     found = shutil.which(interpreter)
     if found is None:
         return False
@@ -1236,28 +1254,33 @@ def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
     Mirrors the OpenCode TS plugin's load-time selection
     (``canImportSpecifyCli``): a venv interpreter is only selected when it
     can import specify_cli, so a venv that exists but lacks Spec Kit does
-    not count as an interpreter the OpenCode hooks can use.
+    not count as an interpreter the OpenCode hooks can use. Both
+    candidates are tried in order, matching the plugin: a leftover
+    interpreter that cannot run or import Spec Kit must not hide a
+    working second candidate. The probe runs isolated (``-I``) so a
+    repository-local ``specify_cli.py`` cannot shadow the installed tool
+    through the working directory or ``PYTHONPATH``.
     """
     for candidate in (
         project_root / ".venv" / "bin" / "python",
         project_root / ".venv" / "Scripts" / "python.exe",
     ):
-        if not candidate.exists():
-            continue
         try:
-            return (
-                subprocess.run(
-                    [str(candidate), "-c", "import specify_cli"],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=15,
-                    check=False,
-                ).returncode
-                == 0
+            result = subprocess.run(
+                [str(candidate), "-I", "-c", "import specify_cli"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
             )
         except (OSError, subprocess.SubprocessError):
-            return False
+            # Missing, unrunnable, or timed-out candidate: try the next
+            # one instead of giving up (a missing file raises OSError
+            # here, so no existence pre-check is needed).
+            continue
+        if result.returncode == 0:
+            return True
     return False
 
 

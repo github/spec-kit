@@ -4672,6 +4672,38 @@ def test_directory_probe_rejects_a_dangling_link_in_deny_mode(root, link):
             files.directory_exists("alias")
 
 
+def test_file_probe_distinguishes_absent_and_invalid_entries(root):
+    (root / "directory").mkdir()
+    (root / "file").write_text("data", encoding="utf-8")
+    with FileHelper(root) as files:
+        assert files.file_exists("file")
+        assert not files.file_exists("missing")
+    with FileHelper(root) as files, pytest.raises(UnsupportedPathError):
+        files.file_exists("directory")
+
+
+def test_file_probe_follows_a_leaf_symlink_to_a_regular_file(root, link, tmp_path):
+    target = tmp_path / "outside.py"
+    target.write_text("data", encoding="utf-8")
+    link(root / "alias", target)
+    with FileHelper(root, allow_symlinks=True) as files:
+        assert files.file_exists("alias")
+
+
+def test_file_probe_rejects_a_leaf_symlink_in_deny_mode(root, link, tmp_path):
+    target = tmp_path / "outside.py"
+    target.write_text("data", encoding="utf-8")
+    link(root / "alias", target)
+    with FileHelper(root) as files, pytest.raises(SymlinkDeniedError):
+        files.file_exists("alias")
+
+
+def test_file_probe_returns_false_for_a_dangling_leaf_link(root, link):
+    link(root / "alias", root / "missing")
+    with FileHelper(root, allow_symlinks=True) as files:
+        assert not files.file_exists("alias")
+
+
 def test_iterdir_rejects_missing_and_non_directory_entries(root):
     with pytest.raises(FileNotFoundError):
         FileHelper(root).iterdir("missing")
