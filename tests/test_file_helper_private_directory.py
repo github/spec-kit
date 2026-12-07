@@ -462,3 +462,23 @@ def test_private_mkdtemp_refuses_a_temp_dir_whose_acl_allows_others(tmp_path, mo
     with pytest.raises(PermissionError, match="ACL"):
         private_mkdtemp(prefix="speckit-test-")
     assert not any(shared.iterdir())
+
+
+def test_private_mkdtemp_returns_the_canonical_path_of_what_it_created(tmp_path, monkeypatch):
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(real, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(alias), str(real)], check=True,
+                       capture_output=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(alias))
+    pin = pinned_private_mkdtemp(prefix="speckit-test-")
+    try:
+        assert pin.path.parent == real.resolve()
+        assert pin.path.is_dir()
+    finally:
+        pin.remove()

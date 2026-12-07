@@ -117,7 +117,10 @@ def _private_mkdtemp(prefix: str, *, hold: bool) -> PinnedDirectory:
                 handle = files._create_private_directory(name, hold=hold)
             except FileExistsError:
                 continue
-            return PinnedDirectory(parent / name, handle)
+            # The directory was created under the helper's canonical root, so
+            # return that spelling: a junction or link in the temp path could
+            # be repointed later, while the canonical path cannot.
+            return PinnedDirectory(files.canonical_root / name, handle)
     raise FileExistsError(errno.EEXIST, "No usable temporary directory name found", str(parent))
 
 
