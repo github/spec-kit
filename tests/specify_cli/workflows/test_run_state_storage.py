@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
@@ -671,6 +672,178 @@ def test_portable_startup_classifies_late_run_symlink(project_dir, tmp_path, mon
     with pytest.raises(ValueError, match="symlinked workflow run path") as exc_info:
         state._persist_startup(definition)
     assert str(run) in str(exc_info.value)
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not getattr(os, "O_NOFOLLOW", 0),
+    reason="POSIX no-follow opens required",
+)
+@pytest.mark.usefixtures("require_symlinks")
+@pytest.mark.parametrize("portable", [False, True])
+@pytest.mark.parametrize("operation", ["listing", "state", "definition", "log", "snapshot"])
+def test_late_artifact_symlink_at_open_reports_policy_error(
+    project_dir, tmp_path, monkeypatch, portable, operation
+):
+    from specify_cli.file_helper import SymlinkDeniedError
+    from specify_cli.workflows.engine import RunState, WorkflowDefinition, WorkflowEngine
+
+    if not portable and not FileHelper._supports_scoped_descriptors():
+        pytest.skip("directory descriptors are unavailable")
+    state = _state(project_dir)
+    state.save()
+    run = state.runs_dir
+    (run / "workflow.yml").write_text("workflow: {id: test, name: Test}\n", encoding="utf-8")
+    (run / "log.jsonl").write_text("original log\n", encoding="utf-8")
+    artifact = run / {
+        "listing": "state.json", "state": "state.json", "definition": "workflow.yml",
+        "log": "log.jsonl", "snapshot": "workflow.yml",
+    }[operation]
+    outside = tmp_path / "outside"
+    outside.write_text("external content", encoding="utf-8")
+    if portable:
+        monkeypatch.setattr(
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+        )
+    original_open = os.open
+    swapped = False
+
+    def swap_at_open(name, flags, *args, **kwargs):
+        nonlocal swapped
+        if not swapped and (
+            str(name) == str(artifact)
+            or (str(name) == artifact.name and kwargs.get("dir_fd") is not None)
+        ):
+            swapped = True
+            artifact.unlink()
+            artifact.symlink_to(outside)
+        return original_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_at_open)
+    with pytest.raises(SymlinkDeniedError, match="symlinked workflow run artifact") as exc_info:
+        if operation == "listing":
+            WorkflowEngine(project_dir).list_runs()
+        elif operation == "state":
+            RunState.load("run-1", project_dir)
+        elif operation == "definition":
+            state.load_definition()
+        elif operation == "log":
+            state.append_log({"event": "blocked"})
+        else:
+            definition = WorkflowDefinition({"workflow": {"id": "test", "name": "Test"}, "steps": []})
+            state._persist_startup(definition)
+
+    assert swapped
+    assert exc_info.value.__cause__.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP))
+    assert outside.read_text(encoding="utf-8") == "external content"
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not getattr(os, "O_NOFOLLOW", 0),
+    reason="POSIX no-follow opens required",
+)
+@pytest.mark.usefixtures("require_symlinks")
+@pytest.mark.parametrize("component", ["runs", "run"])
+def test_portable_open_error_rechecks_replaced_ancestor(
+    project_dir, tmp_path, monkeypatch, component
+):
+    from specify_cli.file_helper import SymlinkDeniedError
+    from specify_cli.workflows.engine import WorkflowEngine
+
+    _state(project_dir).save()
+    runs = project_dir / ".specify/workflows/runs"
+    artifact = runs / "run-1/state.json"
+    replaced = runs if component == "runs" else runs / "run-1"
+    outside = tmp_path / "outside"
+    outside.write_text("external content", encoding="utf-8")
+    monkeypatch.setattr(
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+    )
+    original_open = os.open
+    swapped = False
+
+    def swap_at_open(name, flags, *args, **kwargs):
+        nonlocal swapped
+        if str(name) == str(artifact) and not swapped:
+            swapped = True
+            replaced.rename(tmp_path / "saved-directory")
+            replaced.symlink_to(outside)
+        return original_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_at_open)
+    label = "workflow storage 'runs'" if component == "runs" else "workflow run path"
+    with pytest.raises(SymlinkDeniedError, match=label):
+        WorkflowEngine(project_dir).list_runs()
+    assert swapped
+    assert outside.read_text(encoding="utf-8") == "external content"
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not getattr(os, "O_NOFOLLOW", 0),
+    reason="POSIX no-follow opens required",
+)
+@pytest.mark.parametrize("error_number", [errno.ELOOP, errno.ENOTDIR, errno.EACCES])
+def test_portable_open_errors_without_symlinks_remain_os_errors(
+    project_dir, monkeypatch, error_number
+):
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    _state(project_dir, "run-1").save()
+    _state(project_dir, "run-2").save()
+    artifact = project_dir / ".specify/workflows/runs/run-1/state.json"
+    monkeypatch.setattr(
+        FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+    )
+    original_open = os.open
+    original_error = OSError(error_number, "simulated open failure", str(artifact))
+
+    def fail_open(name, flags, *args, **kwargs):
+        if str(name) == str(artifact):
+            raise original_error
+        return original_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", fail_open)
+    with pytest.raises(OSError) as exc_info:
+        RunState.load("run-1", project_dir)
+    assert exc_info.value.errno == error_number
+    if error_number == errno.ENOTDIR:
+        assert exc_info.value.__cause__ is original_error
+    else:
+        assert exc_info.value is original_error
+    assert [run["run_id"] for run in WorkflowEngine(project_dir).list_runs()] == ["run-2"]
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not getattr(os, "O_NOFOLLOW", 0),
+    reason="POSIX no-follow opens required",
+)
+def test_portable_open_preserves_original_error_when_recheck_fails(project_dir, monkeypatch):
+    from specify_cli.workflows.engine import RunState
+
+    _state(project_dir).save()
+    artifact = project_dir / ".specify/workflows/runs/run-1/state.json"
+    original_validate = RunState._validate_fallback_path
+    checks = 0
+    original_error = OSError(errno.ELOOP, "original open failure", str(artifact))
+    original_open = os.open
+
+    def validate(path, **kwargs):
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            raise PermissionError("cannot recheck")
+        return original_validate(path, **kwargs)
+
+    def fail_open(name, flags, *args, **kwargs):
+        if str(name) == str(artifact):
+            raise original_error
+        return original_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(RunState, "_validate_fallback_path", validate)
+    monkeypatch.setattr(os, "open", fail_open)
+    with pytest.raises(OSError) as exc_info:
+        RunState._open_artifact(artifact, "r", encoding="utf-8")
+    assert checks == 2
+    assert exc_info.value is original_error
 
 
 @pytest.mark.usefixtures("require_symlinks")

@@ -309,8 +309,10 @@ does not protect against replacement of the canonical root or bind separate
 scopes to the same project. Other descriptor-free operations recheck path
 components with `lstat()` before access and use atomic replacement for state
 writes, rejecting existing symlinks and Windows reparse points (including
-directory junctions) though pathname writes and listings cannot prevent
-concurrent path replacement.
+directory junctions). After a POSIX fallback no-follow open reports a possible
+link error, the path is rechecked for policy violations; otherwise the original
+OS error is retained. Pathname writes and listings cannot prevent concurrent
+path replacement.
 Both write paths create state and input temporary files with owner-only
 permissions (`0600` on POSIX), retained when atomically replacing the artifacts.
 `workflow.yml` is serialized before the existing snapshot is opened and then

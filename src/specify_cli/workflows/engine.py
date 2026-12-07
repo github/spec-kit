@@ -753,7 +753,7 @@ class RunState:
 
     @staticmethod
     def _report_open_error(
-        exc: OSError, *, dir_fd: int, label: str, path: Path
+        exc: OSError, *, dir_fd: int | None, label: str, path: Path
     ) -> None:
         """Translate no-follow open failures into the workflow storage policy."""
         symlink_errnos = {
@@ -763,7 +763,10 @@ class RunState:
         }
         if exc.errno in symlink_errnos:
             try:
-                RunState._reject_symlink(path, label, dir_fd=dir_fd)
+                if dir_fd is None:
+                    RunState._validate_fallback_path(path)
+                else:
+                    RunState._reject_symlink(path, label, dir_fd=dir_fd)
             except (SymlinkDeniedError, UnsupportedPathError) as policy_exc:
                 raise policy_exc from exc
             except (OSError, NotImplementedError):
@@ -954,6 +957,12 @@ class RunState:
         except (SymlinkDeniedError, UnsupportedPathError):
             if directory.fd is None:
                 RunState._validate_fallback_path(path)
+            raise
+        except OSError as exc:
+            if directory.fd is None and os.name == "posix":
+                RunState._report_open_error(
+                    exc, dir_fd=None, label=f"workflow run artifact {path.name!r}", path=path,
+                )
             raise
 
     @staticmethod
