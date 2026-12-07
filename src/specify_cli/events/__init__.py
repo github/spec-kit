@@ -1230,6 +1230,83 @@ def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
     return True
 
 
+def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
+    """Return True when the project venv interpreter can import specify_cli.
+
+    Mirrors the OpenCode TS plugin's load-time selection
+    (``canImportSpecifyCli``): a venv interpreter is only selected when it
+    can import specify_cli, so a venv that exists but lacks Spec Kit does
+    not count as an interpreter the OpenCode hooks can use.
+    """
+    for candidate in (
+        project_root / ".venv" / "bin" / "python",
+        project_root / ".venv" / "Scripts" / "python.exe",
+    ):
+        if not candidate.exists():
+            continue
+        try:
+            return (
+                subprocess.run(
+                    [str(candidate), "-c", "import specify_cli"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=15,
+                    check=False,
+                ).returncode
+                == 0
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return False
+
+
+def _warn_if_format_interpreter_missing(
+    integration: IntegrationBase, project_root: Path
+) -> None:
+    """Warn when a format's own hook interpreter is missing (#5714).
+
+    Most formats embed the host-resolved interpreter, so the host check
+    already covers them. Two formats select their interpreter differently:
+    Copilot embeds a bare per-target name (``python3`` for its bash hook,
+    ``python`` for PowerShell) and OpenCode resolves its interpreter at
+    plugin load, preferring a venv interpreter that can import
+    specify_cli. Check only the variant that can run on this host, so a
+    config generated here for another OS is not warned about.
+    """
+    fmt = getattr(integration, "events_format", None)
+    if fmt == "copilot-json":
+        # Only the variant matching this host can run here; the other
+        # variant is for a machine this config may be used on instead.
+        name = "python" if sys.platform == "win32" else "python3"
+        variant = "powershell" if sys.platform == "win32" else "bash"
+        if not hook_interpreter_available(name, project_root):
+            print(
+                f"⚠️  Copilot's {variant} hook embeds {name!r}, which could not "
+                f"be resolved on this machine, so the event hooks installed "
+                f"for copilot may fail silently. Put a Python interpreter on "
+                f"PATH, or create a project .venv and rerun "
+                f"`specify integration upgrade copilot`.",
+                file=sys.stderr,
+            )
+    elif fmt == "ts-plugin":
+        # Mirror the plugin's load-time selection: a venv interpreter that
+        # can import specify_cli, else the platform PATH name.
+        if _venv_interpreter_imports_specify_cli(project_root):
+            return
+        name = "python" if sys.platform == "win32" else "python3"
+        if not hook_interpreter_available(name, project_root):
+            print(
+                f"⚠️  OpenCode's plugin resolves its hook interpreter at load "
+                f"and falls back to {name!r}, which could not be resolved on "
+                f"this machine, so the event hooks installed for opencode "
+                f"may fail silently. Put a Python interpreter on PATH, or "
+                f"create a project .venv and rerun "
+                f"`specify integration upgrade opencode`.",
+                file=sys.stderr,
+            )
+
+
 def _warn_if_hook_interpreter_missing(
     integration: IntegrationBase, project_root: Path
 ) -> None:
@@ -1238,7 +1315,9 @@ def _warn_if_hook_interpreter_missing(
     The warning is advisory: install still succeeds, because the hooks
     may run on another machine (e.g. a config generated here and used on
     Windows). It names the interpreter and the remedy so the failure
-    does not stay silent until the agent's hook runner drops it.
+    does not stay silent until the agent's hook runner drops it. Formats
+    whose hooks embed a different interpreter than the host-resolved one
+    (Copilot, OpenCode) get their own check below (#5714).
     """
     interpreter = _resolve_interpreter(project_root)
     if hook_interpreter_available(interpreter, project_root):
@@ -1256,6 +1335,11 @@ def _warn_if_hook_interpreter_missing(
             and not hook_interpreter_available("python3", project_root)
             and not hook_interpreter_available("python", project_root)
         ):
+            # The host-resolved interpreter is genuinely available, but
+            # Copilot and OpenCode hooks use a different interpreter than
+            # the host-resolved one; check the one that format actually
+            # runs before staying silent.
+            _warn_if_format_interpreter_missing(integration, project_root)
             return
     print(
         f"⚠️  Hook interpreter {interpreter!r} could not be resolved on "

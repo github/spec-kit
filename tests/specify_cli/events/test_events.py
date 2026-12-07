@@ -3884,3 +3884,185 @@ class TestInstallWarnsOnMissingHookInterpreter:
         self._install(tmp_path)
         err = capsys.readouterr().err
         assert "interpreter" not in err.lower()
+
+
+class TestInstallWarnsOnFormatHookInterpreter:
+    """Install warns when a format's own hook interpreter is missing (#5714).
+
+    Copilot's bash hook embeds bare ``python3`` (PowerShell embeds
+    ``python``) and OpenCode's plugin falls back to the platform PATH
+    name when no venv interpreter can import specify_cli, so the host
+    check passing on a project venv does not mean those hooks can run.
+    Only the variant that can run on this host is checked, so a config
+    generated here for another OS is not warned about.
+    """
+
+    def _install(self, integration, tmp_path):
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        manifest.record_file = MagicMock()
+        manifest.record_existing = MagicMock()
+        install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.x.y"}]},
+        )
+
+    def _make_venv_python(self, tmp_path):
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+        return venv_python
+
+    def test_copilot_warns_when_venv_present_but_python3_missing(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(CopilotIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "Copilot" in err
+        assert "bash" in err
+        assert "'python3'" in err
+        # The gap is real in the artifact: the bash hook embeds bare python3.
+        data = json.loads((tmp_path / ".github/hooks/speckit.json").read_text())
+        assert data["hooks"]["sessionStart"][0]["bash"].startswith("python3 ")
+
+    def test_copilot_no_warning_when_python3_on_path(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: "/usr/bin/python3")
+        self._install(CopilotIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    def test_copilot_python_on_path_does_not_silence_posix_warning(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # Only ``python`` is on PATH: the PowerShell variant never runs on
+        # this POSIX host, so it must not silence the bash-hook warning.
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            _shutil,
+            "which",
+            lambda name: "/usr/bin/python" if name == "python" else None,
+        )
+        self._install(CopilotIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "Copilot" in err
+        assert "'python3'" in err
+
+    def test_copilot_windows_warns_when_python_is_stub_only(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        from specify_cli.integrations.base import IntegrationBase
+
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setattr(
+            _shutil,
+            "which",
+            lambda name: f"C:\\WindowsApps\\{name}.exe"
+            if name in ("python3", "python")
+            else None,
+        )
+        monkeypatch.setattr(
+            IntegrationBase, "_interpreter_runs", staticmethod(lambda path: False)
+        )
+        self._install(CopilotIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "Copilot" in err
+        assert "powershell" in err
+        assert "'python'" in err
+
+    def test_opencode_warns_when_venv_cannot_import_specify_cli(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # The venv interpreter is a shell stub, so the plugin's import probe
+        # fails and it falls back to PATH python3, which is missing here.
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "OpenCode" in err
+        assert "'python3'" in err
+
+    def test_opencode_no_warning_when_venv_imports_specify_cli(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+        import sys as _sys
+
+        # The venv interpreter is a wrapper around the test interpreter, so
+        # it can import specify_cli exactly like a project venv with Spec
+        # Kit installed (a symlink would resolve to the base interpreter,
+        # which does not see the editable install).
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text(
+            f"#!/bin/sh\nexec {_sys.executable} \"$@\"\n", encoding="utf-8"
+        )
+        os.chmod(venv_python, 0o755)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    def test_opencode_no_warning_when_python3_on_path(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: "/usr/bin/python3")
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    def test_opencode_windows_warns_when_python_missing(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "OpenCode" in err
+        assert "'python'" in err
+
+    def test_venv_interpreter_imports_specify_cli(self, tmp_path):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+        venv_python = self._make_venv_python(tmp_path)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+        # A wrapper around the test interpreter imports specify_cli, like a
+        # project venv with Spec Kit installed (see the test above).
+        venv_python.unlink()
+        venv_python.write_text(
+            f"#!/bin/sh\nexec {_sys.executable} \"$@\"\n", encoding="utf-8"
+        )
+        os.chmod(venv_python, 0o755)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is True
