@@ -340,11 +340,17 @@ store. Content snapshots are created lazily before the first observed mutation,
 with an aggregate limit of 128 MiB of file content and 4,096 entries per
 transaction. Captured extended-attribute bytes count toward the same budget.
 Exceeding either limit fails before the affected write or removal.
-Snapshots are kept under a directory `private_mkdtemp` creates in the system
-temp directory before the first copy, with the checks `create_private_directory`
-makes (mode, owner, macOS ACL entries, a Windows protected DACL that every
-snapshot inherits), so they stay private even when that temp directory is
-shared. If it cannot be created that way, the operation fails with an
+Snapshots are kept under a directory `pinned_private_mkdtemp` creates in the
+system temp directory before the first copy, with the checks
+`create_private_directory` makes (mode, owner, macOS ACL entries, a Windows
+protected DACL that every snapshot inherits), so they stay private even when
+that temp directory is shared. On POSIX it also refuses a temp directory where
+another user could rename entries: one under a directory owned by another
+non-root user, or writable by group or others without the sticky bit, or on
+macOS one whose ACL allows others in. On Windows the directory's handle is
+held until cleanup, so it cannot be renamed or replaced while snapshots are
+written into it by path; cleanup empties it and removes it through that handle.
+If it cannot be created that way, the operation fails with an
 `IntegrationInstallError` before any write, advising a private `TMPDIR`.
 A regular file the operation rewrites in place is restored in place: rollback
 writes the snapshot's bytes back through the same file, so it keeps its owner,

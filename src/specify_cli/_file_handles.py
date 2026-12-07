@@ -547,6 +547,9 @@ _DACL_SECURITY_INFORMATION = 0x4
 _SE_DACL_PROTECTED = 0x1000
 _ACCESS_ALLOWED_ACE_TYPE = 0
 _ACCESS_DENIED_ACE_TYPE = 1
+_OBJECT_INHERIT_ACE = 0x1
+_CONTAINER_INHERIT_ACE = 0x2
+_NO_PROPAGATE_INHERIT_ACE = 0x4
 _CREATE_NEW = 1
 _FILE_ATTRIBUTE_NORMAL = 0x80
 _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
@@ -727,6 +730,9 @@ def _require_windows_owner_only(handle: int, path: Path) -> None:
 
     The DACL must be present and protected from inheritance, and every entry
     that allows access must name the current user; deny entries are allowed.
+    One of the user's entries must be inherited by both files and directories
+    created inside, at every depth, or they would get the creator's default
+    DACL instead.
     """
     import ctypes
     from ctypes import wintypes
@@ -759,8 +765,8 @@ def _require_windows_owner_only(handle: int, path: Path) -> None:
                 errno.EACCES,
                 f"Refusing {path}: its access-control list is missing or not protected",
             )
-        for entry in _windows_acl_entries(advapi, dacl.value):
-            kind, sid_address = entry
+        inherited = False
+        for kind, flags, sid_address in _windows_acl_entries(advapi, dacl.value):
             if kind == _ACCESS_DENIED_ACE_TYPE:
                 continue
             if kind != _ACCESS_ALLOWED_ACE_TYPE:
@@ -772,12 +778,21 @@ def _require_windows_owner_only(handle: int, path: Path) -> None:
                 raise PermissionError(
                     errno.EACCES, f"Refusing {path}: its access-control list allows {grantee}",
                 )
+            both = _OBJECT_INHERIT_ACE | _CONTAINER_INHERIT_ACE
+            if flags & both == both and not flags & _NO_PROPAGATE_INHERIT_ACE:
+                inherited = True
+        if not inherited:
+            raise PermissionError(
+                errno.EACCES,
+                f"Refusing {path}: no entry for its owner is inherited by every file "
+                "and directory created inside",
+            )
     finally:
         kernel.LocalFree(descriptor)
 
 
-def _windows_acl_entries(advapi, acl: int) -> Iterator[tuple[int, int]]:
-    """Each entry's type and the address of its SID (valid for the standard entry types)."""
+def _windows_acl_entries(advapi, acl: int) -> Iterator[tuple[int, int, int]]:
+    """Each entry's type, flags and SID address (valid for the standard entry types)."""
     import ctypes
 
     class AclHeader(ctypes.Structure):
@@ -792,8 +807,9 @@ def _windows_acl_entries(advapi, acl: int) -> Iterator[tuple[int, int]]:
         if not advapi.GetAce(acl, index, ctypes.byref(entry)):
             raise ctypes.WinError(ctypes.get_last_error())
         kind = ctypes.c_ubyte.from_address(entry.value).value
+        flags = ctypes.c_ubyte.from_address(entry.value + 1).value
         # ACE_HEADER (4 bytes) then ACCESS_MASK (4 bytes), then the SID.
-        yield kind, entry.value + 8
+        yield kind, flags, entry.value + 8
 
 
 def _windows_sid_string(advapi, kernel, sid: int | None) -> str:

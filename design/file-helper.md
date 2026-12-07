@@ -349,7 +349,23 @@ descriptor-relative or change their documented concurrency limitations.
   owner-only on every supported Python. `tempfile.mkdtemp` leaves a Windows
   directory with the temp directory's inherited DACL on older patch releases,
   and on newer ones also grants SYSTEM and Administrators. The prefix must be a
-  name prefix.
+  name prefix. On POSIX the temp directory is resolved first and the resolved
+  path is used, and it raises `PermissionError` when another user (other than
+  root) owns that directory or any directory above it, when one of them is
+  writable by group or others without the sticky bit, or, on macOS, when the
+  temp directory's extended ACL has an allow entry: in any of those, someone
+  else could rename a directory onto a path the caller later uses. On Windows
+  the new directory, reopened by name, must be owned by the current user with
+  a protected DACL that allows no one else and whose owner entry is inherited
+  by files and directories at every depth; otherwise it is removed and
+  `PermissionError` raised.
+- `pinned_private_mkdtemp(prefix=...)` makes the same directory and returns a
+  `PinnedDirectory` with its `path`. On Windows it also holds the checked
+  directory's handle, with `DELETE` access and without delete sharing, so
+  nothing can rename or remove the directory while paths inside it are used;
+  on POSIX the checks above already rule that out. `remove()` removes the
+  directory, which must be empty, through that handle on Windows (by path on
+  POSIX) and releases it; `release()` only lets it go, leaving it on disk.
 - `write_bytes(path, content, mode=0o644)` / `write_text(...)` atomically
   create or update files with existing parents. Text variants also accept
   `encoding="utf-8"`. A short, exclusively created sibling stages the write.

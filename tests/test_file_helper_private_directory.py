@@ -395,11 +395,22 @@ def test_pinned_private_mkdtemp_cannot_be_renamed_or_removed_while_held(tmp_path
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
-def test_windows_private_directory_refuses_and_removes_one_open_to_others(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "sddl",
+    [
+        "O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FR;;;WD)",  # also allows Everyone
+        "O:{sid}D:P(A;;FA;;;{sid})",  # nothing inside inherits it
+        "O:{sid}D:P(A;CI;FA;;;{sid})",  # files inside do not inherit it
+        "O:{sid}D:P(A;OICINP;FA;;;{sid})",  # only the first level inherits it
+    ],
+    ids=["allows-everyone", "not-inherited", "directories-only", "no-propagate"],
+)
+def test_windows_private_directory_refuses_and_removes_one_open_to_others(
+    tmp_path, monkeypatch, sddl
+):
     sid = _file_handles._windows_current_user_sid()
     monkeypatch.setattr(
-        _file_handles, "_windows_private_directory_sddl",
-        lambda: f"O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FR;;;WD)",  # also allows Everyone
+        _file_handles, "_windows_private_directory_sddl", lambda: sddl.format(sid=sid),
     )
     with FileHelper(tmp_path) as files, pytest.raises(PermissionError, match="Refusing"):
         files.create_private_directory("private")
@@ -416,3 +427,41 @@ def test_windows_private_directory_accepts_a_deny_entry(tmp_path, monkeypatch):
     with FileHelper(tmp_path) as files:
         files.create_private_directory("private")
     assert (tmp_path / "private").is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_private_mkdtemp_returns_the_resolved_temp_dir(tmp_path, monkeypatch):
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(alias))
+    created = private_mkdtemp(prefix="speckit-test-")
+    assert created.parent == real.resolve()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_private_mkdtemp_refuses_a_temp_dir_under_a_replaceable_ancestor(tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    inner = shared / "inner"
+    inner.mkdir(mode=0o700)
+    monkeypatch.setattr(tempfile, "tempdir", str(inner))
+    with pytest.raises(PermissionError, match="sticky bit"):
+        private_mkdtemp(prefix="speckit-test-")
+    assert not any(inner.iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+def test_private_mkdtemp_refuses_a_temp_dir_whose_acl_allows_others(tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o700)
+    subprocess.run(
+        ["chmod", "+a", "everyone allow add_file,add_subdirectory,delete_child", str(shared)],
+        check=True,
+    )
+    monkeypatch.setattr(tempfile, "tempdir", str(shared))
+    with pytest.raises(PermissionError, match="ACL"):
+        private_mkdtemp(prefix="speckit-test-")
+    assert not any(shared.iterdir())

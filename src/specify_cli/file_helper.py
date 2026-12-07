@@ -109,8 +109,7 @@ def _close_windows_handle(handle: int) -> None:
 def _private_mkdtemp(prefix: str, *, hold: bool) -> PinnedDirectory:
     if any(character in prefix for character in "/\\:\0"):
         raise PathEscapeError(f"Temporary directory prefix must be a name prefix: {prefix!r}")
-    parent = Path(tempfile.gettempdir())
-    _require_trusted_temp_parent(parent)
+    parent = _trusted_temp_parent(Path(tempfile.gettempdir()))
     with FileHelper(parent) as files:
         for _ in range(tempfile.TMP_MAX):
             name = f"{prefix}{secrets.token_hex(8)}"
@@ -122,31 +121,49 @@ def _private_mkdtemp(prefix: str, *, hold: bool) -> PinnedDirectory:
     raise FileExistsError(errno.EEXIST, "No usable temporary directory name found", str(parent))
 
 
-def _require_trusted_temp_parent(parent: Path) -> None:
-    """Refuse a POSIX temp directory in which another user could replace our entries.
+def _trusted_temp_parent(parent: Path) -> Path:
+    """Resolve a POSIX temp directory, refusing one where another user could replace our entries.
 
     The journal writes snapshots into, and later deletes, its directory by path.
-    In a parent another user owns, or one others can write without the sticky
-    bit, they could rename a different directory onto that path, between
-    creation and its checks or at any time after.
+    If another user owns the temp directory or any directory above it, or can
+    write to one without the sticky bit, they could rename a different
+    directory onto a component of that path, before or after the checks. The
+    resolved path is returned, so no link can be repointed later. On macOS the
+    temp directory's extended ACL must not allow anyone else in, since such an
+    entry can grant creating and deleting children whatever the mode says.
     """
     if os.name == "nt" or not hasattr(os, "geteuid"):
-        return
-    info = os.stat(parent)
-    if info.st_uid not in (0, os.geteuid()):
-        raise PermissionError(
-            errno.EACCES,
-            f"Refusing temp directory {parent}: owned by uid {info.st_uid}, "
-            "who could replace entries in it",
-        )
-    if stat.S_IMODE(info.st_mode) & (stat.S_IWGRP | stat.S_IWOTH) and not (
-        info.st_mode & stat.S_ISVTX
-    ):
-        raise PermissionError(
-            errno.EACCES,
-            f"Refusing temp directory {parent}: others can write to it and it "
-            "lacks the sticky bit, so they could replace entries in it",
-        )
+        return parent
+    resolved = parent.resolve(strict=True)
+    for directory in (resolved, *resolved.parents):
+        info = os.stat(directory)
+        if info.st_uid not in (0, os.geteuid()):
+            raise PermissionError(
+                errno.EACCES,
+                f"Refusing temp directory {resolved}: {directory} is owned by uid "
+                f"{info.st_uid}, who could replace entries in it",
+            )
+        if stat.S_IMODE(info.st_mode) & (stat.S_IWGRP | stat.S_IWOTH) and not (
+            info.st_mode & stat.S_ISVTX
+        ):
+            raise PermissionError(
+                errno.EACCES,
+                f"Refusing temp directory {resolved}: others can write to {directory} and "
+                "it lacks the sticky bit, so they could replace entries in it",
+            )
+    if sys.platform == "darwin":
+        fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            if _has_inherited_allow_entry(fd):
+                raise PermissionError(
+                    errno.EACCES,
+                    f"Refusing temp directory {resolved}: its ACL has allow entries, "
+                    "which can let others replace entries in it",
+                )
+        finally:
+            os.close(fd)
+    return resolved
+
 
 def _remove_created(
     directory: int, name: str, created: os.stat_result | None, error: BaseException

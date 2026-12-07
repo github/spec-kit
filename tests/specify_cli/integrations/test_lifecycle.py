@@ -95,7 +95,7 @@ def test_journal_snapshot_cleanup_leaves_symlink_targets_and_temp_dir_alone(tmp_
     target.write_text("live\n", encoding="utf-8")
     target.chmod(0o444)
     temp_parent = tmp_path / "temp"
-    temp_parent.mkdir()
+    temp_parent.mkdir(mode=0o700)
     temp_mode = temp_parent.stat().st_mode & 0o7777
     monkeypatch.setattr(tempfile, "tempdir", str(temp_parent))
     chmodded = []
@@ -136,7 +136,7 @@ def test_journal_snapshot_cleanup_survives_a_directory_open_failure(tmp_path, mo
     monkeypatch.setattr(_lifecycle.shutil, "rmtree", rmtree)
     # A writable temp parent, so the callback reaches the retry it must skip.
     temp_parent = tmp_path / "temp"
-    temp_parent.mkdir()
+    temp_parent.mkdir(mode=0o700)
     monkeypatch.setattr(tempfile, "tempdir", str(temp_parent))
     temp_mode = temp_parent.stat().st_mode & 0o7777
     root = tmp_path / "project"
@@ -155,7 +155,7 @@ def test_journal_snapshot_cleanup_removes_an_unreadable_snapshot_directory(tmp_p
     if os.name == "nt":
         pytest.skip("POSIX permissions")
     temp_parent = tmp_path / "temp"
-    temp_parent.mkdir()
+    temp_parent.mkdir(mode=0o700)
     monkeypatch.setattr(tempfile, "tempdir", str(temp_parent))
     root = tmp_path / "project"
     (root / ".specify").mkdir(parents=True)
