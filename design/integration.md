@@ -348,8 +348,10 @@ that temp directory is shared. On POSIX it also refuses a temp directory where
 another user could rename entries: one under a directory owned by another
 non-root user, or writable by group or others without the sticky bit, or on
 macOS one whose ACL allows others in. On Windows the directory's handle is
-held until cleanup, so it cannot be renamed or replaced while snapshots are
-written into it by path; cleanup empties it and removes it through that handle.
+pinned until cleanup, so it cannot be renamed or replaced while snapshots are
+written into it by path; cleanup (`PinnedDirectory.remove_tree()`) empties it
+while it is still pinned, then removes it only if it is still the directory
+created.
 If it cannot be created that way, the operation fails with an
 `IntegrationInstallError` before any write, advising a private `TMPDIR`.
 A regular file the operation rewrites in place is restored in place: rollback

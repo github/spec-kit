@@ -362,12 +362,22 @@ descriptor-relative or change their documented concurrency limitations.
   directories at every depth; otherwise it is removed through that handle and
   `PermissionError` raised.
 - `pinned_private_mkdtemp(prefix=...)` makes the same directory and returns a
-  `PinnedDirectory` with its `path`. On Windows it also holds the checked
-  directory's handle, with `DELETE` access and without delete sharing, so
-  nothing can rename or remove the directory while paths inside it are used;
-  on POSIX the checks above already rule that out. `remove()` removes the
-  directory, which must be empty, through that handle on Windows (by path on
-  POSIX) and releases it; `release()` only lets it go, leaving it on disk.
+  `PinnedDirectory` with its `path`. On Windows, once the checks pass, the
+  creating handle is closed and the directory reopened by name with traverse,
+  read-attributes and `READ_CONTROL` rights, without delete sharing; that
+  handle is kept only if its file identity matches the one created. It stops
+  anyone renaming or removing the directory while paths inside it are used,
+  and holding no `DELETE` itself, it does not conflict with `FileHelper`'s own
+  opens. If reading the identity or reopening fails, the new directory is
+  removed if it is still the one created, and the error notes any directory
+  left. On POSIX the checks above already rule out renames. `release()` lets
+  the directory go, leaving it on disk. `remove()` removes the directory, which
+  must be empty: on Windows it releases the pin, reopens the name with
+  `DELETE` and removes it only if the identity still matches; on POSIX it
+  removes it by path. `remove_tree()` first empties the directory, making
+  read-only entries writable without following links, then calls `remove()`.
+  On Windows it refuses once the pin has been released, since the name may
+  then lead to another directory.
 - `write_bytes(path, content, mode=0o644)` / `write_text(...)` atomically
   create or update files with existing parents. Text variants also accept
   `encoding="utf-8"`. A short, exclusively created sibling stages the write.

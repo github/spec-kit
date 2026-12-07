@@ -649,7 +649,9 @@ def _windows_private_directory_sddl() -> str:
     return f"O:{sid}D:P(A;OICI;FA;;;{sid})"
 
 
-def _windows_create_private_directory(path: Path, *, hold: bool = False) -> int | None:
+def _windows_create_private_directory(
+    path: Path, *, hold: bool = False
+) -> tuple[int, _WindowsFileIdentity] | None:
     """Create directory ``path`` owned by, and only accessible to, the current user.
 
     One native call creates the directory, with its owner and protected,
@@ -661,14 +663,17 @@ def _windows_create_private_directory(path: Path, *, hold: bool = False) -> int 
     through the handle and the call refused. An existing name raises
     ``FileExistsError``.
 
-    With ``hold``, a handle that pins the directory is returned. The creating
+    With ``hold``, a handle that pins the directory is returned with the
+    directory's identity. The creating
     handle, which has ``DELETE``, is closed and the directory reopened by name
     with traverse and read rights only, its identity checked against the one
     created. That handle withholds delete sharing, so until it is closed
     nothing can rename or remove the directory, and paths inside it keep
     reaching the checked directory; holding no ``DELETE`` itself, it does not
     stop other opens that withhold delete sharing. Close it, then remove the
-    directory with ``_windows_remove_directory_if_same``.
+    directory with ``_windows_remove_directory_if_same``. If reading the
+    identity or pinning fails, the new directory is removed if it is still the
+    one created, and the error notes any directory left behind.
     """
     import ctypes
 
@@ -693,10 +698,24 @@ def _windows_create_private_directory(path: Path, *, hold: bool = False) -> int 
                     raise
                 if not hold:
                     return None
-                identity = _windows_file_id(created)
+                try:
+                    identity = _windows_file_id(created)
+                except BaseException as error:
+                    try:
+                        _windows_delete(created)
+                    except OSError as cleanup_error:
+                        error.add_note(f"Could not remove empty directory {path}: {cleanup_error}")
+                    raise
             finally:
                 kernel.CloseHandle(created)
-            return _windows_pin_directory(parent, path, identity)
+            try:
+                return _windows_pin_directory(parent, path, identity), identity
+            except BaseException as error:
+                try:
+                    _windows_remove_directory_if_same(path, identity)
+                except (OSError, ValueError) as cleanup_error:
+                    error.add_note(f"Left {path}: {cleanup_error}")
+                raise
     finally:
         kernel.LocalFree(descriptor)
 

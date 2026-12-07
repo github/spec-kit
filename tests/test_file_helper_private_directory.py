@@ -137,9 +137,11 @@ def test_windows_private_directory_refuses_an_existing_name(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows handles")
 def test_windows_private_directory_holds_the_directory_it_created(tmp_path):
-    handle = _file_handles._windows_create_private_directory(tmp_path / "private", hold=True)
+    handle, identity = _file_handles._windows_create_private_directory(
+        tmp_path / "private", hold=True
+    )
     try:
-        identity = _file_handles._windows_file_id(handle)
+        assert _file_handles._windows_file_id(handle) == identity
         with _file_handles._windows_handle(tmp_path / "private", directory=True, pin=False) as by_name:
             assert _file_handles._windows_file_id(by_name) == identity
     finally:
@@ -150,8 +152,9 @@ def test_windows_private_directory_holds_the_directory_it_created(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows file identities")
 def test_windows_remove_directory_if_same_leaves_a_replacement(tmp_path):
-    handle = _file_handles._windows_create_private_directory(tmp_path / "private", hold=True)
-    identity = _file_handles._windows_file_id(handle)
+    handle, identity = _file_handles._windows_create_private_directory(
+        tmp_path / "private", hold=True
+    )
     _file_handles._windows_api().CloseHandle(handle)
     (tmp_path / "private").rename(tmp_path / "moved")
     (tmp_path / "private").mkdir()
@@ -169,7 +172,7 @@ def test_windows_owner_only_check_agrees_with_the_reported_protection(tmp_path, 
         _file_handles, "_windows_private_directory_sddl", lambda: f"O:{sid}D:(A;OICI;FA;;;{sid})",
     )
     monkeypatch.setattr(_file_handles, "_require_windows_owner_only", lambda handle, path: None)
-    handle = _file_handles._windows_create_private_directory(tmp_path / "private", hold=True)
+    handle, _ = _file_handles._windows_create_private_directory(tmp_path / "private", hold=True)
     monkeypatch.undo()
     try:
         _, protected, _ = windows_acl(tmp_path / "private")
@@ -511,3 +514,60 @@ def test_pinned_private_mkdtemp_remove_tree_removes_read_only_entries(tmp_path, 
     pin.remove_tree()
     assert not pin.path.exists()
     assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows pins")
+def test_pinned_remove_tree_after_release_leaves_a_replacement(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    pin = pinned_private_mkdtemp(prefix="speckit-test-")
+    path = pin.path
+    pin.release()
+    path.rename(tmp_path / "moved")
+    path.mkdir()
+    (path / "unrelated").write_bytes(b"keep")
+    with pytest.raises(FileHelperError, match="no longer pinned"):
+        pin.remove_tree()
+    assert (path / "unrelated").read_bytes() == b"keep"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows pins")
+def test_windows_private_directory_refuses_a_replacement_before_pinning(tmp_path, monkeypatch):
+    path = tmp_path / "private"
+    real_pin = _file_handles._windows_pin_directory
+
+    def swap_then_pin(parent, target, identity):
+        path.rename(tmp_path / "moved")
+        path.mkdir()
+        (path / "unrelated").write_bytes(b"keep")
+        return real_pin(parent, target, identity)
+
+    monkeypatch.setattr(_file_handles, "_windows_pin_directory", swap_then_pin)
+    with pytest.raises(FileHelperError, match="replaced") as raised:
+        _file_handles._windows_create_private_directory(path, hold=True)
+    assert any("Left" in note for note in raised.value.__notes__)
+    assert (path / "unrelated").read_bytes() == b"keep"
+    # No pin survives the refusal: the replacement can still be renamed.
+    path.rename(tmp_path / "renamed")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows pins")
+def test_windows_private_directory_removes_its_directory_when_pinning_fails(tmp_path, monkeypatch):
+    def refuse(parent, target, identity):
+        raise PermissionError(13, "pin refused")
+
+    monkeypatch.setattr(_file_handles, "_windows_pin_directory", refuse)
+    with pytest.raises(PermissionError, match="pin refused"):
+        _file_handles._windows_create_private_directory(tmp_path / "private", hold=True)
+    assert not (tmp_path / "private").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows pins")
+def test_windows_private_directory_removes_its_directory_when_identity_fails(tmp_path, monkeypatch):
+    def refuse(handle, kind=None):
+        raise PermissionError(13, "identity refused")
+
+    monkeypatch.setattr(_file_handles, "_windows_file_id", refuse)
+    with pytest.raises(PermissionError, match="identity refused"):
+        _file_handles._windows_create_private_directory(tmp_path / "private", hold=True)
+    monkeypatch.undo()
+    assert not (tmp_path / "private").exists()

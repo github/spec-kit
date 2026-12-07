@@ -105,6 +105,10 @@ class PinnedDirectory:
     def remove_tree(self) -> None:
         """Remove everything inside the directory, then the directory, and release it.
 
+        On Windows the pin must still be held, so the walk can only reach the
+        directory created; after ``release`` the name may lead elsewhere, and
+        this refuses rather than empty whatever is there now.
+
         Entries keep whatever modes they were given, so a read-only one is made
         writable and its removal retried. Only real entries inside are changed:
         ``os.chmod`` follows a link to its target, and the directory's parent is
@@ -112,6 +116,8 @@ class PinnedDirectory:
         one removing the directory itself raises.
         """
         root = self.path
+        if self._identity is not None and self._handle is None:
+            raise FileHelperError(f"Released private directory is no longer pinned: {root}")
 
         def inside(path) -> bool:
             path = Path(path)
@@ -158,13 +164,13 @@ def _private_mkdtemp(prefix: str, *, hold: bool) -> PinnedDirectory:
         for _ in range(tempfile.TMP_MAX):
             name = f"{prefix}{secrets.token_hex(8)}"
             try:
-                handle = files._create_private_directory(name, hold=hold)
+                created = files._create_private_directory(name, hold=hold)
             except FileExistsError:
                 continue
             # The directory was created under the helper's canonical root, so
             # return that spelling: a junction or link in the temp path could
             # be repointed later, while the canonical path cannot.
-            identity = None if handle is None else _windows_file_id(handle)
+            handle, identity = created if created is not None else (None, None)
             return PinnedDirectory(files.canonical_root / name, handle, identity)
     raise FileExistsError(errno.EEXIST, "No usable temporary directory name found", str(parent))
 
@@ -968,8 +974,10 @@ class FileHelper:
         """
         self._create_private_directory(path)
 
-    def _create_private_directory(self, path: Path | str, *, hold: bool = False) -> int | None:
-        """``create_private_directory``; with ``hold``, return the Windows handle that pins it."""
+    def _create_private_directory(
+        self, path: Path | str, *, hold: bool = False
+    ) -> tuple[int, _WindowsFileIdentity] | None:
+        """``create_private_directory``; with ``hold``, return the Windows pin and identity."""
         if os.name == "nt" and ":" in Path(path).name:
             raise UnsupportedPathError(f"Refusing to create a named stream: {path}")
         destination = self._path(path, allow_missing=True, follow_leaf=False)
