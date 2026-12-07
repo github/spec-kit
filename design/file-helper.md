@@ -337,7 +337,25 @@ descriptor-relative or change their documented concurrency limitations.
   creates it with `0o700` relative to the anchored parent and applies the same
   refusals as `create_private_bytes` (group or other mode bits, another owner,
   inherited macOS allow entries), removing the still-empty directory only while
-  it has the created identity. Windows creates it with a security descriptor
+  it has the created identity. `mkdir` returns no handle on what it made, so a
+  directory someone renamed onto the name before the first check would pass
+  those checks. POSIX therefore first refuses, with `PermissionError` and
+  before creating anything, an anchored parent in which anyone other than the
+  caller or root could rename entries: one owned by another user, one writable
+  by group or others without the sticky bit, or, on macOS, one whose extended
+  ACL has an allow entry granting `delete`, `delete_child`, `writesecurity` or
+  `chown`, whomever it names. `writesecurity` and `chown` are counted
+  because they let the grantee grant itself the rest. Plain `delete` matters
+  on a temp path component (below), which the grantee could move away; on
+  the parent alone, refusing it is a deliberate over-refusal. `add_file` and `add_subdirectory` alone are not, since
+  adding entries cannot replace one already there, and neither is an
+  `only_inherit` entry, which grants nothing on the parent itself (what a new
+  directory inherits is checked on it). Only the parent is checked:
+  it is reached by descriptor from the established root, so renaming a
+  directory above it does not change what the creation, checks and cleanup
+  act on. A parent created under umask `002` (mode `0775`) is refused.
+  NFSv4-style ACLs on other systems are not inspected, so there only the owner
+  and mode rule out a rename. Windows creates it with a security descriptor
   naming the current user as owner and a protected DACL whose single entry
   grants that user full access and is inherited by every file and directory
   later created inside, so entries need no special creation call to stay
@@ -350,11 +368,21 @@ descriptor-relative or change their documented concurrency limitations.
   directory with the temp directory's inherited DACL on older patch releases,
   and on newer ones also grants SYSTEM and Administrators. The prefix must be a
   name prefix. On POSIX the temp directory is resolved first and the resolved
-  path is used, and it raises `PermissionError` when another user (other than
-  root) owns that directory or any directory above it, when one of them is
-  writable by group or others without the sticky bit, or, on macOS, when the
-  temp directory's extended ACL has an allow entry: in any of those, someone
-  else could rename a directory onto a path the caller later uses. On Windows
+  path is used, and it raises `PermissionError` when that directory or any
+  directory above it fails the parent check `create_private_directory` makes
+  (another owner other than root, group or other write without the sticky bit,
+  or a macOS ACL allow entry granting a replacement right), or, on macOS, when
+  the temp directory's own extended ACL has any allow entry (deliberately
+  conservative: an inheritable one would reach the new directory): in any of
+  the others, someone else could rename a directory onto a path the caller
+  later uses.
+  Each directory is opened search-only, so one with mode `0300` is accepted,
+  and its owner, mode and ACL are all read through that descriptor. Where
+  Python offers neither `O_PATH` nor `O_SEARCH` (outside macOS), an ancestor
+  that cannot be opened for reading, such as a root-owned `0711` `/home` on a BSD whose Python has neither flag, has
+  its owner and mode read by path instead. Deny
+  entries, such as the `everyone deny delete` macOS puts on home directories,
+  grant nothing and are accepted. On Windows
   one `NtCreateFile` call, relative to a handle on the temp directory, creates
   the directory and returns its handle, so nothing can be swapped in before it
   is checked. It must come out owned by the current user with a protected DACL

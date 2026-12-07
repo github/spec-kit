@@ -441,8 +441,24 @@ def _windows_stat(handle: int) -> os.stat_result:
         os.close(fd)
 
 
-def _has_inherited_allow_entry(fd: int) -> bool:
-    """Whether a macOS file's ACL has an allow entry; deny entries grant nothing."""
+# macOS ``acl_perm_t`` bits (sys/acl.h). An allow entry with any of these lets its
+# grantee move an existing entry out of a directory, or move the directory
+# itself, or rewrite its ACL or owner to grant itself those rights. Adding
+# entries alone cannot replace one already there, so ``add_file`` and
+# ``add_subdirectory`` are not counted.
+_DARWIN_ACL_DELETE = 1 << 4
+_DARWIN_ACL_DELETE_CHILD = 1 << 6
+_DARWIN_ACL_WRITE_SECURITY = 1 << 12
+_DARWIN_ACL_CHANGE_OWNER = 1 << 13
+_DARWIN_ACL_REPLACEMENT_RIGHTS = (
+    _DARWIN_ACL_DELETE | _DARWIN_ACL_DELETE_CHILD
+    | _DARWIN_ACL_WRITE_SECURITY | _DARWIN_ACL_CHANGE_OWNER
+)
+_DARWIN_ACL_ENTRY_ONLY_INHERIT = 1 << 8
+
+
+@functools.cache
+def _darwin_acl_library():
     import ctypes
 
     libc = ctypes.CDLL(None, use_errno=True)
@@ -450,28 +466,73 @@ def _has_inherited_allow_entry(fd: int) -> bool:
     libc.acl_get_fd_np.argtypes = [ctypes.c_int, ctypes.c_int]
     libc.acl_get_entry.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
     libc.acl_get_tag_type.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+    libc.acl_get_permset_mask_np.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint64)]
+    libc.acl_get_flagset_np.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    libc.acl_get_flag_np.argtypes = [ctypes.c_void_p, ctypes.c_int]
     libc.acl_free.argtypes = [ctypes.c_void_p]
+    return libc
+
+
+def _darwin_allow_entries(fd: int) -> list[tuple[int, bool]]:
+    """Each macOS extended ACL allow entry's permission mask, and whether it is only inherited.
+
+    Deny entries grant nothing, so they are left out. Whom an entry names is
+    not read: an allow entry is counted whoever it is for. An ``only_inherit``
+    entry grants nothing on the file itself, only on what is later created in it.
+    """
+    import ctypes
+
+    libc = _darwin_acl_library()
+
+    def fail():
+        code = ctypes.get_errno()
+        raise OSError(code, f"Could not read ACL entries: {os.strerror(code)}")
+
     acl = libc.acl_get_fd_np(fd, 0x00000100)  # ACL_TYPE_EXTENDED
     if not acl:
         code = ctypes.get_errno()
         # No ACL, or a filesystem that cannot hold one.
         if code in (errno.ENOENT, errno.ENOTSUP, errno.EOPNOTSUPP):
-            return False
-        raise OSError(code, f"Could not read ACL entries: {os.strerror(code)}")
+            return []
+        fail()
     try:
+        entries: list[tuple[int, bool]] = []
         entry = ctypes.c_void_p()
         tag = ctypes.c_int()
+        mask = ctypes.c_uint64()
+        flags = ctypes.c_void_p()
         which = 0  # ACL_FIRST_ENTRY, then ACL_NEXT_ENTRY
         while libc.acl_get_entry(acl, which, ctypes.byref(entry)) == 0:
             which = -1
             if libc.acl_get_tag_type(entry, ctypes.byref(tag)) != 0:
-                code = ctypes.get_errno()
-                raise OSError(code, f"Could not read ACL entries: {os.strerror(code)}")
-            if tag.value == 1:  # ACL_EXTENDED_ALLOW
-                return True
-        return False
+                fail()
+            if tag.value != 1:  # ACL_EXTENDED_ALLOW
+                continue
+            if libc.acl_get_permset_mask_np(entry, ctypes.byref(mask)) != 0:
+                fail()
+            if libc.acl_get_flagset_np(entry, ctypes.byref(flags)) != 0:
+                fail()
+            only_inherit = libc.acl_get_flag_np(flags, _DARWIN_ACL_ENTRY_ONLY_INHERIT)
+            if only_inherit < 0:
+                fail()
+            entries.append((mask.value, bool(only_inherit)))
+        return entries
     finally:
         libc.acl_free(acl)
+
+
+def _has_inherited_allow_entry(fd: int) -> bool:
+    """Whether a macOS file's ACL has an allow entry; deny entries grant nothing."""
+    return bool(_darwin_allow_entries(fd))
+
+
+def _has_replacement_allow_entry(fd: int) -> bool:
+    """Whether a macOS directory's ACL lets someone move or replace entries in it, or it."""
+    return any(
+        rights & _DARWIN_ACL_REPLACEMENT_RIGHTS
+        for rights, only_inherit in _darwin_allow_entries(fd)
+        if not only_inherit
+    )
 
 
 @contextmanager

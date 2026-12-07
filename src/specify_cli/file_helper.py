@@ -18,7 +18,8 @@ from typing import TypeVar
 from weakref import finalize
 
 from specify_cli._file_handles import (
-    _WindowsFileIdentity, _has_inherited_allow_entry, _windows_create_private_directory,
+    _WindowsFileIdentity, _has_inherited_allow_entry, _has_replacement_allow_entry,
+    _windows_create_private_directory,
     _windows_create_private_fd, _windows_remove_directory_if_same,
     _windows_delete, _windows_directory_names, _windows_entry, _windows_file_id,
     _windows_handle, _windows_mode, _windows_overwrite_fd, _windows_readlink,
@@ -179,37 +180,38 @@ def _trusted_temp_parent(parent: Path) -> Path:
     """Resolve a POSIX temp directory, refusing one where another user could replace our entries.
 
     The journal writes snapshots into, and later deletes, its directory by path.
-    If another user owns the temp directory or any directory above it, or can
-    write to one without the sticky bit, they could rename a different
-    directory onto a component of that path, before or after the checks. The
-    resolved path is returned, so no link can be repointed later. On macOS the
-    temp directory's extended ACL must not allow anyone else in, since such an
-    entry can grant creating and deleting children whatever the mode says.
+    If another user could replace entries in the temp directory or any
+    directory above it (see ``_require_unreplaceable_entries``), they could
+    rename a different directory onto a component of that path, before or after
+    the checks. The resolved path is returned, so no link can be repointed
+    later. On macOS the temp directory's own extended ACL must have no allow
+    entry at all, a deliberately conservative rule: an inheritable one would
+    reach the new directory.
     """
     if os.name == "nt" or not hasattr(os, "geteuid"):
         return parent
     resolved = parent.resolve(strict=True)
     for directory in (resolved, *resolved.parents):
-        info = os.stat(directory)
-        if info.st_uid not in (0, os.geteuid()):
-            raise PermissionError(
-                errno.EACCES,
-                f"Refusing temp directory {resolved}: {directory} is owned by uid "
-                f"{info.st_uid}, who could replace entries in it",
-            )
-        if stat.S_IMODE(info.st_mode) & (stat.S_IWGRP | stat.S_IWOTH) and not (
-            info.st_mode & stat.S_ISVTX
-        ):
-            raise PermissionError(
-                errno.EACCES,
-                f"Refusing temp directory {resolved}: others can write to {directory} and "
-                "it lacks the sticky bit, so they could replace entries in it",
-            )
-    if sys.platform == "darwin":
-        # Search-only, so a temp directory without read permission (mode 0300) opens.
-        fd = os.open(resolved, FileHelper._directory_flags())
+        subject = f"Refusing temp directory {resolved}: {directory}"
+        # Search-only, so a directory without read permission (mode 0300)
+        # opens; every check below reads this one descriptor.
         try:
-            if _has_inherited_allow_entry(fd):
+            fd = os.open(directory, FileHelper._directory_flags())
+        except PermissionError:
+            if sys.platform == "darwin" or _has_search_only_open():
+                raise
+            # Without O_PATH or O_SEARCH the open needs read permission, which a
+            # search-only ancestor (a root-owned 0711 /home on such a BSD) withholds. Owner
+            # and mode are then read by path; no ACL is inspected off macOS.
+            _require_unreplaceable_entries(None, subject, os.stat(directory))
+            continue
+        try:
+            _require_unreplaceable_entries(fd, subject)
+            if (
+                directory == resolved
+                and sys.platform == "darwin"
+                and _has_inherited_allow_entry(fd)
+            ):
                 raise PermissionError(
                     errno.EACCES,
                     f"Refusing temp directory {resolved}: its ACL has allow entries, "
@@ -218,6 +220,45 @@ def _trusted_temp_parent(parent: Path) -> Path:
         finally:
             os.close(fd)
     return resolved
+
+
+def _has_search_only_open() -> bool:
+    return bool(getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0))
+
+
+def _require_unreplaceable_entries(
+    fd: int | None, subject: str, info: os.stat_result | None = None
+) -> None:
+    """Refuse a directory in which anyone but the caller or root could replace entries.
+
+    That is one owned by another user, one group or others can write without
+    the sticky bit, or, on macOS, one whose extended ACL has an allow entry
+    granting delete, child-delete, ACL-write or ownership rights, whomever the
+    entry names. NFSv4-style ACLs on other systems are not inspected. ``info``
+    defaults to ``fd``'s ``fstat``; ``subject`` starts each error message.
+    """
+    if info is None:
+        assert fd is not None
+        info = os.fstat(fd)
+    if hasattr(os, "geteuid") and info.st_uid not in (0, os.geteuid()):
+        raise PermissionError(
+            errno.EACCES,
+            f"{subject} is owned by uid {info.st_uid}, who could replace entries in it",
+        )
+    writable = stat.S_IMODE(info.st_mode) & (stat.S_IWGRP | stat.S_IWOTH)
+    if writable and not info.st_mode & stat.S_ISVTX:
+        who = "others" if writable & stat.S_IWOTH else "its group"
+        raise PermissionError(
+            errno.EACCES,
+            f"{subject} is writable by {who} and lacks the sticky bit, "
+            "so they could replace entries in it",
+        )
+    if sys.platform == "darwin" and fd is not None and _has_replacement_allow_entry(fd):
+        raise PermissionError(
+            errno.EACCES,
+            f"{subject} has ACL allow entries that let others remove, rename or "
+            "re-permission entries in it",
+        )
 
 
 def _remove_created(
@@ -968,7 +1009,10 @@ class FileHelper:
     def create_private_directory(self, path: Path | str) -> None:
         """Exclusively create a directory only the current user can open.
 
-        Parents must exist. On Windows its protected access-control list is
+        Parents must exist. On POSIX a parent in which anyone but the caller or
+        root could rename entries (another owner, group or other write without
+        the sticky bit, such as ``0775``, or a macOS ACL granting it) is refused
+        with ``PermissionError`` before anything is created. On Windows its protected access-control list is
         inherited by everything later created inside; on POSIX others cannot
         search it, whatever modes its entries have. A directory that comes out
         open to others is removed and refused.
@@ -991,6 +1035,12 @@ class FileHelper:
         with self._creation_directory(destination.parent) as directory:
             if isinstance(directory, Path):
                 return _windows_create_private_directory(directory / destination.name, hold=hold)
+            # mkdir returns no handle on what it made, so a directory renamed
+            # onto the name before the checks after it would pass them. Only a
+            # parent in which no one else can rename entries rules that out.
+            _require_unreplaceable_entries(
+                directory, f"Refusing to create {destination}: its parent {destination.parent}"
+            )
             self._posix_create_private_directory(directory, destination.name)
             return None
 

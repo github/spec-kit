@@ -1,6 +1,8 @@
 """Owner-only directory creation: FileHelper.create_private_directory and private_mkdtemp."""
 
+import errno
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -137,6 +139,62 @@ def test_create_private_directory_accepts_inherited_deny_only_entries(tmp_path):
         with FileHelper(parent) as files:
             files.create_private_directory("private")
         assert (parent / "private").is_dir()
+    finally:
+        subprocess.run(["chmod", "-RN", str(parent)], check=False, capture_output=True)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+@pytest.mark.parametrize("mode", [0o777, 0o775])
+def test_create_private_directory_refuses_a_parent_others_could_swap_entries_in(
+    tmp_path, monkeypatch, mode
+):
+    # Someone who can rename entries in the parent swaps a directory the caller
+    # already owns onto the new name before it is first checked. Validation
+    # cannot tell the two apart, so such a parent is refused before mkdir.
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(mode)
+    decoy = shared / "decoy"
+    decoy.mkdir(mode=0o700)
+    real_mkdir = os.mkdir
+
+    def mkdir_then_swap(name, mode=0o777, *, dir_fd=None):
+        real_mkdir(name, mode, dir_fd=dir_fd)
+        os.rename(name, "moved", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        os.rename("decoy", name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+
+    monkeypatch.setattr(file_helper.os, "mkdir", mkdir_then_swap)
+    who = "others" if mode & 0o002 else "its group"
+    with FileHelper(tmp_path) as files, pytest.raises(
+        PermissionError, match=f"its parent {re.escape(str(shared))}.*writable by {who}.*sticky bit"
+    ):
+        files.create_private_directory("shared/private")
+    assert sorted(entry.name for entry in shared.iterdir()) == ["decoy"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_create_private_directory_accepts_a_sticky_shared_parent(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    with FileHelper(tmp_path) as files:
+        files.create_private_directory("shared/private")
+    assert stat.S_IMODE((shared / "private").stat().st_mode) == 0o700
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+def test_create_private_directory_refuses_a_parent_whose_acl_lets_others_replace_entries(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    # Not inheritable, so the new directory itself would carry no ACL.
+    subprocess.run(
+        ["chmod", "+a", "everyone allow add_subdirectory,delete_child", str(parent)],
+        check=True, capture_output=True,
+    )
+    try:
+        with FileHelper(tmp_path) as files, pytest.raises(PermissionError, match="ACL"):
+            files.create_private_directory("parent/private")
+        assert not any(parent.iterdir())
     finally:
         subprocess.run(["chmod", "-RN", str(parent)], check=False, capture_output=True)
 
@@ -316,21 +374,46 @@ def test_private_mkdtemp_accepts_a_sticky_shared_parent(tmp_path, monkeypatch):
 @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX ownership")
 def test_private_mkdtemp_refuses_a_parent_another_user_owns(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    real_stat = os.stat
+    real_fstat = os.fstat
+    temp = os.stat(tmp_path)
     other = os.geteuid() + 1 or 1
 
-    def stat_as_other(path, *args, **kwargs):
-        info = real_stat(path, *args, **kwargs)
-        if not args and not kwargs and os.fspath(path) == str(tmp_path):
+    def fstat_as_other(fd):
+        info = real_fstat(fd)
+        if os.path.samestat(info, temp):
             values = list(info)
             values[stat.ST_UID] = other
             return os.stat_result(values)
         return info
 
-    monkeypatch.setattr(file_helper.os, "stat", stat_as_other)
+    monkeypatch.setattr(file_helper.os, "fstat", fstat_as_other)
     with pytest.raises(PermissionError, match=f"uid {other}"):
         private_mkdtemp(prefix="speckit-test-")
     assert not any(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX ownership")
+def test_private_mkdtemp_refuses_an_ancestor_another_user_owns(tmp_path, monkeypatch):
+    temp = tmp_path / "T"
+    temp.mkdir(mode=0o700)
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    real_fstat = os.fstat
+    ancestor = os.stat(tmp_path)
+    other = os.geteuid() + 1 or 1
+
+    def fstat_as_other(fd):
+        info = real_fstat(fd)
+        if os.path.samestat(info, ancestor):
+            values = list(info)
+            values[stat.ST_UID] = other
+            return os.stat_result(values)
+        return info
+
+    monkeypatch.setattr(file_helper.os, "fstat", fstat_as_other)
+    with pytest.raises(PermissionError, match=f"{re.escape(str(tmp_path.resolve()))} is owned by uid {other}"):
+        private_mkdtemp(prefix="speckit-test-")
+    assert not any(temp.iterdir())
+
 
 @pytest.mark.parametrize("prefix", ["a/b", "a\\b", "c:", "nul\0"])
 def test_private_mkdtemp_refuses_a_prefix_that_is_not_a_name(prefix):
@@ -496,6 +579,117 @@ def test_private_mkdtemp_refuses_a_temp_dir_whose_acl_allows_others(tmp_path, mo
     with pytest.raises(PermissionError, match="ACL"):
         private_mkdtemp(prefix="speckit-test-")
     assert not any(shared.iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+def test_private_mkdtemp_refuses_a_temp_dir_with_any_allow_entry(tmp_path, monkeypatch):
+    # No replacement right, but anything created in it is checked against it.
+    temp = tmp_path / "T"
+    temp.mkdir(mode=0o700)
+    subprocess.run(["chmod", "+a", "everyone allow list,search", str(temp)], check=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    try:
+        with pytest.raises(PermissionError, match="its ACL has allow entries"):
+            private_mkdtemp(prefix="speckit-test-")
+        assert not any(temp.iterdir())
+    finally:
+        subprocess.run(["chmod", "-RN", str(temp)], check=False, capture_output=True)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_private_mkdtemp_reads_an_unopenable_ancestor_by_path_without_search_only_opens(
+    tmp_path, monkeypatch
+):
+    if os.geteuid() == 0:
+        pytest.skip("root opens any directory")
+    ancestor = tmp_path / "home"
+    ancestor.mkdir(mode=0o700)
+    temp = ancestor / "T"
+    temp.mkdir(mode=0o700)
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    monkeypatch.setattr(file_helper.sys, "platform", "openbsd")
+    monkeypatch.setattr(file_helper, "_has_search_only_open", lambda: False)
+    real_open = os.open
+    unopenable = os.stat(ancestor)
+
+    def refuse_ancestor(path, flags, *args, **kwargs):
+        try:
+            target = os.stat(path) if kwargs.get("dir_fd") is None else None
+        except OSError:
+            target = None
+        if target is not None and os.path.samestat(target, unopenable):
+            raise PermissionError(errno.EACCES, "read permission denied", str(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(file_helper.os, "open", refuse_ancestor)
+    assert private_mkdtemp(prefix="speckit-test-").parent == temp.resolve()
+    ancestor.chmod(0o777)
+    with pytest.raises(PermissionError, match="writable by others"):
+        private_mkdtemp(prefix="speckit-test-")
+
+
+def _ancestor_with_ace(tmp_path, ace, *, ancestor_mode=0o700):
+    """A temp dir whose parent alone carries ``ace``, not inheritable, so the temp dir has none."""
+    ancestor = tmp_path / "ancestor"
+    ancestor.mkdir(mode=0o700)
+    subprocess.run(["chmod", "+a", ace, str(ancestor)], check=True, capture_output=True)
+    temp = ancestor / "T"
+    temp.mkdir(mode=0o700)
+    assert "everyone" not in subprocess.run(
+        ["ls", "-lde", str(temp)], check=True, capture_output=True, text=True,
+    ).stdout
+    ancestor.chmod(ancestor_mode)
+    return ancestor, temp
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+@pytest.mark.parametrize("rights", [
+    "add_subdirectory,delete_child", "delete_child", "delete", "writesecurity", "chown",
+])
+def test_private_mkdtemp_refuses_an_ancestor_whose_acl_lets_others_replace_entries(
+    tmp_path, monkeypatch, rights
+):
+    ancestor, temp = _ancestor_with_ace(tmp_path, f"everyone allow {rights}")
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    try:
+        with pytest.raises(PermissionError, match=f"{re.escape(str(ancestor.resolve()))}.*ACL"):
+            private_mkdtemp(prefix="speckit-test-")
+        assert not any(temp.iterdir())
+    finally:
+        subprocess.run(["chmod", "-RN", str(ancestor)], check=False, capture_output=True)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+@pytest.mark.parametrize("ace", [
+    # The entry macOS puts on every home directory and ~/Library.
+    "everyone deny delete",
+    "everyone allow list,search,readattr,readextattr,readsecurity",
+    # Adding entries cannot replace one already there.
+    "everyone allow add_file,add_subdirectory",
+    # Grants nothing on the ancestor itself, and the temp dir does not inherit it.
+    "everyone allow delete_child,file_inherit,only_inherit",
+])
+def test_private_mkdtemp_accepts_an_ancestor_whose_acl_grants_no_replacement(
+    tmp_path, monkeypatch, ace
+):
+    # Search-only (0300), so the ancestor's ACL must be read without listing it.
+    ancestor, temp = _ancestor_with_ace(tmp_path, ace, ancestor_mode=0o300)
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    try:
+        created = private_mkdtemp(prefix="speckit-test-")
+        assert created.parent == temp.resolve()
+    finally:
+        ancestor.chmod(0o700)
+        subprocess.run(["chmod", "-RN", str(ancestor)], check=False, capture_output=True)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+def test_private_mkdtemp_accepts_the_real_temp_dir():
+    created = private_mkdtemp(prefix="speckit-test-")
+    try:
+        assert str(created.parent) == os.path.realpath(tempfile.gettempdir())
+    finally:
+        created.rmdir()
 
 
 def test_private_mkdtemp_returns_the_canonical_path_of_what_it_created(tmp_path, monkeypatch):
