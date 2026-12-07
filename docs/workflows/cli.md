@@ -25,7 +25,8 @@ specify workflow run speckit -i spec="Build a kanban board with drag-and-drop ta
 
 Input values follow the [input type contracts](api.md#input-types).
 
-With `--json`, a single machine-readable object is printed instead of formatted text (the default output is unchanged when the flag is omitted):
+With `--json`, the CLI prints a single machine-readable object when it has a
+run outcome. Here is a run that pauses at a review gate:
 
 ```bash
 specify workflow run my-pipeline.yml --json
@@ -37,11 +38,28 @@ specify workflow run my-pipeline.yml --json
   "workflow_id": "build-and-review",
   "status": "paused",
   "current_step_id": "review",
-  "current_step_index": 0
+  "current_step_index": 0,
+  "gate": {
+    "step_id": "review",
+    "message": "Review the proposed build.",
+    "options": [
+      "approve",
+      "reject"
+    ],
+    "choice": null
+  }
 }
 ```
 
-`workflow_id` is the `workflow.id` declared inside the YAML, not the file name. The object is printed exactly as shown — pretty-printed with two-space indentation, on plain stdout with no Rich markup — so it always parses. While the workflow runs under `--json`, any progress a step would print (for example a gate prompt, or output from a prompt step's CLI subprocess) is redirected to stderr, so stdout carries only the JSON object. Read the object from stdout; leave stderr attached to the terminal or capture it separately.
+`workflow_id` comes from the YAML's `workflow.id`. If the run is paused or
+aborted at a gate, the `gate` object includes its prompt, options, and choice.
+For a gate awaiting a decision, `choice` is `null`.
+
+The CLI writes the JSON object to stdout and step output, including gate
+prompts, to stderr. Some errors before execution, such as an invalid workflow
+definition or a malformed `--input` argument, leave stdout empty and report the
+error on stderr. Check the exit status and whether stdout contains a payload
+before parsing it.
 
 For `failed` and `aborted` runs, the payload includes an `error` field carrying the terminal step's error message:
 
