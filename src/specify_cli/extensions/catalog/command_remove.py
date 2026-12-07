@@ -45,18 +45,40 @@ def catalog_remove(
                 f"expected a mapping, got {type(entry).__name__}"
             )
             raise typer.Exit(1)
-    target = name.strip()
-    safe_name = _escape_markup(target or name)
-    original_count = len(catalogs)
-    catalogs = [
-        catalog
-        for catalog, display_name in zip(catalogs, displayed_catalog_names(catalogs))
-        if catalog.get("name") != name and (not target or display_name != target)
-    ]
+    try:
+        display_names = displayed_catalog_names(catalogs)
+    except ValueError as error:
+        _commands.console.print(f"[red]Error:[/red] {_escape_markup(str(error))}")
+        raise typer.Exit(1)
 
-    if len(catalogs) == original_count:
+    target = name.strip()
+    exact_indices = [
+        index for index, catalog in enumerate(catalogs) if catalog.get("name") == name
+    ]
+    safe_name = _escape_markup(name if exact_indices else (target or name))
+    if exact_indices:
+        remove_indices = set(exact_indices)
+    else:
+        display_indices = [
+            index
+            for index, display_name in enumerate(display_names)
+            if target and display_name == target
+        ]
+        if len(display_indices) > 1:
+            _commands.console.print(
+                f"[red]Error:[/red] Multiple catalog entries match '{safe_name}'. "
+                "Specify the exact stored name or edit .specify/extension-catalogs.yml."
+            )
+            raise typer.Exit(1)
+        remove_indices = set(display_indices)
+
+    if not remove_indices:
         _commands.console.print(f"[red]Error:[/red] Catalog '{safe_name}' not found.")
         raise typer.Exit(1)
+
+    catalogs = [
+        catalog for index, catalog in enumerate(catalogs) if index not in remove_indices
+    ]
 
     has_usable = any(displayed_catalog_names(catalogs, usable_only=True))
     if has_usable:

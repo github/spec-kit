@@ -74,9 +74,13 @@ def catalog_add(
     }
 
     # Check for duplicate name
-    for existing, existing_display_name in zip(
-        catalogs, displayed_catalog_names(catalogs, usable_only=True)
-    ):
+    try:
+        existing_names = displayed_catalog_names(catalogs, usable_only=True)
+    except ValueError as error:
+        _commands.console.print(f"[red]Error:[/red] {_escape_markup(str(error))}")
+        raise typer.Exit(1)
+
+    for existing, existing_display_name in zip(catalogs, existing_names):
         if isinstance(existing, dict) and existing_display_name == name:
             if all(
                 existing.get(field) == entry[field]

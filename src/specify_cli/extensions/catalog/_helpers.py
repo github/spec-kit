@@ -37,6 +37,19 @@ def load_catalog_command_config(project_root: Path, config_path: Path) -> dict:
     return config
 
 
+def _scalar_catalog_field(entry: dict, field: str, index: int) -> str:
+    """Return a stripped scalar catalog field without stringifying collections."""
+    value = entry.get(field)
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list, tuple, set, frozenset)):
+        raise ValueError(
+            f"Invalid catalog entry at index {index}: '{field}' must be a scalar "
+            f"value, got {type(value).__name__}"
+        )
+    return str(value).strip()
+
+
 def displayed_catalog_names(catalogs: list, *, usable_only: bool = False) -> list[str]:
     """Return the effective display name for each catalog entry.
 
@@ -51,13 +64,12 @@ def displayed_catalog_names(catalogs: list, *, usable_only: bool = False) -> lis
     """
     valid_count = 0
     names: list[str] = []
-    for entry in catalogs:
+    for index, entry in enumerate(catalogs):
         if not isinstance(entry, dict):
             names.append("")
             continue
-        url = str(entry.get("url", "")).strip()
-        raw_name = entry.get("name")
-        stripped = str(raw_name).strip() if raw_name is not None else ""
+        url = _scalar_catalog_field(entry, "url", index)
+        stripped = _scalar_catalog_field(entry, "name", index)
         if url:
             valid_count += 1
             names.append(stripped or f"catalog-{valid_count}")

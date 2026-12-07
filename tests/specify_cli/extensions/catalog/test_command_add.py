@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
@@ -307,3 +308,31 @@ class TestExtensionCatalogAddIntegrationCLI:
             "   ",
             "https://example.com/extension-catalog.yml",
         ]
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("name", {"nested": "value"}),
+            ("url", ["https://example.com/a.json"]),
+        ],
+    )
+    def test_catalog_add_rejects_collection_valued_existing_fields(
+        self, tmp_path, field, value
+    ):
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        entry = {"name": "legacy", "url": "https://example.com/legacy.json"}
+        entry[field] = value
+        original = yaml.safe_dump({"catalogs": [entry]}, sort_keys=False).encode("utf-8")
+        config_path.write_bytes(original)
+
+        result = self._invoke([
+            "extension", "catalog", "add",
+            "https://example.com/extension-catalog.yml",
+            "--name", "team",
+        ], project)
+
+        assert result.exit_code == 1, result.output
+        assert config_path.read_bytes() == original
+        output = _normalize_cli_output(result.output)
+        assert f"Invalid catalog entry at index 0: '{field}' must be a scalar value" in output

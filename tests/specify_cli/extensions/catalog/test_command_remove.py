@@ -414,3 +414,129 @@ class TestExtensionCatalogRemoveCLI:
         listing = self._invoke(["extension", "catalog", "list"], project)
         assert listing.exit_code == 0, listing.output
         assert "Using built-in default catalog stack" in _normalize_cli_output(listing.output)
+
+    @pytest.mark.parametrize("field", ["name", "url"])
+    def test_remove_rejects_collection_valued_fields_without_expanding_yaml_aliases(
+        self, tmp_path, field
+    ):
+        """Collection-valued names/URLs (including YAML alias bombs) are rejected before str()."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        alias_lines = ["aliases:", "  a0: &a0 [x, x]"]
+        for i in range(1, 22):
+            alias_lines.append(f"  a{i}: &a{i} [*a{i - 1}, *a{i - 1}]")
+        entry_lines = (
+            ["catalogs:", "  - name: *a21", "    url: https://example.com/team.json"]
+            if field == "name"
+            else ["catalogs:", "  - name: team", "    url: *a21"]
+        )
+        original = ("\n".join(alias_lines + entry_lines) + "\n").encode("utf-8")
+        config_path.write_bytes(original)
+
+        result = self._invoke(["extension", "catalog", "remove", "team"], project)
+
+        assert result.exit_code == 1, result.output
+        assert config_path.read_bytes() == original
+        output = _normalize_cli_output(result.output)
+        assert f"Invalid catalog entry at index 0: '{field}' must be a scalar value, got list" in output
+        assert "Removed catalog" not in output
+
+    def test_remove_prefers_exact_raw_name_over_padded_collision(self, tmp_path):
+        """Removing ' team ' or 'team' removes only the exact stored name when both exist."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        {"name": "team", "url": "https://example.com/exact.json"},
+                        {"name": " team ", "url": "https://example.com/padded.json"},
+                    ]
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        remove_padded = self._invoke(["extension", "catalog", "remove", " team "], project)
+        assert remove_padded.exit_code == 0, remove_padded.output
+        assert config_path.exists()
+        remaining = yaml.safe_load(config_path.read_text(encoding="utf-8"))["catalogs"]
+        assert remaining == [{"name": "team", "url": "https://example.com/exact.json"}]
+
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        {"name": "team", "url": "https://example.com/exact.json"},
+                        {"name": " team ", "url": "https://example.com/padded.json"},
+                    ]
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+        remove_exact = self._invoke(["extension", "catalog", "remove", "team"], project)
+        assert remove_exact.exit_code == 0, remove_exact.output
+        assert config_path.exists()
+        remaining = yaml.safe_load(config_path.read_text(encoding="utf-8"))["catalogs"]
+        assert remaining == [{"name": " team ", "url": "https://example.com/padded.json"}]
+
+    def test_remove_prefers_exact_raw_name_over_blank_fallback_collision(self, tmp_path):
+        """Removing 'catalog-1' does not also delete a blank-name entry that falls back to catalog-1."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        {"name": "   ", "url": "https://example.com/blank.json"},
+                        {"name": "catalog-1", "url": "https://example.com/explicit.json"},
+                    ]
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        result = self._invoke(["extension", "catalog", "remove", "catalog-1"], project)
+        assert result.exit_code == 0, result.output
+        assert config_path.exists()
+        remaining = yaml.safe_load(config_path.read_text(encoding="utf-8"))["catalogs"]
+        assert remaining == [{"name": "   ", "url": "https://example.com/blank.json"}]
+
+    @pytest.mark.parametrize(
+        ("entries", "target"),
+        [
+            (
+                [
+                    {"name": " team", "url": "https://example.com/leading.json"},
+                    {"name": "team ", "url": "https://example.com/trailing.json"},
+                ],
+                "team",
+            ),
+            (
+                [
+                    {"name": "   ", "url": "https://example.com/blank.json"},
+                    {"name": " catalog-1 ", "url": "https://example.com/padded-explicit.json"},
+                ],
+                "catalog-1",
+            ),
+        ],
+    )
+    def test_remove_rejects_ambiguous_displayed_name_matches(
+        self, tmp_path, entries, target
+    ):
+        """Ambiguous displayed-name matches fail without modifying or pruning config."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump({"catalogs": entries}, sort_keys=False).encode("utf-8")
+        config_path.write_bytes(original)
+
+        result = self._invoke(["extension", "catalog", "remove", target], project)
+
+        assert result.exit_code == 1, result.output
+        assert config_path.read_bytes() == original
+        output = _normalize_cli_output(result.output)
+        assert f"Multiple catalog entries match '{target}'" in output
+        assert "Removed catalog" not in output
