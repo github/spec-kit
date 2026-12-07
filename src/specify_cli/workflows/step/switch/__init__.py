@@ -21,7 +21,16 @@ class SwitchStep(StepBase):
 
     def execute(self, config: dict[str, Any], context: StepContext) -> StepResult:
         expression = config.get("expression", "")
-        value = evaluate_expression(expression, context)
+        try:
+            value = evaluate_expression(expression, context)
+        except (ValueError, IndexError, TypeError) as exc:
+            return StepResult(
+                status=StepStatus.FAILED,
+                error=(
+                    f"Switch step {config.get('id', '?')!r}: expression "
+                    f"{expression!r}: {exc}"
+                ),
+            )
 
         # String-coerce for matching, stripping surrounding whitespace first.
         # The value a switch dispatches on is most often captured command

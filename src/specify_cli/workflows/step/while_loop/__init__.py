@@ -31,7 +31,16 @@ class WhileStep(StepBase):
             max_iterations = 10
         nested_steps = config.get("steps", [])
 
-        result = evaluate_condition(condition, context)
+        try:
+            result = evaluate_condition(condition, context)
+        except (ValueError, IndexError, TypeError) as exc:
+            return StepResult(
+                status=StepStatus.FAILED,
+                error=(
+                    f"While step {config.get('id', '?')!r}: condition "
+                    f"{condition!r}: {exc}"
+                ),
+            )
 
         # The engine does not auto-validate step config (see
         # ``WorkflowEngine.load_workflow``) and feeds ``next_steps`` straight

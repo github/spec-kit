@@ -119,7 +119,9 @@ steps:
         assert payload["run_id"] == rid
         assert payload["status"] == "failed"
         assert payload["current_step_id"] == "parse"
-        assert payload["error"].startswith("from_json: invalid JSON")
+        assert payload["error"].startswith("If step 'parse': condition ")
+        assert "{{ inputs.payload | from_json | length }}" in payload["error"]
+        assert "from_json: invalid JSON" in payload["error"]
         assert result.stderr == ""
 
     def test_resume_json_refused_before_running_is_not_a_run_outcome(
