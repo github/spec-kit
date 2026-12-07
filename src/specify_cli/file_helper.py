@@ -500,7 +500,13 @@ class FileHelper:
         if os.name == "nt":
             # Pin the hierarchy as ``stat`` does; Windows ``os.access`` has no ``dir_fd``.
             # The root's own handle refuses a root since replaced by a reparse point.
-            parts = destination.relative_to(self._canonical_root).parts
+            # The policy walk used Win32 names, which drop trailing dots and
+            # spaces; the native opens below do not, so normalize the same way.
+            native = Path(os.path.abspath(destination))
+            try:
+                parts = native.relative_to(self._canonical_root).parts
+            except ValueError:
+                raise PathEscapeError(f"Path escapes the root: {path}") from None
             with ExitStack() as stack:
                 # Read-attributes only, with no SYNCHRONIZE: a directory denying
                 # traverse or synchronize can still grant the rights asked.

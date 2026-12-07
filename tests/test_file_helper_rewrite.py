@@ -1699,6 +1699,15 @@ def test_access_refuses_a_root_replaced_by_another_directory_on_windows(tmp_path
             files.access(".", os.R_OK)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 name normalization")
+@pytest.mark.parametrize("spelling", ["file.", "file ", "parent./file", "parent /file."])
+def test_access_answers_for_win32_spellings_the_walk_accepts(tmp_path, spelling):
+    (tmp_path / "parent").mkdir()
+    (tmp_path / "parent" / "file").write_bytes(b"x")
+    (tmp_path / "file").write_bytes(b"x")
+    with FileHelper(tmp_path) as files:
+        assert files.access(spelling, os.R_OK | os.W_OK)
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows file identities")
 def test_access_answers_for_the_pinned_parent_after_a_rename(tmp_path, monkeypatch):
     parent = tmp_path / "parent"
