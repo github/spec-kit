@@ -139,12 +139,25 @@ def test_windows_private_directory_refuses_an_existing_name(tmp_path):
 def test_windows_private_directory_holds_the_directory_it_created(tmp_path):
     handle = _file_handles._windows_create_private_directory(tmp_path / "private", hold=True)
     try:
+        identity = _file_handles._windows_file_id(handle)
         with _file_handles._windows_handle(tmp_path / "private", directory=True, pin=False) as by_name:
-            assert _file_handles._windows_file_id(by_name) == _file_handles._windows_file_id(handle)
+            assert _file_handles._windows_file_id(by_name) == identity
     finally:
-        _file_handles._windows_delete(handle)
         _file_handles._windows_api().CloseHandle(handle)
+    _file_handles._windows_remove_directory_if_same(tmp_path / "private", identity)
     assert not (tmp_path / "private").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file identities")
+def test_windows_remove_directory_if_same_leaves_a_replacement(tmp_path):
+    handle = _file_handles._windows_create_private_directory(tmp_path / "private", hold=True)
+    identity = _file_handles._windows_file_id(handle)
+    _file_handles._windows_api().CloseHandle(handle)
+    (tmp_path / "private").rename(tmp_path / "moved")
+    (tmp_path / "private").mkdir()
+    with pytest.raises(FileHelperError, match="taken its name"):
+        _file_handles._windows_remove_directory_if_same(tmp_path / "private", identity)
+    assert (tmp_path / "private").is_dir()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
@@ -167,8 +180,8 @@ def test_windows_owner_only_check_agrees_with_the_reported_protection(tmp_path, 
         else:
             assert protected
     finally:
-        _file_handles._windows_delete(handle)
         _file_handles._windows_api().CloseHandle(handle)
+        (tmp_path / "private").rmdir()
 
 
 def test_create_private_directory_refuses_a_dangling_link(tmp_path):
@@ -382,6 +395,11 @@ def test_pinned_private_mkdtemp_cannot_be_renamed_or_removed_while_held(tmp_path
             pin.path.rename(tmp_path / "moved")
         with pytest.raises(OSError):
             pin.path.rmdir()
+        # FileHelper's own pins withhold delete sharing; the pin must not stop them.
+        with FileHelper(pin.path) as files:
+            files.create_bytes("nested/helper", b"made")
+            assert files.read_bytes("nested/helper") == b"made"
+            files.delete("nested/helper")
         (pin.path / "nested" / "file").unlink()
         (pin.path / "nested").rmdir()
         assert pin.path.is_dir()
@@ -482,3 +500,14 @@ def test_private_mkdtemp_returns_the_canonical_path_of_what_it_created(tmp_path,
         assert pin.path.is_dir()
     finally:
         pin.remove()
+
+
+def test_pinned_private_mkdtemp_remove_tree_removes_read_only_entries(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    pin = pinned_private_mkdtemp(prefix="speckit-test-")
+    (pin.path / "nested").mkdir()
+    (pin.path / "nested" / "file").write_bytes(b"content")
+    (pin.path / "nested" / "file").chmod(0o444)
+    pin.remove_tree()
+    assert not pin.path.exists()
+    assert not any(tmp_path.iterdir())

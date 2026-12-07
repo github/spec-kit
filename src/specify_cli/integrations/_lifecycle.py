@@ -1189,40 +1189,10 @@ def _journalled(
             if journal is not None:
                 journal.release()
             if not outcome["retained"]:
-                # Snapshots keep their source's modes, so make a read-only one
-                # writable; a removal failure must not fail a committed operation.
-                # Only retry removals, and only chmod real entries inside the
-                # snapshot: os.chmod follows a snapshotted symlink to its live
-                # target, and the backup root's parent is the system temp dir.
-                def inside_backup(path) -> bool:
-                    path = Path(path)
-                    return path == backup or backup in path.parents
-
-                def writable_and_retry(function, path, _exc_info):
-                    try:
-                        if inside_backup(path) and not os.path.islink(path):
-                            os.chmod(path, stat.S_IRWXU)
-                        parent = os.path.dirname(path)
-                        if inside_backup(parent):
-                            os.chmod(parent, stat.S_IRWXU)
-                        if function in (os.unlink, os.remove, os.rmdir):
-                            function(path)
-                    except OSError:
-                        pass
-
+                # A removal failure must not fail a committed operation.
                 try:
-                    shutil.rmtree(backup, onerror=writable_and_retry)
-                    # A directory rmtree could not open was made readable above; a
-                    # second pass removes what the first had to leave.
-                    if os.path.lexists(backup):
-                        shutil.rmtree(backup, onerror=writable_and_retry)
-                except OSError:
-                    pass
-                # On Windows the pin keeps ``backup`` itself, which rmtree cannot
-                # remove; it is removed through the pin once rmtree has emptied it.
-                try:
-                    pin.remove()
-                except OSError:
+                    pin.remove_tree()
+                except (OSError, FileHelperError):
                     pass
         finally:
             pin.release()

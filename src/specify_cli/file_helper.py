@@ -4,6 +4,7 @@ import codecs
 import errno
 import os
 import secrets
+import shutil
 import stat
 import sys
 import tempfile
@@ -18,7 +19,7 @@ from weakref import finalize
 
 from specify_cli._file_handles import (
     _WindowsFileIdentity, _has_inherited_allow_entry, _windows_create_private_directory,
-    _windows_create_private_fd,
+    _windows_create_private_fd, _windows_remove_directory_if_same,
     _windows_delete, _windows_directory_names, _windows_entry, _windows_file_id,
     _windows_handle, _windows_mode, _windows_overwrite_fd, _windows_readlink,
     _windows_stat, rename_noreplace, windows_read_fd,
@@ -75,6 +76,7 @@ class PinnedDirectory:
 
     path: Path
     _handle: int | None = field(default=None, repr=False)
+    _identity: _WindowsFileIdentity | None = field(default=None, repr=False)
 
     def __fspath__(self) -> str:
         return str(self.path)
@@ -88,14 +90,56 @@ class PinnedDirectory:
     def remove(self) -> None:
         """Remove the directory, which must be empty by now, then release it.
 
-        On Windows it is removed through the held handle, so it is the checked
-        directory whatever its name now leads to.
+        On Windows the pin is released first and the directory is removed only
+        if what its name opens is still the directory pinned.
         """
         try:
-            if self._handle is not None:
-                _windows_delete(self._handle)
+            if self._identity is not None:
+                self.release()
+                _windows_remove_directory_if_same(self.path, self._identity)
             elif os.path.lexists(self.path):
                 os.rmdir(self.path)
+        finally:
+            self.release()
+
+    def remove_tree(self) -> None:
+        """Remove everything inside the directory, then the directory, and release it.
+
+        Entries keep whatever modes they were given, so a read-only one is made
+        writable and its removal retried. Only real entries inside are changed:
+        ``os.chmod`` follows a link to its target, and the directory's parent is
+        the system temp directory. Failures removing entries are passed over;
+        one removing the directory itself raises.
+        """
+        root = self.path
+
+        def inside(path) -> bool:
+            path = Path(path)
+            return path == root or root in path.parents
+
+        def writable_and_retry(function, path, _exc_info):
+            try:
+                if inside(path) and not os.path.islink(path):
+                    os.chmod(path, stat.S_IRWXU)
+                parent = os.path.dirname(path)
+                if inside(parent):
+                    os.chmod(parent, stat.S_IRWXU)
+                if function in (os.unlink, os.remove, os.rmdir):
+                    function(path)
+            except OSError:
+                pass
+
+        try:
+            try:
+                shutil.rmtree(root, onerror=writable_and_retry)
+                # A directory rmtree could not open was made readable above; a
+                # second pass removes what the first had to leave. On Windows
+                # the pin keeps ``root`` itself, which ``remove`` then takes.
+                if os.path.lexists(root):
+                    shutil.rmtree(root, onerror=writable_and_retry)
+            except OSError:
+                pass
+            self.remove()
         finally:
             self.release()
 
@@ -120,7 +164,8 @@ def _private_mkdtemp(prefix: str, *, hold: bool) -> PinnedDirectory:
             # The directory was created under the helper's canonical root, so
             # return that spelling: a junction or link in the temp path could
             # be repointed later, while the canonical path cannot.
-            return PinnedDirectory(files.canonical_root / name, handle)
+            identity = None if handle is None else _windows_file_id(handle)
+            return PinnedDirectory(files.canonical_root / name, handle, identity)
     raise FileExistsError(errno.EEXIST, "No usable temporary directory name found", str(parent))
 
 

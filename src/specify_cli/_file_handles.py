@@ -661,11 +661,14 @@ def _windows_create_private_directory(path: Path, *, hold: bool = False) -> int 
     through the handle and the call refused. An existing name raises
     ``FileExistsError``.
 
-    With ``hold``, the checked handle is returned instead of closed. It has
-    ``DELETE`` access and withholds delete sharing, so until it is closed
+    With ``hold``, a handle that pins the directory is returned. The creating
+    handle, which has ``DELETE``, is closed and the directory reopened by name
+    with traverse and read rights only, its identity checked against the one
+    created. That handle withholds delete sharing, so until it is closed
     nothing can rename or remove the directory, and paths inside it keep
-    reaching the checked directory. Remove the directory with
-    ``_windows_delete`` on that handle before closing it.
+    reaching the checked directory; holding no ``DELETE`` itself, it does not
+    stop other opens that withhold delete sharing. Close it, then remove the
+    directory with ``_windows_remove_directory_if_same``.
     """
     import ctypes
 
@@ -677,26 +680,61 @@ def _windows_create_private_directory(path: Path, *, hold: bool = False) -> int 
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         with _windows_handle(path.parent, directory=True, pin=False) as parent:
-            handle = _create_windows_directory(parent, path.name, descriptor.value)
+            created = _create_windows_directory(parent, path.name, descriptor.value)
+            try:
+                try:
+                    _require_persistent_acls(kernel, created, path)
+                    _require_windows_owner_only(created, path)
+                except BaseException as error:
+                    try:
+                        _windows_delete(created)
+                    except OSError as cleanup_error:
+                        error.add_note(f"Could not remove empty directory {path}: {cleanup_error}")
+                    raise
+                if not hold:
+                    return None
+                identity = _windows_file_id(created)
+            finally:
+                kernel.CloseHandle(created)
+            return _windows_pin_directory(parent, path, identity)
     finally:
         kernel.LocalFree(descriptor)
+
+
+def _windows_pin_directory(parent: int, path: Path, identity: _WindowsFileIdentity) -> int:
+    """Reopen ``path.name`` under ``parent`` to pin it, refusing anything but ``identity``."""
+    # FILE_TRAVERSE takes part in sharing checks; sharing read and write but not
+    # delete stops anyone else renaming or removing the directory.
+    handle = _open_windows_child(
+        parent, path.name, directory=True, access=0x20 | 0x80 | _READ_CONTROL, sharing=0x3,
+    )
     try:
-        try:
-            _require_persistent_acls(kernel, handle, path)
-            _require_windows_owner_only(handle, path)
-        except BaseException as error:
-            try:
-                _windows_delete(handle)
-            except OSError as cleanup_error:
-                error.add_note(f"Could not remove empty directory {path}: {cleanup_error}")
-            raise
+        if _windows_file_id(handle, kind=identity.kind) != identity:
+            from .file_helper import FileHelperError  # defined there, which imports this module
+
+            error = FileHelperError(f"Another process replaced the new directory {path}")
+            error.add_note(f"Left {path}: another process replaced the new directory")
+            raise error
     except BaseException:
-        kernel.CloseHandle(handle)
+        _windows_api().CloseHandle(handle)
         raise
-    if hold:
-        return handle
-    kernel.CloseHandle(handle)
-    return None
+    return handle
+
+
+def _windows_remove_directory_if_same(path: Path, identity: _WindowsFileIdentity) -> None:
+    """Remove empty directory ``path`` only if it is still the one with ``identity``."""
+    with _windows_handle(path.parent, directory=True, pin=False) as parent:
+        handle = _open_windows_child(
+            parent, path.name, directory=True, access=_DELETE | 0x80, sharing=0x7,
+        )
+        try:
+            if _windows_file_id(handle, kind=identity.kind) != identity:
+                from .file_helper import FileHelperError  # defined there, which imports this module
+
+                raise FileHelperError(f"Left {path}: another directory has taken its name")
+            _windows_delete(handle)
+        finally:
+            _windows_api().CloseHandle(handle)
 
 
 def _create_windows_directory(parent: int, name: str, descriptor: int) -> int:
