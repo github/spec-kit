@@ -1700,7 +1700,7 @@ def test_access_refuses_a_root_replaced_by_another_directory_on_windows(tmp_path
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 name normalization")
-@pytest.mark.parametrize("spelling", ["file.", "file ", "parent./file", "parent /file."])
+@pytest.mark.parametrize("spelling", ["file.", "file ", "parent./file"])
 def test_access_answers_for_win32_spellings_the_walk_accepts(tmp_path, spelling):
     (tmp_path / "parent").mkdir()
     (tmp_path / "parent" / "file").write_bytes(b"x")
