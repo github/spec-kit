@@ -505,9 +505,12 @@ class FileHelper:
                 # Read-attributes only, with no SYNCHRONIZE: a directory denying
                 # traverse or synchronize can still grant the rights asked.
                 parent = stack.enter_context(windows_probe_directory(self._canonical_root))
-                if self._windows_root_id is not None and _windows_file_id(
-                    parent, kind=self._windows_root_id.kind
-                ) != self._windows_root_id:
+                # Only a 128-bit file ID is stable across renames and not reused;
+                # a FAT-family ``legacy64`` index is neither, so it is not compared.
+                root_id = self._windows_root_id
+                if root_id is not None and root_id.kind == "fileid128" and _windows_file_id(
+                    parent, kind=root_id.kind
+                ) != root_id:
                     raise FileHelperError(f"Established root changed: {self._canonical_root}")
                 for part in parts[:-1]:
                     parent = stack.enter_context(
