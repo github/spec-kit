@@ -652,12 +652,14 @@ def _windows_private_directory_sddl() -> str:
 def _windows_create_private_directory(path: Path, *, hold: bool = False) -> int | None:
     """Create directory ``path`` owned by, and only accessible to, the current user.
 
-    The owner and protected, inheritable access-control list are set by the
-    call that creates it, so nothing is ever created inside under an inherited
-    list. A volume that does not persist access-control lists would drop that
-    list, so the empty directory is removed and the call refused. The object
-    reopened by name is checked to have that owner and a protected list that
-    allows no one else, so a directory swapped in before the reopen is refused.
+    One native call creates the directory, with its owner and protected,
+    inheritable access-control list, and returns its handle, relative to a
+    handle on the parent: nothing can be swapped in between creating and
+    checking it, so nothing is ever created inside under an inherited list. A
+    volume that does not persist access-control lists, or a directory that does
+    not come out with that owner and a list allowing no one else, is removed
+    through the handle and the call refused. An existing name raises
+    ``FileExistsError``.
 
     With ``hold``, the checked handle is returned instead of closed. It has
     ``DELETE`` access and withholds delete sharing, so until it is closed
@@ -666,47 +668,19 @@ def _windows_create_private_directory(path: Path, *, hold: bool = False) -> int 
     ``_windows_delete`` on that handle before closing it.
     """
     import ctypes
-    from ctypes import wintypes
 
-    kernel, advapi, attributes_type = _windows_security_api()
+    kernel, advapi, _ = _windows_security_api()
     descriptor = ctypes.c_void_p()
     if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
         _windows_private_directory_sddl(), _SDDL_REVISION_1, ctypes.byref(descriptor), None,
     ):
         raise ctypes.WinError(ctypes.get_last_error())
     try:
-        attributes = attributes_type(ctypes.sizeof(attributes_type), descriptor, False)
-        if not kernel.CreateDirectoryW(str(path), ctypes.byref(attributes)):
-            raise ctypes.WinError(ctypes.get_last_error())
+        with _windows_handle(path.parent, directory=True, pin=False) as parent:
+            handle = _create_windows_directory(parent, path.name, descriptor.value)
     finally:
         kernel.LocalFree(descriptor)
-    # Held with DELETE, and without delete sharing so nothing can rename or
-    # remove it, from the checks through any cleanup: a failure removes only
-    # what this handle opened. It is opened by name after creation, so it must
-    # be a plain directory; one swapped in that quickly is not told apart.
-    handle = kernel.CreateFileW(
-        # FILE_READ_ATTRIBUTES, READ_CONTROL; OPEN_EXISTING
-        str(path), _DELETE | 0x80 | _READ_CONTROL, 0x3, None, 3,
-        0x02000000 | _FILE_FLAG_OPEN_REPARSE_POINT, None,  # BACKUP_SEMANTICS opens a directory
-    )
-    if handle is None or handle == wintypes.HANDLE(-1).value:
-        error = ctypes.WinError(ctypes.get_last_error())
-        error.add_note(f"Created {path} but could not check it; delete it before retrying")
-        raise error
     try:
-        try:
-            mode = _windows_mode(handle)
-        except OSError as error:
-            # Not told apart from a replacement, so it is left; say why.
-            error.add_note(f"Left {path}, which may be empty; delete it before retrying")
-            raise
-        if mode != stat.S_IFDIR:
-            # Something else is at the name now; it is not this call's to remove.
-            from .file_helper import FileHelperError  # defined there, which imports this module
-
-            error = FileHelperError(f"Another process replaced the new directory {path}")
-            error.add_note(f"Left {path}: another process replaced the new directory")
-            raise error
         try:
             _require_persistent_acls(kernel, handle, path)
             _require_windows_owner_only(handle, path)
@@ -723,6 +697,64 @@ def _windows_create_private_directory(path: Path, *, hold: bool = False) -> int 
         return handle
     kernel.CloseHandle(handle)
     return None
+
+
+def _create_windows_directory(parent: int, name: str, descriptor: int) -> int:
+    """Create directory ``name`` under the ``parent`` handle with ``descriptor``; return its handle.
+
+    The handle has ``DELETE``, ``FILE_READ_ATTRIBUTES`` and ``READ_CONTROL``,
+    shares read and write but not delete, and refers to the directory this call
+    created. A link in ``name`` is not followed.
+    """
+    if PureWindowsPath(name).parts != (name,) or PureWindowsPath(name).anchor or name in (".", ".."):
+        raise ValueError(f"Expected a single relative Windows path component: {name!r}")
+    if "\0" in name:
+        raise ValueError(f"Expected a single relative Windows path component: {name!r}")
+    encoded_length = len(name.encode("utf-16-le", errors="surrogatepass"))
+    if encoded_length > 65532:
+        raise OSError(errno.ENAMETOOLONG, "Windows path component is too long", name)
+
+    import ctypes
+    from ctypes import wintypes
+    from . import _windows_abi as abi
+
+    native = ctypes.WinDLL("ntdll")
+    create = native.NtCreateFile
+    create.argtypes = [
+        ctypes.POINTER(wintypes.HANDLE), ctypes.c_uint32,
+        abi._ObjectAttributesPointer, abi._IoStatusBlockPointer,
+        wintypes.LPVOID, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, wintypes.LPVOID, ctypes.c_uint32,
+    ]
+    create.restype = ctypes.c_int32
+    dos_error = native.RtlNtStatusToDosError
+    dos_error.argtypes = [ctypes.c_int32]
+    dos_error.restype = ctypes.c_uint32
+    buffer = ctypes.create_unicode_buffer(name)
+    unicode_name = abi._UnicodeString(
+        encoded_length, encoded_length + 2, ctypes.cast(buffer, wintypes.LPWSTR)
+    )
+    # OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, with the new object's descriptor.
+    attributes = abi._ObjectAttributes(
+        ctypes.sizeof(abi._ObjectAttributes), parent, ctypes.pointer(unicode_name),
+        0x40 | 0x1000, descriptor, None,
+    )
+    handle = wintypes.HANDLE()
+    status = abi._IoStatusBlock()
+    result = create(
+        ctypes.byref(handle),
+        _DELETE | 0x80 | _READ_CONTROL | 0x100000,  # SYNCHRONIZE, for synchronous I/O.
+        ctypes.byref(attributes), ctypes.byref(status), None, 0,
+        0x3,  # FILE_SHARE_READ | FILE_SHARE_WRITE: no one may rename or delete it.
+        2,  # FILE_CREATE: fail if the name exists.
+        0x1 | 0x20 | 0x00200000,  # DIRECTORY_FILE, SYNCHRONOUS_IO_NONALERT, OPEN_REPARSE_POINT
+        None, 0,
+    )
+    if result < 0:
+        raise ctypes.WinError(dos_error(result))
+    if not handle.value:
+        raise OSError(errno.EBADF, "Native directory create returned no handle", name)
+    return handle.value
 
 
 def _require_windows_owner_only(handle: int, path: Path) -> None:

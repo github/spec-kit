@@ -1,6 +1,5 @@
 """Owner-only directory creation: FileHelper.create_private_directory and private_mkdtemp."""
 
-import errno
 import os
 import stat
 import subprocess
@@ -130,48 +129,46 @@ def test_create_private_directory_accepts_inherited_deny_only_entries(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows handles")
-def test_windows_private_directory_translates_a_replacement_to_a_file_helper_error(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(_file_handles, "_windows_mode", lambda handle: stat.S_IFREG)
-    with pytest.raises(FileHelperError, match="replaced") as raised:
+def test_windows_private_directory_refuses_an_existing_name(tmp_path):
+    (tmp_path / "private").mkdir()
+    with pytest.raises(FileExistsError):
         _file_handles._windows_create_private_directory(tmp_path / "private")
-    assert any("Left" in note for note in raised.value.__notes__)
-    assert (tmp_path / "private").is_dir()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows handles")
-def test_windows_private_directory_keeps_an_inspection_failure_and_says_it_left_the_directory(
-    tmp_path, monkeypatch
-):
-    def fail(handle):
-        raise OSError(errno.EIO, "inspection failed")
-
-    monkeypatch.setattr(_file_handles, "_windows_mode", fail)
-    with pytest.raises(OSError, match="inspection failed") as raised:
-        _file_handles._windows_create_private_directory(tmp_path / "private")
-    assert raised.value.errno == errno.EIO
-    assert any("delete it before retrying" in note for note in raised.value.__notes__)
+def test_windows_private_directory_holds_the_directory_it_created(tmp_path):
+    handle = _file_handles._windows_create_private_directory(tmp_path / "private", hold=True)
+    try:
+        with _file_handles._windows_handle(tmp_path / "private", directory=True, pin=False) as by_name:
+            assert _file_handles._windows_file_id(by_name) == _file_handles._windows_file_id(handle)
+    finally:
+        _file_handles._windows_delete(handle)
+        _file_handles._windows_api().CloseHandle(handle)
+    assert not (tmp_path / "private").exists()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows handles")
-def test_windows_private_directory_failing_to_open_the_new_directory_names_it(tmp_path, monkeypatch):
-    kernel, advapi, attributes = _file_handles._windows_security_api()
-
-    class OpenFails:
-        def __getattr__(self, name):
-            return getattr(kernel, name)
-
-        @staticmethod
-        def CreateFileW(*args):
-            return None
-
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access-control lists")
+def test_windows_owner_only_check_agrees_with_the_reported_protection(tmp_path, monkeypatch):
+    # Create from a descriptor without the protected flag, then ask the check
+    # and Get-Acl about the same directory: refused exactly when not protected.
+    sid = _file_handles._windows_current_user_sid()
     monkeypatch.setattr(
-        _file_handles, "_windows_security_api", lambda: (OpenFails(), advapi, attributes),
+        _file_handles, "_windows_private_directory_sddl", lambda: f"O:{sid}D:(A;OICI;FA;;;{sid})",
     )
-    with pytest.raises(OSError) as raised:
-        _file_handles._windows_create_private_directory(tmp_path / "private")
-    assert any("could not check it" in note for note in raised.value.__notes__)
+    monkeypatch.setattr(_file_handles, "_require_windows_owner_only", lambda handle, path: None)
+    handle = _file_handles._windows_create_private_directory(tmp_path / "private", hold=True)
+    monkeypatch.undo()
+    try:
+        _, protected, _ = windows_acl(tmp_path / "private")
+        try:
+            _file_handles._require_windows_owner_only(handle, tmp_path / "private")
+        except PermissionError as error:
+            assert not protected, error
+        else:
+            assert protected
+    finally:
+        _file_handles._windows_delete(handle)
+        _file_handles._windows_api().CloseHandle(handle)
 
 
 def test_create_private_directory_refuses_a_dangling_link(tmp_path):

@@ -355,9 +355,11 @@ descriptor-relative or change their documented concurrency limitations.
   writable by group or others without the sticky bit, or, on macOS, when the
   temp directory's extended ACL has an allow entry: in any of those, someone
   else could rename a directory onto a path the caller later uses. On Windows
-  the new directory, reopened by name, must be owned by the current user with
-  a protected DACL that allows no one else and whose owner entry is inherited
-  by files and directories at every depth; otherwise it is removed and
+  one `NtCreateFile` call, relative to a handle on the temp directory, creates
+  the directory and returns its handle, so nothing can be swapped in before it
+  is checked. It must come out owned by the current user with a protected DACL
+  that allows no one else and whose owner entry is inherited by files and
+  directories at every depth; otherwise it is removed through that handle and
   `PermissionError` raised.
 - `pinned_private_mkdtemp(prefix=...)` makes the same directory and returns a
   `PinnedDirectory` with its `path`. On Windows it also holds the checked
