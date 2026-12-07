@@ -1,0 +1,89 @@
+"""End to end against the real ``specify`` CLI from this checkout.
+
+The coding agent CLI is deliberately kept off PATH, so ``speckit.implement``
+fails fast instead of starting a real agent session. That failure is the point:
+Spec Kit reports the run as *completed* (``continue_on_error``), and only the
+bridge evidence shows the implement step failed. The orchestrator must never
+read task status from run status.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from sdlc_orchestrator import cli
+
+pytestmark = pytest.mark.integration
+
+SPECIFY = shutil.which("specify", path=str(Path(sys.executable).parent)) or shutil.which("specify")
+if SPECIFY is None:
+    pytest.skip("specify CLI not installed", allow_module_level=True)
+
+
+@pytest.fixture
+def isolated_path(monkeypatch, tmp_path):
+    """PATH with only Python's bin dir and the system basics: no agent CLIs."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("specify", "sdlc"):
+        found = shutil.which(name, path=str(Path(sys.executable).parent))
+        if found:
+            (bin_dir / Path(found).name).symlink_to(found)
+    system = ["/usr/bin", "/bin"] if os.name != "nt" else [os.environ.get("SystemRoot", r"C:\Windows")]
+    monkeypatch.setenv("PATH", os.pathsep.join([str(bin_dir), *system]))
+    for agent in ("claude", "copilot", "gemini"):
+        assert shutil.which(agent) is None
+
+
+@pytest.fixture
+def speckit_project(tmp_path, isolated_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    proc = subprocess.run(
+        [SPECIFY, "init", "--here", "--integration", "claude", "--script", "sh",
+         "--ignore-agent-tools", "--non-interactive", "--force"],
+        cwd=root, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    return root
+
+
+def _sdlc(capsys, *argv):
+    code = cli.main(list(argv))
+    return code, json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses POSIX symlinks for PATH isolation")
+def test_bridge_reports_a_failed_implement_inside_a_completed_run(speckit_project, capsys):
+    proj = str(speckit_project)
+
+    code, installed = _sdlc(capsys, "install-bridge", "--project", proj)
+    assert code == 0 and installed == {"step": "installed", "workflow": "installed"}
+    code, again = _sdlc(capsys, "install-bridge", "--project", proj)
+    assert code == 0 and again == {"step": "updated", "workflow": "already_installed"}
+
+    code, run = _sdlc(capsys, "run-task", "T001", "--project", proj)
+    assert code == 0
+    assert run["status"] == "completed"          # what Spec Kit says about the run
+
+    code, ingested = _sdlc(capsys, "ingest", "--project", proj)
+    assert code == 0 and ingested == {"read": 2, "new": 2, "problems": []}
+    code, replay = _sdlc(capsys, "ingest", "--project", proj)
+    assert replay["new"] == 0                    # idempotent
+
+    inbox = speckit_project / ".specify" / "orchestrator" / "inbox" / f"{run['run_id']}.jsonl"
+    finished = [json.loads(line) for line in inbox.read_text(encoding="utf-8").splitlines()][-1]
+    assert finished["event"] == "task_finished" and finished["task_id"] == "T001"
+    assert finished["evidence"]["implement"]["status"] == "failed"   # what actually happened
+    assert finished["evidence"]["implement"]["exit_code"] != 0
+
+
+def test_expected_errors_exit_2_with_a_code(tmp_path, capsys):
+    code, payload = _sdlc(capsys, "features", "--project", str(tmp_path))
+    assert code == 2 and payload["error"]["code"] == "not_a_speckit_project"
