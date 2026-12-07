@@ -500,3 +500,36 @@ def _windows_creation_attributes() -> int:
                     os.close(fd)
                     os.unlink(probe)
     return 0x1 if readonly else 0
+
+
+_IO_REPARSE_TAG_APPEXECLINK = 0x8000001B
+
+
+def is_windows_app_exec_alias(candidate: Path) -> bool:
+    """Return True when *candidate* is a Windows Store AppExecutionAlias stub."""
+    try:
+        lstat_res = os.lstat(candidate)
+    except OSError:
+        return False
+    if getattr(lstat_res, "st_reparse_tag", 0) == _IO_REPARSE_TAG_APPEXECLINK:
+        return True
+    parts_lower = {part.lower() for part in candidate.parts}
+    return "windowsapps" in parts_lower and lstat_res.st_size == 0
+
+
+def is_static_executable_file(candidate: Path, *, windows: bool) -> bool:
+    """Validate *candidate* as an executable regular file without spawning it."""
+    try:
+        if not candidate.is_file():
+            return False
+    except OSError:
+        return False
+    if windows:
+        if is_windows_app_exec_alias(candidate):
+            return False
+        try:
+            st = candidate.stat()
+        except OSError:
+            return False
+        return stat.S_ISREG(st.st_mode) and st.st_size > 0
+    return os.access(candidate, os.X_OK)

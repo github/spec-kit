@@ -23,7 +23,6 @@ import platform
 import re
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import tomllib
@@ -1216,7 +1215,6 @@ def collect_extension_events(project_root: Path) -> ResolvedEvents:
 
 _PY_LAUNCHER_SENTINEL = "py -3"
 _STDLIB_WHICH = shutil.which
-_IO_REPARSE_TAG_APPEXECLINK = 0x8000001B
 _KNOWN_PYTHON_CMD_RE = re.compile(
     r"^(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?$", re.IGNORECASE
 )
@@ -1224,7 +1222,13 @@ _KNOWN_PYTHON_CMD_RE = re.compile(
 
 @dataclass(frozen=True)
 class HookInterpreterStatus:
-    """Availability status of the Python interpreter used by generated hooks."""
+    """Availability status of the Python interpreter used by generated hooks.
+
+    ``available`` indicates that the interpreter candidate was resolved on disk
+    or on ``PATH``. ``verified`` is ``True`` only when an execution probe
+    confirmed the interpreter actually runs; static-only checks (which avoid
+    spawning untrusted project binaries) report ``available=True, verified=False``.
+    """
 
     available: bool
     interpreter: str
@@ -1232,6 +1236,7 @@ class HookInterpreterStatus:
     resolution_kind: str = "missing"
     tried: tuple[str, ...] = ()
     message: str | None = None
+    verified: bool = False
 
 
 class HookInterpreterError(RuntimeError):
@@ -1281,75 +1286,24 @@ def _is_path_inside_project(
     candidate_path: str | Path, project_root: Path | None
 ) -> bool:
     """Return True when *candidate_path* lies inside *project_root* (or cwd)."""
-    raw = str(candidate_path)
-    if not raw:
-        return False
-    base = project_root if project_root is not None else Path.cwd()
-    # When running mocked-Windows tests on POSIX, a Windows drive/UNC path is
-    # not absolute to POSIX Path and must not be joined against a POSIX root.
-    if (
-        os.name != "nt"
-        and PureWindowsPath(raw).is_absolute()
-        and not Path(raw).is_absolute()
-    ):
-        if (
-            PureWindowsPath(str(base)).is_absolute()
-            and not Path(str(base)).is_absolute()
-        ):
-            cand_win = PureWindowsPath(os.path.normcase(raw))
-            base_win = PureWindowsPath(os.path.normcase(str(base)))
-            return cand_win == base_win or cand_win.is_relative_to(base_win)
-        return False
+    from .._file_policy import path_within_root
 
-    cand = Path(raw)
-    if not cand.is_absolute():
-        cand = base / cand
-    try:
-        base_abs = base.absolute()
-        cand_abs = cand.absolute()
-        if cand_abs == base_abs or cand_abs.is_relative_to(base_abs):
-            return True
-    except (OSError, ValueError):
-        pass
-    try:
-        base_res = base.resolve()
-        cand_res = cand.resolve()
-        if cand_res == base_res or cand_res.is_relative_to(base_res):
-            return True
-    except (OSError, RuntimeError, ValueError):
-        # Fail closed so unreadable or looping symlink chains are never probed.
-        return True
-    return False
+    base = project_root if project_root is not None else Path.cwd()
+    return path_within_root(candidate_path, base)
 
 
 def _is_windows_app_exec_alias(candidate: Path) -> bool:
     """Return True if *candidate* is a Windows Store AppExecutionAlias stub."""
-    try:
-        lstat_res = os.lstat(candidate)
-    except OSError:
-        return False
-    if getattr(lstat_res, "st_reparse_tag", 0) == _IO_REPARSE_TAG_APPEXECLINK:
-        return True
-    parts_lower = {part.lower() for part in candidate.parts}
-    return "windowsapps" in parts_lower and lstat_res.st_size == 0
+    from .._file_handles import is_windows_app_exec_alias
+
+    return is_windows_app_exec_alias(candidate)
 
 
 def _check_executable_path_static(candidate: Path) -> bool:
     """Validate *candidate* as an executable file without spawning it."""
-    try:
-        if not candidate.is_file():
-            return False
-    except OSError:
-        return False
-    if _is_windows():
-        if _is_windows_app_exec_alias(candidate):
-            return False
-        try:
-            st = candidate.stat()
-        except OSError:
-            return False
-        return stat.S_ISREG(st.st_mode) and st.st_size > 0
-    return os.access(candidate, os.X_OK)
+    from .._file_handles import is_static_executable_file
+
+    return is_static_executable_file(candidate, windows=_is_windows())
 
 
 def _iter_windows_path_candidates(command: str) -> list[str]:
@@ -1398,7 +1352,7 @@ def _iter_windows_path_candidates(command: str) -> list[str]:
                 if norm in seen:
                     continue
                 try:
-                    is_file = candidate.is_file()
+                    is_file = _STDLIB_WHICH(str(candidate), mode=os.F_OK) is not None
                 except OSError:
                     is_file = False
                 if is_file:
@@ -1425,6 +1379,24 @@ def _py_launcher_runs(path: str) -> bool:
         return False
 
 
+def _interpreter_can_import_specify_cli(path: str) -> bool:
+    """Return True when *path* can import ``specify_cli`` (matching OpenCode's venv probe)."""
+    try:
+        return (
+            subprocess.run(
+                [path, "-I", "-c", "import specify_cli"],
+                check=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _find_project_venv_interpreter(project_root: Path | None) -> str | None:
     """Return the project-relative ``.venv`` Python path if one exists."""
     if project_root is None:
@@ -1436,7 +1408,7 @@ def _find_project_venv_interpreter(project_root: Path | None) -> str | None:
     )
     candidates = (win_entry, posix_entry) if _is_windows() else (posix_entry, win_entry)
     for candidate, relative in candidates:
-        if candidate.is_file():
+        if _STDLIB_WHICH(str(candidate), mode=os.F_OK) is not None:
             return relative
     return None
 
@@ -1467,21 +1439,26 @@ def _check_executable_path(
     *,
     allow_probe_untrusted: bool = False,
     probe_posix: bool = False,
-) -> bool:
-    """Return True if *candidate* is a valid interpreter file on this platform.
+    require_specify_cli: bool = False,
+) -> tuple[bool, bool]:
+    """Validate *candidate* as an interpreter file and return ``(available, verified)``.
 
     Project-controlled and explicit paths are validated statically without
-    spawning them unless *allow_probe_untrusted* is explicitly True.
+    spawning them unless *allow_probe_untrusted* is explicitly True. When
+    *allow_probe_untrusted* is True, the binary is execution-probed on both
+    Windows and POSIX so broken interpreters are caught before dispatch.
     """
     from ..integrations.base import IntegrationBase
 
     if not _check_executable_path_static(candidate):
-        return False
+        return (False, False)
     if not allow_probe_untrusted:
-        return True
-    if _is_windows() or probe_posix:
-        return IntegrationBase._interpreter_runs(str(candidate))
-    return True
+        return (True, False)
+    if require_specify_cli:
+        ok = _interpreter_can_import_specify_cli(str(candidate))
+        return (ok, ok)
+    ok = IntegrationBase._interpreter_runs(str(candidate))
+    return (ok, ok)
 
 
 def _validate_path_match(
@@ -1492,8 +1469,8 @@ def _validate_path_match(
     project_root: Path | None,
     probe_posix: bool,
     allow_probe_untrusted: bool,
-) -> bool:
-    """Validate one PATH-resolved candidate without probing untrusted project binaries."""
+) -> tuple[bool, bool]:
+    """Validate one PATH-resolved candidate and return ``(available, verified)``."""
     from ..integrations.base import IntegrationBase
 
     inside_project = _is_path_inside_project(found, project_root)
@@ -1501,19 +1478,21 @@ def _validate_path_match(
     if not allow_probe_untrusted and (inside_project or not known_python):
         candidate_path = Path(found)
         if inside_project:
-            return _check_executable_path_static(candidate_path)
-        if candidate_path.exists():
-            return _check_executable_path_static(candidate_path)
+            return (_check_executable_path_static(candidate_path), False)
+        if _STDLIB_WHICH(found, mode=os.F_OK) is not None:
+            return (_check_executable_path_static(candidate_path), False)
         if _is_windows():
             parts_lower = {part.lower() for part in PureWindowsPath(found).parts}
-            return "windowsapps" not in parts_lower
-        return True
+            return ("windowsapps" not in parts_lower, False)
+        return (True, False)
 
-    if not (_is_windows() or probe_posix):
-        return True
+    if not (_is_windows() or probe_posix or allow_probe_untrusted):
+        return (True, False)
     if is_py_launcher:
-        return _py_launcher_runs(found)
-    return IntegrationBase._interpreter_runs(found)
+        ok = _py_launcher_runs(found)
+        return (ok, ok)
+    ok = IntegrationBase._interpreter_runs(found)
+    return (ok, ok)
 
 
 def check_hook_interpreter(
@@ -1548,89 +1527,103 @@ def check_hook_interpreter(
 
     if cleaned == _PY_LAUNCHER_SENTINEL:
         found = shutil.which("py")
-        if found and _validate_path_match(
-            found,
-            command_name="py",
-            is_py_launcher=True,
-            project_root=project_root,
-            probe_posix=False,
-            allow_probe_untrusted=allow_probe_untrusted,
-        ):
-            return HookInterpreterStatus(
-                available=True,
-                interpreter=cleaned,
-                resolved_path=found,
-                resolution_kind="path",
-                tried=(cleaned,),
+        if found:
+            ok, verified = _validate_path_match(
+                found,
+                command_name="py",
+                is_py_launcher=True,
+                project_root=project_root,
+                probe_posix=False,
+                allow_probe_untrusted=allow_probe_untrusted,
             )
+            if ok:
+                return HookInterpreterStatus(
+                    available=True,
+                    interpreter=cleaned,
+                    resolved_path=found,
+                    resolution_kind="path",
+                    tried=(cleaned,),
+                    verified=verified,
+                )
         return HookInterpreterStatus(
             available=False,
             interpreter=cleaned,
             resolution_kind="missing",
             tried=(cleaned,),
+            verified=False,
         )
 
     if _is_absolute_interpreter(cleaned):
         candidate = Path(cleaned)
-        if _check_executable_path(
+        ok, verified = _check_executable_path(
             candidate, allow_probe_untrusted=allow_probe_untrusted
-        ):
+        )
+        if ok:
             return HookInterpreterStatus(
                 available=True,
                 interpreter=cleaned,
                 resolved_path=str(candidate),
                 resolution_kind="absolute",
                 tried=(cleaned,),
+                verified=verified,
             )
         return HookInterpreterStatus(
             available=False,
             interpreter=cleaned,
             resolution_kind="missing",
             tried=(cleaned,),
+            verified=False,
         )
 
     if _is_relative_interpreter_path(cleaned):
         base = project_root if project_root is not None else Path.cwd()
         rel = Path(cleaned.replace("\\", "/")) if os.name != "nt" else Path(cleaned)
         candidate = base / rel
-        if _check_executable_path(
+        ok, verified = _check_executable_path(
             candidate, allow_probe_untrusted=allow_probe_untrusted
-        ):
+        )
+        if ok:
             return HookInterpreterStatus(
                 available=True,
                 interpreter=cleaned,
                 resolved_path=str(candidate),
                 resolution_kind="venv",
                 tried=(cleaned,),
+                verified=verified,
             )
         return HookInterpreterStatus(
             available=False,
             interpreter=cleaned,
             resolution_kind="missing",
             tried=(cleaned,),
+            verified=False,
         )
 
     found = shutil.which(cleaned)
-    if found and _validate_path_match(
-        found,
-        command_name=cleaned,
-        is_py_launcher=False,
-        project_root=project_root,
-        probe_posix=False,
-        allow_probe_untrusted=allow_probe_untrusted,
-    ):
-        return HookInterpreterStatus(
-            available=True,
-            interpreter=cleaned,
-            resolved_path=found,
-            resolution_kind="path",
-            tried=(cleaned,),
+    if found:
+        ok, verified = _validate_path_match(
+            found,
+            command_name=cleaned,
+            is_py_launcher=False,
+            project_root=project_root,
+            probe_posix=False,
+            allow_probe_untrusted=allow_probe_untrusted,
         )
+        if ok:
+            return HookInterpreterStatus(
+                available=True,
+                interpreter=cleaned,
+                resolved_path=found,
+                resolution_kind="path",
+                tried=(cleaned,),
+                verified=verified,
+            )
     return HookInterpreterStatus(
         available=False,
         interpreter=cleaned,
         resolution_kind="missing",
         tried=(cleaned,),
+        verified=False,
     )
 
 
@@ -1657,6 +1650,7 @@ def _check_chain_candidate(
     probe_posix: bool,
     enumerate_windows_path: bool,
     allow_probe_untrusted: bool,
+    require_specify_cli_for_venv: bool = False,
 ) -> HookInterpreterStatus:
     """Evaluate one entry in a portable fallback chain."""
     cleaned = candidate.strip()
@@ -1666,48 +1660,56 @@ def _check_chain_candidate(
             interpreter=candidate,
             resolution_kind="missing",
             tried=(),
+            verified=False,
         )
     if _is_absolute_interpreter(cleaned):
         candidate_path = Path(cleaned)
-        if _check_executable_path(
+        ok, verified = _check_executable_path(
             candidate_path,
             allow_probe_untrusted=allow_probe_untrusted,
             probe_posix=probe_posix,
-        ):
+        )
+        if ok:
             return HookInterpreterStatus(
                 available=True,
                 interpreter=cleaned,
                 resolved_path=str(candidate_path),
                 resolution_kind="absolute",
                 tried=(cleaned,),
+                verified=verified,
             )
         return HookInterpreterStatus(
             available=False,
             interpreter=cleaned,
             resolution_kind="missing",
             tried=(cleaned,),
+            verified=False,
         )
     if _is_relative_interpreter_path(cleaned):
         base = project_root if project_root is not None else Path.cwd()
         rel = Path(cleaned.replace("\\", "/")) if os.name != "nt" else Path(cleaned)
         candidate_path = base / rel
-        if _check_executable_path(
+        ok, verified = _check_executable_path(
             candidate_path,
             allow_probe_untrusted=allow_probe_untrusted,
             probe_posix=probe_posix,
-        ):
+            require_specify_cli=require_specify_cli_for_venv,
+        )
+        if ok:
             return HookInterpreterStatus(
                 available=True,
                 interpreter=cleaned,
                 resolved_path=str(candidate_path),
                 resolution_kind="venv",
                 tried=(cleaned,),
+                verified=verified,
             )
         return HookInterpreterStatus(
             available=False,
             interpreter=cleaned,
             resolution_kind="missing",
             tried=(cleaned,),
+            verified=False,
         )
 
     is_py_launcher = cleaned == _PY_LAUNCHER_SENTINEL
@@ -1719,26 +1721,29 @@ def _check_chain_candidate(
         path_matches = [found] if found else []
 
     for match in path_matches:
-        if _validate_path_match(
+        ok, verified = _validate_path_match(
             match,
             command_name=cmd_name,
             is_py_launcher=is_py_launcher,
             project_root=project_root,
             probe_posix=probe_posix,
             allow_probe_untrusted=allow_probe_untrusted,
-        ):
+        )
+        if ok:
             return HookInterpreterStatus(
                 available=True,
                 interpreter=cleaned,
                 resolved_path=match,
                 resolution_kind="path",
                 tried=(cleaned,),
+                verified=verified,
             )
     return HookInterpreterStatus(
         available=False,
         interpreter=cleaned,
         resolution_kind="missing",
         tried=(cleaned,),
+        verified=False,
     )
 
 
@@ -1750,6 +1755,7 @@ def _check_candidate_chain(
     probe_posix: bool = True,
     enumerate_windows_path: bool = True,
     allow_probe_untrusted: bool = False,
+    require_specify_cli_for_venv: bool = False,
 ) -> HookInterpreterStatus:
     """Evaluate a portable fallback chain of interpreters in priority order."""
     for idx, candidate in enumerate(candidates):
@@ -1759,6 +1765,7 @@ def _check_candidate_chain(
             probe_posix=probe_posix,
             enumerate_windows_path=enumerate_windows_path,
             allow_probe_untrusted=allow_probe_untrusted,
+            require_specify_cli_for_venv=require_specify_cli_for_venv,
         )
         if status.available:
             kind = status.resolution_kind
@@ -1770,12 +1777,14 @@ def _check_candidate_chain(
                 resolved_path=status.resolved_path,
                 resolution_kind=kind,
                 tried=candidates[: idx + 1],
+                verified=status.verified,
             )
     return HookInterpreterStatus(
         available=False,
         interpreter=primary,
         resolution_kind="missing",
         tried=candidates,
+        verified=False,
     )
 
 
@@ -1918,6 +1927,77 @@ def _extract_opencode_fixed_interpreter(source: str) -> str:
     return "python" if _is_windows() else "python3"
 
 
+def _opencode_plugin_uses_project_venv(source: str) -> bool:
+    """Return True when an OpenCode plugin probes project-local ``.venv`` paths."""
+    return (
+        re.search(r"['\"]\.venv['\"]", source) is not None
+        and (
+            re.search(r"['\"]bin['\"]", source) is not None
+            or re.search(r"['\"]Scripts['\"]", source) is not None
+        )
+    )
+
+
+def _resolve_opencode_plugin_candidates(
+    source: str,
+) -> tuple[tuple[str, ...], str, bool]:
+    """Return ``(candidates, primary, require_specify_cli_for_venv)`` for *source*.
+
+    Preserves the exact lookup semantics of:
+    1. Portable plugins generated by this version (venv + multi-candidate PATH fallback).
+    2. Pre-PR legacy Specify plugins (`.venv/bin/python` -> `.venv/Scripts/python.exe`
+       guarded by `canImportSpecifyCli` -> single platform ternary fallback).
+    3. Custom or fixed-interpreter plugins (single configured interpreter only).
+    """
+    if _opencode_plugin_supports_portable_fallback(source):
+        if _is_windows():
+            return (
+                (".venv/Scripts/python.exe", ".venv/bin/python", "python", _PY_LAUNCHER_SENTINEL),
+                "python",
+                False,
+            )
+        return (
+            (".venv/bin/python", ".venv/Scripts/python.exe", "python3", "python"),
+            "python3",
+            False,
+        )
+
+    fallback = _extract_opencode_fixed_interpreter(source)
+    if _opencode_plugin_uses_project_venv(source):
+        legacy_candidates: list[str] = []
+        if re.search(r"['\"]bin['\"]", source) is not None:
+            legacy_candidates.append(".venv/bin/python")
+        if re.search(r"['\"]Scripts['\"]", source) is not None:
+            legacy_candidates.append(".venv/Scripts/python.exe")
+        if fallback not in legacy_candidates:
+            legacy_candidates.append(fallback)
+        return (
+            tuple(legacy_candidates),
+            fallback,
+            "canImportSpecifyCli" in source,
+        )
+
+    return ((fallback,), fallback, False)
+
+
+def _read_project_text_if_present(project_root: Path, rel_path: str) -> str | None:
+    """Read a UTF-8 regular file beneath *project_root* via FileHelper, or return None."""
+    from .._file_policy import ProjectPolicyError, project_files
+    from ..file_helper import FileHelperError
+
+    try:
+        with project_files(project_root) as files:
+            return files.read_text(rel_path, encoding="utf-8")
+    except (
+        FileNotFoundError,
+        OSError,
+        UnicodeError,
+        FileHelperError,
+        ProjectPolicyError,
+    ):
+        return None
+
+
 def _collect_installed_hook_commands(
     integration: IntegrationBase, project_root: Path
 ) -> list[str]:
@@ -1926,14 +2006,14 @@ def _collect_installed_hook_commands(
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
         return []
-    config_path = project_root / config_file
-    if not config_path.is_file():
+    raw_text = _read_project_text_if_present(project_root, config_file)
+    if raw_text is None:
         return []
 
     if fmt in ("json-nested", "json-flat", "copilot-json", "json-root-nested"):
         try:
-            data = json.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, json.JSONDecodeError):
+            data = json.loads(raw_text)
+        except (ValueError, json.JSONDecodeError):
             return []
         if not isinstance(data, dict):
             return []
@@ -1966,8 +2046,8 @@ def _collect_installed_hook_commands(
 
     if fmt == "toml":
         try:
-            data = tomllib.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            data = tomllib.loads(raw_text)
+        except tomllib.TOMLDecodeError:
             return []
         hooks_table = data.get("hooks", {})
         if not isinstance(hooks_table, dict):
@@ -1988,8 +2068,8 @@ def _collect_installed_hook_commands(
 
     if fmt == "toml-vibe":
         try:
-            data = tomllib.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            data = tomllib.loads(raw_text)
+        except tomllib.TOMLDecodeError:
             return []
         hooks_list = data.get("hooks", [])
         if not isinstance(hooks_list, list):
@@ -2011,21 +2091,27 @@ def has_installed_integration_events(
     """Return True if *integration* has active Specify event hooks in *project_root*."""
     if not integration.supports_events():
         return False
-    dispatcher = project_root / EVENTS_DISPATCHER_DIR / EVENTS_DISPATCHER_FILENAME
-    if not dispatcher.is_file():
+    dispatcher_rel = f"{EVENTS_DISPATCHER_DIR}/{EVENTS_DISPATCHER_FILENAME}"
+    if _read_project_text_if_present(project_root, dispatcher_rel) is None:
         return False
     fmt = getattr(integration, "events_format", "json-nested")
     if fmt == "ts-plugin":
-        plugin_path = project_root / ".opencode/plugin/speckit-events.ts"
         config_file = getattr(integration, "events_config_file", None)
-        if not plugin_path.is_file() or not config_file:
+        if not config_file:
             return False
-        config_path = project_root / config_file
-        if not config_path.is_file():
+        if (
+            _read_project_text_if_present(
+                project_root, ".opencode/plugin/speckit-events.ts"
+            )
+            is None
+        ):
+            return False
+        config_text = _read_project_text_if_present(project_root, config_file)
+        if config_text is None:
             return False
         try:
-            data = json.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, json.JSONDecodeError):
+            data = json.loads(config_text)
+        except (ValueError, json.JSONDecodeError):
             return False
         plugins = data.get("plugin", []) if isinstance(data, dict) else []
         return isinstance(plugins, list) and "./.opencode/plugin/speckit-events.ts" in plugins
@@ -2124,7 +2210,7 @@ def check_integration_hook_interpreter(
             )
     elif fmt == "ts-plugin":
         if _is_windows():
-            candidates = (
+            candidates: tuple[str, ...] = (
                 ".venv/Scripts/python.exe",
                 ".venv/bin/python",
                 "python",
@@ -2139,21 +2225,30 @@ def check_integration_hook_interpreter(
                 "python",
             )
             primary = "python3"
-        use_portable_chain = True
+        require_specify_cli_for_venv = False
         fixed_opencode_interp: str | None = None
         if inspect_installed:
-            plugin_path = project_root / ".opencode/plugin/speckit-events.ts"
-            if plugin_path.is_file():
-                try:
-                    plugin_source = plugin_path.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError):
-                    plugin_source = ""
-                if not _opencode_plugin_supports_portable_fallback(plugin_source):
-                    use_portable_chain = False
-                    fixed_opencode_interp = _extract_opencode_fixed_interpreter(
-                        plugin_source
-                    )
-        if use_portable_chain:
+            plugin_source = _read_project_text_if_present(
+                project_root, ".opencode/plugin/speckit-events.ts"
+            )
+            if plugin_source is not None:
+                (
+                    resolved_candidates,
+                    resolved_primary,
+                    require_specify_cli_for_venv,
+                ) = _resolve_opencode_plugin_candidates(plugin_source)
+                if len(resolved_candidates) == 1:
+                    fixed_opencode_interp = resolved_candidates[0]
+                else:
+                    candidates = resolved_candidates
+                    primary = resolved_primary
+        if fixed_opencode_interp is not None:
+            status = check_hook_interpreter(
+                fixed_opencode_interp,
+                project_root,
+                allow_probe_untrusted=allow_probe_untrusted,
+            )
+        else:
             status = _check_candidate_chain(
                 candidates,
                 project_root,
@@ -2161,12 +2256,7 @@ def check_integration_hook_interpreter(
                 probe_posix=True,
                 enumerate_windows_path=False,
                 allow_probe_untrusted=allow_probe_untrusted,
-            )
-        else:
-            status = check_hook_interpreter(
-                fixed_opencode_interp or primary,
-                project_root,
-                allow_probe_untrusted=allow_probe_untrusted,
+                require_specify_cli_for_venv=require_specify_cli_for_venv,
             )
     else:
         if inspect_installed:
@@ -2208,6 +2298,7 @@ def check_integration_hook_interpreter(
             resolution_kind=status.resolution_kind,
             tried=status.tried,
             message=format_missing_hook_interpreter_message(status, integration.key),
+            verified=False,
         )
     return status
 

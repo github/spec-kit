@@ -75,6 +75,7 @@ def event_check(
             "integration": key,
             "hooks_installed": installed,
             "available": status.available,
+            "verified": status.verified,
             "interpreter": status.interpreter,
             "resolved_path": status.resolved_path,
             "resolution_kind": status.resolution_kind,
@@ -109,9 +110,14 @@ def event_check(
         hooks_note = "hooks installed" if entry["hooks_installed"] else "no hooks installed"
         if entry["available"]:
             detail = entry["resolved_path"] or entry["interpreter"]
+            kind_label = (
+                entry["resolution_kind"]
+                if entry["verified"]
+                else f"{entry['resolution_kind']}, unverified"
+            )
             typer.echo(
                 f"[OK] {entry['integration']} ({hooks_note}): "
-                f"{entry['interpreter']} -> {detail} [{entry['resolution_kind']}]"
+                f"{entry['interpreter']} -> {detail} [{kind_label}]"
             )
         else:
             typer.echo(

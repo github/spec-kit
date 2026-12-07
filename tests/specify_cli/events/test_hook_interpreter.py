@@ -964,7 +964,7 @@ class TestSecurityAndCrossPlatformEdgeCases:
             st_reparse_tag = 0x8000001B
             st_size = 128
 
-        monkeypatch.setattr("specify_cli.events.os.lstat", lambda p: _FakeAppExecStat())
+        monkeypatch.setattr("specify_cli._file_handles.os.lstat", lambda p: _FakeAppExecStat())
         assert check_hook_interpreter(str(evil_exe), proj).available is False
 
     def test_posix_fallback_chain_probes_system_path_and_skips_failing_shims(
@@ -1041,6 +1041,7 @@ class TestSecurityAndCrossPlatformEdgeCases:
         )
         fixed = check_hook_interpreter("python3", proj)
         assert fixed.available is True
+        assert fixed.verified is False
         assert fixed.resolved_path == str(ext_bin / "python3")
 
     def test_inspect_installed_copilot_rejects_legacy_fixed_hook_fallback(
@@ -1198,8 +1199,136 @@ class TestSecurityAndCrossPlatformEdgeCases:
             OpencodeIntegration(), proj, inspect_installed=True
         )
         assert custom_status.available is True
+        assert custom_status.verified is False
         assert custom_status.interpreter == str(custom_py)
         assert custom_status.resolution_kind == "absolute"
+
+    def test_inspect_installed_opencode_preserves_legacy_venv_resolution(
+        self, tmp_path, monkeypatch
+    ):
+        """Pre-PR OpenCode plugins with .venv/canImportSpecifyCli still resolve project venvs."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        proj = tmp_path / "legacy_opencode"
+        (proj / ".specify").mkdir(parents=True)
+        (proj / ".specify" / "events.py").write_text("", encoding="utf-8")
+        (proj / "opencode.json").write_text(
+            json.dumps({"plugin": ["./.opencode/plugin/speckit-events.ts"]}),
+            encoding="utf-8",
+        )
+        plugin_path = proj / ".opencode" / "plugin" / "speckit-events.ts"
+        plugin_path.parent.mkdir(parents=True)
+        # Actual pre-PR OpenCode resolver (canImportSpecifyCli + .venv checks + ternary).
+        plugin_path.write_text(
+            "import { execFileSync } from 'child_process';\n"
+            "import * as path from 'path';\n"
+            "let DISPATCHER = '';\n"
+            "let INTERPRETER = '';\n"
+            "function canImportSpecifyCli(py: string): boolean {\n"
+            "  try {\n"
+            "    execFileSync(py, ['-c', 'import specify_cli'], { stdio: ['ignore', 'ignore', 'ignore'], timeout: 10000 });\n"
+            "    return true;\n"
+            "  } catch (e) {\n"
+            "    return false;\n"
+            "  }\n"
+            "}\n"
+            "function resolveDispatcher(directory: string): void {\n"
+            "  DISPATCHER = path.join(directory, '.specify', 'events.py');\n"
+            "  const venvPy = path.join(directory, '.venv', 'bin', 'python');\n"
+            "  const venvWin = path.join(directory, '.venv', 'Scripts', 'python.exe');\n"
+            "  INTERPRETER = (\n"
+            "    (require('fs').existsSync(venvPy) && canImportSpecifyCli(venvPy) && venvPy) ||\n"
+            "    (require('fs').existsSync(venvWin) && canImportSpecifyCli(venvWin) && venvWin) ||\n"
+            "    (process.platform === 'win32' ? 'python' : 'python3')\n"
+            "  ) as string;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        # Working project venv (can import specify_cli) with NO Python on PATH.
+        venv_py = _write_exec_shim(
+            proj / ".venv" / "bin" / "python",
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+        )
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+
+        # 1. Static diagnostic accepts the legacy venv without spawning it, marked unverified.
+        monkeypatch.setattr(
+            "specify_cli.events._interpreter_can_import_specify_cli",
+            lambda path: (_ for _ in ()).throw(AssertionError("must not probe statically")),
+        )
+        static_status = check_integration_hook_interpreter(
+            OpencodeIntegration(), proj, inspect_installed=True
+        )
+        assert static_status.available is True
+        assert static_status.verified is False
+        assert static_status.interpreter == ".venv/bin/python"
+        assert static_status.resolution_kind == "venv"
+
+        # 2. Authorized preflight probes canImportSpecifyCli and confirms the legacy venv works.
+        monkeypatch.setattr(
+            "specify_cli.events._interpreter_can_import_specify_cli",
+            lambda path: Path(path) == venv_py,
+        )
+        probed_ok = preflight_hook_interpreter(
+            OpencodeIntegration(),
+            proj,
+            required=True,
+            allow_probe_untrusted=True,
+        )
+        assert probed_ok is not None
+        assert probed_ok.available is True
+        assert probed_ok.verified is True
+        assert probed_ok.interpreter == ".venv/bin/python"
+        assert probed_ok.resolution_kind == "venv"
+
+        # 3. If the project venv cannot import specify_cli, legacy OpenCode falls back
+        #    ONLY to python3 on POSIX (never `python`), matching the legacy ternary.
+        monkeypatch.setattr(
+            "specify_cli.events._interpreter_can_import_specify_cli",
+            lambda path: False,
+        )
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: "/usr/bin/python" if name == "python" else None,
+        )
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: path == "/usr/bin/python"),
+        )
+        failed_legacy = check_integration_hook_interpreter(
+            OpencodeIntegration(),
+            proj,
+            inspect_installed=True,
+            allow_probe_untrusted=True,
+        )
+        assert failed_legacy.available is False
+        assert failed_legacy.verified is False
+        assert failed_legacy.interpreter == "python3"
+
+        # With python3 on PATH, legacy OpenCode falls through past the unrelated venv.
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: "/usr/bin/python3" if name == "python3" else None,
+        )
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: path == "/usr/bin/python3"),
+        )
+        fallback_ok = check_integration_hook_interpreter(
+            OpencodeIntegration(),
+            proj,
+            inspect_installed=True,
+            allow_probe_untrusted=True,
+        )
+        assert fallback_ok.available is True
+        assert fallback_ok.verified is True
+        assert fallback_ok.interpreter == "python3"
+        assert fallback_ok.resolution_kind == "path"
 
     def test_windows_portable_chain_enumerates_all_path_entries_after_store_alias(
         self, tmp_path, monkeypatch

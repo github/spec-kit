@@ -299,3 +299,8 @@ def test_event_check_never_executes_untrusted_repo_hook_binary_on_windows(
     payload = json.loads(res.output)
     assert payload["ok"] is True
     assert payload["integrations"][0]["interpreter"] == ".venv/Scripts/python.exe"
+    assert payload["integrations"][0]["verified"] is False
+
+    human = CliRunner().invoke(app, ["event", "check", "--integration", "claude"])
+    assert human.exit_code == 0, human.output
+    assert "[venv, unverified]" in human.output

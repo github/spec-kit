@@ -55,15 +55,26 @@ def check_step_hook_interpreter(
     """Run the hook-interpreter pre-flight check before spawning an agent CLI.
 
     Returns ``None`` when the step does not depend on event hooks, returns the
-    resolved :class:`HookInterpreterStatus` when the interpreter is available,
-    and raises :class:`HookInterpreterError` with an actionable remediation
-    message when the interpreter cannot be resolved.
+    resolved :class:`HookInterpreterStatus` when a runnable interpreter is
+    confirmed, and raises :class:`HookInterpreterError` with an actionable
+    remediation message when no runnable interpreter can be resolved.
+
+    Because this gate runs immediately before an explicitly authorized workflow
+    CLI dispatch that will execute the project's hooks anyway, it enables
+    ``allow_probe_untrusted=True`` so broken project ``.venv`` binaries are
+    detected and rejected (or skipped in favor of a working fallback) before
+    starting the agent CLI.
     """
     if not integration.supports_events():
         return None
     explicit = bool(config and _has_explicit_hook_dependency(config))
     target_root = project_root if project_root is not None else Path.cwd()
-    return preflight_hook_interpreter(integration, target_root, required=explicit)
+    return preflight_hook_interpreter(
+        integration,
+        target_root,
+        required=explicit,
+        allow_probe_untrusted=True,
+    )
 
 
 def hook_preflight_failure(

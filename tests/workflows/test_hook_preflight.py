@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import json
+import os
+import shlex
+import sys
 from unittest.mock import MagicMock, patch
 
-from specify_cli.events import install_integration_events
+import pytest
+
+from specify_cli.events import (
+    check_integration_hook_interpreter,
+    install_integration_events,
+)
+from specify_cli.integrations.base import IntegrationBase
 from specify_cli.integrations.claude import ClaudeIntegration
 from specify_cli.integrations.copilot import CopilotIntegration
 from specify_cli.integrations.manifest import IntegrationManifest
+from specify_cli.integrations.opencode import OpencodeIntegration
 from specify_cli.workflows.base import StepContext, StepStatus
 from specify_cli.workflows.step.command import CommandStep
 from specify_cli.workflows.step.prompt import PromptStep
@@ -268,6 +279,11 @@ class TestPromptStepHookPreflight:
             "specify_cli.events.shutil.which",
             lambda name: "/usr/bin/python3" if name == "python3" else None,
         )
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: path == "/usr/bin/python3"),
+        )
         manifest = IntegrationManifest("claude", tmp_path)
         install_integration_events(
             ClaudeIntegration(),
@@ -404,6 +420,156 @@ class TestOmittedProjectRootPreflight:
                 ClaudeIntegration,
                 "dispatch_command",
                 return_value={"exit_code": 0, "stdout": "", "stderr": ""},
+            ) as mock_dispatch,
+        ):
+            result = step.execute(config, ctx)
+
+        assert result.status is StepStatus.COMPLETED
+        assert result.output["dispatched"] is True
+        assert mock_dispatch.called
+
+
+class TestAuthorizedPreflightProbing:
+    """Workflow dispatch probes authorized project interpreters before spawning CLIs."""
+
+    def test_command_step_rejects_broken_project_venv_when_no_path_fallback_works(
+        self, tmp_path, monkeypatch
+    ):
+        """Broken executable .venv/bin/python stays non-executing in diagnostics but fails preflight."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+
+        proj = tmp_path / "project"
+        proj.mkdir()
+
+        venv_py = proj / ".venv" / "bin" / "python"
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        venv_py.chmod(0o755)
+
+        manifest = IntegrationManifest("copilot", proj)
+        install_integration_events(
+            CopilotIntegration(),
+            proj,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        # Diagnostics remain non-executing and distinguish static-only availability.
+        diag = check_integration_hook_interpreter(CopilotIntegration(), proj)
+        assert diag.available is True
+        assert diag.verified is False
+        assert diag.resolution_kind == "venv"
+
+        # Workflow preflight probes the authorized project interpreter and blocks dispatch.
+        step = CommandStep()
+        ctx = StepContext(default_integration="copilot", project_root=str(proj))
+        config = {"id": "broken-venv", "command": "speckit.plan"}
+
+        with (
+            patch(
+                "specify_cli.workflows.step.command.shutil.which",
+                lambda name: "/usr/local/bin/copilot" if name == "copilot" else None,
+            ),
+            patch.object(
+                CopilotIntegration,
+                "dispatch_command",
+                side_effect=AssertionError("agent CLI must not start with a broken venv"),
+            ) as mock_dispatch,
+        ):
+            result = step.execute(config, ctx)
+
+        assert result.status is StepStatus.FAILED
+        assert result.output["dispatched"] is False
+        assert "broken-venv" in (result.error or "")
+        assert "specify integration upgrade copilot" in (result.error or "")
+        assert not mock_dispatch.called
+
+        # When a working PATH fallback exists, Copilot preflight skips the broken venv and dispatches.
+        ext_bin = tmp_path / "ext_bin"
+        ext_bin.mkdir()
+        good_py = ext_bin / "python3"
+        good_py.write_text(
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+            encoding="utf-8",
+        )
+        good_py.chmod(0o755)
+
+        with (
+            patch(
+                "specify_cli.workflows.step.command.shutil.which",
+                lambda name: {
+                    "copilot": "/usr/local/bin/copilot",
+                    "python3": str(good_py),
+                }.get(name),
+            ),
+            patch.object(
+                CopilotIntegration,
+                "dispatch_command",
+                return_value={"exit_code": 0, "stdout": "ok", "stderr": ""},
+            ) as mock_dispatch_ok,
+        ):
+            ok_result = step.execute(config, ctx)
+
+        assert ok_result.status is StepStatus.COMPLETED
+        assert ok_result.output["dispatched"] is True
+        assert mock_dispatch_ok.called
+
+    def test_command_step_allows_legacy_opencode_plugin_with_working_venv_and_no_path_python(
+        self, tmp_path, monkeypatch
+    ):
+        """Legacy OpenCode plugins with a working project venv pass workflow preflight."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+
+        (tmp_path / ".specify").mkdir(parents=True)
+        (tmp_path / ".specify" / "events.py").write_text("", encoding="utf-8")
+        (tmp_path / "opencode.json").write_text(
+            json.dumps({"plugin": ["./.opencode/plugin/speckit-events.ts"]}),
+            encoding="utf-8",
+        )
+        plugin_path = tmp_path / ".opencode" / "plugin" / "speckit-events.ts"
+        plugin_path.parent.mkdir(parents=True)
+        plugin_path.write_text(
+            "function canImportSpecifyCli(py: string): boolean { return true; }\n"
+            "function resolveDispatcher(directory: string): void {\n"
+            "  const venvPy = path.join(directory, '.venv', 'bin', 'python');\n"
+            "  const venvWin = path.join(directory, '.venv', 'Scripts', 'python.exe');\n"
+            "  INTERPRETER = (\n"
+            "    (require('fs').existsSync(venvPy) && canImportSpecifyCli(venvPy) && venvPy) ||\n"
+            "    (require('fs').existsSync(venvWin) && canImportSpecifyCli(venvWin) && venvWin) ||\n"
+            "    (process.platform === 'win32' ? 'python' : 'python3')\n"
+            "  ) as string;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        venv_py = tmp_path / ".venv" / "bin" / "python"
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text(
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+            encoding="utf-8",
+        )
+        venv_py.chmod(0o755)
+
+        step = CommandStep()
+        ctx = StepContext(default_integration="opencode", project_root=str(tmp_path))
+        config = {"id": "legacy-oc", "command": "speckit.plan"}
+
+        with (
+            patch(
+                "specify_cli.workflows.step.command.shutil.which",
+                lambda name: "/usr/local/bin/opencode" if name == "opencode" else None,
+            ),
+            patch.object(
+                OpencodeIntegration,
+                "dispatch_command",
+                return_value={"exit_code": 0, "stdout": "ok", "stderr": ""},
             ) as mock_dispatch,
         ):
             result = step.execute(config, ctx)
