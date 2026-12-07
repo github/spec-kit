@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
@@ -19,6 +21,7 @@ from ..integration_runtime import (
 from ..integration_state import (
     INTEGRATION_JSON,
     INTEGRATION_STATE_SCHEMA,
+    installed_integration_keys as _installed_integration_keys,
     integration_setting as _integration_setting,
     try_read_integration_json as _try_read_integration_json,
     write_integration_json as _write_integration_json_file,
@@ -626,6 +629,35 @@ def _resync_manifest_after_registration(
             resync_err,
             continuing=continuing,
         )
+
+
+@contextmanager
+def _refresh_manifests_after_preset_change(project_root: Path) -> Iterator[None]:
+    """Keep manifest hashes in step with the files a preset change rewrites.
+
+    Adding or removing a preset rewrites core commands and skills that the
+    installed integrations' manifests already track. Removal can also restore
+    files of integrations that are no longer the default, so every installed
+    integration is covered. As for ``use`` (#5078), a file the user edited
+    beforehand keeps its old hash. Runs on failure too: a rolled-back install
+    has rewritten files as well.
+    """
+    state, _ = _try_read_integration_json(project_root)
+    snapshots = [
+        (key, *_snapshot_manifest_before_registration(project_root, key))
+        for key in _installed_integration_keys(state or {})
+    ]
+    try:
+        yield
+    finally:
+        for key, manifest, unmodified_files in snapshots:
+            if manifest is not None:
+                _resync_manifest_after_registration(
+                    manifest,
+                    key,
+                    unmodified_files=unmodified_files,
+                    continuing="Manifest hashes may be stale after the preset change.",
+                )
 
 
 def _unregister_presets_for_agent(

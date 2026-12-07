@@ -20,6 +20,7 @@ from specify_cli.presets import (
 )
 from specify_cli.presets._commands import _warn_unmet_extension_dependencies
 from tests.conftest import strip_ansi
+from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
 
 
 class TestPresetAddDependencyWarnings:
@@ -220,6 +221,73 @@ class TestPresetAdd:
         assert result.exit_code == 0, result.output
         assert "Lean Workflow" in result.output
         assert "installed" in result.output.lower()
+
+    @pytest.mark.parametrize("integration", ["claude", "gemini"])
+    def test_add_keeps_integration_upgradable(self, tmp_path, integration):
+        """Files a preset rewrites are not reported as local edits."""
+        from specify_cli.integrations.manifest import IntegrationManifest
+
+        project = _init_project(tmp_path, integration)
+        before = IntegrationManifest.load(integration, project).files
+
+        result = _run_in_project(project, ["preset", "add", "lean"])
+
+        assert result.exit_code == 0, result.output
+        manifest = IntegrationManifest.load(integration, project)
+        assert manifest.files != before, "the preset must rewrite tracked files"
+        assert manifest.check_modified() == []
+        result = _run_in_project(project, ["integration", "upgrade", "--script", "sh"])
+        assert result.exit_code == 0, result.output
+
+    @pytest.mark.parametrize("edited", ["plan", "analyze"])
+    def test_add_does_not_bless_earlier_user_edits(self, tmp_path, edited):
+        """An edited skill stays modified, whether or not the preset rewrites it."""
+        from specify_cli.integrations.manifest import IntegrationManifest
+
+        project = _init_project(tmp_path, "claude")
+        rel = f".claude/skills/speckit-{edited}/SKILL.md"
+        (project / rel).write_bytes(b"User-edited skill\n")
+
+        result = _run_in_project(project, ["preset", "add", "lean"])
+
+        assert result.exit_code == 0, result.output
+        assert IntegrationManifest.load("claude", project).check_modified() == [rel]
+        result = _run_in_project(project, ["integration", "upgrade", "--script", "sh"])
+        assert result.exit_code == 1, result.output
+        assert "modified since installation" in result.output
+
+    def test_failed_add_leaves_no_modified_files(self, tmp_path, monkeypatch):
+        """Rolling back an install restores skills, so their hashes follow too."""
+        from specify_cli.integrations.manifest import IntegrationManifest
+
+        project = _init_project(tmp_path, "copilot")
+        register_skills = PresetManager._register_skills
+
+        def fail_after_writing(self, *args, **kwargs):
+            register_skills(self, *args, **kwargs)
+            raise PresetError("registration failed")
+
+        monkeypatch.setattr(PresetManager, "_register_skills", fail_after_writing)
+        result = _run_in_project(project, ["preset", "add", "lean"])
+
+        assert result.exit_code == 1, result.output
+        assert "registration failed" in result.output
+        assert not PresetManager(project).registry.is_installed("lean")
+        manifest = IntegrationManifest.load("copilot", project)
+        assert all((project / rel).is_file() for rel in manifest.files)
+        assert manifest.check_modified() == []
+
+    def test_add_with_unreadable_integration_manifest_still_installs(self, tmp_path):
+        """The hash refresh is best effort and leaves a corrupt manifest alone."""
+        project = _init_project(tmp_path, "claude")
+        manifest_path = project / ".specify/integrations/claude.manifest.json"
+        manifest_path.write_bytes(b"{invalid")
+
+        result = _run_in_project(project, ["preset", "add", "lean"])
+
+        assert result.exit_code == 0, result.output
+        assert PresetManager(project).registry.is_installed("lean")
+        assert manifest_path.read_bytes() == b"{invalid"
 
     def test_bundled_exact_version_installs_packaged_preset(self, project_dir):
         from typer.testing import CliRunner

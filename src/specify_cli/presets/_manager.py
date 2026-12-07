@@ -394,7 +394,8 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
 
         self.check_compatibility(manifest, speckit_version)
 
-        from ..integrations._file_changes import after_file_change, before_file_change, changing_file
+        from ..integrations._file_changes import after_file_change, before_file_change
+        from ..integrations._helpers import _refresh_manifests_after_preset_change
 
         dest_dir = self.presets_dir / manifest.id
         installed = self.registry.is_installed(manifest.id)
@@ -435,6 +436,26 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             "registered_commands": {},
             "registered_skills": {},
         })
+
+        with _refresh_manifests_after_preset_change(self.project_root):
+            self._register_installed_preset(manifest, dest_dir)
+
+        # TODO: constitution-sync is a named preset with core-owned side effects.
+        # Give synchronization an explicit owner without changing its opt-in
+        # behavior or overwriting authored constitutions.
+        # Materialize constitution-template changes only for projects that opt
+        # into the constitution-sync preset. The core /constitution command
+        # resolves this template on demand; constitution-sync preserves the
+        # previous install-time behavior for teams that want reviewed snapshots.
+        self._seed_constitution_from_preset(manifest, dest_dir)
+
+        return manifest
+
+    def _register_installed_preset(
+        self, manifest: PresetManifest, dest_dir: Path
+    ) -> None:
+        """Register a copied preset's commands and skills, or undo its install."""
+        from ..integrations._file_changes import changing_file
 
         registered_commands: Dict[str, List[str]] = {}
         registered_skills: Dict[str, List[str]] = {}
@@ -494,17 +515,6 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                     f"Agent command files may not reflect the current priority stack.",
                     stacklevel=2,
                 )
-
-        # TODO: constitution-sync is a named preset with core-owned side effects.
-        # Give synchronization an explicit owner without changing its opt-in
-        # behavior or overwriting authored constitutions.
-        # Materialize constitution-template changes only for projects that opt
-        # into the constitution-sync preset. The core /constitution command
-        # resolves this template on demand; constitution-sync preserves the
-        # previous install-time behavior for teams that want reviewed snapshots.
-        self._seed_constitution_from_preset(manifest, dest_dir)
-
-        return manifest
 
     def _seed_constitution_from_preset(
         self, manifest: PresetManifest, preset_dir: Path
@@ -681,6 +691,13 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         if not self.registry.is_installed(pack_id):
             return False
 
+        from ..integrations._helpers import _refresh_manifests_after_preset_change
+
+        with _refresh_manifests_after_preset_change(self.project_root):
+            return self._remove_installed_preset(pack_id)
+
+    def _remove_installed_preset(self, pack_id: str) -> bool:
+        """Remove a registered preset and reconcile the surviving stack."""
         metadata = self.registry.get(pack_id)
         # Restore original skills when preset is removed
         registered_skills = metadata.get("registered_skills", []) if metadata else []
