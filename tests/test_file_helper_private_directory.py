@@ -262,6 +262,50 @@ def test_private_mkdtemp_raises_a_refusal_without_retrying(tmp_path, monkeypatch
     assert len(attempts) == 1
 
 
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+@pytest.mark.parametrize("mode", [0o777, 0o770])
+def test_private_mkdtemp_refuses_a_parent_others_can_write_without_the_sticky_bit(
+    tmp_path, monkeypatch, mode
+):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(mode)
+    monkeypatch.setattr(tempfile, "tempdir", str(shared))
+    with pytest.raises(PermissionError, match="sticky bit"):
+        private_mkdtemp(prefix="speckit-test-")
+    assert not any(shared.iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_private_mkdtemp_accepts_a_sticky_shared_parent(tmp_path, monkeypatch):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    monkeypatch.setattr(tempfile, "tempdir", str(shared))
+    created = private_mkdtemp(prefix="speckit-test-")
+    assert created.parent == shared
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX ownership")
+def test_private_mkdtemp_refuses_a_parent_another_user_owns(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    real_stat = os.stat
+    other = os.geteuid() + 1 or 1
+
+    def stat_as_other(path, *args, **kwargs):
+        info = real_stat(path, *args, **kwargs)
+        if not args and not kwargs and os.fspath(path) == str(tmp_path):
+            values = list(info)
+            values[stat.ST_UID] = other
+            return os.stat_result(values)
+        return info
+
+    monkeypatch.setattr(file_helper.os, "stat", stat_as_other)
+    with pytest.raises(PermissionError, match=f"uid {other}"):
+        private_mkdtemp(prefix="speckit-test-")
+    assert not any(tmp_path.iterdir())
+
 @pytest.mark.parametrize("prefix", ["a/b", "a\\b", "c:", "nul\0"])
 def test_private_mkdtemp_refuses_a_prefix_that_is_not_a_name(prefix):
     with pytest.raises(PathEscapeError):

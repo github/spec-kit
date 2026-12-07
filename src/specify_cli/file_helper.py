@@ -59,6 +59,7 @@ def private_mkdtemp(*, prefix: str) -> Path:
     if any(character in prefix for character in "/\\:\0"):
         raise PathEscapeError(f"Temporary directory prefix must be a name prefix: {prefix!r}")
     parent = Path(tempfile.gettempdir())
+    _require_trusted_temp_parent(parent)
     with FileHelper(parent) as files:
         for _ in range(tempfile.TMP_MAX):
             name = f"{prefix}{secrets.token_hex(8)}"
@@ -69,6 +70,33 @@ def private_mkdtemp(*, prefix: str) -> Path:
             return parent / name
     raise FileExistsError(errno.EEXIST, "No usable temporary directory name found", str(parent))
 
+
+
+def _require_trusted_temp_parent(parent: Path) -> None:
+    """Refuse a POSIX temp directory in which another user could replace our entries.
+
+    The journal writes snapshots into, and later deletes, its directory by path.
+    In a parent another user owns, or one others can write without the sticky
+    bit, they could rename a different directory onto that path, between
+    creation and its checks or at any time after.
+    """
+    if os.name == "nt" or not hasattr(os, "geteuid"):
+        return
+    info = os.stat(parent)
+    if info.st_uid not in (0, os.geteuid()):
+        raise PermissionError(
+            errno.EACCES,
+            f"Refusing temp directory {parent}: owned by uid {info.st_uid}, "
+            "who could replace entries in it",
+        )
+    if stat.S_IMODE(info.st_mode) & (stat.S_IWGRP | stat.S_IWOTH) and not (
+        info.st_mode & stat.S_ISVTX
+    ):
+        raise PermissionError(
+            errno.EACCES,
+            f"Refusing temp directory {parent}: others can write to it and it "
+            "lacks the sticky bit, so they could replace entries in it",
+        )
 
 def _remove_created(
     directory: int, name: str, created: os.stat_result | None, error: BaseException
