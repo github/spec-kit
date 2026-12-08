@@ -3,14 +3,20 @@
 import json
 import os
 import shutil
+import stat
 import subprocess
+import sys
 
 import pytest
 
 from specify_cli.events import (
     ADDITIONAL_CONTEXT_HANDLER,
+    EventRefreshError,
+    InstalledEventHandler,
     context_delivery_error,
     install_integration_events,
+    preflight_integration_events,
+    refresh_integration_events,
     remove_integration_events,
     resolve_events,
 )
@@ -52,8 +58,8 @@ def test_pi_extension_generation_and_context_declaration(tmp_path, capsys):
     assert ', 13)' in content and ', 60)' in content
     assert 'unsupported' not in content
     assert "does not support 'post_tool_use'" in capsys.readouterr().err
-    assert str(path.relative_to(tmp_path)) in manifest.files
-    assert manifest.ownership_modes.get('.pi/extensions/speckit-events.ts') != 'partial'
+    assert path.relative_to(tmp_path).as_posix() in manifest.files
+    assert manifest.ownership_modes.get('.pi/extensions/speckit-events.ts') == 'whole'
 
 
 def test_opencode_disabled_events_keep_plugin_from_prior_manifest(tmp_path):
@@ -80,7 +86,7 @@ def test_pi_removal_prunes_and_preserves_user_files(tmp_path, operation, user_fi
     path = tmp_path / '.pi/extensions/speckit-events.ts'
     user = path.parent / 'user.ts'
     if user_file:
-        user.write_text('// user')
+        user.write_text('// user', encoding='utf-8')
     if operation == 'remove':
         remove_integration_events(integration, tmp_path, manifest)
     else:
@@ -91,7 +97,7 @@ def test_pi_removal_prunes_and_preserves_user_files(tmp_path, operation, user_fi
     assert (tmp_path / '.pi').exists() is user_file
     assert not (tmp_path / '.specify/events.py').exists()
     if user_file:
-        assert user.read_text() == '// user'
+        assert user.read_text(encoding='utf-8') == '// user'
 
 
 def test_pi_unowned_extension_is_not_removed(tmp_path):
@@ -99,9 +105,9 @@ def test_pi_unowned_extension_is_not_removed(tmp_path):
     manifest = IntegrationManifest('pi', tmp_path)
     path = tmp_path / '.pi/extensions/speckit-events.ts'
     path.parent.mkdir(parents=True)
-    path.write_text('// unowned')
+    path.write_text('// unowned', encoding='utf-8')
     remove_integration_events(integration, tmp_path, manifest, force=True)
-    assert path.read_text() == '// unowned'
+    assert path.read_text(encoding='utf-8') == '// unowned'
 
 
 @pytest.mark.parametrize('damage', [
@@ -189,9 +195,9 @@ def test_pi_cli_lifecycle(tmp_path, operation):
     project = _init_project(tmp_path, 'pi')
     extension = project / '.pi/extensions/speckit-events.ts'
     user = extension.parent / 'user.ts'
-    user.write_text('// user')
+    user.write_text('// user', encoding='utf-8')
     assert context_delivery_error(PiIntegration(), project) is None
-    assert ADDITIONAL_CONTEXT_HANDLER in extension.read_text()
+    assert ADDITIONAL_CONTEXT_HANDLER in extension.read_text(encoding='utf-8')
     if operation == 'disable':
         args = ['integration', 'upgrade', 'pi', '--integration-options', '--events false']
     elif operation == 'uninstall':
@@ -201,7 +207,7 @@ def test_pi_cli_lifecycle(tmp_path, operation):
     result = _run_in_project(project, args)
     assert result.exit_code == 0, result.output
     assert not extension.exists()
-    assert user.read_text() == '// user'
+    assert user.read_text(encoding='utf-8') == '// user'
     assert not (project / '.specify/events.py').exists()
 
 
@@ -247,7 +253,7 @@ def test_pi_ts_cli_cleanup_with_symlinked_parent(tmp_path, operation, file_state
         if operation == 'disable':
             from tests.conftest import strip_ansi
 
-            output = " ".join(strip_ansi(result.output).split())
+            output = " ".join(strip_ansi(result.output).split()).replace("\\", "/")
             assert rel in output
             assert "No files were changed." in output
             assert _tree(project) == before
@@ -268,7 +274,7 @@ def test_pi_extension_rejects_symlinked_destination(tmp_path):
     )
     path = tmp_path / '.pi/extensions/speckit-events.ts'
     outside = tmp_path / 'outside.ts'
-    outside.write_text('// outside')
+    outside.write_text('// outside', encoding='utf-8')
     path.unlink()
     try:
         path.symlink_to(outside)
@@ -276,7 +282,7 @@ def test_pi_extension_rejects_symlinked_destination(tmp_path):
         pytest.skip('file symlinks are unavailable')
     with pytest.raises(ValueError, match='(?i)symlink|escapes|outside'):
         remove_integration_events(integration, tmp_path, manifest)
-    assert outside.read_text() == '// outside'
+    assert outside.read_text(encoding='utf-8') == '// outside'
 
 
 @pytest.mark.skipif(shutil.which('node') is None, reason='node not available')
@@ -291,17 +297,17 @@ def test_pi_extension_runtime_caches_each_session_and_continues_after_failure(tm
             {'command': 'fails', 'timeout': 1},
             {'command': 'last', 'timeout': 1},
         ],
-    }))
+    }), encoding='utf-8')
     dispatcher = tmp_path / '.specify/events.py'
     dispatcher.parent.mkdir()
     dispatcher.write_text('''import json, os, sys
-with open("calls.jsonl", "a") as f:
+with open("calls.jsonl", "a", encoding="utf-8") as f:
     f.write(json.dumps({"args": sys.argv[1:], "input": json.load(sys.stdin), "cwd": os.getcwd(), "encoding": os.environ.get("PYTHONIOENCODING")}) + "\\n")
 if sys.argv[1] == "fails":
     sys.exit(7)
 if not os.environ.get("EMPTY"):
     print(sys.argv[1] + "-α", end="")
-''')
+''', encoding='utf-8')
     harness = tmp_path / 'harness.mjs'
     harness.write_text('''import install from './extension.mjs';
 import assert from 'node:assert/strict';
@@ -325,13 +331,13 @@ handlers.session_shutdown({}, ctx);
 assert.equal(run().systemPrompt, expected);
 id = 'a';
 assert.equal(run().systemPrompt, expected);
-''')
+''', encoding='utf-8')
     result = subprocess.run(
         ['node', str(harness)], cwd=tmp_path, env={**os.environ, 'PYTHONIOENCODING': 'ascii'},
-        text=True, capture_output=True, timeout=30,
+        text=True, encoding='utf-8', capture_output=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    calls = [json.loads(line) for line in (tmp_path / 'calls.jsonl').read_text().splitlines()]
+    calls = [json.loads(line) for line in (tmp_path / 'calls.jsonl').read_text(encoding='utf-8').splitlines()]
     assert [entry['args'] for entry in calls] == [
         [command, 'session_start', '1']
         for _ in range(4) for command in ('first', 'fails', 'last')
@@ -361,7 +367,7 @@ assert.equal(handlers.before_agent_start({ systemPrompt: prompt }, ctx).systemPr
     result = subprocess.run(
         ['node', 'harness.mjs'], cwd=project,
         env={**os.environ, 'PYTHONIOENCODING': 'ascii', 'SPECKIT_ADDITIONAL_CONTEXT': 'context-α'},
-        text=True, capture_output=True, timeout=30,
+        text=True, encoding='utf-8', capture_output=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
 
@@ -385,13 +391,13 @@ def test_pi_empty_override_refresh_removes_extension(tmp_path):
     project = _init_project(tmp_path, 'pi')
     path = project / '.pi/extensions/speckit-events.ts'
     user = path.parent / 'user.ts'
-    user.write_text('// user')
+    user.write_text('// user', encoding='utf-8')
     (project / '.specify/integration-events.yml').write_text(
-        'integrations:\n  pi:\n    events: {}\n'
+        'integrations:\n  pi:\n    events: {}\n', encoding='utf-8'
     )
     refresh_integration_events(project)
     assert not path.exists()
-    assert user.read_text() == '// user'
+    assert user.read_text(encoding='utf-8') == '// user'
     assert not (project / '.specify/events.py').exists()
     assert 'override' in context_delivery_error(PiIntegration(), project)
 
@@ -443,7 +449,7 @@ def test_pi_extension_symlink_preflight_before_writes(tmp_path, action):
     if action in ('install', 'upgrade'):
         args.append('--force')
     result = _run_in_project(project, args)
-    output = ' '.join(strip_ansi(result.output).split())
+    output = ' '.join(strip_ansi(result.output).split()).replace('\\', '/')
     assert result.exit_code == 1, output
     assert '.pi/extensions/speckit-events.ts' in output
     assert 'No files were changed.' in output
@@ -468,7 +474,7 @@ def test_pi_dispatcher_symlink_upgrade_preflight(tmp_path, disable):
     if disable:
         args.append('--integration-options=--events false')
     result = _run_in_project(project, args)
-    output = ' '.join(strip_ansi(result.output).split())
+    output = ' '.join(strip_ansi(result.output).split()).replace('\\', '/')
     assert result.exit_code == 1, output
     assert '.specify/events.py' in output
     assert 'No files were changed.' in output
@@ -491,3 +497,456 @@ def test_pi_disabled_preflight_preserves_unowned_extension(tmp_path):
     ])
     assert result.exit_code == 0, result.output
     assert extension.read_text(encoding='utf-8') == '// user'
+
+
+def test_pi_installed_event_handlers_contract(tmp_path):
+    project = _init_project(tmp_path, 'pi')
+    integration = PiIntegration()
+    assert integration.installed_event_handlers(project) == {
+        'session_start': [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]
+    }
+    assert context_delivery_error(integration, project) is None
+
+
+def test_pi_install_protects_unowned_extension_until_forced(tmp_path):
+    project = _init_project(tmp_path, 'claude')
+    rel = '.pi/extensions/speckit-events.ts'
+    extension = project / rel
+    extension.parent.mkdir(parents=True)
+    extension.write_text('// unowned user extension\n', encoding='utf-8')
+    before = _tree(project)
+
+    result = _run_in_project(project, ['integration', 'install', 'pi', '--script', 'sh'])
+    assert result.exit_code != 0, result.output
+    assert _tree(project) == before
+    assert extension.read_text(encoding='utf-8') == '// unowned user extension\n'
+
+    forced = _run_in_project(project, ['integration', 'install', 'pi', '--script', 'sh', '--force'])
+    assert forced.exit_code == 0, forced.output
+    assert ADDITIONAL_CONTEXT_HANDLER in extension.read_text(encoding='utf-8')
+    manifest = IntegrationManifest.load('pi', project)
+    assert rel in manifest.files
+    assert manifest.ownership_modes.get(rel) == 'whole'
+
+
+def test_pi_refresh_preserves_locally_edited_extension(tmp_path):
+    project = _init_project(tmp_path, 'pi')
+    rel = '.pi/extensions/speckit-events.ts'
+    extension = project / rel
+    orig_hash = IntegrationManifest.load('pi', project).files[rel]
+    edited = extension.read_text(encoding='utf-8') + '// local edit\n'
+    extension.write_text(edited, encoding='utf-8')
+
+    with pytest.raises(EventRefreshError) as exc_info:
+        refresh_integration_events(project)
+
+    assert any(key == 'pi' for key, _ in exc_info.value.failures)
+    assert extension.read_text(encoding='utf-8') == edited
+    assert IntegrationManifest.load('pi', project).files[rel] == orig_hash
+
+
+@pytest.mark.parametrize('operation', ['uninstall', 'switch'])
+def test_pi_locally_edited_extension_protected_on_uninstall_and_switch(tmp_path, operation):
+    from tests.conftest import strip_ansi
+
+    preserve_dir = tmp_path / 'preserve'
+    preserve_dir.mkdir()
+    project = _init_project(preserve_dir, 'pi')
+    rel = '.pi/extensions/speckit-events.ts'
+    extension = project / rel
+    edited = extension.read_text(encoding='utf-8') + '// local edit\n'
+    extension.write_text(edited, encoding='utf-8')
+
+    if operation == 'uninstall':
+        base_args = ['integration', 'uninstall', 'pi']
+    else:
+        base_args = ['integration', 'switch', 'claude', '--script', 'sh', '--integration-options', '--events false']
+
+    result = _run_in_project(project, base_args)
+    output = ' '.join(strip_ansi(result.output).split()).replace('\\', '/')
+    assert result.exit_code == 0, output
+    assert extension.read_text(encoding='utf-8') == edited
+    assert '1 modified file(s)' in output
+    assert 'preserved' in output
+    if operation == 'uninstall':
+        assert rel in output
+
+    force_dir = tmp_path / 'force'
+    force_dir.mkdir()
+    forced_project = _init_project(force_dir, 'pi')
+    forced_extension = forced_project / rel
+    forced_extension.write_text(edited, encoding='utf-8')
+    forced = _run_in_project(forced_project, [*base_args, '--force'])
+    assert forced.exit_code == 0, forced.output
+    assert not forced_extension.exists()
+
+
+def test_pi_locally_edited_extension_protected_on_disable_upgrade(tmp_path):
+    project = _init_project(tmp_path, 'pi')
+    rel = '.pi/extensions/speckit-events.ts'
+    extension = project / rel
+    edited = extension.read_text(encoding='utf-8') + '// local edit\n'
+    extension.write_text(edited, encoding='utf-8')
+
+    result = _run_in_project(
+        project, ['integration', 'upgrade', 'pi', '--integration-options=--events false']
+    )
+    assert result.exit_code != 0, result.output
+    assert extension.read_text(encoding='utf-8') == edited
+
+    # Direct disabled install without force must also preserve the modified file.
+    install_integration_events(PiIntegration(), project, IntegrationManifest('pi', project), {}, force=False)
+    assert extension.read_text(encoding='utf-8') == edited
+
+    forced = _run_in_project(
+        project, ['integration', 'upgrade', 'pi', '--force', '--integration-options=--events false']
+    )
+    assert forced.exit_code == 0, forced.output
+    assert not extension.exists()
+
+
+def test_pi_rejects_restrictive_session_start_matcher(tmp_path):
+    project = _init_project(tmp_path, 'pi')
+    (project / '.specify/integration-events.yml').write_text(
+        'integrations:\n  pi:\n    events:\n      session_start:\n        - command: speckit.boot\n          matcher: resume\n',
+        encoding='utf-8',
+    )
+    integration = PiIntegration()
+    before = _tree(project)
+
+    with pytest.raises(ValueError, match='matcher'):
+        preflight_integration_events(integration, project, None)
+    assert _tree(project) == before
+
+    events = resolve_events('pi', integration.config, project, None)
+    manifest = IntegrationManifest.load('pi', project)
+    with pytest.raises(ValueError, match='matcher'):
+        install_integration_events(integration, project, manifest, events)
+    assert _tree(project) == before
+
+
+@pytest.mark.parametrize('action', ['init', 'install', 'switch', 'upgrade'])
+@pytest.mark.parametrize('events_enabled', [True, False])
+def test_pi_symlinked_extensions_dir_setup(tmp_path, action, events_enabled):
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'keep.ts').write_text('// keep\n', encoding='utf-8')
+
+    if action == 'init':
+        project = tmp_path / 'proj'
+        project.mkdir()
+        args = ['init', '--here', '--integration', 'pi', '--script', 'sh', '--ignore-agent-tools', '--force']
+    elif action == 'upgrade':
+        project = _init_project(tmp_path, 'pi', integration_options='--events false')
+        args = ['integration', 'upgrade', 'pi', '--script', 'sh']
+    else:
+        project = _init_project(tmp_path, 'claude')
+        args = ['integration', action, 'pi', '--script', 'sh']
+
+    if events_enabled:
+        if action == 'upgrade':
+            args.append('--integration-options=--events true')
+    else:
+        args.append('--integration-options=--events false')
+
+    pi_dir = project / '.pi'
+    pi_dir.mkdir(exist_ok=True)
+    _symlink_or_skip(pi_dir / 'extensions', outside, directory=True)
+
+    before, before_outside = _tree(project), _tree(outside)
+    result = _run_in_project(project, args)
+    if events_enabled:
+        assert result.exit_code != 0, result.output
+        assert _tree(project) == before
+        assert _tree(outside) == before_outside
+    else:
+        assert result.exit_code == 0, result.output
+        assert _tree(outside) == before_outside
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='node not available')
+def test_pi_extension_runtime_error_logging_does_not_leak_stdout(tmp_path):
+    from specify_cli.integrations.pi._events import build_pi_ts_extension
+
+    (tmp_path / 'extension.mjs').write_text(build_pi_ts_extension({
+        'session_start': [
+            {'command': 'fails', 'timeout': 5},
+            {'command': 'after', 'timeout': 5},
+        ],
+    }), encoding='utf-8')
+    dispatcher = tmp_path / '.specify/events.py'
+    dispatcher.parent.mkdir()
+    dispatcher.write_text('''import sys
+if sys.argv[1] == "fails":
+    print("SECRET_CONTEXT_LEAK_CHECK", flush=True)
+    sys.exit(7)
+print("after-ok", end="")
+''', encoding='utf-8')
+    harness = tmp_path / 'harness.mjs'
+    harness.write_text('''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+const handlers = {};
+install({ on: (name, fn) => { handlers[name] = fn; } });
+const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 's1' } };
+const res = handlers.before_agent_start({ systemPrompt: 'base' }, ctx);
+assert.equal(res.systemPrompt, 'base\\n\\nafter-ok');
+''', encoding='utf-8')
+    result = subprocess.run(
+        ['node', str(harness)], cwd=tmp_path,
+        text=True, encoding='utf-8', capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert 'fails' in result.stderr
+    assert 'failed' in result.stderr.lower()
+    assert 'SECRET_CONTEXT_LEAK_CHECK' not in result.stderr
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='node not available')
+def test_pi_extension_timeout_reports_error_without_stdout_leak_and_caches(tmp_path, monkeypatch):
+    from specify_cli.integrations.pi import _events as pi_events
+
+    monkeypatch.setattr(pi_events, 'EVENT_TIMEOUT_BUFFER', 0)
+    (tmp_path / 'extension.mjs').write_text(pi_events.build_pi_ts_extension({
+        'session_start': [
+            {'command': 'hangs', 'timeout': 1},
+            {'command': 'after', 'timeout': 5},
+        ],
+    }), encoding='utf-8')
+    dispatcher = tmp_path / '.specify/events.py'
+    dispatcher.parent.mkdir()
+    dispatcher.write_text('''import json, sys, time
+with open("calls.jsonl", "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1]) + "\\n")
+if sys.argv[1] == "hangs":
+    print("SECRET_CONTEXT_LEAK_CHECK", flush=True)
+    time.sleep(5)
+print("after-ok", end="")
+''', encoding='utf-8')
+    harness = tmp_path / 'harness.mjs'
+    harness.write_text('''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+const handlers = {};
+install({ on: (name, fn) => { handlers[name] = fn; } });
+const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 's1' } };
+const first = handlers.before_agent_start({ systemPrompt: 'base' }, ctx);
+assert.equal(first.systemPrompt, 'base\\n\\nafter-ok');
+const second = handlers.before_agent_start({ systemPrompt: 'base' }, ctx);
+assert.equal(second.systemPrompt, 'base\\n\\nafter-ok');
+''', encoding='utf-8')
+    result = subprocess.run(
+        ['node', str(harness)], cwd=tmp_path,
+        text=True, encoding='utf-8', capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line) for line in (tmp_path / 'calls.jsonl').read_text(encoding='utf-8').splitlines()]
+    assert calls == ['hangs', 'after']
+    assert 'hangs' in result.stderr
+    assert 'failed' in result.stderr.lower()
+    assert 'SECRET_CONTEXT_LEAK_CHECK' not in result.stderr
+
+
+def _write_posix_python_shim(path, *, importable: bool, marker: str, probe_log=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    log_line = f'printf "%s\\n" "$2" >> "{probe_log}"\n' if probe_log else ''
+    import_rc = 0 if importable else 1
+    path.write_text(
+        '#!/bin/sh\n'
+        'if [ "$1" = "-c" ]; then\n'
+        f'  {log_line}'
+        '  if [ "$2" = "import specify_cli" ]; then\n'
+        f'    exit {import_rc}\n'
+        '  fi\n'
+        '  exit 0\n'
+        'fi\n'
+        f'printf "%s" "{marker}"\n',
+        encoding='utf-8',
+    )
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+@pytest.mark.skipif(
+    shutil.which('node') is None or sys.platform == 'win32',
+    reason='requires node on POSIX for executable shell shims',
+)
+def test_pi_extension_prefers_importable_venv_over_path_python(tmp_path):
+    from specify_cli.integrations.pi._events import build_pi_ts_extension
+
+    node_bin = shutil.which('node')
+    (tmp_path / 'extension.mjs').write_text(
+        build_pi_ts_extension({'session_start': [{'command': 'boot', 'timeout': 5}]}),
+        encoding='utf-8',
+    )
+    _write_posix_python_shim(tmp_path / '.venv/bin/python', importable=True, marker='venv-importable')
+    path_dir = tmp_path / 'fake-path'
+    _write_posix_python_shim(path_dir / 'python3', importable=True, marker='path-importable')
+    (tmp_path / 'harness.mjs').write_text('''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+const handlers = {};
+install({ on: (name, fn) => { handlers[name] = fn; } });
+const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 's1' } };
+assert.equal(handlers.before_agent_start({ systemPrompt: 'base' }, ctx).systemPrompt, 'base\\n\\nvenv-importable');
+''', encoding='utf-8')
+    result = subprocess.run(
+        [node_bin, 'harness.mjs'], cwd=tmp_path,
+        env={**os.environ, 'PATH': str(path_dir)},
+        text=True, encoding='utf-8', capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(
+    shutil.which('node') is None or sys.platform == 'win32',
+    reason='requires node on POSIX for executable shell shims',
+)
+def test_pi_extension_falls_back_to_runnable_venv_when_path_has_no_python(tmp_path):
+    from specify_cli.integrations.pi._events import build_pi_ts_extension
+
+    node_bin = shutil.which('node')
+    (tmp_path / 'extension.mjs').write_text(
+        build_pi_ts_extension({'session_start': [{'command': 'boot', 'timeout': 5}]}),
+        encoding='utf-8',
+    )
+    _write_posix_python_shim(tmp_path / '.venv/bin/python', importable=False, marker='venv-runnable')
+    empty_path = tmp_path / 'empty-path'
+    empty_path.mkdir()
+    (tmp_path / 'harness.mjs').write_text('''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+const handlers = {};
+install({ on: (name, fn) => { handlers[name] = fn; } });
+const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 's1' } };
+assert.equal(handlers.before_agent_start({ systemPrompt: 'base' }, ctx).systemPrompt, 'base\\n\\nvenv-runnable');
+''', encoding='utf-8')
+    result = subprocess.run(
+        [node_bin, 'harness.mjs'], cwd=tmp_path,
+        env={**os.environ, 'PATH': str(empty_path)},
+        text=True, encoding='utf-8', capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(
+    shutil.which('node') is None or sys.platform == 'win32',
+    reason='requires node on POSIX for executable shell shims',
+)
+def test_pi_extension_posix_falls_back_to_python_when_python3_absent(tmp_path):
+    from specify_cli.integrations.pi._events import build_pi_ts_extension
+
+    node_bin = shutil.which('node')
+    (tmp_path / 'extension.mjs').write_text(
+        build_pi_ts_extension({'session_start': [{'command': 'boot', 'timeout': 5}]}),
+        encoding='utf-8',
+    )
+    path_dir = tmp_path / 'python-only-path'
+    _write_posix_python_shim(path_dir / 'python', importable=False, marker='posix-python-only')
+    (tmp_path / 'harness.mjs').write_text('''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+const handlers = {};
+install({ on: (name, fn) => { handlers[name] = fn; } });
+const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 's1' } };
+assert.equal(handlers.before_agent_start({ systemPrompt: 'base' }, ctx).systemPrompt, 'base\\n\\nposix-python-only');
+''', encoding='utf-8')
+    result = subprocess.run(
+        [node_bin, 'harness.mjs'], cwd=tmp_path,
+        env={**os.environ, 'PATH': str(path_dir)},
+        text=True, encoding='utf-8', capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_pi_extension_platform_interpreter_order(tmp_path):
+    from specify_cli.integrations.pi._events import build_pi_ts_extension
+
+    code = build_pi_ts_extension({'session_start': [{'command': 'boot', 'timeout': 5}]})
+    assert "process.platform === 'win32' ? [venvWin, venvPy] : [venvPy, venvWin]" in code
+    assert "process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']" in code
+
+    node_bin = shutil.which('node')
+    if node_bin is None or sys.platform == 'win32':
+        return
+
+    # Verify both .venv and PATH candidate precedence under mocked win32 vs linux.
+    for platform_name, expected_venv, expected_path in (
+        ('win32', 'win-venv', 'path-python'),
+        ('linux', 'posix-venv', 'path-python3'),
+    ):
+        venv_case = tmp_path / f'venv-{platform_name}'
+        venv_case.mkdir()
+        (venv_case / 'extension.mjs').write_text(code, encoding='utf-8')
+        _write_posix_python_shim(venv_case / '.venv/Scripts/python.exe', importable=True, marker='win-venv')
+        _write_posix_python_shim(venv_case / '.venv/bin/python', importable=True, marker='posix-venv')
+        (venv_case / 'harness.mjs').write_text(f'''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+Object.defineProperty(process, 'platform', {{ value: {json.dumps(platform_name)} }});
+const handlers = {{}};
+install({{ on: (name, fn) => {{ handlers[name] = fn; }} }});
+const ctx = {{ cwd: process.cwd(), sessionManager: {{ getSessionId: () => 's1' }} }};
+assert.equal(handlers.before_agent_start({{ systemPrompt: 'base' }}, ctx).systemPrompt, 'base\\n\\n' + {json.dumps(expected_venv)});
+''', encoding='utf-8')
+        empty_path = venv_case / 'empty-path'
+        empty_path.mkdir()
+        res_venv = subprocess.run(
+            [node_bin, 'harness.mjs'], cwd=venv_case,
+            env={**os.environ, 'PATH': str(empty_path)},
+            text=True, encoding='utf-8', capture_output=True, timeout=30,
+        )
+        assert res_venv.returncode == 0, res_venv.stderr
+
+        path_case = tmp_path / f'path-{platform_name}'
+        path_case.mkdir()
+        (path_case / 'extension.mjs').write_text(code, encoding='utf-8')
+        path_dir = path_case / 'fake-path'
+        _write_posix_python_shim(path_dir / 'python', importable=True, marker='path-python')
+        _write_posix_python_shim(path_dir / 'python3', importable=True, marker='path-python3')
+        (path_case / 'harness.mjs').write_text(f'''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+Object.defineProperty(process, 'platform', {{ value: {json.dumps(platform_name)} }});
+const handlers = {{}};
+install({{ on: (name, fn) => {{ handlers[name] = fn; }} }});
+const ctx = {{ cwd: process.cwd(), sessionManager: {{ getSessionId: () => 's1' }} }};
+assert.equal(handlers.before_agent_start({{ systemPrompt: 'base' }}, ctx).systemPrompt, 'base\\n\\n' + {json.dumps(expected_path)});
+''', encoding='utf-8')
+        res_path = subprocess.run(
+            [node_bin, 'harness.mjs'], cwd=path_case,
+            env={**os.environ, 'PATH': str(path_dir)},
+            text=True, encoding='utf-8', capture_output=True, timeout=30,
+        )
+        assert res_path.returncode == 0, res_path.stderr
+
+
+@pytest.mark.skipif(
+    shutil.which('node') is None or sys.platform == 'win32',
+    reason='requires node on POSIX for executable shell shims',
+)
+def test_pi_extension_memoizes_interpreter_probe_per_directory(tmp_path):
+    from specify_cli.integrations.pi._events import build_pi_ts_extension
+
+    node_bin = shutil.which('node')
+    (tmp_path / 'extension.mjs').write_text(build_pi_ts_extension({
+        'session_start': [
+            {'command': 'h1', 'timeout': 5},
+            {'command': 'h2', 'timeout': 5},
+            {'command': 'h3', 'timeout': 5},
+        ],
+    }), encoding='utf-8')
+    probe_log = tmp_path / 'probes.log'
+    _write_posix_python_shim(
+        tmp_path / '.venv/bin/python', importable=True, marker='ok', probe_log=probe_log,
+    )
+    empty_path = tmp_path / 'empty-path'
+    empty_path.mkdir()
+    (tmp_path / 'harness.mjs').write_text('''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+const handlers = {};
+install({ on: (name, fn) => { handlers[name] = fn; } });
+const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 's1' } };
+assert.equal(handlers.before_agent_start({ systemPrompt: 'base' }, ctx).systemPrompt, 'base\\n\\nok\\n\\nok\\n\\nok');
+handlers.session_start({}, ctx);
+assert.equal(handlers.before_agent_start({ systemPrompt: 'base' }, ctx).systemPrompt, 'base\\n\\nok\\n\\nok\\n\\nok');
+''', encoding='utf-8')
+    result = subprocess.run(
+        [node_bin, 'harness.mjs'], cwd=tmp_path,
+        env={**os.environ, 'PATH': str(empty_path)},
+        text=True, encoding='utf-8', capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert probe_log.read_text(encoding='utf-8').splitlines() == ['import specify_cli']
