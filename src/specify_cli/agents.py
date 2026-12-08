@@ -713,7 +713,7 @@ class CommandRegistrar:
                     continue
                 directory = cls._resolve_agent_dir(owner_agent, config, project_root)
                 if any(
-                    isinstance(name, str) and cls._same_lexical_path(
+                    isinstance(name, str) and FileHelper.same_existing_file(
                         directory / cls._compute_output_name(owner_agent, name, config) / "SKILL.md", dest_file
                     )
                     for name in names
@@ -1061,33 +1061,33 @@ class CommandRegistrar:
                 )
             ):
                 self._warn_skipped_native_skill(cmd_name, dest_file, project_root)
-                continue
-            dest_file.parent.mkdir(parents=True, exist_ok=True)
-            self._write_registered_output(
-                dest_file,
-                output,
-                source_dir,
-                agent_name,
-                output_name,
-                agent_config["extension"],
-                link_outputs,
-                agent_config,
-            )
-
-            if agent_name == "copilot":
-                self.write_copilot_prompt(project_root, cmd_name)
-
-            registered.append(cmd_name)
-            if copy_mode:
-                from .extensions._skill_resources import deliver_skill_resources
-
-                assert resource_hashes is not None
-                deliver_skill_resources(
-                    project_root, extension_id, commands_dir, output_name, source_dir,
-                    resolved_resources[cmd_name], previous_resource_hashes or {},
-                    resource_hashes,
-                    overwrite_modified=overwrite_modified,
+            else:
+                dest_file.parent.mkdir(parents=True, exist_ok=True)
+                self._write_registered_output(
+                    dest_file,
+                    output,
+                    source_dir,
+                    agent_name,
+                    output_name,
+                    agent_config["extension"],
+                    link_outputs,
+                    agent_config,
                 )
+
+                if agent_name == "copilot":
+                    self.write_copilot_prompt(project_root, cmd_name)
+
+                registered.append(cmd_name)
+                if copy_mode:
+                    from .extensions._skill_resources import deliver_skill_resources
+
+                    assert resource_hashes is not None
+                    deliver_skill_resources(
+                        project_root, extension_id, commands_dir, output_name, source_dir,
+                        resolved_resources[cmd_name], previous_resource_hashes or {},
+                        resource_hashes,
+                        overwrite_modified=overwrite_modified,
+                    )
 
             for alias in aliases:
                 alias_output_name = self._compute_output_name(
@@ -1647,6 +1647,12 @@ class CommandRegistrar:
                         if cmd_file.exists() or cmd_file.is_symlink():
                             from .integrations._file_changes import after_file_change, before_file_change
 
+                            if extension_id and agent_config["extension"] == "/SKILL.md":
+                                source_dir = project_root / ".specify/extensions" / extension_id
+                                if not self._skill_output_is_overwritable(
+                                    cmd_file, source_dir, extension_id, agent_name, name, project_root, None,
+                                ):
+                                    continue
                             before_file_change(cmd_file, removal=True)
                             cmd_file.unlink()
                             after_file_change(cmd_file)

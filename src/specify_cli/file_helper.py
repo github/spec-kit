@@ -391,6 +391,14 @@ class FileHelper:
         if not stat.S_ISDIR(path.stat().st_mode):
             raise NotADirectoryError(path)
 
+    @staticmethod
+    def same_existing_file(left: Path, right: Path) -> bool:
+        """Compare existing filesystem identities, including case aliases."""
+        try:
+            return left.samefile(right)
+        except FileNotFoundError:
+            return False
+
     def directory_exists(self, path: Path | str) -> bool:
         """Return False for absence only; reject wrong types and forbidden paths."""
         try:

@@ -3284,11 +3284,12 @@ class TestRegistrarSkillOverwriteGuard:
         assert manager.remove(extension_id)
         assert skill.read_text(encoding="utf-8") == original
 
+    @pytest.mark.parametrize("case_variant", [False, True])
     @pytest.mark.parametrize(("initial", "active", "directory"), [
         ("claude", "claude", ".claude/skills"),
         ("codex", "zed", ".agents/skills"),
     ])
-    def test_same_id_preset_keeps_its_native_skill(self, project_dir, temp_dir, initial, active, directory):
+    def test_same_id_preset_keeps_its_native_skill(self, project_dir, temp_dir, initial, active, directory, case_variant):
         from specify_cli.presets import PresetManager
 
         _create_init_options(project_dir, ai=initial, ai_skills=False)
@@ -3316,16 +3317,29 @@ class TestRegistrarSkillOverwriteGuard:
 
         alias_skill = project_dir / directory / "speckit-test-ext/group-greet/SKILL.md"
         original_alias = alias_skill.read_bytes()
+        if case_variant:
+            if not (alias_skill.parent.parent / "group-Greet/SKILL.md").exists():
+                pytest.skip("requires a case-insensitive filesystem")
+            alias = alias.replace("greet", "Greet")
 
         _create_init_options(project_dir, ai=active, ai_skills=False)
         extensions = ExtensionManager(project_dir)
-        source = _create_extension_dir_with_aliases(temp_dir, "test-ext", [("hello", []), ("other", [alias])])
+        source = _create_extension_dir_with_aliases(temp_dir, "test-ext", [("hello", ["speckit.test-ext.free"]), ("other", [alias])])
         extensions.install_from_directory(source, "1.0.0")
         registered = extensions.registry.get("test-ext")["registered_commands"].get(active, [])
+        assert "speckit.test-ext.free" in registered
         assert command not in registered
         assert alias not in registered
         assert alias_skill.read_bytes() == original_alias
+        directory_path = project_dir / directory
+        legacy = directory_path / "speckit.test-ext.other/SKILL.md"
+        legacy.parent.mkdir()
+        legacy.write_text("Existing legacy skill")
+        replaced = directory_path / "speckit-test-ext-other/SKILL.md"
+        replaced.write_text("---\nmetadata:\n  source: preset:other\n---\nReplacement")
         assert extensions.remove("test-ext")
+        assert legacy.read_text() == "Existing legacy skill"
+        assert "Replacement" in replaced.read_text()
         assert skill.read_text(encoding="utf-8") == original
         assert alias_skill.read_bytes() == original_alias
 
