@@ -466,6 +466,7 @@ def test_codex_dispatch_command_includes_extra_args(monkeypatch):
 
     capture = _RunCapture()
     monkeypatch.setattr(subprocess, "run", capture)
+    monkeypatch.setattr("specify_cli.integrations.base.dispatch_which", lambda name: name)
     monkeypatch.setenv("SPECKIT_INTEGRATION_CODEX_EXTRA_ARGS", "--sandbox read-only")
 
     CodexIntegration().dispatch_command(

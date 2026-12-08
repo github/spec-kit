@@ -229,6 +229,13 @@ descriptor-relative or change their documented concurrency limitations.
 - `close()` releases the helper's retained root handles and is idempotent.
   `with FileHelper(...) as files:` closes on both success and failure. Operations
   on an explicitly closed helper raise `FileHelperError`.
+- `child_directory_root(name)` is a context manager for a direct, non-link
+  child directory. It opens the child relative to the retained parent before
+  constructing a child helper and compares their live handle identities. It
+  rejects non-child names and links, even in allow mode, and requires the
+  deletion anchoring capability rather than falling back to path checks. The
+  child helper closes on exit. The trusted treatment of the parent root and
+  its OS ancestors is unchanged.
 - `mkdir(path, parents=False, exist_ok=False)` creates directories.
 - `directory_exists(path)` checks for a directory under the helper's link
   policy. A missing path returns false; regular and special files raise

@@ -69,8 +69,16 @@ def integration_switch(
             )
             raise typer.Exit(1)
         if force or refresh_shared_infra:
+            selected_script = _resolve_script_type(project_root, script)
             raw_options, parsed_options = _resolve_integration_options(
                 target_integration, current, target, None
+            )
+            _preflight_setup_or_exit(
+                target_integration,
+                project_root,
+                parsed_options,
+                selected_script,
+                "switch to",
             )
             _set_default_integration_or_exit(
                 project_root,
@@ -101,8 +109,16 @@ def integration_switch(
                 f"to update managed files/options, then [cyan]specify integration use {target}[/cyan]."
             )
             raise typer.Exit(1)
+        selected_script = _resolve_script_type(project_root, script)
         raw_options, parsed_options = _resolve_integration_options(
             target_integration, current, target, None
+        )
+        _preflight_setup_or_exit(
+            target_integration,
+            project_root,
+            parsed_options,
+            selected_script,
+            "switch to",
         )
         _set_default_integration_or_exit(
             project_root,

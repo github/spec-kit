@@ -31,7 +31,7 @@ import yaml
 from .._invocation_style import get_invocation_prefix, is_dollar_skills_agent
 from .._toml_string import escape_toml_basic as _escape_toml_basic
 from .._toml_string import has_illegal_toml_control as _has_illegal_toml_control
-from ..events import install_integration_events, remove_integration_events
+from ..events import InstalledEventHandler, install_integration_events, remove_integration_events
 from ._capture import run_captured
 from ._context import (
     dispatch_probe_options,
@@ -1467,13 +1467,13 @@ class IntegrationBase(ABC):
         """Remove Specify-authored event entries from native config."""
         remove_integration_events(self, project_root, manifest, force=force)
 
-    def installed_event_handlers(self, project_root: Path) -> dict[str, list[str]] | None:
-        """Report installed canonical handlers, or None if the format cannot be read.
+    def installed_event_handlers(self, project_root: Path) -> dict[str, list[InstalledEventHandler]] | None:
+        """Report observable installed handlers, or None if the format cannot be read.
 
-        For context-delivery events (such as ``session_start``), format readers
-        and overrides for formats with native event filters must report a
-        handler only when its native filter permits normal fresh-session
-        dispatch (unfiltered or wildcard, e.g. absent, ``""``, or ``"*"``).
+        Include each observable hook, including duplicates and restricted hooks.
+        Mark whether each permits normal fresh-session dispatch (unfiltered or
+        wildcard, e.g. absent, ``""``, or ``"*"``). Context preflight checks
+        duplicates before considering fresh-session eligibility.
         """
         from ..events import _EVENT_HANDLER_READERS
 

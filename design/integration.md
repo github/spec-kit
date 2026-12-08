@@ -156,13 +156,20 @@ mapping, an envelope other than `suppress`, and a `dispatch_command` accepting
 overriding adapter must honor the promise. Test declaration consistency and
 provide live evidence for the agent-side behavior. The integration must also
 report its installed canonical handlers through `installed_event_handlers()`,
-either using a reader for its event format or overriding the method. For
-formats with native event filters, `installed_event_handlers()` must exclude
-handlers whose filter restricts normal fresh-session dispatch (for example, a
-`resume`-only `session_start` matcher); only unfiltered or wildcard handlers
-(absent, `""`, or `"*"`) qualify. `None` means the installation cannot be
-inspected; a missing handler prevents dispatch. The shared dispatcher must
-exactly match the current generated template.
+either using a reader for its event format or overriding the method. Return
+one `InstalledEventHandler(name, matches_fresh_session)` for each observable
+hook, including duplicates and restricted hooks. For native event filters,
+set `matches_fresh_session` to `False` when the filter restricts normal
+fresh-session dispatch (for example, a `resume`-only `session_start` matcher);
+unfiltered or wildcard handlers (absent, `""`, or `"*"`) qualify. `None` means
+the installation cannot be inspected. Preflight rejects duplicate reserved
+context handlers before checking that one covers fresh sessions. Resolved
+configuration must also contain at most one reserved `session_start` handler,
+regardless of matchers. Native preflight only sees hooks within the reader's
+inspection scope; other hooks may still execute but cannot be checked for
+duplicates. The shared `json-named` reader inspects only its reserved definition;
+adapter overrides own their inspection scope. The shared dispatcher must exactly
+match the current generated template.
 
 Spec Kit installs the hook, runs the handler and writes the envelope. Agent-side
 preconditions such as trust, feature flags and authentication belong in each
@@ -475,7 +482,12 @@ the link itself without following its target; declared output directories cannot
 be symlinks. Manifest cleanup validates lexical ancestors before reading or
 deleting a tracked file and immediately before unlinking it, even without an
 active lifecycle journal. Unsafe paths are reported as preserved files rather
-than followed through a symlink.
+than followed through a symlink. Empty-parent pruning establishes its project
+root as a non-link child of a retained parent handle and uses that root's
+anchored, directory-only removal; a substituted root is not adopted for pruning.
+Its emptiness checks and lifecycle journal observations remain pathname-based,
+so this does not protect those observations or rollback against concurrent
+namespace changes, nor does it anchor other lifecycle filesystem operations.
 Cancelling initialization discards the prepared adapter without installing code
 or reporting success. Stable lifecycle locks are user-local and keyed by
 canonical project root, so cancellation does not create target lock scaffolding;

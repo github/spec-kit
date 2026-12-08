@@ -13,6 +13,7 @@ import json
 import os
 import tempfile
 from collections.abc import Iterable
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -107,11 +108,12 @@ def _prune_empty_parents(root: Path, parent: Path, stop_dirs: set[Path]) -> None
     if current in stop or ".." in root_abs.parts:
         return
     try:
-        if root_abs != root_abs.parent:
-            with FileHelper(root_abs.parent) as parent_files:
-                if not parent_files.directory_exists(root_abs.relative_to(root_abs.parent)):
-                    return
-        with FileHelper(root_abs) as files:
+        with ExitStack() as resources:
+            if root_abs == root_abs.parent:
+                files = resources.enter_context(FileHelper(root_abs))
+            else:
+                parent_files = resources.enter_context(FileHelper(root_abs.parent))
+                files = resources.enter_context(parent_files.child_directory_root(root_abs.name))
             while current not in stop:
                 try:
                     relative = current.relative_to(root_abs)

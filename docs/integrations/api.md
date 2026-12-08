@@ -374,12 +374,14 @@ mapped to a native event with a non-suppressing envelope, and
 `dispatch_command` must accept and honor `additional_context`. Document trust,
 authentication, or feature-flag preconditions and provide live evidence. Implement
 `installed_event_handlers(project_root)` when the event format has no shared
-reader; return canonical event names mapped to lists of installed handler names,
-or `None` if the installation cannot be inspected. For formats with native event
-filters, exclude handlers on filterable events such as `session_start` whose
-filter restricts normal fresh-session dispatch (for example, a `resume`-only
-matcher), reporting only unfiltered or wildcard handlers (absent, `""`, or
-`"*"`). See
+reader; return canonical event names mapped to lists of
+`specify_cli.events.InstalledEventHandler(name, matches_fresh_session)`, or
+`None` if the installation cannot be inspected. Report each observable hook,
+including duplicates and restricted hooks. For native event filters, mark a
+`resume`-only `session_start` hook as not matching a fresh session; unfiltered
+or wildcard hooks (absent, `""`, or `"*"`) do match. Preflight checks for
+duplicate reserved context handlers before checking fresh-session eligibility.
+Hooks outside the reader's inspection scope cannot be checked. See
 [the integration contract](https://github.com/github/spec-kit/blob/main/design/integration.md#context-delivery-for-command-steps).
 
 ### Subprocess search environment
