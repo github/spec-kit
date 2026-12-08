@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from typing import ClassVar
 
 import pytest
@@ -493,7 +494,7 @@ def test_named_config_read_error_requires_repair(tmp_path, monkeypatch):
     original_read = FileHelper.read_text
 
     def read_text(files, path, *, encoding="utf-8"):
-        if str(path) == integration.events_config_file:
+        if Path(path).as_posix() == integration.events_config_file:
             raise PermissionError("unreadable")
         return original_read(files, path, encoding=encoding)
 
@@ -554,7 +555,7 @@ def test_load_user_json_with_project_root_handles_missing_and_runtime_error(tmp_
     original_read = FileHelper.read_text
 
     def fail_runtime(files, path, *, encoding="utf-8"):
-        if str(path) == integration.events_config_file:
+        if Path(path).as_posix() == integration.events_config_file:
             raise RuntimeError("Too many levels of symbolic links")
         return original_read(files, path, encoding=encoding)
 
