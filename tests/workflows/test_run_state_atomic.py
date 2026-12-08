@@ -956,3 +956,28 @@ def test_round2_snapshot_metadata_uses_immutable_selection(tmp_path, monkeypatch
             assert loaded.source_path == selected_path
     finally:
         owner.close()
+
+
+@pytest.mark.parametrize("entry", ["execute", "resume", "snapshot"])
+def test_round8_run_id_link_refusal(tmp_path, entry):
+    from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
+    from tests.workflows.subprocess_support import symlink_or_skip
+
+    definition = WorkflowDefinition({"workflow": {"id": "ordinary"}, "steps": [
+        {"id": "pause", "type": "gate", "message": "Review"},
+    ]})
+    workflow = WorkflowEngine(tmp_path)
+    state = workflow.execute(definition, run_id="owned")
+    run = state.runs_dir
+    sibling = run.with_name("sibling")
+    run.rename(sibling)
+    symlink_or_skip(run, sibling, directory=True)
+    before = {p.name: p.read_bytes() for p in sibling.iterdir()}
+    with pytest.raises(OSError):
+        if entry == "execute":
+            workflow.execute(definition, run_id="owned")
+        elif entry == "resume":
+            workflow.resume("owned")
+        else:
+            state.load_definition()
+    assert {p.name: p.read_bytes() for p in sibling.iterdir()} == before

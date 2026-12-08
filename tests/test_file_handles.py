@@ -3409,3 +3409,84 @@ def test_review9_search_descriptor_cloexec_preserves_flags_and_bad_fd(tmp_path):
     with pytest.raises(OSError) as error:
         _directory_cloexec(fd)
     assert error.value.errno == errno.EBADF
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX acquired-object exchange")
+@pytest.mark.parametrize("exchange", [False, True])
+def test_round8_run_artifact_acquisition_cleanup(tmp_path, monkeypatch, exchange):
+    runs = tmp_path / ".specify/workflows/runs"
+    runs.mkdir(parents=True)
+    sibling = runs / "sibling"
+    sibling.mkdir()
+    (sibling / "state.json").write_bytes(b"untouched")
+    run = runs / "owned"
+    if exchange:
+        run.mkdir()
+    else:
+        run.symlink_to(sibling, target_is_directory=True)
+    opened, closed = [], []
+    original_open, original_close = os.open, os.close
+
+    def acquire(path, flags, *args, **kwargs):
+        if path == "owned" and exchange:
+            run.rename(runs / "original")
+            run.symlink_to(sibling, target_is_directory=True)
+        fd = original_open(path, flags, *args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    def close(fd):
+        closed.append(fd)
+        return original_close(fd)
+
+    monkeypatch.setattr(os, "open", acquire)
+    monkeypatch.setattr(os, "close", close)
+    with pytest.raises(OSError):
+        handles.RunArtifacts(tmp_path, "owned", create=True)
+    assert opened and sorted(opened) == sorted(closed)
+    assert {p.name: p.read_bytes() for p in sibling.iterdir()} == {"state.json": b"untouched"}
+
+
+@pytest.mark.parametrize("mode", [stat.S_IFLNK, stat.S_IFREG, stat.S_IFDIR])
+@pytest.mark.parametrize("create", [False, True])
+def test_round8_run_artifact_windows_acquired_mode(tmp_path, monkeypatch, mode, create):
+    calls, closed = [], []
+
+    @contextmanager
+    def root(*args):
+        yield SimpleNamespace(handle=0, path=tmp_path, identity={"scheme": "legacy64"})
+
+    def child(parent, name, **kwargs):
+        calls.append((name, kwargs))
+        return len(calls)
+
+    monkeypatch.setattr(handles, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(handles, "_OwnedDirectory", root)
+    monkeypatch.setattr(handles, "_open_windows_child", child)
+    monkeypatch.setattr(handles, "_windows_mode", lambda handle: mode if handle == 4 else stat.S_IFDIR)
+    monkeypatch.setattr(handles, "_windows_api", lambda: SimpleNamespace(CloseHandle=closed.append))
+    monkeypatch.setattr(handles, "_directory_identity", lambda *a: {"scheme": "legacy64"})
+    if mode == stat.S_IFDIR:
+        with handles.RunArtifacts(tmp_path, "owned", create=create) as owner:
+            assert owner.handle == 4
+    else:
+        with pytest.raises(NotADirectoryError):
+            handles.RunArtifacts(tmp_path, "owned", create=create)
+    assert [options["follow_links"] for _, options in calls] == [True, True, True, False]
+    assert all(options["disposition"] == (3 if create else 1) for _, options in calls)
+    assert closed == [4, 3, 2, 1]
+
+
+def test_round8_run_artifact_trusted_prefix_alias(tmp_path):
+    from tests.workflows.subprocess_support import symlink_or_skip
+
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    symlink_or_skip(project / ".specify", storage, directory=True)
+    alias = tmp_path / "alias"
+    symlink_or_skip(alias, project, directory=True)
+    with handles.RunArtifacts(alias, "owned", create=True) as owner:
+        owner.write_text("state.json", "selected")
+    assert (storage / "workflows/runs/owned/state.json").read_text() == "selected"

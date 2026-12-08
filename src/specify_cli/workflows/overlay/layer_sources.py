@@ -8,6 +8,7 @@ from pathlib import Path
 
 import yaml
 
+from .._source_read import _descriptor_exhausted
 from .schema import Overlay, _RESERVED_WORKFLOW_IDS, _SAFE_ID_PATTERN, validate_overlay_yaml
 
 
@@ -140,8 +141,16 @@ class ProjectOverlaySource:
             with ExitStack() as reads:
                 try:
                     reader = reads.enter_context(self._source.descend((".specify", "workflows", "overlays", workflow_id)))
-                except FileNotFoundError:
+                except FileNotFoundError as exc:
+                    if _descriptor_exhausted(exc):
+                        raise
                     return []
+                except OSError as exc:
+                    if _descriptor_exhausted(exc):
+                        raise
+                    raise OverlayLoadError(
+                        self.overlays_dir / workflow_id, [f"Cannot open overlays: {exc}"]
+                    ) from exc
                 return self._collect(workflow_id, self.overlays_dir / workflow_id, reader, include_disabled)
         self.overlays_dir = _resolve_project_overlay_root(self.project_root)
         _validate_workflow_id(workflow_id, self.overlays_dir)
@@ -157,6 +166,8 @@ class ProjectOverlaySource:
         try:
             entries = sorted(workflow_overlay_dir / name for name in reader.entries()) if reader is not None else sorted(workflow_overlay_dir.iterdir())
         except OSError as exc:
+            if _descriptor_exhausted(exc):
+                raise
             raise OverlayLoadError(
                 workflow_overlay_dir, [f"Cannot enumerate overlays: {exc}"]
             ) from exc
@@ -164,8 +175,13 @@ class ProjectOverlaySource:
             if path.suffix not in (".yml", ".yaml"):
                 continue
             if reader is not None:
-                if reader.leaf_kind(path.name) != "file":
-                    continue
+                try:
+                    if reader.leaf_kind(path.name) != "file":
+                        continue
+                except OSError as exc:
+                    if _descriptor_exhausted(exc):
+                        raise
+                    raise OverlayLoadError(path, [f"Cannot classify overlay: {exc}"]) from exc
             elif not path.is_file():
                 continue
             if reader is None and path.is_symlink():
@@ -181,6 +197,8 @@ class ProjectOverlaySource:
             except yaml.YAMLError as exc:
                 raise OverlayLoadError(path, [f"Invalid YAML: {exc}"]) from exc
             except (OSError, UnicodeDecodeError) as exc:
+                if _descriptor_exhausted(exc):
+                    raise
                 raise OverlayLoadError(path, [f"Cannot load overlay: {exc}"]) from exc
             # Only a genuinely EMPTY document becomes an empty mapping, so its
             # missing-field errors are reported. Every non-mapping document --
@@ -250,8 +268,14 @@ class BaseWorkflowSource:
             try:
                 with self._source.descend((".specify", "workflows", workflow_id)) as reader:
                     definition = WorkflowDefinition.from_yaml(path, _source=reader)
-            except FileNotFoundError:
+            except FileNotFoundError as exc:
+                if _descriptor_exhausted(exc):
+                    raise
                 return []
+            except (OSError, UnicodeDecodeError) as exc:
+                if _descriptor_exhausted(exc):
+                    raise
+                raise OverlayLoadError(path, [f"Cannot load workflow: {exc}"]) from exc
             return self._layer(workflow_id, path, definition)
         self.workflows_dir = _resolve_workflows_root(self.project_root)
         _validate_workflow_id(workflow_id, self.workflows_dir)

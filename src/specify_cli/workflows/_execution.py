@@ -68,45 +68,41 @@ def new_execution(
     }
 
 
-def contains_isolation(value):
-    """Visit each executable container once: O(V+E) time and O(V) state."""
-    pending, seen = [], set()
-    opaque = {
-        "inputs",
-        "input",
-        "outputs",
-        "output",
-        "result",
-        "initial",
-        "fan_results",
-    }
-
-    def enqueue(item, cases=False):
-        key = (id(item), cases)
-        if isinstance(item, (dict, list)) and key not in seen:
-            seen.add(key)
-            pending.append((item, cases))
-
-    enqueue(value)
+def contains_isolation(value, *, role="steps"):
+    """Scan executable positions once per container and semantic role."""
+    pending, seen = [(value, role)], set()
     while pending:
-        item, cases = pending.pop()
-        if isinstance(item, list):
-            for child in item:
-                enqueue(child)
+        item, role = pending.pop()
+        if not isinstance(item, (dict, list)) or (id(item), role) in seen:
             continue
-        if (
-            (
-                item.get("type") == "workflow"
-                or "definition" in item
-                and "workflow" in item
-            )
-            and isinstance(item.get("execution"), dict)
-            and item["execution"].get("mode") == "subprocess"
-        ):
-            return True
-        for key, child in item.items():
-            if cases or key not in opaque:
-                enqueue(child, not cases and item.get("type") == "switch" and key == "cases")
+        seen.add((id(item), role))
+        if role == "definition":
+            if isinstance(item, dict):
+                pending.append((item.get("steps"), "steps"))
+        elif role == "cases":
+            if isinstance(item, dict):
+                pending.extend((child, "steps") for child in item.values())
+        elif isinstance(item, list):
+            pending.extend((child, "step") for child in item)
+        elif role in {"step", "steps"}:
+            kind = item.get("type", "command")
+            if kind == "workflow":
+                if (
+                    isinstance(item.get("execution"), dict)
+                    and item["execution"].get("mode") == "subprocess"
+                ):
+                    return True
+            elif kind == "if":
+                pending.extend((item.get(key), "steps") for key in ("then", "else"))
+            elif kind == "switch":
+                pending.extend((
+                    (item.get("cases"), "cases"),
+                    (item.get("default"), "steps"),
+                ))
+            elif kind in {"while", "do-while"}:
+                pending.append((item.get("steps"), "steps"))
+            elif kind == "fan-out":
+                pending.append((item.get("step"), "step"))
     return False
 
 
@@ -149,9 +145,13 @@ def stored_isolation(node):
     if binding is not None:
         if binding.get("execution", {}).get("mode") == "subprocess":
             return True
-        if contains_isolation(yaml.safe_load(binding["definition"])):
+        if contains_isolation(
+            yaml.safe_load(binding["definition"]), role="definition"
+        ):
             return True
-    if "template" in node and contains_isolation(yaml.safe_load(node["template"])):
+    if "template" in node and contains_isolation(
+        yaml.safe_load(node["template"]), role="step"
+    ):
         return True
     for child in node.get("children", []):
         if "source" in child and contains_isolation(steps_of(child)):
@@ -532,7 +532,11 @@ def continuing_source_required(tree):
                 return True
             children = node.get("children", [])
             kind = config.get("type", "command")
-            if not children and binding is None and contains_isolation(config):
+            if (
+                not children and binding is None
+                and not (kind == "fan-out" and "template" in node)
+                and contains_isolation(config, role="step")
+            ):
                 return True
             # New iterations reuse the first frozen expansion, not today's
             # authored body. Finished children are executable templates only
@@ -555,8 +559,6 @@ def continuing_source_required(tree):
                     and contains_isolation(read(children[0]["source"]))
                 ):
                     return True
-            if "template" in node and contains_isolation(read(node["template"])):
-                return True
             for index, child in enumerate(children):
                 if kind == "workflow":
                     child_source = read(binding["definition"])["steps"]
@@ -1218,7 +1220,7 @@ class Execution:
                 target = evaluate_expression(target, context)
                 if self.source_reader is None:
                     self.source_reader = getattr(self.state, "_source_reader", None)
-                if self.source_reader is None and contains_isolation(config):
+                if self.source_reader is None and contains_isolation(config, role="step"):
                     self.source_reader = self.engine._retain_source(self.state)
                 metadata = self.owners.select(node, config, context, self.source_root, self.source_reader)
                 with ExitStack() as reads:

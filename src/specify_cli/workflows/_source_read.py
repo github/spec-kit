@@ -55,6 +55,12 @@ def _filesystem_leaf(name):
     return name
 
 
+def filesystem_components(parts):
+    if isinstance(parts, str):
+        parts = (parts,)
+    return tuple(_filesystem_leaf(name) for name in parts)
+
+
 class _Directory:
     def __init__(self, handle, close, parent=None, name=None):
         self.handle, self.release = handle, close
@@ -177,8 +183,8 @@ class SourceDir:
     def __exit__(self, *args):
         self.close()
 
-    def child(self, name):
-        components((name,))
+    def child(self, name, *, filesystem=False):
+        (filesystem_components if filesystem else components)((name,))
         parent = self.fork()
         try:
             handle, close = native.source_child(parent._shared.handle, name)
@@ -197,11 +203,15 @@ class SourceDir:
             parent.close()
             raise
 
-    def descend(self, parts):
+    def descend(self, parts, *, filesystem=False):
         current = self.fork()
         try:
-            for name in components(parts):
-                child = current.child(name)
+            for name in (filesystem_components if filesystem else components)(parts):
+                child = (
+                    current.child(name, filesystem=True)
+                    if filesystem
+                    else current.child(name)
+                )
                 current.close()
                 current = child
             return current
@@ -253,11 +263,16 @@ class SourceDir:
         with io.TextIOWrapper(io.BytesIO(data), encoding=encoding) as stream:
             return stream.read()
 
-    def read_bytes(self, parts):
-        parts = components(parts)
+    def read_bytes(self, parts, *, filesystem=False):
+        parts = (filesystem_components if filesystem else components)(parts)
         if not parts:
             raise IsADirectoryError(self.path)
-        with self.descend(parts[:-1]) as parent, parent._using() as held:
+        parent = (
+            self.descend(parts[:-1], filesystem=True)
+            if filesystem
+            else self.descend(parts[:-1])
+        )
+        with parent, parent._using() as held:
             return native.source_bytes(held.handle, parts[-1])
 
     def read_text(self, parts, encoding="utf-8"):

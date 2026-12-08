@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-11-17T00:00:00Z",
+  "updated_at": "2026-12-07T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/extensions/catalog.community.json",
   "extensions": {
     "ado": {
@@ -281,6 +281,53 @@
       "stars": 0,
       "created_at": "2026-03-31T00:00:00Z",
       "updated_at": "2026-03-31T00:00:00Z"
+    },
+    "agent-bdd": {
+      "name": "Agent BDD",
+      "id": "agent-bdd",
+      "description": "Turn Spec Kit specs into Gherkin acceptance tests for AI agents: draft feature files, bind them to pytest-agent-bdd steps on outputs, tool calls and judges, and check FR coverage.",
+      "author": "Bernard Paques",
+      "version": "26.12.7",
+      "download_url": "https://github.com/bernard357/pytest-agent-bdd/releases/download/agent-bdd-v26.12.7/agent-bdd-26.12.7.zip",
+      "sha256": "b7e63f800fcfb7a957dbcf85dcd0a8da4d7fbfad2bfd6dccc76988676686046a",
+      "repository": "https://github.com/bernard357/pytest-agent-bdd",
+      "homepage": "https://bernard357.github.io/pytest-agent-bdd/",
+      "documentation": "https://bernard357.github.io/pytest-agent-bdd/spec-kit-guide",
+      "changelog": "https://github.com/bernard357/pytest-agent-bdd/blob/v261207/CHANGES.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.0.0",
+        "tools": [
+          {
+            "name": "python",
+            "version": ">=3.10",
+            "required": true
+          },
+          {
+            "name": "pytest-agent-bdd",
+            "version": ">=261205",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 3,
+        "hooks": 1
+      },
+      "tags": [
+        "ai-agents",
+        "bdd",
+        "gherkin",
+        "acceptance-testing",
+        "testing"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-07T00:00:00Z",
+      "updated_at": "2026-12-07T00:00:00Z"
     },
     "agent-governance": {
       "name": "Agent Governance",
@@ -1404,6 +1451,45 @@
       "created_at": "2026-04-11T18:00:00Z",
       "updated_at": "2026-04-11T18:00:00Z"
     },
+    "checkwright": {
+      "name": "Checkwright",
+      "id": "checkwright",
+      "description": "Deterministic gates over your specs and code: broken links, dangling citations, unclosed fences, missing scripts and ticked tasks naming absent files fail CI; a pre-commit hook catches them early.",
+      "author": "Checkwright",
+      "version": "0.73.0",
+      "download_url": "https://github.com/checkwright/checkwright/releases/download/v0.73.0/checkwright-companion-0.73.0.zip",
+      "sha256": "e283729a3737b7a5911c3e6904023c23ebc6e315d2f73f8bfcb52a01a70b5097",
+      "repository": "https://github.com/checkwright/checkwright",
+      "homepage": "https://checkwright.dev",
+      "documentation": "https://checkwright.dev/speckit.html",
+      "changelog": "https://github.com/checkwright/checkwright/releases/tag/v0.73.0",
+      "license": "Apache-2.0",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.4.5",
+        "tools": [
+          {
+            "name": "git",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 2,
+        "hooks": 1
+      },
+      "tags": [
+        "quality",
+        "gates",
+        "docs"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-04T00:00:00Z",
+      "updated_at": "2026-12-07T00:00:00Z"
+    },
     "charter": {
       "name": "Charter",
       "id": "charter",
@@ -1991,6 +2077,40 @@
       "created_at": "2026-11-05T00:00:00Z",
       "updated_at": "2026-11-05T00:00:00Z"
     },
+    "deliberate": {
+      "name": "Deliberate",
+      "id": "deliberate",
+      "description": "Exploration, decision records, status, triage, and a gated autopilot pipeline for Spec Kit.",
+      "author": "luismoriguerra",
+      "version": "0.5.2",
+      "download_url": "https://github.com/luismoriguerra/spec-kit-deliberate/releases/download/v0.5.2/deliberate-v0.5.2.zip",
+      "sha256": "0bbe36d869bc4fce61cf7c6c19a96f3c31c71eafefc17b12d21c534f715e058b",
+      "repository": "https://github.com/luismoriguerra/spec-kit-deliberate",
+      "homepage": "https://github.com/luismoriguerra/spec-kit-deliberate",
+      "documentation": "https://github.com/luismoriguerra/spec-kit-deliberate/blob/v0.5.2/README.md",
+      "changelog": "https://github.com/luismoriguerra/spec-kit-deliberate/blob/v0.5.2/CHANGELOG.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.0.0"
+      },
+      "provides": {
+        "commands": 5,
+        "hooks": 0
+      },
+      "tags": [
+        "decisions",
+        "exploration",
+        "workflow",
+        "governance"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-11-20T00:00:00Z",
+      "updated_at": "2026-11-20T00:00:00Z"
+    },
     "diagram": {
       "name": "Spec Diagram",
       "id": "diagram",
@@ -2064,9 +2184,9 @@
       "id": "docguard",
       "description": "Documentation integrity for AI-assisted repositories: lifecycle registry, drift validation, traceability, safe archival, SARIF/JUnit, MCP, GitHub Actions, and Spec Kit hooks.",
       "author": "raccioly",
-      "version": "0.49.0",
-      "download_url": "https://github.com/raccioly/docguard/releases/download/v0.49.0/spec-kit-docguard-v0.49.0.zip",
-      "sha256": "d9daa012fc95321aac30f5973b2fcd829c8f62338578fa8b5acdac4405205983",
+      "version": "0.51.0",
+      "download_url": "https://github.com/raccioly/docguard/releases/download/v0.51.0/spec-kit-docguard-v0.51.0.zip",
+      "sha256": "9895c77d713f875247a936292e581862b4536014e9b137e2346ba7b7e48508f0",
       "repository": "https://github.com/raccioly/docguard",
       "homepage": "https://www.npmjs.com/package/docguard-cli",
       "documentation": "https://github.com/raccioly/docguard/blob/main/extensions/spec-kit-docguard/README.md",
@@ -2107,7 +2227,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-03-13T00:00:00Z",
-      "updated_at": "2026-11-17T00:00:00Z"
+      "updated_at": "2026-12-02T00:00:00Z"
     },
     "doctor": {
       "name": "Project Health Check",
@@ -2691,6 +2811,52 @@
       "created_at": "2026-03-06T00:00:00Z",
       "updated_at": "2026-03-31T00:00:00Z"
     },
+    "flow-forward": {
+      "name": "Spec Flow-Forward",
+      "id": "flow-forward",
+      "description": "Opt-in flow-forward traceability and immutability checks: verify cross-feature requirement links and lock delivered feature directories without altering core delivery.",
+      "author": "Jihoon Lee",
+      "version": "0.1.0",
+      "download_url": "https://github.com/solve-for-x-labs/spec-kit-flow-forward/archive/refs/tags/v0.1.0.zip",
+      "sha256": "0ca3f589aebe5fde89c0d73ff88495a3a890762cccdf1b1b70b1692ad9543921",
+      "repository": "https://github.com/solve-for-x-labs/spec-kit-flow-forward",
+      "homepage": "https://github.com/solve-for-x-labs/spec-kit-flow-forward",
+      "documentation": "https://github.com/solve-for-x-labs/spec-kit-flow-forward#readme",
+      "changelog": "https://github.com/solve-for-x-labs/spec-kit-flow-forward/blob/v0.1.0/CHANGELOG.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.3.0,<2.0.0",
+        "tools": [
+          {
+            "name": "python3",
+            "version": ">=3.9",
+            "required": true
+          },
+          {
+            "name": "git",
+            "required": false
+          }
+        ]
+      },
+      "provides": {
+        "commands": 2,
+        "hooks": 2
+      },
+      "tags": [
+        "flow-forward",
+        "traceability",
+        "persistence",
+        "immutability",
+        "ci"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-07T00:00:00Z",
+      "updated_at": "2026-12-07T00:00:00Z"
+    },
     "fx-to-dotnet": {
       "name": ".NET Framework to Modern .NET Migration",
       "id": "fx-to-dotnet",
@@ -2977,6 +3143,56 @@
       "created_at": "2026-04-12T15:30:00Z",
       "updated_at": "2026-04-13T14:39:00Z"
     },
+    "gitlab": {
+      "name": "GitLab Integration",
+      "id": "gitlab",
+      "description": "Turns spec-kit features, user stories and tasks into GitLab issues via the glab CLI, keeps their status in sync, and closes completed tasks after implementation. Works with gitlab.com and self-hosted GitLab instances.",
+      "author": "Kai Ole Hartwig",
+      "version": "1.3.1",
+      "download_url": "https://github.com/ohartwig/spec-kit-gitlab/releases/download/v1.3.1/spec-kit-gitlab.zip",
+      "sha256": "d9ef8ef11e6c084c5fd3f2f74084a014072346990815327d003a430164b6e326",
+      "repository": "https://github.com/ohartwig/spec-kit-gitlab",
+      "homepage": "https://github.com/ohartwig/spec-kit-gitlab",
+      "documentation": "https://github.com/ohartwig/spec-kit-gitlab/blob/v1.3.1/README.md",
+      "changelog": "https://github.com/ohartwig/spec-kit-gitlab/blob/v1.3.1/CHANGELOG.md",
+      "license": "MIT",
+      "category": "integration",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=0.12.17",
+        "tools": [
+          {
+            "name": "glab",
+            "version": ">=1.50.0",
+            "required": true
+          },
+          {
+            "name": "jq",
+            "required": true
+          },
+          {
+            "name": "bash",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 8,
+        "hooks": 2
+      },
+      "tags": [
+        "gitlab",
+        "issues",
+        "issue-tracking",
+        "sync",
+        "self-hosted"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-01T00:00:00Z",
+      "updated_at": "2026-12-01T00:00:00Z"
+    },
     "golden-demo": {
       "name": "Golden Demo",
       "id": "golden-demo",
@@ -3018,9 +3234,9 @@
       "id": "grill",
       "description": "Exhaustively clarify specifications and optionally sync canonical domain knowledge.",
       "author": "yoshi1220",
-      "version": "1.0.2",
-      "download_url": "https://github.com/yoshi1220/speckit-grill-me/releases/download/v1.0.2/speckit-grill-me-extension-v1.0.2.zip",
-      "sha256": "7d01555e2ca2e5f2680aaa076dd7d89b0e364c36facb7fc1b97cc05133067099",
+      "version": "1.0.3",
+      "download_url": "https://github.com/yoshi1220/speckit-grill-me/releases/download/v1.0.3/speckit-grill-me-extension-v1.0.3.zip",
+      "sha256": "cc9dec66da82a9a92b5887f3b174ff6400d7d6431b51b74b4670ebcb33e03766",
       "repository": "https://github.com/yoshi1220/speckit-grill-me",
       "homepage": "https://github.com/yoshi1220/speckit-grill-me/tree/main/spec-kit-extension",
       "documentation": "https://github.com/yoshi1220/speckit-grill-me/blob/main/spec-kit-extension/README.md",
@@ -3052,7 +3268,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-08-11T00:00:00Z",
-      "updated_at": "2026-10-19T00:00:00Z"
+      "updated_at": "2026-11-25T00:00:00Z"
     },
     "guildwork": {
       "name": "Guildwork: request, verdict, register",
@@ -3629,6 +3845,45 @@
       "stars": 0,
       "created_at": "2026-10-27T00:00:00Z",
       "updated_at": "2026-10-27T00:00:00Z"
+    },
+    "kodrudder": {
+      "name": "Kodrudder",
+      "id": "kodrudder",
+      "description": "Pull a reviewed Kodrudder spec into Spec Kit, get the next task with its criteria, and check the code against the spec.",
+      "author": "SMARTENA",
+      "version": "0.1.0",
+      "download_url": "https://github.com/Youbena/kodrudder-spec-kit/archive/refs/tags/v0.1.0.zip",
+      "sha256": "8f1c8ba5852f5f6b6e60884fd3c1d8fcb47e248cf48a881cd5cbc4279968d536",
+      "repository": "https://github.com/Youbena/kodrudder-spec-kit",
+      "homepage": "https://kodrudder.com",
+      "documentation": "https://github.com/Youbena/kodrudder-spec-kit#readme",
+      "changelog": "https://github.com/Youbena/kodrudder-spec-kit/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "requires": {
+        "speckit_version": ">=0.1.0",
+        "tools": [
+          {
+            "name": "node",
+            "version": ">=20",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 3,
+        "hooks": 1
+      },
+      "tags": [
+        "spec",
+        "verification",
+        "tasks",
+        "drift"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-07T00:00:00Z",
+      "updated_at": "2026-12-07T00:00:00Z"
     },
     "learn": {
       "name": "Learning Extension",
@@ -4361,42 +4616,6 @@
       "created_at": "2026-05-04T02:51:52Z",
       "updated_at": "2026-06-18T00:00:00Z"
     },
-    "multi-repo": {
-      "name": "Multi-Repo Workspace Orchestration",
-      "id": "multi-repo",
-      "description": "Orchestrate spec-driven implementation across a workspace: a central specs repository dispatches implementation to member repositories",
-      "author": "Joao Victor",
-      "version": "0.7.1",
-      "download_url": "https://github.com/joaopaschuino/speckit-multirepo/archive/refs/tags/v0.7.1.zip",
-      "sha256": "d2206a8285491886f9b548cfca4db5b752d19667239d7d403d7b7ecc075271b9",
-      "repository": "https://github.com/joaopaschuino/speckit-multirepo",
-      "homepage": "https://github.com/joaopaschuino/speckit-multirepo",
-      "documentation": "https://github.com/joaopaschuino/speckit-multirepo/blob/main/README.md",
-      "changelog": "https://github.com/joaopaschuino/speckit-multirepo/blob/main/CHANGELOG.md",
-      "license": "MIT",
-      "category": "process",
-      "effect": "read-write",
-      "requires": {
-        "speckit_version": ">=1.1.0"
-      },
-      "provides": {
-        "commands": 5,
-        "hooks": 1
-      },
-      "tags": [
-        "multi-repo",
-        "orchestration",
-        "workspace",
-        "specs",
-        "spec-driven-development",
-        "dependency-graph"
-      ],
-      "verified": false,
-      "downloads": 0,
-      "stars": 0,
-      "created_at": "2026-11-16T00:00:00Z",
-      "updated_at": "2026-11-16T00:00:00Z"
-    },
     "multi-repo-sync": {
       "name": "Multi-Repo Branch Sync",
       "id": "multi-repo-sync",
@@ -4471,6 +4690,42 @@
       "stars": 0,
       "created_at": "2026-06-01T00:00:00Z",
       "updated_at": "2026-06-01T00:00:00Z"
+    },
+    "multirepo": {
+      "name": "Multirepo Workspace Orchestration",
+      "id": "multirepo",
+      "description": "Orchestrate spec-driven implementation across a workspace: a central specs repository dispatches implementation to member repositories",
+      "author": "Joao Victor",
+      "version": "1.0.0",
+      "download_url": "https://github.com/joaopaschuino/speckit-multirepo/archive/refs/tags/v1.0.0.zip",
+      "sha256": "aaf600a909ab7ff89675d33b24b9e2ba8106b82feddbde37d3a063e25cd2615c",
+      "repository": "https://github.com/joaopaschuino/speckit-multirepo",
+      "homepage": "https://github.com/joaopaschuino/speckit-multirepo",
+      "documentation": "https://github.com/joaopaschuino/speckit-multirepo/blob/main/README.md",
+      "changelog": "https://github.com/joaopaschuino/speckit-multirepo/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.1.0"
+      },
+      "provides": {
+        "commands": 7,
+        "hooks": 1
+      },
+      "tags": [
+        "multirepo",
+        "orchestration",
+        "workspace",
+        "specs",
+        "spec-driven-development",
+        "dependency-graph"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-11-30T00:00:00Z",
+      "updated_at": "2026-11-30T00:00:00Z"
     },
     "okf": {
       "name": "OKF Knowledge Bundle Generator",
@@ -6131,13 +6386,13 @@
       "id": "sizing",
       "description": "Preliminary XS–XL estimates from change descriptions, plus planned-feature sizing and explicit approval within the Spec Kit workflow, with SHA-256 checks for planning changes.",
       "author": "Maurizio Pinotti",
-      "version": "0.2.0",
-      "download_url": "https://github.com/mauriziopinotti/spec-kit-sizing/archive/refs/tags/v0.2.0.zip",
-      "sha256": "86171fe7f654f8ba664a045d473fea994d816b20b23753aabc7b17e9cc5be567",
+      "version": "0.2.1",
+      "download_url": "https://github.com/mauriziopinotti/spec-kit-sizing/archive/refs/tags/v0.2.1.zip",
+      "sha256": "24b463776fa683658f9c648d28b3a694705a7f1a4a3f795ccb1a6837753fc6d4",
       "repository": "https://github.com/mauriziopinotti/spec-kit-sizing",
       "homepage": "https://github.com/mauriziopinotti/spec-kit-sizing",
-      "documentation": "https://github.com/mauriziopinotti/spec-kit-sizing/blob/v0.2.0/README.md",
-      "changelog": "https://github.com/mauriziopinotti/spec-kit-sizing/blob/v0.2.0/CHANGELOG.md",
+      "documentation": "https://github.com/mauriziopinotti/spec-kit-sizing/blob/v0.2.1/README.md",
+      "changelog": "https://github.com/mauriziopinotti/spec-kit-sizing/blob/v0.2.1/CHANGELOG.md",
       "license": "MIT",
       "category": "process",
       "effect": "read-write",
@@ -6164,7 +6419,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-11-09T00:00:00Z",
-      "updated_at": "2026-11-12T00:00:00Z"
+      "updated_at": "2026-11-23T00:00:00Z"
     },
     "spec-reference-loader": {
       "name": "Spec Reference Loader",
@@ -6357,15 +6612,15 @@
     "spec-status": {
       "name": "Spec Status",
       "id": "spec-status",
-      "description": "Agent skills that turn spec status output into next actions: review a roadmap (with pm, developer, qa and architect views), explain findings, reconcile recorded statuses with tasks and evidence, unblock dependencies, and check readiness before marking work verified. Proposes changes; applies them only through Spec Kit commands after the user approves each one.",
+      "description": "Agent skills that turn spec status output into next actions: review a roadmap (with pm, developer, qa and architect views), explain findings, reconcile recorded statuses with tasks and evidence, unblock dependencies, check readiness before marking work verified, and reconcile GitHub issues with the roadmap. Proposes changes; applies them only through Spec Kit commands after the user approves each one.",
       "author": "tosin2013",
-      "version": "0.2.0",
-      "download_url": "https://github.com/tosin2013/spec-status/releases/download/v0.2.0/spec-status-extension_0.2.0.zip",
-      "sha256": "0578ac60a88560bb3e95403e50683883014b44785264ca4c43dbeafb2c4187d9",
+      "version": "0.6.1",
+      "download_url": "https://github.com/tosin2013/spec-status/releases/download/v0.6.1/spec-status-extension_0.6.1.zip",
+      "sha256": "df73bd09bf2f82f98ce2124c9d596a60893954d58cf25e3f2d1502e7cf6f3978",
       "repository": "https://github.com/tosin2013/spec-status",
       "homepage": "https://github.com/tosin2013/spec-status/tree/main/extensions/spec-status",
       "documentation": "https://github.com/tosin2013/spec-status/blob/main/extensions/spec-status/README.md",
-      "changelog": "https://github.com/tosin2013/spec-status/releases/tag/v0.2.0",
+      "changelog": "https://github.com/tosin2013/spec-status/releases/tag/v0.6.1",
       "license": "Apache-2.0",
       "category": "visibility",
       "effect": "read-write",
@@ -6380,7 +6635,7 @@
         ]
       },
       "provides": {
-        "commands": 5,
+        "commands": 7,
         "hooks": 1
       },
       "tags": [
@@ -6388,13 +6643,14 @@
         "status",
         "review",
         "verification",
-        "spec-alignment"
+        "spec-alignment",
+        "issues"
       ],
       "verified": false,
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-11-12T00:00:00Z",
-      "updated_at": "2026-11-12T00:00:00Z"
+      "updated_at": "2026-12-07T00:00:00Z"
     },
     "speckit-inventory": {
       "name": "Spec Inventory",
@@ -6436,9 +6692,9 @@
       "id": "speckit-superpowers-bridge",
       "description": "Thin orchestrator between Spec Kit design artifacts and Superpowers implementation discipline. Cross-agent; verified for Codex and Claude Code.",
       "author": "lihan3238",
-      "version": "1.3.0",
-      "download_url": "https://github.com/lihan3238/speckit-superpowers-bridge/releases/download/v1.3.0/speckit-superpowers-bridge-v1.3.0.zip",
-      "sha256": "2caba4377f003a6229585f1d559de6dedc1d5654e7f2566dcf9b98462c154525",
+      "version": "1.4.0",
+      "download_url": "https://github.com/lihan3238/speckit-superpowers-bridge/releases/download/v1.4.0/speckit-superpowers-bridge-v1.4.0.zip",
+      "sha256": "a0d31fd8aca13d6eb476567780e372c57091053607838dbd82782e70a5092420",
       "repository": "https://github.com/lihan3238/speckit-superpowers-bridge",
       "homepage": "https://github.com/lihan3238/speckit-superpowers-bridge",
       "documentation": "https://github.com/lihan3238/speckit-superpowers-bridge#readme",
@@ -6468,7 +6724,7 @@
       },
       "provides": {
         "commands": 3,
-        "hooks": 5
+        "hooks": 6
       },
       "tags": [
         "bridge",
@@ -6481,7 +6737,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-05-15T00:00:00Z",
-      "updated_at": "2026-09-29T00:00:00Z"
+      "updated_at": "2026-12-02T00:00:00Z"
     },
     "speckit-utils": {
       "name": "SDD Utilities",
@@ -6551,6 +6807,93 @@
       "stars": 0,
       "created_at": "2026-04-10T16:00:00Z",
       "updated_at": "2026-04-10T16:00:00Z"
+    },
+    "specview": {
+      "name": "specview — browser review for Spec Kit features",
+      "id": "specview",
+      "description": "Review Spec Kit features in the browser: linked spec, plan and tasks, inline comments, agent findings to decide on — notes go back to your agent.",
+      "author": "Artem Kuznetsov (@artemsky)",
+      "version": "1.0.0",
+      "download_url": "https://github.com/artemsky/speckit-specview/archive/refs/tags/v1.0.0.zip",
+      "sha256": "bafed2267d2b3216d335101476125572ee5e5a7b8d9a32b1b7179b105878c393",
+      "repository": "https://github.com/artemsky/speckit-specview",
+      "homepage": "https://github.com/artemsky/speckit-specview",
+      "documentation": "https://github.com/artemsky/speckit-specview/blob/v1.0.0/README.md",
+      "changelog": "https://github.com/artemsky/speckit-specview/blob/v1.0.0/CHANGELOG.md",
+      "license": "MIT",
+      "category": "visibility",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.0.0",
+        "tools": [
+          {
+            "name": "node",
+            "version": ">=20",
+            "required": true
+          },
+          {
+            "name": "git",
+            "required": false
+          }
+        ]
+      },
+      "provides": {
+        "commands": 2,
+        "hooks": 7
+      },
+      "tags": [
+        "review",
+        "human-in-the-loop",
+        "html",
+        "visibility",
+        "annotation"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-11-30T00:00:00Z",
+      "updated_at": "2026-11-30T00:00:00Z"
+    },
+    "spekkr": {
+      "name": "Spekkr Codec",
+      "id": "spekkr",
+      "description": "Move work between a Spekkr spec folder and a Spec Kit feature folder with no loss, in both directions. One standard-library Python script.",
+      "author": "dwrtz",
+      "version": "0.1.0",
+      "download_url": "https://github.com/dwrtz/spec-kit-codec/archive/refs/tags/v0.1.0.zip",
+      "sha256": "b243fc475b064eb85e76ad3000d8bb4a5ddacfbf8d74161d2016e68c29a975ec",
+      "repository": "https://github.com/dwrtz/spec-kit-codec",
+      "homepage": "https://github.com/dwrtz/spec-kit-codec",
+      "documentation": "https://github.com/dwrtz/spec-kit-codec/blob/v0.1.0/README.md",
+      "changelog": "https://github.com/dwrtz/spec-kit-codec/blob/v0.1.0/CHANGELOG.md",
+      "license": "MIT",
+      "category": "integration",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.4.2",
+        "tools": [
+          {
+            "name": "python3",
+            "version": ">=3.11",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 2,
+        "hooks": 0
+      },
+      "tags": [
+        "spekkr",
+        "interop",
+        "converter",
+        "portability"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-01T00:00:00Z",
+      "updated_at": "2026-12-01T00:00:00Z"
     },
     "squad": {
       "name": "Squad Bridge",
@@ -6843,6 +7186,38 @@
       "stars": 0,
       "created_at": "2026-08-25T00:00:00Z",
       "updated_at": "2026-08-25T00:00:00Z"
+    },
+    "task-consolidation": {
+      "name": "Task Consolidation",
+      "id": "task-consolidation",
+      "description": "Merges related Spec Kit tasks to reduce duplicate work and handoffs during implementation while preserving requirements, tests, and progress.",
+      "author": "Adam Bogdan Boczek",
+      "version": "0.6.0",
+      "download_url": "https://github.com/grafvonb/spec-kit-extension-task-consolidation/archive/refs/tags/v0.6.0.zip",
+      "sha256": "8d2f2a77ed5be904810b4585fc9e43df41f17123cf93b95699756395746a314b",
+      "repository": "https://github.com/grafvonb/spec-kit-extension-task-consolidation",
+      "homepage": "https://github.com/grafvonb/spec-kit-extension-task-consolidation",
+      "documentation": "https://github.com/grafvonb/spec-kit-extension-task-consolidation/blob/v0.6.0/README.md",
+      "changelog": "",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.2.1"
+      },
+      "provides": {
+        "commands": 1,
+        "hooks": 1
+      },
+      "tags": [
+        "tasks",
+        "workflow"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-11-23T00:00:00Z",
+      "updated_at": "2026-11-23T00:00:00Z"
     },
     "tasks-to-project": {
       "name": "Tasks to GitHub Project",

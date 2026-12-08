@@ -1846,8 +1846,69 @@ class TestIntegrationUpgradeBasic:
             result = runner.invoke(app, ["integration", "upgrade"])
         finally:
             os.chdir(old)
-        assert result.exit_code == 0
+        assert result.exit_code == 1
         assert "No integration is currently installed" in result.output
+        assert "specify integration install" in result.output
+
+    @pytest.mark.parametrize(
+        "state_payload",
+        [
+            {},
+            {"installed_integrations": []},
+            {"integration": None, "installed_integrations": []},
+        ],
+    )
+    def test_upgrade_no_integration_installed_empty_state(self, tmp_path, state_payload):
+        from typer.testing import CliRunner
+        from specify_cli import app
+        runner = CliRunner()
+        project = tmp_path / "proj"
+        specify_dir = project / ".specify"
+        specify_dir.mkdir(parents=True)
+        (specify_dir / "integration.json").write_text(
+            json.dumps(state_payload), encoding="utf-8"
+        )
+        old = os.getcwd()
+        try:
+            os.chdir(project)
+            result = runner.invoke(app, ["integration", "upgrade"])
+        finally:
+            os.chdir(old)
+        assert result.exit_code == 1
+        assert "No integration is currently installed" in result.output
+        assert "specify integration install" in result.output
+
+    def test_upgrade_no_integration_installed_force_still_fails(self, tmp_path):
+        from typer.testing import CliRunner
+        from specify_cli import app
+        runner = CliRunner()
+        project = tmp_path / "proj"
+        (project / ".specify").mkdir(parents=True)
+        old = os.getcwd()
+        try:
+            os.chdir(project)
+            result = runner.invoke(app, ["integration", "upgrade", "--force"])
+        finally:
+            os.chdir(old)
+        assert result.exit_code == 1
+        assert "No integration is currently installed" in result.output
+
+    def test_upgrade_after_uninstalling_last_integration_fails(self, tmp_path):
+        from typer.testing import CliRunner
+        from specify_cli import app
+        runner = CliRunner()
+        project = self._init_project(tmp_path, "copilot")
+        old = os.getcwd()
+        try:
+            os.chdir(project)
+            uninstall_result = runner.invoke(app, ["integration", "uninstall"])
+            assert uninstall_result.exit_code == 0, uninstall_result.output
+            result = runner.invoke(app, ["integration", "upgrade"])
+        finally:
+            os.chdir(old)
+        assert result.exit_code == 1
+        assert "No integration is currently installed" in result.output
+        assert "specify integration install" in result.output
 
     def test_upgrade_succeeds(self, tmp_path):
         from typer.testing import CliRunner
@@ -1950,6 +2011,36 @@ class TestIntegrationUpgradeBasic:
             os.chdir(old)
         assert result.exit_code == 0
         assert "Nothing to upgrade" in result.output
+
+
+def test_upgrade_resource_force_is_user_controlled(tmp_path):
+    import yaml
+    from specify_cli.extensions import ExtensionManager
+
+    project = _init_project(tmp_path, "claude")
+    source = tmp_path / "resource-ext"
+    (source / "commands").mkdir(parents=True)
+    (source / "references").mkdir()
+    (source / "references/r.md").write_text("original")
+    (source / "commands/run.md").write_text("Read references/r.md")
+    (source / "extension.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0",
+        "extension": {"id": "resource-ext", "name": "Resource", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"commands": [{"name": "speckit.resource-ext.run", "file": "commands/run.md", "resources": ["references/r.md"]}]},
+    }))
+    manager = ExtensionManager(project)
+    manager.install_from_directory(source, "1.0.0")
+    resource = project / ".claude/skills/speckit-resource-ext-run/references/r.md"
+    original_hash = manager.registry.get("resource-ext")["skill_resource_hashes"]["project"][resource.relative_to(project).as_posix()]
+    resource.write_text("edited")
+    result = _run_in_project(project, ["integration", "upgrade", "claude", "--script", "sh"])
+    assert result.exit_code == 0, result.output
+    assert resource.read_text() == "edited"
+    assert ExtensionManager(project).registry.get("resource-ext")["skill_resource_hashes"]["project"][resource.relative_to(project).as_posix()] == original_hash
+    result = _run_in_project(project, ["integration", "upgrade", "claude", "--script", "sh", "--force"])
+    assert result.exit_code == 0, result.output
+    assert resource.read_text() == "original"
 
 
 @pytest.mark.parametrize("failure", ["setup", "manifest", "state"])

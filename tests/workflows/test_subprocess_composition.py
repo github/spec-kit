@@ -1740,11 +1740,13 @@ def test_review_isolation_version_before_checkpoint(projects, monkeypatch, shape
     elif shape == "dynamic":
         config = {"id": "expand", "type": "boundary-probe", "next_steps": [config]}
     snapshots = []
+    effects = []
     original = RunState.save
 
     def save(state):
         original(state)
         snapshots.append(json.loads((state.runs_dir / "state.json").read_text()))
+        effects.append((target / "version-effect").exists())
 
     monkeypatch.setattr(RunState, "save", save)
     state = WorkflowEngine(source).execute(definition("parent", [config]))
@@ -1752,14 +1754,31 @@ def test_review_isolation_version_before_checkpoint(projects, monkeypatch, shape
     assert (target / "version-effect").read_text() == "effect\n"
     import yaml
 
-    if shape != "frozen":
+    if shape in {"initial", "nested"}:
         assert snapshots[0]["execution"]["version"] == 4
-    isolated_snapshots = [
-        s["execution"]
-        for s in snapshots
-        if "mode: subprocess" in yaml.safe_dump(s.get("execution"))
-    ]
-    assert isolated_snapshots and all(s["version"] == 4 for s in isolated_snapshots)
+        assert all(s["execution"]["version"] == 4 for s in snapshots)
+    else:
+        if shape == "dynamic":
+            assert "execution" not in snapshots[0]
+            first_tree = next(s["execution"] for s in snapshots if "execution" in s)
+            assert first_tree["version"] == 2
+        attached = []
+        for index, snapshot in enumerate(snapshots):
+            if "execution" not in snapshot:
+                continue
+            node = snapshot["execution"]["sequence"]["nodes"][0]
+            if shape == "dynamic":
+                present = any(
+                    yaml.safe_load(child["source"]) == [isolated(target)]
+                    for child in node.get("children", [])
+                )
+            else:
+                present = "binding" in node
+            if present:
+                attached.append(index)
+        assert attached
+        assert not effects[attached[0]]
+        assert all(s["execution"]["version"] == 4 for s in snapshots[attached[0] :])
 
 
 @pytest.mark.parametrize("nested", [False, True])
@@ -2914,28 +2933,21 @@ def test_lifecycle_a6_shared_scan_visit_bound_and_opaque_values():
     visits = []
 
     class Counted(dict):
-        def items(self):
-            visits.append(id(self))
-            assert len(visits) <= 50, "shared alias container revisited"
-            return super().items()
+        def get(self, key, default=None):
+            if key == "type":
+                visits.append(id(self))
+                assert len(visits) <= 30, "shared executable revisited"
+            return super().get(key, default)
 
-    data = Counted()
+    data = Counted(type="command")
     for _ in range(24):
-        data = Counted(left=data, right=data)
-    assert not contains_isolation(data)
+        data = Counted(type="if", then=[data], **{"else": [data]})
+    data["else"].append(data)
+    assert not contains_isolation([data])
     assert len(visits) == len(set(visits)) == 25
     isolated_data = {"type": "workflow", "execution": {"mode": "subprocess"}}
-    for opaque in (
-        "inputs",
-        "input",
-        "outputs",
-        "output",
-        "result",
-        "initial",
-        "fan_results",
-    ):
+    for opaque in ("inputs", "input", "outputs", "output", "result", "initial", "fan_results", "unused-expansion"):
         assert not contains_isolation({opaque: isolated_data})
-    assert contains_isolation({"unused-expansion": [isolated_data]})
 
 
 def test_lifecycle_a6_cyclic_snapshot_tamper_still_rejected(projects):
@@ -4135,14 +4147,33 @@ def test_round3_frozen_loop_future_iteration_source(projects, monkeypatch, limit
 
 
 @pytest.mark.parametrize("shape", ["dynamic", "template"])
-def test_round3_saved_expansion_requires_source_before_first_binding(projects, monkeypatch, shape):
-    from specify_cli.workflows._execution import Execution
+@pytest.mark.parametrize("entry", ["domain", "cli"])
+def test_round3_saved_expansion_requires_source_before_first_binding(
+    projects, monkeypatch, shape, entry
+):
+    import yaml
+    from specify_cli.workflows._execution import Execution, validate_execution
     from specify_cli.workflows.base import StepResult
-    from specify_cli.workflows import STEP_REGISTRY
+    from specify_cli.workflows import STEP_REGISTRY, _subprocess, _commands as cli
+    from typer.testing import CliRunner
+    from specify_cli import app
 
     source, target = projects
-    install(source, definition("leaf", [{"id": "effect", "type": "boundary-probe"}]))
-    config = {"id": "expand", "type": "boundary-probe" if shape == "dynamic" else "fan-out"}
+    effect = target / "attached-once"
+    install(
+        source,
+        definition(
+            "leaf",
+            [{"id": "effect", "type": "boundary-probe", "effect": effect.name}],
+        ),
+    )
+    config = {
+        "id": "expand",
+        "type": "boundary-probe" if shape == "dynamic" else "fan-out",
+    }
+    attached = isolated(target, "leaf")
+    if shape == "dynamic":
+        config["next_steps"] = [attached]
     original = Execution.transition
 
     def checkpoint(executor, operation, occurrence, changes=None, **kwargs):
@@ -4152,18 +4183,54 @@ def test_round3_saved_expansion_requires_source_before_first_binding(projects, m
         return result
 
     with monkeypatch.context() as patch:
-        implementation = STEP_REGISTRY[config["type"]]
-        result = (StepResult(next_steps=[isolated(target, "leaf")]) if shape == "dynamic" else
-                  StepResult(output={"items": [1], "step_template": isolated(target, "leaf")}))
-        patch.setattr(implementation, "execute", lambda *a: result)
+        if shape == "template":
+            result = StepResult(output={"items": [1], "step_template": attached})
+            patch.setattr(STEP_REGISTRY[config["type"]], "execute", lambda *a: result)
         patch.setattr(Execution, "transition", checkpoint)
         state = WorkflowEngine(source).execute(definition("parent", [config]))
     assert state.status == RunStatus.PAUSED
-    engine = WorkflowEngine(source)
-    with engine._prepare_resume(state.run_id) as prepared:
-        assert prepared.source is not None
-        resumed = engine._resume_prepared(prepared)
+    validate_execution(state.execution)
+    assert state.execution["version"] == 4
+    node = state.execution["sequence"]["nodes"][0]
+    assert node["phase"] == "children"
+    if shape == "dynamic":
+        assert yaml.safe_load(node["children"][0]["source"]) == [attached]
+    else:
+        assert yaml.safe_load(node["template"]) == attached
+    child = node["children"][0]["nodes"][0]
+    assert child["phase"] == "ready" and "binding" not in child
+    assert not effect.exists()
+    alias = source.with_name("round3-expansion-alias")
+    symlink_or_skip(alias, source, directory=True)
+    before = run_artifacts(state)
+
+    def resume(root):
+        if entry == "domain":
+            return WorkflowEngine(root).resume(state.run_id)
+        monkeypatch.setattr(cli, "_require_specify_project", lambda **kwargs: root)
+        return CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            _subprocess.Supervisor, "launch", lambda *a: pytest.fail("early worker")
+        )
+        if entry == "domain":
+            with pytest.raises(ValueError, match="root|link|source"):
+                resume(alias)
+        else:
+            refused = resume(alias)
+            assert refused.exit_code != 0, refused.output
+            assert any(
+                word in refused.output.lower() for word in ("root", "link", "source")
+            )
+    assert run_artifacts(state) == before
+    assert not effect.exists()
+    resumed = resume(source)
+    if entry == "cli":
+        assert resumed.exit_code == 0, resumed.output
+        resumed = RunState.load(state.run_id, source)
     assert resumed.status == RunStatus.COMPLETED
+    assert effect.read_text() == "effect\n"
 
 
 def test_round3_done_frozen_child_and_cyclic_opaque_data_do_not_require_source(projects, monkeypatch):
@@ -4338,3 +4405,233 @@ def test_round4_nonliteral_false_classifier_is_conservative(projects, monkeypatc
     _execution.validate_execution(tree)
     monkeypatch.setattr(_execution, "evaluate_condition", lambda *a: pytest.fail("classifier evaluated a condition"))
     assert _execution.continuing_source_required(tree)
+
+
+@pytest.mark.parametrize("kind", ["command", "boundary-probe"])
+def test_round8_opaque_execute_resume(projects, monkeypatch, kind):
+    from specify_cli.workflows import STEP_REGISTRY
+    from specify_cli.workflows.base import StepResult
+
+    if kind == "command":
+        monkeypatch.setattr(STEP_REGISTRY[kind], "execute", lambda *a: StepResult())
+    source, target = projects
+    data = isolated(target)
+    state = WorkflowEngine(source).execute(definition("parent", [
+        {"id": "opaque", "type": kind, "options": {"example": data},
+         "unused-expansion": [data]}, lifecycle_gate(),
+    ], inputs={"verdict": {"type": "string", "default": ""}}))
+    assert state.execution["version"] == 2
+    assert state.status == RunStatus.PAUSED
+    alias = source.with_name("round8-ordinary-alias")
+    symlink_or_skip(alias, source, directory=True)
+    resumed = WorkflowEngine(alias).resume(state.run_id, inputs={"verdict": "approve"})
+    assert resumed.status == RunStatus.COMPLETED
+    assert resumed.execution["version"] == 2
+
+
+@pytest.mark.parametrize("pending", [False, True])
+@pytest.mark.parametrize("entry", ["domain", "cli"])
+def test_round8_fanout_checkpoint_resume(projects, monkeypatch, pending, entry):
+    from specify_cli.workflows._execution import Execution, validate_execution
+    from specify_cli.workflows import _subprocess
+    from specify_cli.workflows.composition import CallError
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows import _commands as cli
+
+    source, target = projects
+    install(source, definition("leaf", [{"id": "effect", "type": "boundary-probe", "effect": "once"}]))
+    original = Execution.transition
+    def checkpoint(executor, operation, occurrence, changes=None, **kwargs):
+        result = original(executor, operation, occurrence, changes, **kwargs)
+        if occurrence.config.get("type") == "workflow" and operation == ("bind" if pending else "finish"):
+            raise KeyboardInterrupt()
+        return result
+    with monkeypatch.context() as patch:
+        patch.setattr(Execution, "transition", checkpoint)
+        state = WorkflowEngine(source).execute(definition("parent", [{
+            "id": "batch", "type": "fan-out", "items": [1],
+            "step": isolated(target, "leaf"),
+        }]))
+    assert state.status == RunStatus.PAUSED
+    validate_execution(state.execution)
+    alias = source.with_name("round8-batch-alias")
+    symlink_or_skip(alias, source, directory=True)
+    before = run_artifacts(state)
+    if pending:
+        with pytest.raises(CallError):
+            WorkflowEngine(alias).resume(state.run_id)
+        assert run_artifacts(state) == before
+        return
+    binding = deepcopy(state.execution["sequence"]["nodes"][0]["children"][0]["nodes"][0]["binding"])
+    prepare = WorkflowEngine._prepare_resume
+    from contextlib import contextmanager
+    @contextmanager
+    def prepared(engine, run_id):
+        with prepare(engine, run_id) as value:
+            assert value.source is None and not value.state._root_owners.calls
+            yield value
+    def transition(executor, operation, *args, **kwargs):
+        assert operation not in {"bind", "rebind", "iterate"}
+        return original(executor, operation, *args, **kwargs)
+    monkeypatch.setattr(WorkflowEngine, "_prepare_resume", prepared)
+    monkeypatch.setattr(Execution, "transition", transition)
+    monkeypatch.setattr(_subprocess, "isolated_call", lambda *a: pytest.fail("relaunched worker"))
+    if entry == "domain":
+        resumed = WorkflowEngine(alias).resume(state.run_id)
+    else:
+        monkeypatch.setattr(cli, "_require_specify_project", lambda **kwargs: alias)
+        result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+        assert result.exit_code == 0, result.output
+        resumed = RunState.load(state.run_id, source)
+    assert resumed.status == RunStatus.COMPLETED
+    assert (target / "once").read_text() == "effect\n"
+    assert resumed.execution["sequence"]["nodes"][0]["children"][0]["nodes"][0]["binding"] == binding
+
+
+def _round8_empty_fanout_checkpoint(projects, monkeypatch, operation, *, loop=None):
+    from specify_cli.workflows import STEP_REGISTRY
+    from specify_cli.workflows._execution import Execution, validate_execution
+
+    source, target = projects
+    batch = {"id": "batch", "type": "fan-out", "items": [], "step": isolated(target)}
+    steps = (
+        [batch]
+        if loop is None
+        else [{"id": "loop", "type": "do-while", "steps": [batch], **loop}]
+    )
+    calls = []
+    implementation = STEP_REGISTRY["fan-out"]
+    execute = implementation.execute
+    transition = Execution.transition
+    checkpoints = []
+
+    def count(config, context):
+        calls.append(config["id"])
+        return execute(config, context)
+
+    def checkpoint(executor, action, occurrence, changes=None, **kwargs):
+        result = transition(executor, action, occurrence, changes, **kwargs)
+        if action == operation and occurrence.config["id"] == "batch":
+            validate_execution(executor.state.execution)
+            checkpoints.append(deepcopy(occurrence.node))
+            raise KeyboardInterrupt()
+        return result
+
+    monkeypatch.setattr(implementation, "execute", count)
+    with monkeypatch.context() as patch:
+        patch.setattr(Execution, "transition", checkpoint)
+        state = WorkflowEngine(source).execute(definition("parent", steps))
+    assert state.status == RunStatus.PAUSED
+    validate_execution(state.execution)
+    node = state.execution["sequence"]["nodes"][0]
+    if loop is not None:
+        assert node["phase"] == "children" and len(node["children"]) == 1
+        node = node["children"][0]["nodes"][0]
+    assert "children" not in node and "template" not in node
+    assert len(checkpoints) == 1
+    if operation == "begin":
+        assert node["phase"] == "ready" and not node["active"]
+        assert checkpoints[0]["active"]
+        assert not calls
+    else:
+        assert node["phase"] == "done" and not node["active"]
+        assert node["result"]["output"]["results"] == []
+        assert calls == ["batch"]
+    return state, calls
+
+
+@pytest.mark.parametrize("operation", ["begin", "finish"])
+@pytest.mark.parametrize("entry", ["domain", "cli"])
+def test_round8_fanout_empty_frozen_frontier(projects, monkeypatch, operation, entry):
+    from specify_cli.workflows._execution import continuing_source_required
+    from specify_cli.workflows import _subprocess, _commands as cli
+    from typer.testing import CliRunner
+    from specify_cli import app
+
+    source, _ = projects
+    state, calls = _round8_empty_fanout_checkpoint(projects, monkeypatch, operation)
+    assert continuing_source_required(state.execution) is (operation == "begin")
+    alias = source.with_name("round8-empty-alias")
+    symlink_or_skip(alias, source, directory=True)
+    before = run_artifacts(state)
+    monkeypatch.setattr(
+        _subprocess.Supervisor, "launch", lambda *a: pytest.fail("empty worker")
+    )
+
+    def resume(root):
+        if entry == "domain":
+            return WorkflowEngine(root).resume(state.run_id)
+        monkeypatch.setattr(cli, "_require_specify_project", lambda **kwargs: root)
+        return CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+
+    if operation == "begin":
+        if entry == "domain":
+            with pytest.raises(ValueError, match="root|link|source"):
+                resume(alias)
+        else:
+            refused = resume(alias)
+            assert refused.exit_code != 0, refused.output
+            assert any(
+                word in refused.output.lower() for word in ("root", "link", "source")
+            )
+        assert run_artifacts(state) == before
+        assert not calls
+    resumed = resume(source if operation == "begin" else alias)
+    if entry == "cli":
+        assert resumed.exit_code == 0, resumed.output
+        resumed = RunState.load(state.run_id, source)
+    assert resumed.status == RunStatus.COMPLETED
+    assert calls == ["batch"]
+
+
+@pytest.mark.parametrize("condition,limit", [(True, 2), (False, 2), (True, 1)])
+@pytest.mark.parametrize("entry", ["domain", "cli"])
+def test_round8_empty_fanout_loop_future_iteration(
+    projects, monkeypatch, condition, limit, entry
+):
+    from specify_cli.workflows._execution import continuing_source_required
+    from specify_cli.workflows import _subprocess, _commands as cli
+    from typer.testing import CliRunner
+    from specify_cli import app
+
+    source, _ = projects
+    state, calls = _round8_empty_fanout_checkpoint(
+        projects,
+        monkeypatch,
+        "finish",
+        loop={"condition": condition, "max_iterations": limit},
+    )
+    future = condition and limit > 1
+    assert continuing_source_required(state.execution) is future
+    alias = source.with_name("round8-empty-loop-alias")
+    symlink_or_skip(alias, source, directory=True)
+    before = run_artifacts(state)
+    monkeypatch.setattr(
+        _subprocess.Supervisor, "launch", lambda *a: pytest.fail("empty worker")
+    )
+
+    def resume(root):
+        if entry == "domain":
+            return WorkflowEngine(root).resume(state.run_id)
+        monkeypatch.setattr(cli, "_require_specify_project", lambda **kwargs: root)
+        return CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+
+    if future:
+        if entry == "domain":
+            with pytest.raises(ValueError, match="root|link|source"):
+                resume(alias)
+        else:
+            refused = resume(alias)
+            assert refused.exit_code != 0, refused.output
+            assert any(
+                word in refused.output.lower() for word in ("root", "link", "source")
+            )
+        assert run_artifacts(state) == before
+        assert calls == ["batch"]
+    resumed = resume(source if future else alias)
+    if entry == "cli":
+        assert resumed.exit_code == 0, resumed.output
+        resumed = RunState.load(state.run_id, source)
+    assert resumed.status == RunStatus.COMPLETED
+    assert calls == ["batch"] * (2 if future else 1)

@@ -1,4 +1,4 @@
-"""Private platform handles for confined filesystem operations."""
+"""Private platform primitives for confined filesystem operations."""
 
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
@@ -7,12 +7,44 @@ import os
 import secrets
 import stat
 import struct
+import sys
 import tempfile
 from pathlib import Path, PureWindowsPath
 from typing import BinaryIO, Literal, NamedTuple, TextIO
 
 
 _IdentityKind = Literal["fileid128", "legacy64"]
+
+
+def rename_noreplace(source: Path, destination: Path) -> None:
+    """Rename on the same filesystem without ever replacing the destination."""
+    if os.name == "nt":
+        os.rename(source, destination)  # Windows does not enable replacement for os.rename.
+        return
+
+    unsupported = "Atomic no-clobber rename is unavailable on this platform"
+    if sys.platform not in {"darwin", "linux"}:
+        raise OSError(errno.ENOTSUP, unsupported, source, None, destination)
+
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        if sys.platform == "darwin":
+            rename = libc.renamex_np
+            rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+            args = (os.fsencode(source), os.fsencode(destination), 0x4)  # RENAME_EXCL
+        else:
+            rename = libc.renameat2
+            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            args = (-100, os.fsencode(source), -100, os.fsencode(destination), 1)  # AT_FDCWD, RENAME_NOREPLACE
+    except (ImportError, AttributeError) as exc:
+        raise OSError(errno.ENOTSUP, unsupported, source, None, destination) from exc
+
+    rename.restype = ctypes.c_int
+    if rename(*args) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), source, None, destination)
 
 
 def workflow_discovery_mode(path):
@@ -951,15 +983,17 @@ class RunArtifacts:
             self.project_handle = root.handle
             self.project_path = root.path
             handle = root.handle
-            for name in (".specify", "workflows", "runs", run_id):
+            for index, name in enumerate((".specify", "workflows", "runs", run_id)):
+                run_leaf = index == 3
                 if os.name == "nt":
                     child = _open_windows_child(
                         handle, name, directory=True, access=0x80 | 0x20,
                         sharing=0x3, disposition=3 if create else 1,
-                        follow_links=True,
+                        follow_links=not run_leaf,
                     )
                     self._owners.callback(_windows_api().CloseHandle, child)
-                    if not stat.S_ISDIR(_windows_mode(child)):
+                    mode = _windows_mode(child)
+                    if not stat.S_ISDIR(mode) or (run_leaf and stat.S_ISLNK(mode)):
                         raise NotADirectoryError(name)
                 else:
                     if create:
@@ -967,7 +1001,10 @@ class RunArtifacts:
                             os.mkdir(name, dir_fd=handle)
                         except FileExistsError:
                             pass
-                    child = os.open(name, _source_directory_flags() & ~os.O_NOFOLLOW, dir_fd=handle)
+                    flags = _source_directory_flags()
+                    if not run_leaf:
+                        flags &= ~os.O_NOFOLLOW
+                    child = os.open(name, flags, dir_fd=handle)
                     self._owners.callback(os.close, child)
                 handle = child
             identity = _directory_identity(handle, None if _expected is None else _expected[1])

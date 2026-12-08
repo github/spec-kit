@@ -213,7 +213,7 @@ class TestBrokenPackages:
         )
         (package / "helpers.py").write_text("X = 1\n")
         self.assert_only_healthy_loaded(project_dir)
-        assert not [n for n in sys.modules if n.startswith(PREFIX) and "bad" in n]
+        assert not [n for n in sys.modules if n.startswith(PREFIX + "bad_")]
 
     def test_syntax_error(self, project_dir):
         self.healthy(project_dir)
@@ -474,6 +474,7 @@ def test_anchored_native_function_lifetime_and_rollback(project_dir, mode):
 
 @pytest.mark.parametrize("failure", [ValueError, KeyboardInterrupt])
 def test_round3_anchored_partial_registration_rolls_back(project_dir, monkeypatch, failure):
+    project_dir = project_dir.resolve(strict=True)
     from tests.workflows.subprocess_support import selected
     from specify_cli.workflows._source_import import _finder
 
@@ -497,6 +498,7 @@ def test_round3_anchored_partial_registration_rolls_back(project_dir, monkeypatc
 
 
 def test_round3_function_root_file_is_error(project_dir):
+    project_dir = project_dir.resolve(strict=True)
     from tests.workflows.subprocess_support import selected
 
     root = functions_dir(project_dir)
@@ -532,3 +534,20 @@ def test_round6_ordinary_export_lookup(tmp_path, monkeypatch, number, chain):
 
     _round6_inspection(tmp_path, monkeypatch, kind="functions", number=number, chain=chain,
                        stage="export", fatal=False)
+
+
+@pytest.mark.parametrize("failure", [ValueError, KeyboardInterrupt])
+def test_round8_physical_partial_fixture(project_dir, monkeypatch, failure):
+    alias = project_dir.with_name(project_dir.name + "-alias")
+    from tests.workflows.subprocess_support import symlink_or_skip
+
+    symlink_or_skip(alias, project_dir, directory=True)
+    test_round3_anchored_partial_registration_rolls_back(alias, monkeypatch, failure)
+
+
+def test_round8_physical_root_file_fixture(project_dir):
+    alias = project_dir.with_name(project_dir.name + "-alias")
+    from tests.workflows.subprocess_support import symlink_or_skip
+
+    symlink_or_skip(alias, project_dir, directory=True)
+    test_round3_function_root_file_is_error(alias)

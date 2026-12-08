@@ -1,19 +1,19 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-11-16T00:00:00Z",
+  "updated_at": "2026-12-07T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/presets/catalog.community.json",
   "presets": {
     "a11y-governance": {
       "name": "A11Y Governance",
       "id": "a11y-governance",
-      "version": "0.4.6",
-      "description": "Adds accessibility (WCAG 2.2 AA), accessible text and JSON status parity, bilingual DE/EN delivery, CEFR-B2 readability, inclusive-content governance, didactic inline-code-comment review, and audit-ready Spec-Kit run evidence to Spec Kit.",
+      "version": "0.4.7",
+      "description": "Adds WCAG 2.2 AA governance, accessible text/JSON reviews, bilingual German/English delivery, CEFR B2 readability, and accessibility evidence templates to Spec Kit.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-a11y-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-a11y-governance/archive/refs/tags/v0.4.6.zip",
-      "sha256": "150cc5c1709d0bc6e9f682badb510922595cd784299ff3d9a9c17389919ec89f",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-a11y-governance/archive/refs/tags/v0.4.7.zip",
+      "sha256": "b36a394952cf78353febca1b86437f09a78ac582672ba4afb789a63428d1a631",
       "homepage": "https://github.com/hindermath/spec-kit-preset-a11y-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-a11y-governance/blob/v0.4.6/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-a11y-governance/blob/v0.4.7/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.0"
@@ -30,19 +30,19 @@
         "inclusion"
       ],
       "created_at": "2026-04-27T00:00:00Z",
-      "updated_at": "2026-11-02T00:00:00Z"
+      "updated_at": "2026-12-07T00:00:00Z"
     },
     "agent-parity-governance": {
       "name": "Agent Parity Governance",
       "id": "agent-parity-governance",
-      "version": "0.4.5",
-      "description": "Adds shared-guidance and generated-command parity, fleet-completion evidence, secret-free runner metadata, and traceable Spec Kit evidence across declared AI-agent surfaces.",
+      "version": "0.4.6",
+      "description": "Adds shared guidance and command parity, repository-fleet evidence, secret-free status metadata, and agent-neutral model-routing guidance across declared AI-agent integrations.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-agent-parity-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-agent-parity-governance/archive/refs/tags/v0.4.5.zip",
-      "sha256": "2c730ad78a0dcc03893523e417c37f0be93754f888efd85739ab12001eb4eb11",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-agent-parity-governance/archive/refs/tags/v0.4.6.zip",
+      "sha256": "f0bda68dfea8c8c4eab23fa8157aa6a783b6950ed1f657f4e2d928558081773d",
       "homepage": "https://github.com/hindermath/spec-kit-preset-agent-parity-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-agent-parity-governance/blob/v0.4.5/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-agent-parity-governance/blob/v0.4.6/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.0"
@@ -56,10 +56,10 @@
         "governance",
         "parity",
         "agent-guidance",
-        "multi-agent"
+        "model-routing"
       ],
       "created_at": "2026-04-27T00:00:00Z",
-      "updated_at": "2026-11-04T00:00:00Z"
+      "updated_at": "2026-12-07T00:00:00Z"
     },
     "agentstandards-gate": {
       "name": "Agentstandards Task Gate",
@@ -96,7 +96,7 @@
       "name": "AIDE In-Place Migration",
       "id": "aide-in-place",
       "version": "1.0.0",
-      "description": "Adapts the AIDE workflow for in-place technology migrations (X \u2192 Y pattern). Overrides vision, roadmap, progress, and work item commands with migration-specific guidance.",
+      "description": "Adapts the AIDE workflow for in-place technology migrations (X → Y pattern). Overrides vision, roadmap, progress, and work item commands with migration-specific guidance.",
       "author": "mnriem",
       "repository": "https://github.com/mnriem/spec-kit-presets",
       "download_url": "https://github.com/mnriem/spec-kit-presets/releases/download/aide-in-place-v1.0.0/aide-in-place.zip",
@@ -464,32 +464,31 @@
     "intake-authoring-governance": {
       "name": "Intake Authoring Governance",
       "id": "intake-authoring-governance",
-      "version": "0.3.12",
+      "version": "0.3.14",
       "description": "Governs traceable intake CRUD, language-aware requirements collections, bounded public HTTPS sources, and explicitly approved single or series authoring.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance/archive/refs/tags/v0.3.12.zip",
-      "sha256": "109aaa5f2014209695ef9ee3aa4529dfd8be6ea107f077249242ccf5a951bb81",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance/archive/refs/tags/v0.3.14.zip",
+      "sha256": "b70b73e6e096e2bb2e0ccfda63704938d4a9ec4ff815b134c8a892f302d5fc79",
       "homepage": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance/blob/v0.3.12/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance/blob/v0.3.14/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.3"
       },
       "provides": {
         "templates": 13,
-        "commands": 5,
-        "scripts": 9
+        "commands": 5
       },
       "tags": [
         "intake",
         "authoring",
         "requirements",
         "governance",
-        "provenance"
+        "spec-kit"
       ],
       "created_at": "2026-07-22T00:00:00Z",
-      "updated_at": "2026-11-10T00:00:00Z"
+      "updated_at": "2026-12-04T00:00:00Z"
     },
     "intake-review-governance": {
       "name": "Intake Review Governance",
@@ -673,32 +672,31 @@
     "model-routing-governance": {
       "name": "Model Routing Governance",
       "id": "model-routing-governance",
-      "version": "0.2.8",
+      "version": "0.2.9",
       "description": "Discovers harness-local models and maps provider-neutral Spec Kit roles to validated local runner profiles without storing credentials or machine-specific availability in Git.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-model-routing-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-model-routing-governance/archive/refs/tags/v0.2.8.zip",
-      "sha256": "8decfabfd2f59f3ddfa44e8e4744adafa3d04acda508c85dcfd4501d1b1489fb",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-model-routing-governance/archive/refs/tags/v0.2.9.zip",
+      "sha256": "c604067ece8e3473db442151f1e466da4475899aeaa65f20f4bd83164852ef11",
       "homepage": "https://github.com/hindermath/spec-kit-preset-model-routing-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-model-routing-governance/blob/v0.2.8/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-model-routing-governance/blob/v0.2.9/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.3"
       },
       "provides": {
         "templates": 4,
-        "commands": 2,
-        "scripts": 6
+        "commands": 2
       },
       "tags": [
         "model-routing",
         "agents",
         "governance",
         "provider-neutral",
-        "cross-platform"
+        "spec-kit"
       ],
       "created_at": "2026-08-10T00:00:00Z",
-      "updated_at": "2026-11-09T00:00:00Z"
+      "updated_at": "2026-12-07T00:00:00Z"
     },
     "multi-repo-branching": {
       "name": "Multi-Repo Branching",
@@ -851,13 +849,14 @@
     "parallel-autonomous-run-governance": {
       "name": "Parallel Autonomous Run Governance",
       "id": "parallel-autonomous-run-governance",
-      "version": "0.2.6",
+      "version": "0.2.13",
       "description": "Coordinates isolated autonomous campaigns and optionally gates worker scheduling on a current campaign intake review.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-parallel-autonomous-run-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-parallel-autonomous-run-governance/archive/refs/tags/v0.2.6.zip",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-parallel-autonomous-run-governance/archive/refs/tags/v0.2.13.zip",
+      "sha256": "aa841ce098ea93848e54446dd649bd747ef2f79ab98b4103efee5f71b68ab743",
       "homepage": "https://github.com/hindermath/spec-kit-preset-parallel-autonomous-run-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-parallel-autonomous-run-governance/blob/v0.2.6/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-parallel-autonomous-run-governance/blob/v0.2.13/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.3"
@@ -871,11 +870,11 @@
         "parallel",
         "autonomous",
         "governance",
-        "orchestration",
-        "model-routing"
+        "evidence",
+        "permissions"
       ],
       "created_at": "2026-07-22T00:00:00Z",
-      "updated_at": "2026-08-24T00:00:00Z"
+      "updated_at": "2026-11-22T00:00:00Z"
     },
     "pirate": {
       "name": "Pirate Speak (Full)",
@@ -905,22 +904,21 @@
     "project-statistics-governance": {
       "name": "Project Statistics Governance",
       "id": "project-statistics-governance",
-      "version": "0.1.0",
+      "version": "0.1.5",
       "description": "Reproducible Git-bound project transparency with offline measurements, explicit write authority and opt-in reference estimates; no AI productivity claims.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-project-statistics-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-project-statistics-governance/archive/refs/tags/v0.1.0.zip",
-      "sha256": "d8ad7d5eef920f50b629121b64ba8123c22ec4f6dadd14da5cd826d1c50f420a",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-project-statistics-governance/archive/refs/tags/v0.1.5.zip",
+      "sha256": "ef7a30c5aec0fe2bccc9f41d6e835de92eaf47db3898e96ad8d60c56f796edc5",
       "homepage": "https://github.com/hindermath/spec-kit-preset-project-statistics-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-project-statistics-governance/blob/main/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-project-statistics-governance/blob/v0.1.5/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.12.8"
       },
       "provides": {
         "templates": 4,
-        "commands": 3,
-        "scripts": 2
+        "commands": 3
       },
       "tags": [
         "project-statistics",
@@ -929,13 +927,13 @@
         "accessibility"
       ],
       "created_at": "2026-09-23T00:00:00Z",
-      "updated_at": "2026-09-23T00:00:00Z"
+      "updated_at": "2026-11-30T00:00:00Z"
     },
     "screenwriting": {
       "name": "Screenwriting",
       "id": "screenwriting",
       "version": "1.0.0",
-      "description": "Spec-Driven Development for screenwriting/scriptwriting/tutorials: feature films, television (pilot, episode, limited series), and stage plays. Adapts the Spec Kit workflow to screenplay craft \u2014 slug lines, action lines, act breaks, beat sheets, and industry-standard pitch documents replace prose fiction conventions. Supports three-act, Save the Cat, TV pilot, network episode, cable/streaming episode, and stage-play structural frameworks.",
+      "description": "Spec-Driven Development for screenwriting/scriptwriting/tutorials: feature films, television (pilot, episode, limited series), and stage plays. Adapts the Spec Kit workflow to screenplay craft — slug lines, action lines, act breaks, beat sheets, and industry-standard pitch documents replace prose fiction conventions. Supports three-act, Save the Cat, TV pilot, network episode, cable/streaming episode, and stage-play structural frameworks.",
       "author": "Andreas Daumann",
       "repository": "https://github.com/adaumann/speckit-preset-screenwriting",
       "download_url": "https://github.com/adaumann/speckit-preset-screenwriting/archive/refs/tags/v1.0.0.zip",
@@ -972,44 +970,43 @@
     "secure-development-assurance-governance": {
       "name": "Secure Development Assurance Governance",
       "id": "secure-development-assurance-governance",
-      "version": "0.1.8",
+      "version": "0.1.11",
       "description": "Validates project-owned secure-development manifest, version, normalized hash, checklist, review, risk, closure, and image-impact evidence without granting human approvals or certifications.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-secure-development-assurance-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-secure-development-assurance-governance/archive/refs/tags/v0.1.8.zip",
-      "sha256": "bce2969fa25b8753199ef40730037fedc7689971e6a54cc3a9da4ef0f64762dc",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-secure-development-assurance-governance/archive/refs/tags/v0.1.11.zip",
+      "sha256": "63a96da44f3095267e662b7ef37c9d407089c4b28242506c2308959f26837142",
       "homepage": "https://github.com/hindermath/spec-kit-preset-secure-development-assurance-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-secure-development-assurance-governance/blob/v0.1.8/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-secure-development-assurance-governance/blob/v0.1.11/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.3"
       },
       "provides": {
         "templates": 2,
-        "commands": 2,
-        "scripts": 2
+        "commands": 2
       },
       "tags": [
-        "security",
-        "governance",
+        "secure-development",
         "assurance",
+        "governance",
         "evidence",
-        "cross-platform"
+        "gsdb"
       ],
       "created_at": "2026-09-10T00:00:00Z",
-      "updated_at": "2026-10-27T00:00:00Z"
+      "updated_at": "2026-12-03T00:00:00Z"
     },
     "security-governance": {
       "name": "Security Governance",
       "id": "security-governance",
-      "version": "0.7.4",
+      "version": "0.7.5",
       "description": "Adds secure coding, memory-safe-language guidance, security-gate and supply-chain evidence, and scoped GDPR, NIS2, CRA, EU AI Act, and DORA screening to Spec Kit.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-security-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-security-governance/archive/refs/tags/v0.7.4.zip",
-      "sha256": "222697829118be22c6ddf6675852f1375dbb415061e5fe2fd31a5c82d65a5dcb",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-security-governance/archive/refs/tags/v0.7.5.zip",
+      "sha256": "fb5c61544be49cb8dfe3fe630594b5fef83e04888f3c458d3b0729fbacfa51ec",
       "homepage": "https://github.com/hindermath/spec-kit-preset-security-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-security-governance/blob/v0.7.4/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-security-governance/blob/v0.7.5/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.0"
@@ -1022,11 +1019,11 @@
         "security",
         "governance",
         "ssdf",
-        "sbom",
-        "regulatory"
+        "asvs",
+        "supply-chain"
       ],
       "created_at": "2026-04-27T00:00:00Z",
-      "updated_at": "2026-10-26T00:00:00Z"
+      "updated_at": "2026-12-01T00:00:00Z"
     },
     "sicario-core": {
       "name": "SicarioSpec Core",
@@ -1084,11 +1081,39 @@
       "created_at": "2026-10-02T00:00:00Z",
       "updated_at": "2026-10-02T00:00:00Z"
     },
+    "spec-review-layout": {
+      "name": "Spec Review Layout",
+      "id": "spec-review-layout",
+      "version": "0.6.1",
+      "description": "Lays out spec.md for review: an overview map with Mermaid diagrams, table-based scenarios and edge cases, and FRs with labeled sub-rules and condition tables.",
+      "author": "ryukirin",
+      "repository": "https://github.com/ryukirin/spec-kit-preset-review-layout",
+      "download_url": "https://github.com/ryukirin/spec-kit-preset-review-layout/archive/refs/tags/v0.6.1.zip",
+      "sha256": "6ad12363c4ca63c07810757ede543fbd08a31d58435a72c72fb786d775326637",
+      "homepage": "https://github.com/ryukirin/spec-kit-preset-review-layout",
+      "documentation": "https://github.com/ryukirin/spec-kit-preset-review-layout/blob/main/README.md",
+      "license": "MIT",
+      "requires": {
+        "speckit_version": ">=1.0.0"
+      },
+      "provides": {
+        "templates": 1,
+        "commands": 2
+      },
+      "tags": [
+        "spec",
+        "review",
+        "mermaid",
+        "tables"
+      ],
+      "created_at": "2026-11-19T00:00:00Z",
+      "updated_at": "2026-11-19T00:00:00Z"
+    },
     "spec2cloud": {
       "name": "Spec2Cloud",
       "id": "spec2cloud",
       "version": "1.1.0",
-      "description": "Spec-driven workflow tuned for shipping to Azure: spec \u2192 plan \u2192 tasks \u2192 implement \u2192 deploy.",
+      "description": "Spec-driven workflow tuned for shipping to Azure: spec → plan → tasks → implement → deploy.",
       "author": "Azure Samples",
       "repository": "https://github.com/Azure-Samples/Spec2Cloud",
       "download_url": "https://github.com/Azure-Samples/Spec2Cloud/releases/download/spec-kit-spec2cloud-v1.1.0/preset.zip",
@@ -1147,7 +1172,7 @@
       "id": "test-first-governance",
       "version": "1.3.0",
       "description": "Governs TDD with coverage-complete BDD/ATDD Gherkin scenarios, explicit suite ownership, professional test reports, traceability, and risk-based quality gates.",
-      "author": "Zolt\u00e1n Katona, PhD",
+      "author": "Zoltán Katona, PhD",
       "repository": "https://github.com/ka-zo/spec-kit-preset-test-first-governance",
       "download_url": "https://github.com/ka-zo/spec-kit-preset-test-first-governance/archive/refs/tags/1.3.0.zip",
       "homepage": "https://github.com/ka-zo/spec-kit-preset-test-first-governance",
@@ -1246,6 +1271,34 @@
       ],
       "created_at": "2026-05-27T00:00:00Z",
       "updated_at": "2026-06-30T00:00:00Z"
+    },
+    "zh-cn": {
+      "name": "简体中文",
+      "id": "zh-cn",
+      "version": "0.0.4",
+      "description": "Localizes Spec Kit templates and workflow output to Simplified Chinese while preserving machine-readable identifiers and workflow formats.",
+      "author": "lin52025iq",
+      "repository": "https://github.com/lin52025iq/spec-kit-preset-zh-cn",
+      "download_url": "https://github.com/lin52025iq/spec-kit-preset-zh-cn/releases/download/v0.0.4/latest.zip",
+      "sha256": "57d2139de23ad16768b42e465ff696aeccb0a2420f8a64cd6334442f460575d4",
+      "homepage": "https://github.com/lin52025iq/spec-kit-preset-zh-cn",
+      "documentation": "https://github.com/lin52025iq/spec-kit-preset-zh-cn/blob/abd53c14d57d26906d354b31ff268aefefef9541/README.md",
+      "license": "MIT",
+      "requires": {
+        "speckit_version": ">=1.4.6"
+      },
+      "provides": {
+        "templates": 5,
+        "commands": 9
+      },
+      "tags": [
+        "localization",
+        "chinese",
+        "zh-cn",
+        "i18n"
+      ],
+      "created_at": "2026-12-07T00:00:00Z",
+      "updated_at": "2026-12-07T00:00:00Z"
     }
   }
 }

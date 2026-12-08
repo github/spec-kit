@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 import threading
 
-from ._source_read import _descriptor_exhausted, components
+from ._source_read import _descriptor_exhausted, components, filesystem_components
 
 
 class _Namespace:
@@ -24,8 +24,8 @@ class _Namespace:
         self.lock = threading.RLock()
         self.closed = False
 
-    def directory(self, parts):
-        parts = components(parts)
+    def directory(self, parts, *, filesystem=False):
+        parts = (filesystem_components if filesystem else components)(parts)
         with self.lock:
             if self.closed:
                 raise ImportError("Source namespace is closed")
@@ -33,7 +33,11 @@ class _Namespace:
             for name in parts:
                 child = (*prefix, name)
                 if child not in self.dirs:
-                    self.dirs[child] = self.dirs[prefix].child(name)
+                    self.dirs[child] = (
+                        self.dirs[prefix].child(name, filesystem=True)
+                        if filesystem
+                        else self.dirs[prefix].child(name)
+                    )
                 prefix = child
             return self.dirs[parts].fork()
 
@@ -47,7 +51,7 @@ class _Namespace:
 
 class Resource(importlib.resources.abc.Traversable):
     def __init__(self, namespace, parts=()):
-        self.namespace, self.parts = namespace, components(parts)
+        self.namespace, self.parts = namespace, filesystem_components(parts)
 
     @property
     def name(self):
@@ -63,10 +67,12 @@ class Resource(importlib.resources.abc.Traversable):
     def _kind(self):
         try:
             if not self.parts:
-                with self.namespace.directory(()) as directory:
+                with self.namespace.directory((), filesystem=True) as directory:
                     return directory.kind()
-            with self.namespace.directory(self.parts[:-1]) as directory:
-                return directory.kind(self.parts[-1])
+            with self.namespace.directory(
+                self.parts[:-1], filesystem=True
+            ) as directory:
+                return directory.leaf_kind(self.parts[-1])
         except (FileNotFoundError, NotADirectoryError) as exc:
             if _descriptor_exhausted(exc):
                 raise
@@ -79,14 +85,14 @@ class Resource(importlib.resources.abc.Traversable):
         return self._kind() == "file"
 
     def iterdir(self):
-        with self.namespace.directory(self.parts) as directory:
+        with self.namespace.directory(self.parts, filesystem=True) as directory:
             names = directory.entries()
         return iter(self.joinpath(name) for name in names)
 
     def joinpath(self, *descendants):
         parts = self.parts
         for descendant in descendants:
-            parts += components(str(descendant).split("/"))
+            parts += filesystem_components(str(descendant).split("/"))
         return Resource(self.namespace, parts)
 
     def open(self, mode="r", *args, **kwargs):
@@ -97,8 +103,8 @@ class Resource(importlib.resources.abc.Traversable):
             raise ValueError(f"Invalid resource read mode: {mode!r}")
         if not self.parts:
             raise IsADirectoryError(self.path)
-        with self.namespace.directory(self.parts[:-1]) as directory:
-            data = directory.read_bytes(self.parts[-1])
+        with self.namespace.directory(self.parts[:-1], filesystem=True) as directory:
+            data = directory.read_bytes(self.parts[-1], filesystem=True)
         stream = io.BytesIO(data)
         if "b" in mode:
             if args or kwargs:
@@ -153,9 +159,9 @@ class _Loader(importlib.abc.Loader):
 
     def get_data(self, path):
         parts = Path(path).relative_to(self.namespace.path).parts
-        components(parts)
-        with self.namespace.directory(parts[:-1]) as directory:
-            return directory.read_bytes(parts[-1])
+        filesystem_components(parts)
+        with self.namespace.directory(parts[:-1], filesystem=True) as directory:
+            return directory.read_bytes(parts[-1], filesystem=True)
 
     def get_resource_reader(self, fullname):
         return _Resources(self.namespace, self.parts) if self.package else None

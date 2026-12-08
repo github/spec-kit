@@ -26,8 +26,11 @@ def test_resource_predicates_missing_ancestors_and_lifetime(tmp_path):
             assert not path.is_file() and not path.is_dir()
             with pytest.raises((FileNotFoundError, NotADirectoryError)):
                 path.read_bytes()
-        with pytest.raises(ValueError):
-            resource / "bad:name"
+        if os.name == "nt":
+            with pytest.raises(ValueError):
+                resource / "bad:name"
+        else:
+            assert not (resource / "bad:name").is_file()
     finally:
         namespace.close()
     with pytest.raises(ImportError, match="closed"):
@@ -75,6 +78,24 @@ def test_reads_selected_directory_and_rejects_closed_reader(tmp_path):
 def test_source_component_refusal(tmp_path, parts):
     with selected(tmp_path) as reader, pytest.raises(ValueError):
         reader.read_bytes(parts)
+
+
+def test_strict_read_bytes_preserves_positional_descend(tmp_path, monkeypatch):
+    from specify_cli.workflows._source_read import SourceDir
+
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested/value").write_bytes(b"strict")
+    original = SourceDir.descend
+    calls = []
+
+    def descend(reader, parts):
+        calls.append(parts)
+        return original(reader, parts)
+
+    monkeypatch.setattr(SourceDir, "descend", descend)
+    with selected(tmp_path) as reader:
+        assert reader.read_bytes(("nested", "value")) == b"strict"
+    assert calls == [("nested",)]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink/FIFO negative")
@@ -1428,3 +1449,107 @@ def _round6_inspection(tmp_path, monkeypatch, *, kind="steps", number=24, chain=
             assert len(opened) == len(closed) and set(opened) == set(closed)
         assert set(_finder.namespaces) == namespaces
         assert "owned_value" not in registry
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX filesystem resource names")
+@pytest.mark.parametrize("name", ["colon:data", "back\\slash"])
+def test_round8_resource_native_traversal(tmp_path, name):
+    from specify_cli.workflows import _import_package, _drop_modules
+    from specify_cli.workflows._source_import import _finder
+
+    (tmp_path / "__init__.py").write_text("")
+    (tmp_path / name).mkdir()
+    (tmp_path / name / name).write_text("native")
+    namespace = "_round8_resource"
+    try:
+        with selected(tmp_path) as reader:
+            module = _import_package(namespace, tmp_path, _source=reader)
+        root = resources.files(module)
+        directory = root / name
+        assert directory.is_dir()
+        assert name in {p.name for p in root.iterdir()}
+        leaf = root.joinpath(name + "/" + name)
+        assert leaf.is_file() and leaf.read_bytes() == b"native"
+        assert leaf.read_text() == "native"
+        with leaf.open() as stream:
+            assert stream.read() == "native"
+        assert module.__loader__.get_data(str(tmp_path / name / name)) == b"native"
+        # A resource-populated cache must not grant module-name authority.
+        with pytest.raises(ValueError):
+            _finder.namespaces[namespace].directory((name,))
+        old = tmp_path.with_name(tmp_path.name + "-retained")
+        tmp_path.rename(old)
+        tmp_path.mkdir()
+        assert leaf.read_bytes() == b"native"
+    finally:
+        _drop_modules({namespace})
+    with pytest.raises(ImportError, match="closed"):
+        leaf.read_bytes()
+
+
+@pytest.mark.parametrize("surface", ["overlay", "base"])
+@pytest.mark.parametrize("entry", ["collect", "resolve"])
+def test_round8_anchored_context(tmp_path, surface, entry):
+    from specify_cli.workflows.overlay.layer_sources import (
+        BaseWorkflowSource, ProjectOverlaySource, OverlayLoadError,
+    )
+    from specify_cli.workflows.overlay.resolver import WorkflowResolver
+    from tests.workflows.subprocess_support import symlink_or_skip
+
+    base = tmp_path / ".specify/workflows/demo/workflow.yml"
+    base.parent.mkdir(parents=True)
+    base.write_text("workflow: {id: demo}\nsteps: []\n")
+    path = base if surface == "base" else tmp_path / ".specify/workflows/overlays/demo/test.yml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    target = tmp_path / "target"
+    target.write_text("id: test\nextends: demo\nedits: []\n")
+    if path == base:
+        base.unlink()
+    symlink_or_skip(path, target)
+    with selected(tmp_path) as reader:
+        source = (BaseWorkflowSource if surface == "base" else ProjectOverlaySource)(tmp_path, _source=reader)
+        resolver = WorkflowResolver(tmp_path, _source=reader)
+        with pytest.raises(OverlayLoadError) as caught:
+            source.collect("demo") if entry == "collect" else resolver.resolve("demo")
+        assert caught.value.path == path
+        assert isinstance(caught.value.__cause__, OSError)
+
+
+@pytest.mark.parametrize("method", ["descend", "entries", "leaf_kind", "read_leaf_text", "read_text"])
+@pytest.mark.parametrize("number", [23, 24])
+@pytest.mark.parametrize("wrapper", ["direct", "missing", "permission", "cycle", "context", "subclass"])
+def test_round8_anchored_exhaustion(tmp_path, monkeypatch, method, number, wrapper):
+    from specify_cli.workflows._source_read import SourceDir
+    from specify_cli.workflows.overlay.resolver import WorkflowResolver
+
+    base = tmp_path / ".specify/workflows/demo/workflow.yml"
+    base.parent.mkdir(parents=True)
+    base.write_text("workflow: {id: demo}\nsteps: []\n")
+    overlay = tmp_path / ".specify/workflows/overlays/demo/test.yml"
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text("id: test\nextends: demo\nenabled: false\nedits: []\n")
+    fatal = OSError(number, "exhausted")
+    error = fatal
+    if wrapper != "direct":
+        error = (FileNotFoundError if wrapper == "missing" else PermissionError)("wrapped")
+        error.__cause__ = fatal
+        error.__suppress_context__ = True
+        if wrapper == "cycle":
+            fatal.__context__ = error
+    if wrapper == "context":
+        error.__cause__ = None
+        error.__context__ = fatal
+    elif wrapper == "subclass":
+        error = FileNotFoundError(number, "exhausted subclass")
+    original = getattr(SourceDir, method)
+
+    def fail(*args, **kwargs):
+        raise error
+    with selected(tmp_path) as reader:
+        with monkeypatch.context() as patch:
+            patch.setattr(SourceDir, method, fail)
+            with pytest.raises(OSError) as caught:
+                WorkflowResolver(tmp_path, _source=reader).resolve("demo")
+            assert caught.value is error
+        assert getattr(SourceDir, method) is original
+        assert WorkflowResolver(tmp_path, _source=reader).resolve("demo").id == "demo"

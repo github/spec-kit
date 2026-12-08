@@ -69,11 +69,14 @@ specify init --here --force --integration copilot
 # Use PowerShell scripts (Windows/cross-platform)
 specify init my-project --integration copilot --script ps
 
-# Install a preset during initialization
-specify init my-project --integration copilot --preset compliance
+# Install the bundled lean preset during initialization
+specify init my-project --integration copilot --preset lean
 ```
 
 ### Environment Variables
+
+For variables used by other parts of Specify, see the
+[environment variables reference](../env-vars.md).
 
 | Variable          | Description                                                              |
 | ----------------- | ------------------------------------------------------------------------ |
