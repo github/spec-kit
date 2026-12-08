@@ -391,6 +391,13 @@ class FileHelper:
         if not stat.S_ISDIR(path.stat().st_mode):
             raise NotADirectoryError(path)
 
+    def regular_file_exists(self, path: Path | str) -> bool:
+        """Check for a regular file under the configured containment policy."""
+        try:
+            return stat.S_ISREG(self._path(path).stat().st_mode)
+        except FileNotFoundError:
+            return False
+
     def directory_exists(self, path: Path | str) -> bool:
         """Return False for absence only; reject wrong types and forbidden paths."""
         try:

@@ -3324,11 +3324,12 @@ class TestWrapStrategy:
     [
         ("claude", True, ".claude/skills/speckit-res-run/SKILL.md"),
         ("codex", False, ".agents/skills/speckit-res-run/SKILL.md"),
+        ("copilot", True, ".github/skills/speckit-res-run/SKILL.md"),
         ("copilot", False, ".github/agents/speckit.res.run.agent.md"),
     ],
 )
 def test_preset_composes_extension_copy_mode_command(
-    project_dir, temp_dir, agent, mode, artifact, strategy,
+    project_dir, temp_dir, agent, mode, artifact, strategy, monkeypatch,
 ):
     from specify_cli.extensions import ExtensionManager
 
@@ -3336,7 +3337,8 @@ def test_preset_composes_extension_copy_mode_command(
         json.dumps({"ai": agent, "ai_skills": mode, "script": "sh"})
     )
     output = project_dir / artifact
-    output.parent.mkdir(parents=True, exist_ok=True)
+    agent_dir = output.parent.parent if output.name == "SKILL.md" else output.parent
+    agent_dir.mkdir(parents=True, exist_ok=True)
     ext = temp_dir / "resource-ext"
     for folder in ("commands", "references", "scripts"):
         (ext / folder).mkdir(parents=True)
@@ -3358,7 +3360,7 @@ def test_preset_composes_extension_copy_mode_command(
     ExtensionManager(project_dir).install_from_directory(ext, "0.1.0")
     assert output.is_file()
     legacy = output.parent.parent / "speckit.res.run" / "SKILL.md"
-    if output.name == "SKILL.md":
+    if output.name == "SKILL.md" and strategy != "append":
         legacy.parent.mkdir()
         legacy.write_text("---\ndescription: Legacy skill\n---\n\nLegacy content.\n")
 
@@ -3377,6 +3379,18 @@ def test_preset_composes_extension_copy_mode_command(
             "file": "commands/run.md", "aliases": ["speckit.res.alias"], "strategy": strategy,
         }]},
     }))
+    missing = output.name == "SKILL.md" and strategy == "append"
+    if missing:
+        import shutil
+        shutil.rmtree(output.parent)
+    if agent == "codex":
+        from specify_cli.integrations import get_integration
+        integration = get_integration(agent)
+        transform = integration.process_registered_command
+        def mark(frontmatter, body, **kwargs):
+            fm, result = transform(frontmatter, body, **kwargs)
+            return fm, result.replace("Overlay text.", "Overlay text. Transformed.")
+        monkeypatch.setattr(integration, "process_registered_command", mark)
     manager = PresetManager(project_dir)
     manager.install_from_directory(preset, "0.1.0")
 
@@ -3384,7 +3398,12 @@ def test_preset_composes_extension_copy_mode_command(
     assert "Overlay text." in content
     assert "See .specify/scripts/project.sh." in content
     assert (content.index("Overlay text.") < content.index("Read ")) == (strategy == "prepend")
-    if output.name == "SKILL.md":
+    if agent == "codex":
+        assert "Transformed." in content
+    if missing:
+        assert "Read .specify/extensions/res/references/r.md" in content
+        assert not (output.parent / "references/r.md").exists()
+    elif output.name == "SKILL.md":
         assert "Read references/r.md and run scripts/run.sh --json." in content
         assert (output.parent / "references/r.md").read_text() == "resource"
         assert (output.parent / "scripts/run.sh").read_text() == "#!/bin/sh\n"

@@ -850,7 +850,7 @@ class _PresetSkillMethods:
             # Command mode caches its own rendering under .composed. For
             # copy-mode skills, compose from the sources so paths in the
             # extension base still refer to the files copied beside SKILL.md.
-            content, base_aliases = resolver.resolve_copy_mode_skill(cmd_name, preset_dir)
+            content, base_aliases, resources = resolver.resolve_copy_mode_skill(cmd_name, preset_dir)
             copy_mode = content is not None
             copy_targets = {skill_name}
             if copy_mode and agent_config.get("extension") == "/SKILL.md":
@@ -917,7 +917,12 @@ class _PresetSkillMethods:
                 ):
                     continue
                 copy_target = copy_mode and target_skill_name in copy_targets
+                if copy_target:
+                    with FileHelper(skill_subdir) as files:
+                        copy_target = all(files.regular_file_exists(resource) for resource in resources)
                 if copy_mode and not copy_target:
+                    if legacy_content is None:
+                        legacy_content = resolver.resolve_content(cmd_name, "command")
                     if legacy_content is None:
                         continue
                     frontmatter, body = registrar.parse_frontmatter(legacy_content)
@@ -930,6 +935,10 @@ class _PresetSkillMethods:
                         if key not in frontmatter and key in core_frontmatter:
                             frontmatter[key] = core_frontmatter[key]
 
+                if agent_config.get("extension") == "/SKILL.md" and integration is not None:
+                    frontmatter, body = integration.process_registered_command(
+                        dict(frontmatter), body, source_id=manifest.id
+                    )
                 original_desc = frontmatter.get("description", "")
                 enhanced_desc = original_desc or SKILL_DESCRIPTIONS.get(
                     short_name,
