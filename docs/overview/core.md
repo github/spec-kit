@@ -128,11 +128,17 @@ script variants.
 specify check
 ```
 
-Checks that CLI-based AI coding agents are available on your system. IDE-based agents are skipped since they don't require a CLI tool.
+Reports which coding-agent tools are available. For an installed external
+integration, it checks the tools marked as required in the integration
+descriptor, even if the integration itself does not require an agent CLI.
+The scan reports missing tools in the output and exits successfully when it
+completes.
 
-Installed project integrations are included when available. Any present
-filesystem policy at the selected project boundary must be valid; a projectless
-cwd remains supported without configuration.
+Run the command from the directory containing `.specify/` or set
+`SPECIFY_INIT_DIR` to that directory to include its installed integrations.
+The default scope is the current directory. Outside a project, the command
+still checks built-in tools. Any filesystem policy at the selected project
+root must be valid.
 
 This command stays offline. If a command behaves like an older Spec Kit version or an expected CLI feature is missing, run `specify self check` to check whether your local CLI is behind the latest release.
 
