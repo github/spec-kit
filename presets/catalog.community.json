@@ -329,7 +329,7 @@
         "speckit_version": ">=0.8.0"
       },
       "provides": {
-        "templates": 4,
+        "templates": 9,
         "commands": 3
       },
       "tags": [
