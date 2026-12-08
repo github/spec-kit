@@ -304,3 +304,30 @@ def test_event_check_never_executes_untrusted_repo_hook_binary_on_windows(
     human = CliRunner().invoke(app, ["event", "check", "--integration", "claude"])
     assert human.exit_code == 0, human.output
     assert "[venv, unverified]" in human.output
+
+
+def test_event_check_skips_non_list_toml_hooks_value(tmp_path, monkeypatch):
+    """Valid TOML with `hooks = false` inside a hook group does not raise TypeError."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SPECIFY_INIT_DIR", raising=False)
+    monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+    monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: "/usr/bin/python3" if name == "python3" else None)
+
+    (tmp_path / ".specify").mkdir(parents=True)
+    (tmp_path / ".specify" / "events.py").write_text("", encoding="utf-8")
+    codex_cfg = tmp_path / ".codex" / "config.toml"
+    codex_cfg.parent.mkdir(parents=True)
+    codex_cfg.write_text(
+        "[[hooks.PreToolUse]]\n"
+        'matcher = "*"\n'
+        "hooks = false\n",
+        encoding="utf-8",
+    )
+
+    res = CliRunner().invoke(
+        app, ["event", "check", "--integration", "codex", "--json"]
+    )
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.output)
+    assert payload["ok"] is True
+    assert payload["integrations"][0]["hooks_installed"] is False

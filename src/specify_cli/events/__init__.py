@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any
@@ -465,15 +466,17 @@ import * as path from 'path';
 // process.cwd() — OpenCode may be launched from a parent directory or host
 // another workspace, in which case process.cwd() points at the wrong project.
 let DISPATCHER = '';
+let PROJECT_DIR = '';
 let INTERPRETER = '';
 let INTERPRETER_ARGS: string[] = [];
 
-function canImportSpecifyCli(py: string): boolean {{
+function canImportSpecifyCli(py: string, cwd: string): boolean {{
   // R2: a project-local venv commonly lacks Spec Kit (installed globally or
   // via uv tool). Probe the interpreter can import specify_cli before
   // selecting it, so an unrelated venv doesn't shadow the PATH fallback.
   try {{
     execFileSync(py, ['-c', 'import specify_cli'], {{
+      cwd,
       stdio: ['ignore', 'ignore', 'ignore'],
       timeout: 10000,
     }});
@@ -483,9 +486,10 @@ function canImportSpecifyCli(py: string): boolean {{
   }}
 }}
 
-function canRunPython(cmd: string, prefixArgs: string[] = []): boolean {{
+function canRunPython(cmd: string, prefixArgs: string[] = [], cwd?: string): boolean {{
   try {{
     execFileSync(cmd, [...prefixArgs, '-I', '-S', '-c', 'pass'], {{
+      cwd,
       stdio: ['ignore', 'ignore', 'ignore'],
       timeout: 10000,
     }});
@@ -496,6 +500,7 @@ function canRunPython(cmd: string, prefixArgs: string[] = []): boolean {{
 }}
 
 function resolveDispatcher(directory: string): void {{
+  PROJECT_DIR = directory;
   DISPATCHER = path.join(directory, '.specify', 'events.py');
   INTERPRETER_ARGS = [];
   // Prefer a project-local venv interpreter that can import specify_cli (R2),
@@ -504,11 +509,11 @@ function resolveDispatcher(directory: string): void {{
   const fs = require('fs');
   const venvPy = path.join(directory, '.venv', 'bin', 'python');
   const venvWin = path.join(directory, '.venv', 'Scripts', 'python.exe');
-  if (fs.existsSync(venvPy) && canImportSpecifyCli(venvPy)) {{
+  if (fs.existsSync(venvPy) && canImportSpecifyCli(venvPy, directory)) {{
     INTERPRETER = venvPy;
     return;
   }}
-  if (fs.existsSync(venvWin) && canImportSpecifyCli(venvWin)) {{
+  if (fs.existsSync(venvWin) && canImportSpecifyCli(venvWin, directory)) {{
     INTERPRETER = venvWin;
     return;
   }}
@@ -516,17 +521,17 @@ function resolveDispatcher(directory: string): void {{
     ? [['python', []], ['py', ['-3']]]
     : [['python3', []], ['python', []]];
   for (const [cmd, args] of candidates) {{
-    if (canRunPython(cmd, args)) {{
+    if (canRunPython(cmd, args, directory)) {{
       INTERPRETER = cmd;
       INTERPRETER_ARGS = args;
       return;
     }}
   }}
-  if (fs.existsSync(venvPy) && canRunPython(venvPy)) {{
+  if (fs.existsSync(venvPy) && canRunPython(venvPy, [], directory)) {{
     INTERPRETER = venvPy;
     return;
   }}
-  if (fs.existsSync(venvWin) && canRunPython(venvWin)) {{
+  if (fs.existsSync(venvWin) && canRunPython(venvWin, [], directory)) {{
     INTERPRETER = venvWin;
     return;
   }}
@@ -545,6 +550,7 @@ function runEvent(command: string, event: string, input: any, output: any, timeo
     // chat.message) can push it into their outputs; stderr stays inherited so
     // dispatcher errors remain visible (C11).
     return execFileSync(INTERPRETER, [...INTERPRETER_ARGS, DISPATCHER, command, event, String(timeoutSec)], {{
+      cwd: PROJECT_DIR || undefined,
       input: JSON.stringify({{ input, output }}),
       stdio: ['pipe', 'pipe', 'inherit'],
       encoding: 'utf-8',
@@ -1332,8 +1338,6 @@ def _which_in_project(command: str, project_root: Path | None) -> str | None:
     raw_path = os.environ.get("PATH")
     if raw_path is None:
         raw_path = os.defpath
-    if not raw_path:
-        return None
     base = project_root if project_root is not None else Path.cwd()
     resolved_dirs: list[str] = []
     for entry in raw_path.split(os.pathsep):
@@ -2185,6 +2189,13 @@ def _collect_installed_hook_commands(
     if raw_text is None:
         return []
 
+    canonical_to_native = getattr(integration, "CANONICAL_TO_NATIVE", None)
+    recognized_events = (
+        set(canonical_to_native.values())
+        if isinstance(canonical_to_native, Mapping) and canonical_to_native
+        else None
+    )
+
     if fmt in ("json-nested", "json-flat", "copilot-json", "json-root-nested"):
         try:
             data = json.loads(raw_text)
@@ -2192,11 +2203,13 @@ def _collect_installed_hook_commands(
             return []
         if not isinstance(data, dict):
             return []
-        groups = data.values() if fmt == "json-root-nested" else (
-            data.get("hooks", {}).values() if isinstance(data.get("hooks"), dict) else ()
-        )
+        event_map = data if fmt == "json-root-nested" else data.get("hooks", {})
+        if not isinstance(event_map, dict):
+            return []
         commands: list[str] = []
-        for entries in groups:
+        for event_name, entries in event_map.items():
+            if recognized_events is not None and event_name not in recognized_events:
+                continue
             if not isinstance(entries, list):
                 continue
             for entry in entries:
@@ -2228,13 +2241,18 @@ def _collect_installed_hook_commands(
         if not isinstance(hooks_table, dict):
             return []
         commands = []
-        for groups in hooks_table.values():
+        for event_name, groups in hooks_table.items():
+            if recognized_events is not None and event_name not in recognized_events:
+                continue
             if not isinstance(groups, list):
                 continue
             for group in groups:
                 if not isinstance(group, dict):
                     continue
-                for item in group.get("hooks", []):
+                hooks = group.get("hooks", [])
+                if not isinstance(hooks, list):
+                    continue
+                for item in hooks:
                     if isinstance(item, dict) and item.get("speckit_marker") is True:
                         cmd = item.get("command")
                         if isinstance(cmd, str):
@@ -2255,6 +2273,7 @@ def _collect_installed_hook_commands(
             if isinstance(item, dict)
             and item.get("speckit_marker") is True
             and isinstance(item.get("command"), str)
+            and (recognized_events is None or item.get("type") in recognized_events)
         ]
 
     return []

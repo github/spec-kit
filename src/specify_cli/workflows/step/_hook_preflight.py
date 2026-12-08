@@ -51,6 +51,8 @@ def check_step_hook_interpreter(
     config: Mapping[str, Any] | None,
     integration: IntegrationBase,
     project_root: Path | None,
+    *,
+    allow_probe_untrusted: bool = False,
 ) -> HookInterpreterStatus | None:
     """Run the hook-interpreter pre-flight check before spawning an agent CLI.
 
@@ -59,13 +61,11 @@ def check_step_hook_interpreter(
     confirmed, and raises :class:`HookInterpreterError` with an actionable
     remediation message when no runnable interpreter can be resolved.
 
-    Because this gate runs immediately before an explicitly authorized workflow
-    CLI dispatch, it enables ``allow_probe_untrusted=True`` **only** when the
-    project actually has installed Specify hooks that the agent CLI is about to
-    execute. When a step declares ``additional_context`` without any installed
-    hooks, pre-flight still validates interpreter availability statically
-    (``allow_probe_untrusted=False``) so an untrusted project ``.venv`` binary
-    is never executed.
+    Project-controlled hook files never authorize executing untrusted project
+    binaries on their own; untrusted probing runs only when the caller supplies
+    an explicit trusted execution decision (``allow_probe_untrusted=True``)
+    and the integration has recognized hooks installed. Otherwise, pre-flight
+    retains static checks for project-local interpreters.
     """
     if not integration.supports_events():
         return None
@@ -78,7 +78,7 @@ def check_step_hook_interpreter(
         integration,
         target_root,
         required=explicit,
-        allow_probe_untrusted=has_installed,
+        allow_probe_untrusted=allow_probe_untrusted and has_installed,
     )
 
 

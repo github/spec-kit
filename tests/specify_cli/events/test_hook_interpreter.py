@@ -1757,3 +1757,113 @@ class TestSecurityAndCrossPlatformEdgeCases:
         assert oc_status.available is True
         assert oc_status.verified is True
         assert oc_status.resolution_kind == "venv"
+
+    def test_opencode_ts_plugin_passes_project_directory_as_cwd(self, tmp_path):
+        """Generated OpenCode TS plugin passes project directory as cwd to probes and runEvent."""
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        manifest.record_file = MagicMock()
+        manifest.record_existing = MagicMock()
+        install_integration_events(
+            OpencodeIntegration(),
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        content = (tmp_path / ".opencode/plugin/speckit-events.ts").read_text(
+            encoding="utf-8"
+        )
+        assert "let PROJECT_DIR = '';" in content
+        assert "PROJECT_DIR = directory;" in content
+        assert "canImportSpecifyCli(venvPy, directory)" in content
+        assert "canRunPython(cmd, args, directory)" in content
+        assert "cwd," in content or "cwd: cwd" in content
+        assert "cwd: PROJECT_DIR || undefined," in content
+
+    def test_empty_posix_path_searches_project_root(self, tmp_path, monkeypatch):
+        """Explicitly empty POSIX PATH='' searches working directory/project_root."""
+        if os.name == "nt":
+            pytest.skip("POSIX PATH='' semantics require a non-Windows host")
+
+        proj = tmp_path / "project"
+        proj.mkdir()
+        _write_exec_shim(
+            proj / "python3",
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+        )
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr("specify_cli.events._is_windows", lambda: False)
+        monkeypatch.setenv("PATH", "")
+
+        static_status = check_hook_interpreter("python3", proj)
+        assert static_status.available is True
+        assert static_status.verified is False
+        assert static_status.resolved_path == str(proj.resolve() / "python3")
+
+        probed_status = check_hook_interpreter(
+            "python3", proj, allow_probe_untrusted=True
+        )
+        assert probed_status.available is True
+        assert probed_status.verified is True
+        assert probed_status.resolved_path == str(proj.resolve() / "python3")
+
+    def test_path_symlink_into_project_and_resolve_error_fail_closed(
+        self, tmp_path, monkeypatch
+    ):
+        """External PATH symlinks into project_root and resolve() failures never probe untrusted binaries."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        proj = tmp_path / "project"
+        proj.mkdir()
+        ext_bin = tmp_path / "ext_bin"
+        ext_bin.mkdir()
+
+        marker = tmp_path / "symlink_canary.marker"
+        target_py = proj / ".venv" / "bin" / "python"
+        _write_exec_shim(
+            target_py,
+            f"#!/bin/sh\necho executed > {shlex.quote(str(marker))}\nexit 0\n",
+        )
+        link_py = ext_bin / "python3"
+        try:
+            link_py.symlink_to(target_py)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"Symlinks unavailable: {exc}")
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr("specify_cli.events._is_windows", lambda: False)
+        monkeypatch.setenv("PATH", str(ext_bin))
+
+        # 1. External PATH symlink pointing into project_root must stay static (unverified).
+        symlink_status = check_hook_interpreter("python3", proj)
+        assert symlink_status.available is True
+        assert symlink_status.verified is False
+        assert not marker.exists()
+
+        # 2. Path.resolve raising OSError or RuntimeError fails closed (no probe).
+        ext_py = ext_bin / "python"
+        ext_marker = tmp_path / "resolve_error_canary.marker"
+        _write_exec_shim(
+            ext_py,
+            f"#!/bin/sh\necho executed > {shlex.quote(str(ext_marker))}\nexit 0\n",
+        )
+
+        def _raise_oserror(self, *args, **kwargs):
+            raise OSError("resolve failed")
+
+        monkeypatch.setattr(Path, "resolve", _raise_oserror)
+        oserr_status = check_hook_interpreter("python", proj)
+        assert oserr_status.available is True
+        assert oserr_status.verified is False
+        assert not ext_marker.exists()
+
+        def _raise_runtime_error(self, *args, **kwargs):
+            raise RuntimeError("symlink loop")
+
+        monkeypatch.setattr(Path, "resolve", _raise_runtime_error)
+        rterr_status = check_hook_interpreter("python", proj)
+        assert rterr_status.available is True
+        assert rterr_status.verified is False
+        assert not ext_marker.exists()

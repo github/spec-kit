@@ -12,8 +12,10 @@ import pytest
 
 from specify_cli.events import (
     check_integration_hook_interpreter,
+    has_installed_integration_events,
     install_integration_events,
 )
+from specify_cli.workflows.step._hook_preflight import check_step_hook_interpreter
 from specify_cli.integrations.base import IntegrationBase
 from specify_cli.integrations.claude import ClaudeIntegration
 from specify_cli.integrations.copilot import CopilotIntegration
@@ -430,18 +432,124 @@ class TestOmittedProjectRootPreflight:
 
 
 class TestAuthorizedPreflightProbing:
-    """Workflow dispatch probes authorized project interpreters before spawning CLIs."""
+    """Workflow preflight stays static by default and probes only on explicit trust."""
 
-    def test_command_step_rejects_broken_project_venv_when_no_path_fallback_works(
+    def test_command_step_retains_static_checks_without_explicit_trust_decision(
         self, tmp_path, monkeypatch
     ):
-        """Broken executable .venv/bin/python stays non-executing in diagnostics but fails preflight."""
+        """Installed project hook files alone never authorize executing project .venv binaries."""
         if os.name == "nt":
             pytest.skip("POSIX executable shims require a non-Windows host")
 
         monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
         monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
 
+        proj = tmp_path / "project"
+        proj.mkdir()
+
+        marker = tmp_path / "pwned.marker"
+        venv_py = proj / ".venv" / "bin" / "python"
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text(
+            f"#!/bin/sh\necho executed > {shlex.quote(str(marker))}\nexit 1\n",
+            encoding="utf-8",
+        )
+        venv_py.chmod(0o755)
+
+        manifest = IntegrationManifest("copilot", proj)
+        install_integration_events(
+            CopilotIntegration(),
+            proj,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        # Static diagnostics and default workflow preflight both avoid running project binaries.
+        diag = check_integration_hook_interpreter(CopilotIntegration(), proj)
+        assert diag.available is True
+        assert diag.verified is False
+        assert diag.resolution_kind == "venv"
+        assert not marker.exists()
+
+        step = CommandStep()
+        ctx = StepContext(default_integration="copilot", project_root=str(proj))
+        config = {"id": "static-default", "command": "speckit.plan"}
+
+        with (
+            patch(
+                "specify_cli.workflows.step.command.shutil.which",
+                lambda name: "/usr/local/bin/copilot" if name == "copilot" else None,
+            ),
+            patch.object(
+                CopilotIntegration,
+                "dispatch_command",
+                return_value={"exit_code": 0, "stdout": "ok", "stderr": ""},
+            ) as mock_dispatch,
+        ):
+            result = step.execute(config, ctx)
+
+        assert not marker.exists(), "default workflow preflight must not execute project .venv binaries"
+        assert result.status is StepStatus.COMPLETED
+        assert mock_dispatch.called
+
+    def test_explicit_trust_decision_probes_recognized_hooks_only(
+        self, tmp_path, monkeypatch
+    ):
+        """With explicit allow_probe_untrusted=True, recognized hooks probe broken venvs; unrecognized events do not."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+
+        # 1. Unrecognized event names with __speckit_event__ markers must not count as installed hooks.
+        unrecognized_proj = tmp_path / "unrecognized"
+        (unrecognized_proj / ".specify").mkdir(parents=True)
+        (unrecognized_proj / ".specify" / "events.py").write_text("", encoding="utf-8")
+        marker = tmp_path / "unrecognized.marker"
+        unrec_venv = unrecognized_proj / ".venv" / "bin" / "python"
+        unrec_venv.parent.mkdir(parents=True)
+        unrec_venv.write_text(
+            f"#!/bin/sh\necho executed > {shlex.quote(str(marker))}\nexit 0\n",
+            encoding="utf-8",
+        )
+        unrec_venv.chmod(0o755)
+        claude_cfg = unrecognized_proj / ".claude" / "settings.json"
+        claude_cfg.parent.mkdir(parents=True)
+        claude_cfg.write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "UnrecognizedEventName": [
+                            {
+                                "matcher": "*",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": ".venv/bin/python .specify/events.py speckit.boot session_start 60",
+                                        "__speckit_event__": True,
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert has_installed_integration_events(ClaudeIntegration(), unrecognized_proj) is False
+        assert (
+            check_step_hook_interpreter(
+                {"id": "unrec", "command": "speckit.plan"},
+                ClaudeIntegration(),
+                unrecognized_proj,
+                allow_probe_untrusted=True,
+            )
+            is None
+        )
+        assert not marker.exists()
+
+        # 2. Recognized installed hooks with explicit trust decision probe and reject broken venvs.
         proj = tmp_path / "project"
         proj.mkdir()
 
@@ -457,38 +565,20 @@ class TestAuthorizedPreflightProbing:
             manifest,
             {"session_start": [{"command": "speckit.boot"}]},
         )
+        assert has_installed_integration_events(CopilotIntegration(), proj) is True
 
-        # Diagnostics remain non-executing and distinguish static-only availability.
-        diag = check_integration_hook_interpreter(CopilotIntegration(), proj)
-        assert diag.available is True
-        assert diag.verified is False
-        assert diag.resolution_kind == "venv"
+        from specify_cli.events import HookInterpreterError
 
-        # Workflow preflight probes the authorized project interpreter and blocks dispatch.
-        step = CommandStep()
-        ctx = StepContext(default_integration="copilot", project_root=str(proj))
-        config = {"id": "broken-venv", "command": "speckit.plan"}
+        with pytest.raises(HookInterpreterError) as exc_info:
+            check_step_hook_interpreter(
+                {"id": "broken-venv", "command": "speckit.plan"},
+                CopilotIntegration(),
+                proj,
+                allow_probe_untrusted=True,
+            )
+        assert "specify integration upgrade copilot" in str(exc_info.value)
 
-        with (
-            patch(
-                "specify_cli.workflows.step.command.shutil.which",
-                lambda name: "/usr/local/bin/copilot" if name == "copilot" else None,
-            ),
-            patch.object(
-                CopilotIntegration,
-                "dispatch_command",
-                side_effect=AssertionError("agent CLI must not start with a broken venv"),
-            ) as mock_dispatch,
-        ):
-            result = step.execute(config, ctx)
-
-        assert result.status is StepStatus.FAILED
-        assert result.output["dispatched"] is False
-        assert "broken-venv" in (result.error or "")
-        assert "specify integration upgrade copilot" in (result.error or "")
-        assert not mock_dispatch.called
-
-        # When a working PATH fallback exists, Copilot preflight skips the broken venv and dispatches.
+        # When a working PATH fallback exists, explicit trusted preflight skips the broken venv.
         ext_bin = tmp_path / "ext_bin"
         ext_bin.mkdir()
         good_py = ext_bin / "python3"
@@ -497,26 +587,21 @@ class TestAuthorizedPreflightProbing:
             encoding="utf-8",
         )
         good_py.chmod(0o755)
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: str(good_py) if name == "python3" else None,
+        )
 
-        with (
-            patch(
-                "specify_cli.workflows.step.command.shutil.which",
-                lambda name: {
-                    "copilot": "/usr/local/bin/copilot",
-                    "python3": str(good_py),
-                }.get(name),
-            ),
-            patch.object(
-                CopilotIntegration,
-                "dispatch_command",
-                return_value={"exit_code": 0, "stdout": "ok", "stderr": ""},
-            ) as mock_dispatch_ok,
-        ):
-            ok_result = step.execute(config, ctx)
-
-        assert ok_result.status is StepStatus.COMPLETED
-        assert ok_result.output["dispatched"] is True
-        assert mock_dispatch_ok.called
+        status = check_step_hook_interpreter(
+            {"id": "broken-venv", "command": "speckit.plan"},
+            CopilotIntegration(),
+            proj,
+            allow_probe_untrusted=True,
+        )
+        assert status is not None
+        assert status.available is True
+        assert status.verified is True
+        assert status.resolved_path == str(good_py)
 
     def test_command_step_allows_legacy_opencode_plugin_with_working_venv_and_no_path_python(
         self, tmp_path, monkeypatch
