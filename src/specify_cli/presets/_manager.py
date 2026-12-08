@@ -395,7 +395,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         self.check_compatibility(manifest, speckit_version)
 
         from ..integrations._file_changes import after_file_change, before_file_change
-        from ..integrations._helpers import _refresh_manifests_after_preset_change
+        from ..integrations.manifest import refresh_rewritten_hashes
 
         dest_dir = self.presets_dir / manifest.id
         installed = self.registry.is_installed(manifest.id)
@@ -407,6 +407,8 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         # Validate before remove() changes registry/agent artifacts or deleting
         # an unregistered destination left behind by an earlier installation.
         ignore_fn = load_install_ignore(source_dir, ".presetignore", PresetValidationError)
+        if installed:
+            self.ensure_replaceable(manifest.id)
         before_file_change(dest_dir, removal=True)
         try:
             if installed:
@@ -437,7 +439,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             "registered_skills": {},
         })
 
-        with _refresh_manifests_after_preset_change(self.project_root):
+        with refresh_rewritten_hashes(self.project_root):
             self._register_installed_preset(manifest, dest_dir)
 
         # TODO: constitution-sync is a named preset with core-owned side effects.
@@ -679,6 +681,47 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             expected_version=expected_version,
         )
 
+    def ensure_replaceable(self, pack_id: str) -> None:
+        """Refuse to replace a preset whose generated files were edited.
+
+        Removing and reinstalling it would write the recorded bytes again, so
+        the edit would be lost without even leaving the file marked modified.
+
+        Raises:
+            PresetError: If an integration manifest reports such an edit
+        """
+        from ..integration_state import installed_integration_keys, try_read_integration_json
+        from ..integrations.manifest import IntegrationManifest
+
+        registrar = self._command_registrar()
+        registrar._ensure_configs()
+        metadata = self.registry.get(pack_id) or {}
+        commands = metadata.get("registered_commands") or {}
+        skills = metadata.get("registered_skills") or {}
+        state, _ = try_read_integration_json(self.project_root)
+        for key in installed_integration_keys(state or {}):
+            config = registrar.AGENT_CONFIGS.get(key)
+            outputs = {
+                f"/{registrar._compute_output_name(key, name, config)}{config['extension']}"
+                for name in (commands.get(key, []) if config else [])
+            }
+            # Registries written before per-agent tracking hold a flat list.
+            names = skills.get(key, []) if isinstance(skills, dict) else skills
+            outputs.update(f"/{name}/SKILL.md" for name in names)
+            try:
+                modified = IntegrationManifest.load(key, self.project_root).check_modified()
+            except (OSError, ValueError):
+                continue  # No readable manifest, so no baseline to compare with.
+            edited = [rel for rel in modified if rel.endswith(tuple(outputs))]
+            if edited:
+                raise PresetError(
+                    f"Replacing preset '{pack_id}' would overwrite {len(edited)} file(s) "
+                    "modified since installation:\n"
+                    + "".join(f"    {rel}\n" for rel in edited)
+                    + "Save the changes you want to keep, run 'specify integration upgrade "
+                    f"{key} --force' to discard them, then retry."
+                )
+
     def remove(self, pack_id: str) -> bool:
         """Remove an installed preset.
 
@@ -691,9 +734,9 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         if not self.registry.is_installed(pack_id):
             return False
 
-        from ..integrations._helpers import _refresh_manifests_after_preset_change
+        from ..integrations.manifest import refresh_rewritten_hashes
 
-        with _refresh_manifests_after_preset_change(self.project_root):
+        with refresh_rewritten_hashes(self.project_root):
             return self._remove_installed_preset(pack_id)
 
     def _remove_installed_preset(self, pack_id: str) -> bool:

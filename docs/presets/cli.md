@@ -79,6 +79,9 @@ patch. `update` does not accept `--version`.
 
 Before removing anything, the command rejects combined `--from` and `--dev`,
 empty source arguments, priorities below `1`, and an ID that is not installed.
+It also stops if a command or skill the preset generated was modified since
+installation. Save the changes you want to keep, run
+`specify integration upgrade <key> --force` to discard them, then retry.
 Beyond those checks, it does not inspect the replacement source in advance.
 With `--from` or `--dev`, the replacement manifest's ID is not checked against
 the requested ID before removal, so a different preset can be installed

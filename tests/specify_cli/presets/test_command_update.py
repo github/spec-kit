@@ -13,11 +13,16 @@ from types import SimpleNamespace
 import pytest
 import typer
 
+from specify_cli import get_speckit_version
+from specify_cli._assets import _locate_bundled_preset
+from specify_cli.integrations.manifest import IntegrationManifest
+from specify_cli.presets import PresetError, PresetManager
 from specify_cli.presets._commands import (
     _render_powershell_argv,
     preset_update,
 )
 from tests.conftest import strip_ansi
+from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
 
 
 class TestPresetUpdateCommand:
@@ -28,7 +33,9 @@ class TestPresetUpdateCommand:
         from specify_cli.presets import _commands as commands
 
         registry = SimpleNamespace(is_installed=lambda _preset_id: installed)
-        manager = SimpleNamespace(registry=registry)
+        manager = SimpleNamespace(
+            registry=registry, ensure_replaceable=lambda _preset_id: None
+        )
         monkeypatch.setattr("specify_cli._require_specify_project", lambda: project_dir)
         monkeypatch.setattr("specify_cli.presets.PresetManager", lambda _root: manager)
         return commands
@@ -280,3 +287,54 @@ class TestPresetUpdateCommand:
         output = strip_ansi(capsys.readouterr().out)
         assert "Priority must be a positive integer" in output
         assert "previous preset was removed" not in output
+
+
+@pytest.mark.parametrize(
+    ("integration", "rel"),
+    [
+        ("claude", ".claude/skills/speckit-plan/SKILL.md"),
+        ("gemini", ".gemini/commands/speckit.plan.toml"),
+    ],
+)
+def test_update_refuses_to_overwrite_edited_files(tmp_path, integration, rel):
+    """An edit to a file the preset generated survives, and nothing is removed."""
+    project = _init_project(tmp_path, integration)
+    result = _run_in_project(project, ["preset", "add", "lean"])
+    assert result.exit_code == 0, result.output
+    edited = (project / rel).read_bytes() + b"# Team rule\n"
+    (project / rel).write_bytes(edited)
+
+    result = _run_in_project(project, ["preset", "update", "lean"])
+
+    assert result.exit_code == 1, result.output
+    assert rel in result.output
+    assert "previous preset was removed" not in result.output
+    assert (project / rel).read_bytes() == edited
+    assert IntegrationManifest.load(integration, project).check_modified() == [rel]
+    with pytest.raises(PresetError, match="modified since installation"):
+        PresetManager(project).install_from_directory(
+            _locate_bundled_preset("lean"), get_speckit_version(), force=True
+        )
+    assert (project / rel).read_bytes() == edited
+
+    for args in (
+        ["integration", "upgrade", integration, "--script", "sh", "--force"],
+        ["preset", "update", "lean"],
+    ):
+        result = _run_in_project(project, args)
+        assert result.exit_code == 0, result.output
+    assert IntegrationManifest.load(integration, project).check_modified() == []
+
+
+def test_update_ignores_edits_outside_the_preset(tmp_path):
+    project = _init_project(tmp_path, "claude")
+    result = _run_in_project(project, ["preset", "add", "lean"])
+    assert result.exit_code == 0, result.output
+    rel = ".claude/skills/speckit-analyze/SKILL.md"
+    (project / rel).write_bytes(b"User-edited skill\n")
+
+    result = _run_in_project(project, ["preset", "update", "lean"])
+
+    assert result.exit_code == 0, result.output
+    assert (project / rel).read_bytes() == b"User-edited skill\n"
+    assert IntegrationManifest.load("claude", project).check_modified() == [rel]

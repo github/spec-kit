@@ -256,26 +256,72 @@ class TestPresetAdd:
         assert result.exit_code == 1, result.output
         assert "modified since installation" in result.output
 
-    def test_failed_add_leaves_no_modified_files(self, tmp_path, monkeypatch):
-        """Rolling back an install restores skills, so their hashes follow too."""
+    @pytest.mark.parametrize("edited", ["plan", "analyze"])
+    def test_add_does_not_bless_edits_made_while_it_runs(self, tmp_path, monkeypatch, edited):
+        """Only bytes the preset wrote become the new baseline."""
         from specify_cli.integrations.manifest import IntegrationManifest
 
-        project = _init_project(tmp_path, "copilot")
+        project = _init_project(tmp_path, "claude")
+        rel = f".claude/skills/speckit-{edited}/SKILL.md"
+        reconcile_skills = PresetManager._reconcile_skills
+
+        def edit_after_last_write(self, *args, **kwargs):
+            reconcile_skills(self, *args, **kwargs)
+            (project / rel).write_bytes(b"User-edited skill\n")
+
+        monkeypatch.setattr(PresetManager, "_reconcile_skills", edit_after_last_write)
+        result = _run_in_project(project, ["preset", "add", "lean"])
+
+        assert result.exit_code == 0, result.output
+        assert IntegrationManifest.load("claude", project).check_modified() == [rel]
+
+    def test_add_keeps_a_manifest_saved_while_it_runs(self, tmp_path, monkeypatch):
+        """A concurrent upgrade's manifest is updated, not replaced by older data."""
+        from specify_cli.integrations.manifest import IntegrationManifest
+
+        project = _init_project(tmp_path, "claude")
         register_skills = PresetManager._register_skills
 
-        def fail_after_writing(self, *args, **kwargs):
-            register_skills(self, *args, **kwargs)
-            raise PresetError("registration failed")
+        def save_newer_manifest(self, *args, **kwargs):
+            newer = IntegrationManifest.load("claude", project)
+            newer.version = "99.0"
+            newer.record_file(".claude/skills/new/SKILL.md", "new\n")
+            newer.save()
+            return register_skills(self, *args, **kwargs)
 
-        monkeypatch.setattr(PresetManager, "_register_skills", fail_after_writing)
+        monkeypatch.setattr(PresetManager, "_register_skills", save_newer_manifest)
+        result = _run_in_project(project, ["preset", "add", "lean"])
+
+        assert result.exit_code == 0, result.output
+        manifest = IntegrationManifest.load("claude", project)
+        assert manifest.version == "99.0"
+        assert ".claude/skills/new/SKILL.md" in manifest.files
+        assert manifest.check_modified() == []
+
+    def test_failed_add_does_not_bless_leftover_preset_files(self, tmp_path, monkeypatch):
+        """A skill the rollback can't restore stays reported as modified."""
+        from specify_cli.agents import CommandRegistrar
+        from specify_cli.integrations.manifest import IntegrationManifest
+
+        project = _init_project(tmp_path, "claude")
+        write = CommandRegistrar._write_registered_output
+        written = []
+
+        def fail_on_second_write(dest, *args, **kwargs):
+            if written:
+                raise PresetError("disk full")
+            written.append(dest)
+            return write(dest, *args, **kwargs)
+
+        monkeypatch.setattr(
+            CommandRegistrar, "_write_registered_output", staticmethod(fail_on_second_write)
+        )
         result = _run_in_project(project, ["preset", "add", "lean"])
 
         assert result.exit_code == 1, result.output
-        assert "registration failed" in result.output
         assert not PresetManager(project).registry.is_installed("lean")
-        manifest = IntegrationManifest.load("copilot", project)
-        assert all((project / rel).is_file() for rel in manifest.files)
-        assert manifest.check_modified() == []
+        modified = IntegrationManifest.load("claude", project).check_modified()
+        assert [project / rel for rel in modified] == written
 
     def test_add_with_unreadable_integration_manifest_still_installs(self, tmp_path):
         """The hash refresh is best effort and leaves a corrupt manifest alone."""
