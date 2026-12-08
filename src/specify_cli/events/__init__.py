@@ -1673,10 +1673,11 @@ def planned_event_cleanup_outputs(
 ) -> list[Path]:
     """Return the native config ``install_integration_events()`` strips in place.
 
-    Side-effect-free. With no event mapped, install still removes Spec Kit's
-    own hooks from the native config, rewriting it in place. The config is
-    listed only when it holds Spec Kit's hook marker, so a config the cleanup
-    leaves untouched is not.
+    With no event mapped, install still removes Spec Kit's own hooks from the
+    native config, rewriting it in place. The same cleanup runs here on a copy
+    in a temporary directory, and the config is listed only when the copy
+    changes, so a config the cleanup leaves untouched is not. The project
+    itself is not changed.
     """
     config_file = getattr(integration, "events_config_file", None)
     if (
@@ -1685,22 +1686,51 @@ def planned_event_cleanup_outputs(
         or _maps_any_event(integration, events)
     ):
         return []
-    fmt = getattr(integration, "events_format", "json-nested")
-    if fmt in ("toml", "toml-vibe"):
-        marker = "speckit_marker"
-    elif fmt == "ts-plugin":
-        marker = "speckit-events.ts"
-    else:
-        marker = _SPECKIT_MARKER
-    from ..file_helper import FileHelper
+    import tempfile
 
-    # A missing, symlinked or unreadable config gets no in-place strip.
+    from ..file_helper import FileHelper
+    from ..integrations import _file_changes
+    from ..integrations.manifest import IntegrationManifest
+
+    # A missing, symlinked, unreadable or non-UTF-8 config gets no in-place strip.
     try:
         with FileHelper(project_root) as files:
-            text = files.read_text(config_file)
+            original = files.read_bytes(config_file)
+        original.decode("utf-8")
     except (OSError, ValueError):
         return []
-    return [Path(config_file)] if marker in text else []
+
+    # The real install reports a config it can't parse; don't report it twice,
+    # and keep the copy out of any lifecycle transaction's rollback journal.
+    loggers = [logging.getLogger(name) for name in {__name__, type(integration).__module__}]
+    disabled = [item.disabled for item in loggers]
+    tokens = (
+        _file_changes.file_change_observer.set(None),
+        _file_changes.directory_creation_observer.set(None),
+    )
+    try:
+        for item in loggers:
+            item.disabled = True
+        with FileHelper(Path(tempfile.gettempdir())) as temp, temp.temporary_directory(
+            ".", prefix="speckit-plan-"
+        ) as staging:
+            with FileHelper(staging) as copy:
+                copy.mkdir(Path(config_file).parent, parents=True, exist_ok=True)
+                copy.create_bytes(config_file, original)
+            _remove_native_event_hooks(
+                integration, staging, IntegrationManifest(integration.key, staging)
+            )
+            with FileHelper(staging) as copy:
+                try:
+                    cleaned = copy.read_bytes(config_file)
+                except FileNotFoundError:
+                    cleaned = None
+    finally:
+        _file_changes.file_change_observer.reset(tokens[0])
+        _file_changes.directory_creation_observer.reset(tokens[1])
+        for item, state in zip(loggers, disabled):
+            item.disabled = state
+    return [Path(config_file)] if cleaned != original else []
 
 
 def _remove_native_event_hooks(
