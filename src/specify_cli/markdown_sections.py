@@ -134,10 +134,11 @@ def replace_section(
     fence_marker = ""
     fence_length = 0
     in_html_comment = False
-    metadata = content.startswith(("---\n", "---\r\n"))
-    offset = 0
+    # Scan past a UTF-8 BOM while keeping offsets in the original content.
+    offset = 1 if content.startswith("\ufeff") else 0
+    metadata = content.startswith(("---\n", "---\r\n"), offset)
     for number, line in enumerate(
-        re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+", content), 1
+        re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+", content[offset:]), 1
     ):
         start = offset
         offset += len(line)

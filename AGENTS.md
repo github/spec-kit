@@ -36,6 +36,13 @@ Before adding or changing workflow step types, read
 [Workflow Step Design](design/workflow-step.md). It covers registration,
 validation, execution, resume, and installed step packages.
 
+## Project-Scoped Filesystem I/O
+
+Before adding or changing filesystem reads or writes under a project root, read
+[Scoped FileHelper and project policy](design/file-helper.md). It defines the
+FileHelper policy, project-specific policy handoff, and symlink restrictions.
+Policy preflight alone does not protect I/O performed later by other helpers.
+
 ## Testing Executable Behavior
 
 Before changing code or configuration that runs or controls execution without
