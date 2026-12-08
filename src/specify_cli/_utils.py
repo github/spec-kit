@@ -27,7 +27,11 @@ def docker_agent_command(executable: str | None = None) -> list[str] | None:
     is verified with a bounded, read-only version probe so a plain Docker CLI
     is not mistaken for an installed Docker Agent.
     """
-    from .integrations._context import dispatch_probe_options, dispatch_which
+    from .integrations._context import (
+        dispatch_probe_options,
+        dispatch_which,
+        resolve_dispatch_executable,
+    )
 
     resolved_from_path = executable is None
     if executable is None:
@@ -40,7 +44,7 @@ def docker_agent_command(executable: str | None = None) -> list[str] | None:
     executable_name = Path(executable).name.lower()
     if executable_name in {"docker", "docker.exe"}:
         options = dispatch_probe_options()
-        probe_executable = dispatch_which(executable) if options else executable
+        probe_executable = resolve_dispatch_executable(executable)
         if probe_executable is None:
             return None
         command = [probe_executable, "agent", "version"]

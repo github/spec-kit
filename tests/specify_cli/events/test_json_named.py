@@ -12,6 +12,7 @@ import pytest
 
 from specify_cli.events import (
     ADDITIONAL_CONTEXT_HANDLER,
+    InstalledEventHandler,
     _SPECKIT_MARKER,
     _dispatcher_command,
     _parse_dispatcher_command,
@@ -240,7 +241,7 @@ def test_named_hook_executes_from_config_dir_with_project_venv(tmp_path):
         "../.venv/bin/python",
         "../.specify/events.py",
     ]
-    assert integration.installed_event_handlers(root) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
+    assert integration.installed_event_handlers(root) == {"session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]}
     (root / ".specify/integration.json").write_text(
         json.dumps({"default_integration": "fake-named", "installed_integrations": ["fake-named"]}), encoding="utf-8"
     )
@@ -280,7 +281,7 @@ def test_named_delivery_rejects_deleted_venv(tmp_path):
         "SessionStart"
     ][0]
     assert shlex.split(handler["command"])[0] == f"../{venv_rel}"
-    assert integration.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
+    assert integration.installed_event_handlers(tmp_path) == {"session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]}
     assert context_delivery_error(integration, tmp_path) is None
 
     shutil.rmtree(tmp_path / ".venv")

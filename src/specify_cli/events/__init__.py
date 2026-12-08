@@ -25,6 +25,7 @@ import shutil
 import sys
 import subprocess
 import platform
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -41,7 +42,15 @@ if TYPE_CHECKING:
     from ..integrations.base import IntegrationBase
     from ..integrations.manifest import IntegrationManifest
 
-_EVENT_HANDLER_READERS: dict[str, Callable[[IntegrationBase, Path], dict[str, list[str]] | None]] = {}
+@dataclass(frozen=True)
+class InstalledEventHandler:
+    """One observable native handler and whether it covers a fresh session."""
+
+    name: str
+    matches_fresh_session: bool
+
+
+_EVENT_HANDLER_READERS: dict[str, Callable[[IntegrationBase, Path], dict[str, list[InstalledEventHandler]] | None]] = {}
 
 logger = logging.getLogger(__name__)
 
@@ -1112,6 +1121,17 @@ def resolve_events(
     return events
 
 
+def _validate_unique_context_handler(events: ResolvedEvents) -> None:
+    """Reject duplicate reserved handlers without changing ordinary event lists."""
+    handlers = events.get("session_start", [])
+    if sum(handler.get("command") == ADDITIONAL_CONTEXT_HANDLER for handler in handlers) > 1:
+        raise ValueError(
+            f"duplicate {ADDITIONAL_CONTEXT_HANDLER} handlers for session_start in resolved "
+            "event configuration; remove duplicates from integration defaults, extensions, "
+            "or .specify/integration-events.yml"
+        )
+
+
 def context_delivery_error(integration: IntegrationBase, project_root: Path | None) -> str | None:
     """Return an actionable reason why session context cannot be delivered."""
     from ..integration_state import installed_integration_keys, try_read_integration_json
@@ -1158,6 +1178,9 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
                 if not context_handlers:
                     reason = "the session_start handler was removed by an override"
                     remedy = "Check event configuration."
+                elif len(context_handlers) > 1:
+                    reason = f"duplicate {ADDITIONAL_CONTEXT_HANDLER} session_start handlers in resolved event configuration"
+                    remedy = "Check event configuration and remove duplicates from integration defaults, extensions, or .specify/integration-events.yml."
                 elif not any(handler.get("matcher") in (None, "", "*") for handler in context_handlers):
                     reason = "the session_start handler is restricted by a matcher in an override"
                     remedy = "Check event configuration."
@@ -1180,11 +1203,28 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
                         except (OSError, FileHelperError, RuntimeError):
                             current = False
                         installed = handlers.get(event) if isinstance(handlers, dict) else None
-                        if not isinstance(installed, list) or ADDITIONAL_CONTEXT_HANDLER not in installed:
-                            current = False
-                        if not current:
-                            reason = "the event dispatcher or native events config is missing or outdated"
-                            remedy = f"Run 'specify integration upgrade {integration.key}'."
+                        if isinstance(installed, list) and any(
+                            not isinstance(handler, InstalledEventHandler)
+                            or not isinstance(handler.name, str)
+                            or type(handler.matches_fresh_session) is not bool
+                            for handler in installed
+                        ):
+                            reason = "the integration returned an invalid installed handler report"
+                            remedy = "Update the integration adapter to report handler names and fresh-session eligibility."
+                        else:
+                            context_installed = (
+                                [handler for handler in installed if handler.name == ADDITIONAL_CONTEXT_HANDLER]
+                                if isinstance(installed, list) else []
+                            )
+                            if len(context_installed) > 1:
+                                reason = f"duplicate installed native session_start handlers for {ADDITIONAL_CONTEXT_HANDLER}"
+                                remedy = (
+                                    "Inspect the native event configuration and remove duplicates, then run "
+                                    f"'specify integration upgrade {integration.key}'."
+                                )
+                            elif not current or not any(handler.matches_fresh_session for handler in context_installed):
+                                reason = "the event dispatcher or native events config is missing or outdated"
+                                remedy = f"Run 'specify integration upgrade {integration.key}'."
     if reason is None:
         return None
     registry = dispatch_registry.get()
@@ -1602,6 +1642,7 @@ def preflight_integration_events(
     if not integration.supports_events():
         return events
     filtered = _filter_supported_events(integration, events)
+    _validate_unique_context_handler(filtered)
     if filtered:
         _ensure_safe_destination(project_root / EVENTS_DISPATCHER_REL, project_root)
         config_file = getattr(integration, "events_config_file", None)
@@ -1681,6 +1722,7 @@ def install_integration_events(
         return []
 
     filtered = _filter_supported_events(integration, events, warn=True)
+    _validate_unique_context_handler(filtered)
 
     # #3: an empty resolved map (--events false, or override disabling events)
     # must still strip prior Specify hooks from this integration's native
@@ -2627,7 +2669,9 @@ def _copilot_cwd_is_root(cwd: Any, project_root: Path) -> bool:
     return not cwd_path.drive and not cwd_path.root and cwd_path.parts == ()
 
 
-def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]] | None:
+def _read_copilot_json_handlers(
+    integration: IntegrationBase, project_root: Path
+) -> dict[str, list[InstalledEventHandler]] | None:
     """Read owned, correctly routed handlers, or None for unreadable config."""
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
@@ -2646,7 +2690,7 @@ def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path
         return None
     target = "windows" if os.name == "nt" else "posix"
     field = "powershell" if target == "windows" else "bash"
-    result: dict[str, list[str]] = {}
+    result: dict[str, list[InstalledEventHandler]] = {}
     for canonical, native in getattr(integration, "CANONICAL_TO_NATIVE", {}).items():
         for entry in hooks.get(native, []):
             if not isinstance(entry, dict) or entry.get(_SPECKIT_MARKER) is not True:
@@ -2667,7 +2711,7 @@ def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path
                 continue
             parsed = _parse_dispatcher_command(command, integration, project_root, target_os=target)
             if parsed and parsed[1:] == (canonical, context_envelope_for(integration, canonical)):
-                result.setdefault(canonical, []).append(parsed[0])
+                result.setdefault(canonical, []).append(InstalledEventHandler(parsed[0], True))
     return result
 
 
@@ -2728,7 +2772,9 @@ def _merge_json_fragment(
     return True
 
 
-def _read_json_named_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]] | None:
+def _read_json_named_handlers(
+    integration: IntegrationBase, project_root: Path
+) -> dict[str, list[InstalledEventHandler]] | None:
     """Read dispatcher handlers only from the reserved named definition."""
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
@@ -2739,7 +2785,7 @@ def _read_json_named_handlers(integration: IntegrationBase, project_root: Path) 
     definition = existing.get(_SPECKIT_MARKER)
     if not isinstance(definition, dict):
         return {}
-    result: dict[str, list[str]] = {}
+    result: dict[str, list[InstalledEventHandler]] = {}
     for canonical, native in getattr(integration, "CANONICAL_TO_NATIVE", {}).items():
         entries = definition.get(native, [])
         if not isinstance(entries, list):
@@ -2752,7 +2798,7 @@ def _read_json_named_handlers(integration: IntegrationBase, project_root: Path) 
                 continue
             parsed = _parse_dispatcher_command(command, integration, project_root)
             if parsed and parsed[1:] == (canonical, context_envelope_for(integration, canonical)):
-                result.setdefault(canonical, []).append(parsed[0])
+                result.setdefault(canonical, []).append(InstalledEventHandler(parsed[0], True))
     return result
 
 

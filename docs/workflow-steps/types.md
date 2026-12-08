@@ -69,7 +69,12 @@ integrations:
 ```
 
 An override replaces the integration's entire event map, so include any other
-handlers you want to keep.
+handlers you want to keep. Keep only one `__speckit_additional_context__`
+`session_start` handler in the resolved configuration, regardless of matcher;
+duplicates are rejected, not removed. If native preflight reports duplicates,
+inspect the native hooks, remove the extras, and upgrade the integration. Native
+preflight only checks hooks reported by the integration's reader; hooks outside
+its inspection scope can still run and must not duplicate context delivery.
 
 | Integration | Guide and agent-side preconditions |
 | ----------- | ---------------------------------- |

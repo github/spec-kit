@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import yaml
 
-from specify_cli.events import install_integration_events, resolve_events
+from specify_cli.events import ADDITIONAL_CONTEXT_HANDLER, install_integration_events, resolve_events
 from specify_cli.integrations import INTEGRATION_REGISTRY
 from tests.fixtures.context_delivery import FakeContextIntegration
 from specify_cli.integrations._context import ADDITIONAL_CONTEXT_ENV
@@ -112,6 +112,34 @@ def test_missing_root_and_unsupported_fail_before_executable(monkeypatch, isolat
     result = step.execute(config("SECRET"), StepContext(default_integration="claude"))
     assert "not declared" in result.error
     assert "fake-context" in result.error
+    assert "SECRET" not in result.error
+
+
+@pytest.mark.parametrize("source", ["resolved", "native"])
+def test_duplicate_context_handlers_fail_before_command_dispatch(project_dir, installed, monkeypatch, source):
+    if source == "resolved":
+        (project_dir / ".specify/integration-events.yml").write_text(
+            "integrations:\n  fake-context:\n    events:\n      session_start:\n"
+            f"        - command: {ADDITIONAL_CONTEXT_HANDLER}\n"
+            f"        - command: {ADDITIONAL_CONTEXT_HANDLER}\n",
+            encoding="utf-8",
+        )
+    else:
+        path = project_dir / installed.events_config_file
+        native = json.loads(path.read_text(encoding="utf-8"))
+        entries = native["hooks"]["sessionStart"]
+        entries.append(dict(entries[0]))
+        path.write_text(json.dumps(native), encoding="utf-8")
+    monkeypatch.setattr(
+        "specify_cli.workflows.step.command.dispatch_which",
+        lambda _: pytest.fail("duplicate hooks must fail before executable lookup"),
+    )
+    result = CommandStep().execute(
+        config("SECRET"),
+        StepContext(default_integration="fake-context", project_root=str(project_dir)),
+    )
+    assert result.status == StepStatus.FAILED
+    assert "duplicate" in result.error and ADDITIONAL_CONTEXT_HANDLER in result.error
     assert "SECRET" not in result.error
 
 
