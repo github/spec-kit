@@ -109,7 +109,7 @@ def test_pi_unowned_extension_is_not_removed(tmp_path):
     'malformed-header', 'wrong-event', 'regenerated-without-handler',
 ])
 def test_pi_context_delivery_rejects_outdated_install(tmp_path, damage):
-    from specify_cli.events import _build_ts_extension
+    from specify_cli.integrations.pi._events import build_pi_ts_extension
 
     project = _init_project(tmp_path, 'pi')
     integration = PiIntegration()
@@ -134,7 +134,7 @@ def test_pi_context_delivery_rejects_outdated_install(tmp_path, damage):
     elif damage == 'wrong-event':
         content = content.replace('"session_start"', '"session_end"', 1)
     else:
-        content = _build_ts_extension({'session_start': [{'command': 'other'}]})
+        content = build_pi_ts_extension({'session_start': [{'command': 'other'}]})
     if damage not in ('missing-file', 'stale-dispatcher'):
         extension.write_text(content, encoding='utf-8')
     error = context_delivery_error(integration, project)
@@ -281,11 +281,11 @@ def test_pi_extension_rejects_symlinked_destination(tmp_path):
 
 @pytest.mark.skipif(shutil.which('node') is None, reason='node not available')
 def test_pi_extension_runtime_caches_each_session_and_continues_after_failure(tmp_path):
-    from specify_cli.events import _build_ts_extension
+    from specify_cli.integrations.pi._events import build_pi_ts_extension
 
     # The generated TypeScript is also valid JavaScript; load it without pi or
     # a TS compiler and drive the registered callbacks like the host would.
-    (tmp_path / 'extension.mjs').write_text(_build_ts_extension({
+    (tmp_path / 'extension.mjs').write_text(build_pi_ts_extension({
         'session_start': [
             {'command': 'first', 'timeout': 1},
             {'command': 'fails', 'timeout': 1},

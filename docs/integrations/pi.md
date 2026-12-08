@@ -49,7 +49,10 @@ Spec Kit does not write its extension through a symlinked `.pi/extensions`
 directory, so `init`, `integration install`, `integration switch`, and `integration upgrade` fail
 there with events enabled. Use `--integration-options="--events false"` to opt
 out of events, disabling `additional_context` delivery and extension event
-hooks for Pi.
+hooks for Pi. If the Pi manifest already owns an existing
+`.pi/extensions/speckit-events.ts` behind the symlinked directory, move that
+owned target aside first—disabling events still refuses to delete an owned file
+through a symlinked directory.
 
 ## Workflow Dispatch and Tooling
 

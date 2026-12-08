@@ -4,9 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..base import MarkdownIntegration
+from ._events import (
+    install_pi_events,
+    preflight_pi_events,
+    read_pi_installed_event_handlers,
+    remove_pi_events,
+)
+
+if TYPE_CHECKING:
+    from ...events import InstalledEventHandler, ResolvedEvents
+    from ..manifest import IntegrationManifest
 
 
 class PiIntegration(MarkdownIntegration):
@@ -27,8 +37,42 @@ class PiIntegration(MarkdownIntegration):
     multi_install_safe = True
     CANONICAL_TO_NATIVE = {"session_start": "before_agent_start"}
     events_config_file = ".pi/extensions/speckit-events.ts"
-    events_format = "ts-extension"
+    events_format = "custom"
     context_delivery_events = frozenset({"session_start"})
+
+    def preflight_custom_events(
+        self,
+        project_root: Path,
+        filtered: ResolvedEvents,
+        *,
+        force: bool = False,
+    ) -> None:
+        preflight_pi_events(self, project_root, filtered, force=force)
+
+    def install_custom_events(
+        self,
+        project_root: Path,
+        manifest: IntegrationManifest,
+        filtered: ResolvedEvents,
+        *,
+        force: bool = False,
+    ) -> list[Path]:
+        return install_pi_events(self, project_root, manifest, filtered, force=force)
+
+    def remove_custom_events(
+        self,
+        project_root: Path,
+        manifest: IntegrationManifest | None,
+        *,
+        force: bool = False,
+        check_only: bool = False,
+    ) -> None:
+        remove_pi_events(self, project_root, manifest, force=force, check_only=check_only)
+
+    def installed_event_handlers(
+        self, project_root: Path
+    ) -> dict[str, list[InstalledEventHandler]] | None:
+        return read_pi_installed_event_handlers(self, project_root)
 
     def build_exec_args(
         self,
