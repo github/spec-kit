@@ -96,7 +96,7 @@ def integration_upgrade(
         integration, current, key, integration_options
     )
     events_map = _preflight_setup_or_exit(
-        integration, project_root, parsed_options, selected_script, "upgrade"
+        integration, project_root, parsed_options, selected_script, "upgrade", force=force
     )
 
     legacy_command_root_upgrade_pending = _legacy_command_root_upgrade_pending(

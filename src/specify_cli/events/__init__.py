@@ -1137,7 +1137,7 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
     from ..integration_state import installed_integration_keys, try_read_integration_json
     from ..integrations import INTEGRATION_REGISTRY
     from ..integrations._helpers import _resolve_integration_options
-    from ..integrations.base import _accepts_keyword, supports_context_delivery
+    from ..integrations.base import IntegrationBase, _accepts_keyword, supports_context_delivery
     from ..integrations.installer import dispatch_registry
 
     event = "session_start"
@@ -1188,7 +1188,16 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
                     handlers = integration.installed_event_handlers(project_root)
                     if handlers is None:
                         config_file = getattr(integration, "events_config_file", None)
-                        if config_file and getattr(integration, "events_format", None) in _EVENT_HANDLER_READERS:
+                        events_format = getattr(integration, "events_format", None)
+                        reports_handlers = (
+                            events_format in _EVENT_HANDLER_READERS
+                            or (
+                                events_format == "custom"
+                                and type(integration).installed_event_handlers
+                                is not IntegrationBase.installed_event_handlers
+                            )
+                        )
+                        if config_file and reports_handlers:
                             reason = f"the native events config {config_file!r} could not be read"
                             remedy = (
                                 f"Fix {config_file!r} or move it aside, then run "
@@ -1636,6 +1645,8 @@ def preflight_integration_events(
     integration: IntegrationBase,
     project_root: Path,
     parsed_options: dict[str, Any] | None = None,
+    *,
+    force: bool = False,
 ) -> ResolvedEvents:
     """Resolve events once and validate destinations before setup mutates files."""
     events = resolve_events(integration.key, integration.config, project_root, parsed_options)
@@ -1648,10 +1659,15 @@ def preflight_integration_events(
         config_file = getattr(integration, "events_config_file", None)
         if config_file:
             _ensure_safe_destination(project_root / config_file, project_root)
-        if getattr(integration, "events_format", None) == "ts-plugin":
+        fmt = getattr(integration, "events_format", None)
+        if fmt == "ts-plugin":
             _ensure_safe_destination(project_root / ".opencode/plugin/speckit-events.ts", project_root)
+        elif fmt == "custom":
+            preflight_custom = getattr(integration, "preflight_custom_events", None)
+            if callable(preflight_custom):
+                preflight_custom(project_root, filtered, force=force)
     else:
-        preflight_event_cleanup(integration, project_root)
+        preflight_event_cleanup(integration, project_root, force=force)
     return events
 
 
@@ -1695,10 +1711,11 @@ def preflight_event_cleanup(
     manifest: IntegrationManifest | None = None,
     *,
     include_plugin: bool = False,
+    force: bool = False,
 ) -> None:
     """Validate event cleanup destinations before mutating any files."""
-    _remove_native_event_hooks(integration, project_root, manifest, check_only=True)
-    _cleanup_shared_dispatcher(integration, project_root, manifest, check_only=True)
+    _remove_native_event_hooks(integration, project_root, manifest, force=force, check_only=True)
+    _cleanup_shared_dispatcher(integration, project_root, manifest, force=force, check_only=True)
     if include_plugin:
         _cleanup_opencode_plugin(integration, project_root, manifest, check_only=True)
 
@@ -1731,8 +1748,8 @@ def install_integration_events(
     # event integration doesn't orphan .specify/events.py permanently (the
     # new manifest no longer claims it and stale cleanup excludes it).
     if not filtered:
-        preflight_event_cleanup(integration, project_root, manifest)
-        _remove_native_event_hooks(integration, project_root, manifest)
+        preflight_event_cleanup(integration, project_root, manifest, force=force)
+        _remove_native_event_hooks(integration, project_root, manifest, force=force)
         _cleanup_shared_dispatcher(integration, project_root, manifest, force=force)
         return []
 
@@ -1760,16 +1777,17 @@ def install_integration_events(
 
     config_path = project_root / config_file
     _ensure_safe_destination(config_path, project_root)
-    if fmt != "ts-extension":
-        manifest.set_ownership(config_file, "partial")
 
-    if fmt == "ts-extension":
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-        _write_text(config_path, _build_ts_extension(filtered), encoding="utf-8")
-        manifest.record_file(config_file, config_path.read_bytes())
-        created.append(config_path)
+    if fmt == "custom":
+        install_custom = getattr(integration, "install_custom_events", None)
+        if not callable(install_custom):
+            raise TypeError("custom events integrations must implement install_custom_events")
+        created.extend(install_custom(project_root, manifest, filtered, force=force))
+        return created
 
-    elif fmt == "ts-plugin":
+    manifest.set_ownership(config_file, "partial")
+
+    if fmt == "ts-plugin":
         # Opencode TS plugin custom merge
         plugin_rel = ".opencode/plugin/speckit-events.ts"
         plugin_path = project_root / plugin_rel
@@ -2007,6 +2025,7 @@ def _remove_native_event_hooks(
     project_root: Path,
     manifest: IntegrationManifest | None,
     *,
+    force: bool = False,
     check_only: bool = False,
 ) -> None:
     """Remove Specify-authored hooks from *this* integration's native config.
@@ -2016,13 +2035,16 @@ def _remove_native_event_hooks(
     reference it — #10).
     """
     fmt = getattr(integration, "events_format", None)
+    if fmt == "custom":
+        remove_custom = getattr(integration, "remove_custom_events", None)
+        if not callable(remove_custom):
+            raise TypeError("custom events integrations must implement remove_custom_events")
+        remove_custom(project_root, manifest, force=force, check_only=check_only)
+        return
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
         return
     config_path = project_root / config_file
-    if fmt == "ts-extension":
-        _remove_ts_extension_event_file(integration, project_root, manifest, check_only=check_only)
-        return
     if not config_path.exists():
         return
     _ensure_safe_destination(config_path, project_root)
@@ -2165,45 +2187,10 @@ def remove_integration_events(
     other installed integration references it. Modified copies require force;
     unowned or recovered copies are always retained.
     """
-    preflight_event_cleanup(integration, project_root, manifest, include_plugin=True)
-    _remove_native_event_hooks(integration, project_root, manifest)
+    preflight_event_cleanup(integration, project_root, manifest, include_plugin=True, force=force)
+    _remove_native_event_hooks(integration, project_root, manifest, force=force)
     _cleanup_shared_dispatcher(integration, project_root, manifest, force=force)
     _cleanup_opencode_plugin(integration, project_root, manifest)
-
-
-def _remove_ts_extension_event_file(
-    integration: IntegrationBase, project_root: Path, manifest: IntegrationManifest | None,
-    *,
-    check_only: bool = False,
-) -> None:
-    from ..integrations.manifest import IntegrationManifest, _prune_empty_parents
-
-    rel = getattr(integration, "events_config_file", None)
-    if not rel:
-        return
-    owner = manifest
-    if owner is None or rel not in owner.files:
-        try:
-            owner = IntegrationManifest.load(integration.key, project_root)
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError) as exc:
-            if not check_only:
-                logger.warning("Could not read prior event manifest for '%s': %s", integration.key, exc)
-            return
-    if owner is None:
-        return
-    if rel not in owner.files or owner.is_recovered(rel) or owner.ownership_modes.get(rel) == "partial":
-        return
-    event_path = project_root / rel
-    if event_path.exists():
-        _ensure_safe_destination(event_path, project_root)
-        if check_only:
-            return
-        _unlink_file(event_path, missing_ok=True)
-        _prune_empty_parents(project_root, event_path.parent, {project_root})
-    if not check_only and manifest is not None:
-        manifest.remove(rel)
 
 
 def events_stale_exclusions(integration_key: str) -> set[str]:
@@ -2383,127 +2370,6 @@ def _toml_quote(value: str) -> str:
     """Render *value* as a TOML basic string via the shared escaper."""
     from .._toml_string import escape_toml_basic
     return escape_toml_basic(value)
-
-
-def _build_ts_extension(filtered_events: ResolvedEvents) -> str:
-    """Render a session-start extension whose output is projected per agent run."""
-    handlers = []
-    for cfg in filtered_events.get("session_start", []):
-        try:
-            timeout = int(cfg.get("timeout", 60))
-        except (TypeError, ValueError):
-            timeout = 60
-        handlers.append({"command": str(cfg.get("command", "")), "timeout": timeout})
-    events = {"session_start": handlers}
-    calls = [
-        f'        try {{ const text = runEvent({json.dumps(cfg["command"])}, "session_start", payload, ctx, {cfg["timeout"]}); '
-        "if (text) contexts.push(text); } catch (e) { console.error(e); }"
-        for cfg in handlers
-    ]
-    return '// speckit-events: ' + json.dumps(events) + '\n' + '''import { execFileSync } from 'child_process';
-import * as fs from 'fs';
-import * as path from 'path';
-
-function canImportSpecifyCli(py) {
-  try {
-    execFileSync(py, ['-c', 'import specify_cli'], {
-      stdio: ['ignore', 'ignore', 'ignore'],
-      timeout: 10000,
-    });
-    return true;
-  } catch (e) {
-    return false;
-  }
-}
-
-function runEvent(command, eventName, event, ctx, timeoutSec) {
-  const directory = ctx.cwd;
-  const DISPATCHER = path.join(directory, '.specify', 'events.py');
-  const venvPy = path.join(directory, '.venv', 'bin', 'python');
-  const venvWin = path.join(directory, '.venv', 'Scripts', 'python.exe');
-  const INTERPRETER = (
-    (fs.existsSync(venvPy) && canImportSpecifyCli(venvPy) && venvPy) ||
-    (fs.existsSync(venvWin) && canImportSpecifyCli(venvWin) && venvWin) ||
-    (process.platform === 'win32' ? 'python' : 'python3')
-  );
-  return execFileSync(INTERPRETER, [DISPATCHER, command, eventName, String(timeoutSec)], {
-    cwd: ctx.cwd,
-    input: JSON.stringify({ input: event, output: {} }),
-    stdio: ['pipe', 'pipe', 'inherit'],
-    env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
-    encoding: 'utf-8',
-    timeout: (timeoutSec + BUFFER) * 1000,
-  });
-}
-
-export default function (pi) {
-  const sessionStartCache = new Map();
-  pi.on("session_start", (event, ctx) => {
-    sessionStartCache.delete(ctx.sessionManager.getSessionId());
-  });
-  pi.on("session_shutdown", (event, ctx) => {
-    sessionStartCache.delete(ctx.sessionManager.getSessionId());
-  });
-  pi.on("before_agent_start", (event, ctx) => {
-    try {
-      const sessionId = ctx.sessionManager.getSessionId();
-      let cached = sessionStartCache.get(sessionId);
-      if (cached === undefined) {
-        const contexts = [];
-        const payload = { session_id: sessionId, cwd: ctx.cwd, hook_event_name: "session_start" };
-CALLS
-        cached = contexts.join("\\n\\n");
-        sessionStartCache.set(sessionId, cached);
-      }
-      if (cached) return { systemPrompt: event.systemPrompt + "\\n\\n" + cached };
-    } catch (e) {
-      console.error(e);
-    }
-  });
-}
-'''.replace("BUFFER", str(EVENT_TIMEOUT_BUFFER)).replace("CALLS", "\n".join(calls))
-
-
-def _read_ts_extension_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]] | None:
-    """Trust the embedded handler inventory only for an exact generated extension."""
-    config_file = getattr(integration, "events_config_file", None)
-    if not config_file or "session_start" not in getattr(integration, "CANONICAL_TO_NATIVE", {}):
-        return {}
-    try:
-        with FileHelper(project_root) as files:
-            content = files.read_bytes(config_file)
-    except FileNotFoundError:
-        return {}
-    except (OSError, FileHelperError, RuntimeError):
-        return None
-    try:
-        first_line = content.split(b"\n", 1)[0].removesuffix(b"\r").decode("utf-8")
-        prefix = "// speckit-events: "
-        if not first_line.startswith(prefix):
-            return {}
-        events = json.loads(first_line[len(prefix):])
-    except (OSError, UnicodeError, ValueError, RecursionError):
-        return {}
-    if not isinstance(events, dict) or set(events) != {"session_start"}:
-        return {}
-    handlers = events["session_start"]
-    if not isinstance(handlers, list) or not all(
-        isinstance(cfg, dict)
-        and set(cfg) == {"command", "timeout"}
-        and isinstance(cfg["command"], str)
-        and bool(cfg["command"].strip())
-        and isinstance(cfg["timeout"], int)
-        and not isinstance(cfg["timeout"], bool)
-        for cfg in handlers
-    ):
-        return {}
-    rendered = _build_ts_extension(events)
-    if content not in (rendered.encode("utf-8"), rendered.replace("\n", "\r\n").encode("utf-8")):
-        return {}
-    return {"session_start": [cfg["command"] for cfg in handlers]}
-
-
-_EVENT_HANDLER_READERS["ts-extension"] = _read_ts_extension_handlers
 
 
 def _build_opencode_plugin(

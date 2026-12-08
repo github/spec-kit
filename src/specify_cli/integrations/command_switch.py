@@ -183,6 +183,7 @@ def integration_switch(
         target_parsed_options,
         selected_script,
         "switch to",
+        force=force,
     )
 
     # Phase 1: Uninstall current integration (if any)
@@ -206,6 +207,7 @@ def integration_switch(
                 project_root,
                 old_manifest,
                 "switch from",
+                force=force,
             )
             console.print(f"Uninstalling current integration: [cyan]{installed_key}[/cyan]")
             removed, skipped = current_integration.teardown(
@@ -330,6 +332,7 @@ def integration_switch(
             script_type=selected_script,
             raw_options=target_raw_options,
             events=events_map,
+            force=force,
         )
         manifest.save()
         _set_default_integration(

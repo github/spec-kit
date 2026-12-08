@@ -550,6 +550,7 @@ def test_agy_deleted_venv_rejects_context_delivery(tmp_path):
 
     from specify_cli.events import (
         ADDITIONAL_CONTEXT_HANDLER,
+        InstalledEventHandler,
         _SPECKIT_MARKER,
         context_delivery_error,
         install_integration_events,
@@ -573,7 +574,9 @@ def test_agy_deleted_venv_rejects_context_delivery(tmp_path):
         "SessionStart"
     ][0]
     assert shlex.split(handler["command"])[0] == f"../{venv_rel}"
-    assert agy.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
+    assert agy.installed_event_handlers(tmp_path) == {
+        "session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]
+    }
     assert context_delivery_error(agy, tmp_path) is None
 
     shutil.rmtree(tmp_path / ".venv")
