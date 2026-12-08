@@ -36,9 +36,8 @@ from ._capture import run_captured
 from ._context import (
     dispatch_probe_options,
     dispatch_which,
-    empty_path_bare_command,
-    fully_qualified_windows_executable,
     integration_environment,
+    resolve_dispatch_executable,
     scoped_dispatch,
 )
 
@@ -816,14 +815,10 @@ class IntegrationBase(ABC):
         # that resolves to ``cursor-agent.cmd`` fails with ``WinError 2``.
         # Resolve against the same search environment passed to the child,
         # including PATHEXT on Windows and caller-relative executable paths.
-        resolved = dispatch_which(exec_args[0])
-        if resolved:
-            exec_args = [resolved, *exec_args[1:]]
-        elif not (
-            empty_path_bare_command(exec_args[0])
-            or fully_qualified_windows_executable(exec_args[0])
-        ):
+        resolved = resolve_dispatch_executable(exec_args[0], which=dispatch_which)
+        if resolved is None:
             raise FileNotFoundError(f"Integration executable not found: {exec_args[0]}")
+        exec_args = [resolved, *exec_args[1:]]
 
         cwd = str(project_root) if project_root else None
         env = integration_environment(additional_context)

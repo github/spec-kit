@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import PureWindowsPath
-from typing import Iterator
+from collections.abc import Callable, Iterator
 
 ADDITIONAL_CONTEXT_ENV = "SPECKIT_ADDITIONAL_CONTEXT"
 
@@ -202,6 +202,23 @@ def _windows_exact_executable(candidate: str) -> str | None:
     expected = os.path.join(*os.path.split(candidate)) if sys.version_info >= (3, 12) else candidate
     if found is not None and os.path.normcase(found) == os.path.normcase(expected):
         return found
+    return None
+
+
+def resolve_dispatch_executable(
+    command: str,
+    *,
+    which: Callable[[str], str | None] | None = None,
+) -> str | None:
+    """Resolve *command* for subprocess execution under the active dispatch."""
+    if _dispatch.get() is None:
+        return command
+    lookup = dispatch_which if which is None else which
+    resolved = lookup(command)
+    if resolved:
+        return resolved
+    if empty_path_bare_command(command) or fully_qualified_windows_executable(command):
+        return command
     return None
 
 
