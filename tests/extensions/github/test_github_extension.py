@@ -46,6 +46,7 @@ INSTALL_SPECKIT_VERSION = "1.0.12"
 MIN_SPECKIT_VERSION = "0.12.17"
 
 COMMAND_NAME = "speckit.github.taskstoissues"
+MILESTONE_COMMAND = "speckit.github.milestonestoissues"
 COMMAND_FILE = EXT_DIR / "commands" / f"{COMMAND_NAME}.md"
 
 # The three script twins, keyed by the frontmatter variant that selects them.
@@ -91,7 +92,7 @@ class TestExtensionLayout:
         # Install rejects a manifest without a requires block.
         assert manifest["requires"]["speckit_version"]
         commands = {c["name"] for c in manifest["provides"]["commands"]}
-        assert commands == {COMMAND_NAME}
+        assert commands == {COMMAND_NAME, MILESTONE_COMMAND}
 
     def test_readme_exists(self):
         readme = EXT_DIR / "README.md"
@@ -158,8 +159,8 @@ class TestManifest:
 
         m = ExtensionManifest(EXT_DIR / "extension.yml")
         assert m.id == "github"
-        assert m.version == "1.0.7"
-        assert [c["name"] for c in m.commands] == [COMMAND_NAME]
+        assert m.version == "1.1.0"
+        assert [c["name"] for c in m.commands] == [COMMAND_NAME, MILESTONE_COMMAND]
 
     def test_manifest_does_not_restore_legacy_alias(self):
         from specify_cli.extensions import ExtensionManifest
@@ -179,8 +180,10 @@ class TestManifest:
     def test_declares_its_mandatory_external_tools(self):
         """The command runs ``git config`` and needs the GitHub MCP tools."""
         tools = {t["name"]: t for t in _manifest_dict()["requires"]["tools"]}
-        assert set(tools) == {"git", "github-mcp-server"}
-        assert all(t["required"] is True for t in tools.values())
+        assert {name for name, tool in tools.items() if tool["required"]} == {
+            "git", "github-mcp-server",
+        }
+        assert tools["gh"]["required"] is False
 
     def test_version_floor_covers_all_rendering_prerequisites(self):
         """The floor must exclude releases that cannot render this command.
@@ -265,7 +268,15 @@ class TestExtensionInstall:
         assert not (
             project / ".agents" / "skills" / "speckit-github-taskstoissues" / "SKILL.md"
         ).exists()
+        milestone_artifact = commands_dir / (
+            "speckit-github-milestonestoissues/SKILL.md"
+            if skills_mode else f"{MILESTONE_COMMAND}.md"
+        )
+        milestone_content = milestone_artifact.read_text(encoding="utf-8")
+        assert ".specify/extensions/github/scripts/python/milestone_issues.py" in milestone_content
+        assert "{SCRIPT}" not in milestone_content
         assert manager.remove("github")
+        assert not milestone_artifact.exists()
         assert not artifact.exists()
         assert core.read_text(encoding="utf-8") == "core command remains unchanged\n"
 
@@ -280,7 +291,7 @@ class TestExtensionInstall:
 
         assert manifest.id == "github"
         assert manager.registry.is_installed("github")
-        assert {c["name"] for c in manifest.commands} == {COMMAND_NAME}
+        assert {c["name"] for c in manifest.commands} == {COMMAND_NAME, MILESTONE_COMMAND}
 
         installed = tmp_path / ".specify" / "extensions" / "github"
         assert (installed / "commands" / f"{COMMAND_NAME}.md").is_file()

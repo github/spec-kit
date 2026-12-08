@@ -1,0 +1,566 @@
+#!/usr/bin/env python3
+"""Preview and publish milestone tracking for the active Spec Kit feature."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from html import unescape
+from pathlib import Path
+from urllib.parse import quote
+
+from resolve_tasks import get_project_root, read_feature_json_feature_directory
+
+VERSION = "<!-- speckit-tracking-version: 1 -->"
+MILESTONE = re.compile(r"## Milestone ([a-z0-9]+(?:-[a-z0-9]+)*)")
+TASK = re.compile(r"^\s*[-*+]\s+\[[ xX]\]\s+(T[0-9]{3,})\b")
+TASK_TITLE_IDS = re.compile(r"\bT[0-9]{3,}\b")
+TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+MAX_ISSUE_BODY_LENGTH = 65_536
+REQUIREMENT = re.compile(r"(?:[A-Z]+-)+[0-9]+")
+TRACKING_MARKER = re.compile(
+    r"<!-- speckit-tracking:[^ :]+:(?:epic|milestone-[a-z0-9-]+|tasks) -->"
+)
+REMOTE = re.compile(
+    r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
+    r"([a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+?)(?:\.git)?/?"
+)
+DOCS = ("spec.md", "plan.md", "tasks.md")
+FIELDS = ("Outcome", "Requirements", "Design", "Tasks", "Issue")
+
+
+class TrackingError(ValueError):
+    """Invalid or conflicting milestone tracking data."""
+
+
+@dataclass(frozen=True)
+class Milestone:
+    id: str
+    outcome: str
+    requirements: str
+    design: str
+    tasks: str
+    issue: str
+    issue_line: int
+
+
+@dataclass(frozen=True)
+class Issue:
+    title: str
+    body: str
+    url: str = ""
+    missing_links: tuple[str, ...] = ()
+
+
+def _run(*args: str, root: Path, payload: str | None = None) -> str:
+    try:
+        return subprocess.run(
+            args, cwd=root, input=payload, capture_output=True, check=True,
+            encoding="utf-8", errors="replace",
+        ).stdout
+    except FileNotFoundError as exc:
+        raise TrackingError(f"Required executable {args[0]!r} is unavailable.") from exc
+    except subprocess.CalledProcessError as exc:
+        raise TrackingError(f"{args[0]} failed: {exc.stderr.strip()}") from exc
+
+
+# CommonMark code spans close only at a backtick run of the same length.
+_CODE_SPAN = re.compile(r"(?<![\\`])(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_LIST_MARKER = re.compile(r"^ *(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?=\S)")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def _markdown_lines(text: str):
+    """Yield numbered Markdown lines outside code blocks and HTML comments."""
+    fence = ""
+    fence_indent = 0
+    in_comment = False
+    raw_tag = ""
+    list_indents: list[int] = []
+    for number, line in enumerate(text.splitlines(), 1):
+        expanded = line.expandtabs(4)
+        stripped = expanded.lstrip(" ")
+        indent = len(expanded) - len(stripped)
+        if fence:
+            if not stripped or indent >= fence_indent:
+                token = _FENCE.match(expanded[fence_indent:])
+                if token and token[1].startswith(fence) and not token[2].strip():
+                    fence = ""
+                continue
+            # A fence inside a list ends when the document leaves that item.
+            fence = ""
+        if not stripped:
+            continue
+        if not in_comment:
+            while list_indents and indent < list_indents[-1]:
+                list_indents.pop()
+            container_indent = list_indents[-1] if list_indents else 0
+            if indent - container_indent >= 4:
+                continue
+            token = _FENCE.match(expanded[container_indent:])
+            if token:
+                fence, fence_indent = token[1], container_indent
+                continue
+        if not in_comment and not raw_tag:
+            raw = re.match(r"^ {0,3}<(pre|script|style|textarea)(?:\s|>|$)", line, re.I)
+            if raw:
+                raw_tag = raw[1].lower()
+        if raw_tag:
+            if f"</{raw_tag}>" in line.lower():
+                raw_tag = ""
+            continue
+        visible = []
+        while line:
+            if in_comment:
+                _, end, line = line.partition("-->")
+                if not end:
+                    break
+                in_comment = False
+                continue
+            comment = line.find("<!--")
+            code = _CODE_SPAN.search(line)
+            if code and (comment == -1 or code.start() < comment):
+                visible.append(line[:code.end()])
+                line = line[code.end():]
+            else:
+                before, start, line = line.partition("<!--")
+                visible.append(before)
+                in_comment = bool(start)
+        active = "".join(visible)
+        if active.strip():
+            item = _LIST_MARKER.match(active.expandtabs(4))
+            if item:
+                list_indents.append(item.end())
+            yield number, active
+
+
+def _heading_slug(markdown: str) -> str:
+    # Render inline markup outside code spans. Values inside code keep their
+    # literal underscores, entities, and tag-like text.
+    code_spans: list[str] = []
+
+    def store_code(match: re.Match[str]) -> str:
+        value = match[2]
+        if value.startswith(" ") and value.endswith(" ") and value.strip(" "):
+            value = value[1:-1]
+        code_spans.append(value)
+        return f"\x00{len(code_spans) - 1}\x00"
+
+    markdown = _CODE_SPAN.sub(store_code, markdown.replace("\x00", "\ufffd"))
+    markdown = re.sub(r"!?\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)", r"\1", markdown)
+    markdown = re.sub(r"!?\[([^\[\]]*)\]\[[^\]]*\]", r"\1", markdown)
+    markdown = re.sub(r"<((?:https?://|mailto:)[^<>]+)>", r"\1", markdown)
+    markdown = re.sub(r"</?[A-Za-z][^<>]*>", "", markdown)
+    markdown = re.sub(r"(?<!\w)(_{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", markdown)
+    plain = re.sub(r"\x00([0-9]+)\x00", lambda match: code_spans[int(match[1])], unescape(markdown))
+    return re.sub(r"[^\w -]", "", plain.lower()).replace(" ", "-")
+
+
+def _anchors(text: str) -> set[str]:
+    """Collect GitHub-style fragments for ATX headings."""
+    used: set[str] = set()
+    previous = ""
+    previous_number = 0
+    for number, line in _markdown_lines(text):
+        heading = re.fullmatch(r" {0,3}#{1,6}\s+(.+?)\s*#*\s*", line)
+        title = heading[1] if heading else ""
+        if previous_number == number - 1 and re.fullmatch(r" {0,3}(?:=+|-+) *", line):
+            title = previous
+        previous = "" if title or _LIST_MARKER.match(line) else line.strip()
+        previous_number = number
+        if not title:
+            continue
+        slug = _heading_slug(title)
+        candidate = slug
+        suffix = 1
+        while candidate in used:
+            candidate = f"{slug}-{suffix}"
+            suffix += 1
+        used.add(candidate)
+    return used
+
+
+def _read_map(text: str) -> tuple[str, list[Milestone]]:
+    lines = text.splitlines()
+    if lines[:2] != ["# Milestone tracking", VERSION]:
+        raise TrackingError("tracking.md must start with the version 1 tracking header.")
+    if len(lines) < 3 or not lines[2].startswith("- Epic:"):
+        raise TrackingError("tracking.md needs an '- Epic:' line under the version header.")
+    epic = lines[2].removeprefix("- Epic:").strip()
+    milestones = []
+    position = 3
+    ids: set[str] = set()
+    while position < len(lines):
+        if not lines[position].strip():
+            position += 1
+            continue
+        heading = MILESTONE.fullmatch(lines[position])
+        if not heading or heading[1] in ids:
+            raise TrackingError(f"Invalid or duplicate milestone heading on line {position + 1}.")
+        if heading[1] == "tracking":
+            raise TrackingError("Milestone ID 'tracking' is reserved for the document title.")
+        fields = {}
+        for offset, field in enumerate(FIELDS, 1):
+            index = position + offset
+            prefix = f"- {field}:"
+            if index >= len(lines) or not lines[index].startswith(prefix):
+                raise TrackingError(f"Milestone {heading[1]} needs a {prefix!r} field in order.")
+            fields[field.lower()] = lines[index][len(prefix):].strip()
+        if not all(fields[key] for key in ("outcome", "requirements", "design", "tasks")):
+            raise TrackingError(f"Milestone {heading[1]} has an empty mapping field.")
+        if len(fields["outcome"]) > 200:
+            raise TrackingError(f"Milestone {heading[1]} needs an outcome of at most 200 characters.")
+        position += len(FIELDS)
+        milestones.append(Milestone(heading[1], issue_line=position, **fields))
+        ids.add(heading[1])
+        position += 1
+    if not milestones:
+        raise TrackingError("tracking.md needs at least one milestone.")
+    return epic, milestones
+
+
+def _csv(value: str) -> list[str]:
+    items = [item.strip() for item in value.split(",")]
+    if not all(items) or len(set(items)) != len(items):
+        raise TrackingError(f"Empty or repeated mapping references: {value!r}.")
+    return items
+
+
+def _task_numbers(text: str) -> dict[str, int]:
+    tasks: dict[str, int] = {}
+    for number, line in _markdown_lines(text):
+        match = TASK.match(line)
+        if match:
+            if match[1] in tasks:
+                raise TrackingError(f"Duplicate task ID in tasks.md: {match[1]}.")
+            tasks[match[1]] = number
+    return tasks
+
+
+def _task_ids(value: str, tasks: dict[str, int]) -> list[str]:
+    selected: list[str] = []
+    ordered = list(tasks)
+    for token in _csv(value):
+        ends = token.split("..")
+        if len(ends) > 2 or any(end not in tasks for end in ends):
+            raise TrackingError(f"Unknown task ID or range: {token}.")
+        first, last = ordered.index(ends[0]), ordered.index(ends[-1])
+        if last < first:
+            raise TrackingError(f"Task range is reversed: {token}.")
+        selected.extend(ordered[first:last + 1])
+    if len(set(selected)) != len(selected):
+        raise TrackingError(f"Overlapping task references: {value!r}.")
+    return selected
+
+
+def _references(milestone: Milestone, docs: dict[str, str], tasks: dict[str, int]):
+    spec_anchors = _anchors(docs["spec.md"])
+    plan_anchors = _anchors(docs["plan.md"])
+    links = []
+    for token in _csv(milestone.requirements):
+        if token.startswith("#") and token[1:] in spec_anchors:
+            links.append(("spec.md", token[1:], token))
+        elif REQUIREMENT.fullmatch(token):
+            lines = [
+                number for number, line in _markdown_lines(docs["spec.md"])
+                if re.match(
+                    rf"\s*(?:[-*+]\s+|\d+\.\s+)?(?:\*\*|`)?{re.escape(token)}(?:\*\*|`)?\s*:",
+                    line,
+                )
+            ]
+            if len(lines) != 1:
+                raise TrackingError(f"Expected one definition of {token} in spec.md.")
+            links.append(("spec.md", f"L{lines[0]}", token))
+        else:
+            raise TrackingError(f"Unknown spec.md anchor: {token}.")
+    for token in _csv(milestone.design):
+        if not token.startswith("#") or token[1:] not in plan_anchors:
+            raise TrackingError(f"Unknown plan.md anchor: {token}.")
+        links.append(("plan.md", token[1:], token))
+    ids = _task_ids(milestone.tasks, tasks)
+    links.extend(("tasks.md", f"L{tasks[token]}", token) for token in ids)
+    return links, ids
+
+
+def _map_without_urls(text: str, milestones: list[Milestone]) -> str:
+    lines = text.splitlines()
+    lines[2] = "- Epic:"
+    for milestone in milestones:
+        lines[milestone.issue_line] = "- Issue:"
+    return "\n".join(lines)
+
+
+def _repository_root(root: Path) -> Path:
+    return Path(_run("git", "rev-parse", "--show-toplevel", root=root).strip()).resolve()
+
+
+def _feature(root: Path) -> Path:
+    raw = os.environ.get("SPECIFY_FEATURE_DIRECTORY") or read_feature_json_feature_directory(root)
+    if not raw:
+        raise TrackingError("Select the active feature with SPECIFY_FEATURE_DIRECTORY or feature.json.")
+    feature = (root / raw).resolve()
+    repo_root = _repository_root(root)
+    if feature == repo_root or not feature.is_relative_to(repo_root) or not feature.is_dir():
+        raise TrackingError("The feature must be an existing directory inside the Git worktree.")
+    return feature
+
+
+def _marker(feature_path: str, issue_id: str) -> str:
+    return f"<!-- speckit-tracking:{quote(feature_path)}:{issue_id} -->"
+
+
+def _issue_url(url: object, repo: str) -> bool:
+    return isinstance(url, str) and re.fullmatch(
+        rf"https://github\.com/{re.escape(repo)}/issues/[1-9][0-9]*", url, re.IGNORECASE
+    ) is not None
+
+
+def _plan(
+    repo: str, feature_path: str, commit: str, tracking: str, docs: dict[str, str],
+    remote_issues: list[dict], *, branch: str = "main", actor: str = "",
+    untrusted: list[str] | None = None,
+) -> dict[str, Issue]:
+    epic, milestones = _read_map(tracking)
+    tasks = _task_numbers(docs["tasks.md"])
+    blobs = f"https://github.com/{repo}/blob"
+    base = f"{blobs}/{commit}/{quote(feature_path)}"
+    tracking_url = f"{blobs}/{quote(branch, safe='')}/{quote(feature_path)}/tracking.md"
+    wanted = {"epic": epic, **{f"milestone-{m.id}": m.issue for m in milestones}}
+    markers = {_marker(feature_path, key): key for key in wanted}
+    found: dict[str, Issue] = {}
+    for issue in remote_issues:
+        if "pull_request" in issue:
+            continue
+        body_lines = (issue.get("body") or "").splitlines()
+        markers_in_issue = [line for line in body_lines if TRACKING_MARKER.fullmatch(line)]
+        matched = [markers[line] for line in markers_in_issue if line in markers]
+        task_ids = TASK_TITLE_IDS.findall(issue.get("title", ""))
+        task_conflict = _marker(feature_path, "tasks") in markers_in_issue or (
+            not markers_in_issue and tasks.keys() & set(task_ids)
+        )
+        if not matched and not task_conflict:
+            continue
+        url = issue.get("html_url")
+        login = (issue.get("user") or {}).get("login", "")
+        trusted = (
+            issue.get("author_association") in TRUSTED_ASSOCIATIONS
+            or bool(actor and login.casefold() == actor.casefold())
+        )
+        if not trusted:
+            if untrusted is not None and _issue_url(url, repo):
+                untrusted.append(url)
+            continue
+        if task_conflict:
+            raise TrackingError("Task-per-issue tracking already exists or a legacy task issue is ambiguous.")
+        if len(markers_in_issue) != 1 or matched[0] in found or not _issue_url(url, repo):
+            raise TrackingError("Conflicting GitHub issues share a milestone identity.")
+        found[matched[0]] = Issue(issue.get("title", ""), issue.get("body") or "", url)
+
+    for key, url in wanted.items():
+        issue = found.get(key)
+        if url and (issue is None or url.casefold() != issue.url.casefold()):
+            raise TrackingError(f"Stale or conflicting recorded issue URL for {key}: {url}")
+
+    def new_issue(key: str, title: str, text: str) -> Issue:
+        existing = found.get(key)
+        if existing:
+            expected = [line for line in text.splitlines() if tracking_url in line]
+            missing = tuple(line for line in expected if line not in existing.body.splitlines())
+            return Issue(existing.title, existing.body, existing.url, missing)
+        body = f"{_marker(feature_path, key)}\n\n{text}"
+        if len(body) > MAX_ISSUE_BODY_LENGTH:
+            raise TrackingError(
+                f"Issue '{key}' exceeds GitHub's {MAX_ISSUE_BODY_LENGTH:,}-character body limit."
+            )
+        return Issue(title, body)
+
+    planned: dict[str, Issue] = {}
+    mapped: set[str] = set()
+    for milestone in milestones:
+        key = f"milestone-{milestone.id}"
+        links, ids = _references(milestone, docs, tasks)
+        if overlap := mapped.intersection(ids):
+            raise TrackingError(f"Tasks mapped to multiple milestones: {', '.join(sorted(overlap))}")
+        mapped.update(ids)
+        refs = []
+        for file, anchor, label in links:
+            query = "?plain=1" if re.fullmatch(r"L[0-9]+", anchor) else ""
+            refs.append(f"- [{label}]({base}/{file}{query}#{quote(anchor)})")
+        references = "\n".join(refs)
+        body = f"[Delivery mapping]({tracking_url}#{key})\n\n{references}"
+        planned[key] = new_issue(key, milestone.outcome, body)
+
+    index = "\n".join(f"- [{key}]({tracking_url}#{key})" for key in planned)
+    title = f"Delivery tracking: {feature_path.rsplit('/', 1)[-1]}"
+    body = f"[Feature tracking map]({tracking_url})\n\n{index}"
+    return {"epic": new_issue("epic", title, body), **planned}
+
+
+def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, Issue]) -> dict[str, str]:
+    _, milestones = _read_map(tracking)
+    lines = tracking.splitlines()
+    results = {}
+    for key, issue in plan.items():
+        url = issue.url
+        if not url:
+            if path.read_text(encoding="utf-8") != tracking:
+                raise TrackingError("tracking.md changed during publishing. Preview again to recover issue URLs.")
+            created = json.loads(_run(
+                "gh", "api", "--hostname", "github.com", "--method", "POST",
+                f"repos/{repo}/issues", "--input", "-", root=root,
+                payload=json.dumps({"title": issue.title, "body": issue.body}),
+            ))
+            url = created.get("html_url")
+            if not _issue_url(url, repo):
+                raise TrackingError(f"GitHub did not return a valid issue URL for {key}.")
+        results[key] = url
+    lines[2] = f"- Epic: {results['epic']}"
+    for milestone in milestones:
+        lines[milestone.issue_line] = f"- Issue: {results[f'milestone-{milestone.id}']}"
+    if path.read_text(encoding="utf-8") != tracking:
+        raise TrackingError("tracking.md changed during publishing. Preview again to recover issue URLs.")
+    # Write atomically. If a call failed earlier, the next preview recovers
+    # every issue that was created by its feature-qualified marker.
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", dir=path.parent, delete=False,
+    ) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write("\n".join(lines) + "\n")
+            stream.close()
+            temporary.chmod(stat.S_IMODE(path.stat().st_mode))
+            # Claim the current directory entry before comparing its contents.
+            # Install with link's exclusive-create semantics so a concurrent
+            # editor that recreates the path keeps its own version.
+            recovery = Path(tempfile.mkdtemp(prefix=".tracking-recovery-", dir=path.parent))
+            original = recovery / path.name
+            staged = recovery / "staged"
+            try:
+                # Check that this filesystem supports exclusive hard-link
+                # creation while the original is still at its normal path.
+                os.link(temporary, staged)
+                path.rename(original)
+                try:
+                    if original.is_symlink() or original.read_text(encoding="utf-8") != tracking:
+                        raise TrackingError("tracking.md changed during publishing.")
+                    os.link(staged, path)
+                except (OSError, ValueError) as exc:
+                    try:
+                        os.link(original, path, follow_symlinks=False)
+                    except FileExistsError:
+                        # Keep both the editor's new entry and the displaced
+                        # inode. Never overwrite either during recovery.
+                        raise TrackingError(
+                            f"tracking.md changed during publishing. Prior file preserved at {original}."
+                        ) from exc
+                    original.unlink()
+                    raise
+                original.unlink()
+            finally:
+                staged.unlink(missing_ok=True)
+                if not original.exists() and not original.is_symlink():
+                    recovery.rmdir()
+        finally:
+            temporary.unlink(missing_ok=True)
+    return results
+
+
+def _execute(root: Path, feature: Path, apply: str | None) -> dict:
+    match = REMOTE.fullmatch(_run("git", "config", "--get", "remote.origin.url", root=root).strip())
+    if not match:
+        raise TrackingError("origin must point to a repository on github.com.")
+    repo = match[1]
+    repo_root = _repository_root(root)
+    feature_path = feature.relative_to(repo_root).as_posix()
+    path = feature / "tracking.md"
+    if path.is_symlink() or not path.is_file():
+        raise TrackingError("Create a regular tracking.md file for the active feature first.")
+    tracking = path.read_text(encoding="utf-8")
+    _, milestones = _read_map(tracking)
+    for file in DOCS:
+        if not (feature / file).is_file():
+            raise TrackingError(f"The active feature is missing {file}.")
+    docs = {file: (feature / file).read_text(encoding="utf-8") for file in DOCS}
+    commit = _run("git", "rev-parse", "--verify", "HEAD", root=repo_root).strip()
+    branch = _run("git", "symbolic-ref", "--short", "HEAD", root=repo_root).strip()
+    for name in (*DOCS, "tracking.md"):
+        committed = _run("git", "show", f"{commit}:{feature_path}/{name}", root=repo_root)
+        if name == "tracking.md":
+            _, committed_milestones = _read_map(committed)
+            if _map_without_urls(committed, committed_milestones) == _map_without_urls(tracking, milestones):
+                continue
+        elif committed.splitlines() == docs[name].splitlines():
+            continue
+        raise TrackingError(f"Commit changes to {name} before publishing tracking.")
+    remote_branch = json.loads(_run(
+        "gh", "api", "--hostname", "github.com",
+        f"repos/{repo}/branches/{quote(branch, safe='')}", root=root,
+    ))
+    if remote_branch.get("commit", {}).get("sha") != commit:
+        raise TrackingError(f"Push the current commit to the origin branch '{branch}' before publishing.")
+    actor = json.loads(_run("gh", "api", "--hostname", "github.com", "user", root=root)).get("login")
+    if not isinstance(actor, str) or not actor:
+        raise TrackingError("GitHub did not identify the authenticated user.")
+    pages = json.loads(_run(
+        "gh", "api", "--hostname", "github.com", "--paginate", "--slurp",
+        f"repos/{repo}/issues?state=all&per_page=100", root=root,
+    ))
+    untrusted: list[str] = []
+    plan = _plan(
+        repo, feature_path, commit, tracking, docs,
+        [issue for page in pages for issue in page], branch=branch, actor=actor, untrusted=untrusted,
+    )
+    preview = {
+        "repository": repo,
+        "feature": feature_path,
+        "untrusted_matches": sorted(set(untrusted)),
+        "issues": [
+            {"id": key, "action": "reuse" if issue.url else "create",
+             "title": issue.title, "body": issue.body, "url": issue.url, "missing_tracking_links": list(issue.missing_links)}
+            for key, issue in plan.items()
+        ],
+    }
+    confirmation = hashlib.sha256(json.dumps(preview, sort_keys=True).encode()).hexdigest()
+    if apply is None:
+        return {**preview, "confirmation": confirmation}
+    if apply != confirmation:
+        raise TrackingError("The issue plan changed. Preview it again before publishing.")
+    return {"repository": repo, "issues": _publish(root, repo, path, tracking, plan)}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", metavar="CONFIRMATION", help="Publish the exact preview after confirmation.")
+    args = parser.parse_args()
+    try:
+        root = get_project_root(Path(__file__)).resolve()
+        feature = _feature(root)
+        if args.apply is None:
+            result = _execute(root, feature, None)
+        else:
+            lock = feature / ".tracking-publish.lock"
+            try:
+                lock.mkdir()
+            except FileExistsError as exc:
+                raise TrackingError("A tracking publish lock exists for this feature.") from exc
+            try:
+                result = _execute(root, feature, args.apply)
+            finally:
+                lock.rmdir()
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
