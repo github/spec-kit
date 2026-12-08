@@ -8,6 +8,8 @@ import sys
 
 import pytest
 
+from tests.workflows.test_source_read import _ROUND5_CHAINS, _ROUND5_DISCOVERY, _round5_loader_failure
+
 from specify_cli.workflows.expressions import (
     BUILTIN_FILTERS,
     FILTER_TABLE,
@@ -468,3 +470,65 @@ def test_anchored_native_function_lifetime_and_rollback(project_dir, mode):
         assert custom_filters() == [] and synthetic_modules() == []
     loader_module._unload_custom_functions()
     assert custom_filters() == [] and synthetic_modules() == []
+
+
+@pytest.mark.parametrize("failure", [ValueError, KeyboardInterrupt])
+def test_round3_anchored_partial_registration_rolls_back(project_dir, monkeypatch, failure):
+    from tests.workflows.subprocess_support import selected
+    from specify_cli.workflows._source_import import _finder
+
+    write_installed(project_dir, "text", [trim_export(), {"name": "second", "handler": "trim"}])
+    original = loader_module.register_custom_filter
+
+    def register(name, *args):
+        if name == "second":
+            raise failure("second registration refused")
+        return original(name, *args)
+
+    monkeypatch.setattr(loader_module, "register_custom_filter", register)
+    with selected(project_dir) as source:
+        if failure is KeyboardInterrupt:
+            with pytest.raises(KeyboardInterrupt):
+                load_workflow_functions(project_dir, _source=source)
+        else:
+            assert load_workflow_functions(project_dir, _source=source) == []
+    assert not custom_filters() and not synthetic_modules()
+    assert not any(name.startswith(PREFIX) for name in _finder.namespaces)
+
+
+def test_round3_function_root_file_is_error(project_dir):
+    from tests.workflows.subprocess_support import selected
+
+    root = functions_dir(project_dir)
+    root.parent.mkdir(parents=True, exist_ok=True)
+    root.write_text("not a directory")
+    with pytest.raises(WorkflowFunctionError, match="not a directory"):
+        load_workflow_functions(project_dir)
+    with selected(project_dir) as source, pytest.raises(NotADirectoryError):
+        load_workflow_functions(project_dir, _source=source)
+
+
+@pytest.mark.parametrize("number,chain", _ROUND5_CHAINS)
+@pytest.mark.parametrize("where", _ROUND5_DISCOVERY)
+def test_round5_native_function_discovery(tmp_path, monkeypatch, where, number, chain):
+    _round5_loader_failure(tmp_path, monkeypatch, "functions", where, number, chain)
+
+
+@pytest.mark.parametrize("number", [23, 24], ids=["ENFILE", "EMFILE"])
+@pytest.mark.parametrize("wrapper,chain,surface", [
+    ("TypeError", "cause", "file"), ("TypeError", "suppressed", "ancestor"),
+    ("WorkflowFunctionError", "context", "directory"), ("WorkflowFunctionError", "cycle", "ancestor"),
+])
+def test_round6_actual_export_lookup(tmp_path, monkeypatch, number, wrapper, chain, surface):
+    from tests.workflows.test_source_read import _round6_inspection
+
+    _round6_inspection(tmp_path, monkeypatch, kind="functions", number=number, wrapper=wrapper,
+                       chain=chain, surface=surface, stage="export")
+
+
+@pytest.mark.parametrize("number,chain", [(None, "plain"), (13, "cause"), (None, "ordinary-cycle")])
+def test_round6_ordinary_export_lookup(tmp_path, monkeypatch, number, chain):
+    from tests.workflows.test_source_read import _round6_inspection
+
+    _round6_inspection(tmp_path, monkeypatch, kind="functions", number=number, chain=chain,
+                       stage="export", fatal=False)

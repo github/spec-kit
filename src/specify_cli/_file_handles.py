@@ -15,6 +15,15 @@ from typing import BinaryIO, Literal, NamedTuple, TextIO
 _IdentityKind = Literal["fileid128", "legacy64"]
 
 
+def workflow_discovery_mode(path):
+    """Ordinary discovery metadata, without predicate error suppression.
+
+    This does not establish a retained source capability. Callers classify the
+    no-follow mode and apply their own absence/error policy.
+    """
+    return Path(path).stat(follow_symlinks=False).st_mode
+
+
 class _WindowsFileIdentity(NamedTuple):
     kind: _IdentityKind
     volume: int
@@ -983,6 +992,13 @@ class RunArtifacts:
 
         with io.TextIOWrapper(io.BytesIO(source_bytes(self.handle, name)), encoding="utf-8") as stream:
             return stream.read()
+
+    @property
+    def snapshot_path(self):
+        if self._snapshot_selection is None:
+            raise ValueError("Run snapshot selection was not captured")
+        project, run_id, _, _ = self._snapshot_selection
+        return project / ".specify" / "workflows" / "runs" / run_id / "workflow.yml"
 
     def read_snapshot(self):
         """Inspect workflow.yml without reviving closed invocation authority.

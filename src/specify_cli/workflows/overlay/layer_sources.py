@@ -164,14 +164,14 @@ class ProjectOverlaySource:
             if path.suffix not in (".yml", ".yaml"):
                 continue
             if reader is not None:
-                if reader.kind(path.name) != "file":
+                if reader.leaf_kind(path.name) != "file":
                     continue
             elif not path.is_file():
                 continue
             if reader is None and path.is_symlink():
                 raise OverlayLoadError(path, ["Symlinked overlay files are not allowed"])
             try:
-                text = reader.read_text(path.name) if reader is not None else path.read_text(encoding="utf-8")
+                text = reader.read_leaf_text(path.name) if reader is not None else path.read_text(encoding="utf-8")
                 # ``safe_load`` returns None for BOTH an empty document and an
                 # explicit null scalar (``null``, ``~``, ``Null``, ``NULL``), so
                 # it cannot tell them apart on its own. ``compose`` yields no

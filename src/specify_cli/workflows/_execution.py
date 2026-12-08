@@ -181,23 +181,14 @@ def steps_of(seq: dict[str, Any]) -> Any:
 LOOP_TYPES = frozenset({"while", "do-while"})
 TRANSITIONS = {
     "begin": (frozenset({"ready", "blocked", "children", "outputs"}), frozenset()),
-    "expand": (
-        frozenset({"ready", "blocked"}),
-        frozenset({"result", "children", "template"}),
-    ),
+    "expand": (frozenset({"ready", "blocked"}), frozenset({"result", "children", "template"})),
     "bind": (frozenset({"ready", "blocked"}), frozenset({"binding", "children"})),
     "rebind": (frozenset({"children", "blocked", "outputs"}), frozenset({"binding"})),
     "iterate": (frozenset({"children"}), frozenset({"children"})),
     "outputs": (frozenset({"children", "blocked", "outputs"}), frozenset()),
-    "finish": (
-        frozenset({"ready", "blocked", "children", "outputs"}),
-        frozenset({"result", "outcome", "error"}),
-    ),
+    "finish": (frozenset({"ready", "blocked", "children", "outputs"}), frozenset({"result", "outcome", "error"})),
     "settle": (frozenset({"children"}), frozenset({"outcome", "error", "fan_results"})),
-    "leave": (
-        frozenset({"ready", "blocked", "children", "outputs", "done"}),
-        frozenset(),
-    ),
+    "leave": (frozenset({"ready", "blocked", "children", "outputs", "done"}), frozenset()),
 }
 
 
@@ -222,7 +213,9 @@ def child_steps(config, node, index):
 def child_path(config, path, item):
     """Return a child's reporting path from its parent occurrence."""
     return (
-        [*path, str(item)] if config.get("type") in {"fan-out"} | LOOP_TYPES else path
+        [*path, str(item)]
+        if config.get("type") in {"fan-out"} | LOOP_TYPES
+        else path
     )
 
 
@@ -304,11 +297,7 @@ def check_node(step, node, *, changed=None, new_children=()):
     checked when they were created or loaded. Load checks everything.
     """
     if not isinstance(node, dict) or node.get("phase") not in {
-        "ready",
-        "children",
-        "outputs",
-        "blocked",
-        "done",
+        "ready", "children", "outputs", "blocked", "done",
     }:
         raise ValueError("Invalid execution phase")
     if node.keys() - {
@@ -341,8 +330,7 @@ def check_node(step, node, *, changed=None, new_children=()):
     if node["phase"] == "done" and node.get("outcome", "completed") != "completed":
         raise ValueError("Completed execution has a blocking outcome")
     if node["phase"] == "blocked" and (
-        result is None
-        or result["status"] not in {"failed", "paused"}
+        result is None or result["status"] not in {"failed", "paused"}
         or node.get("outcome") not in HALTING
     ):
         raise ValueError("Blocked execution lacks a blocking result")
@@ -354,9 +342,7 @@ def check_node(step, node, *, changed=None, new_children=()):
         kind != "fan-out" or not isinstance(node["fan_results"], list)
     ):
         raise ValueError("Invalid fan-out aggregate results")
-    if "template" in node and (
-        kind != "fan-out" or not isinstance(node["template"], str)
-    ):
+    if "template" in node and (kind != "fan-out" or not isinstance(node["template"], str)):
         raise ValueError("Invalid fan-out template")
     binding = node.get("binding")
     if binding is not None:
@@ -408,9 +394,7 @@ def check_node(step, node, *, changed=None, new_children=()):
     if changed is None or new_children:
         shared_steps = None
         for index, child in enumerate(children):
-            if changed is not None and not any(
-                child is fresh for fresh in new_children
-            ):
+            if changed is not None and not any(child is fresh for fresh in new_children):
                 continue
             if shares_source(kind, index):
                 if shared_steps is None:
@@ -419,10 +403,8 @@ def check_node(step, node, *, changed=None, new_children=()):
             else:
                 check_sequence_shape(child)
     handled_child_failure = (
-        kind == "workflow"
-        and step.get("continue_on_error") is True
-        and node.get("outcome") == "completed"
-        and result is not None
+        kind == "workflow" and step.get("continue_on_error") is True
+        and node.get("outcome") == "completed" and result is not None
         and result["status"] == "failed"
     )
     if node["phase"] == "done" and not handled_child_failure:
@@ -462,17 +444,13 @@ def check_sequence_shape(seq, steps=None, *, shared=False):
         steps = steps_of(seq)
     nodes = seq.get("nodes")
     if (
-        not isinstance(steps, list)
-        or not all(isinstance(s, dict) for s in steps)
-        or not isinstance(nodes, list)
-        or len(nodes) != len(steps)
+        not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps)
+        or not isinstance(nodes, list) or len(nodes) != len(steps)
     ):
         raise ValueError("Invalid execution sequence length or steps")
 
 
-def validate_execution(
-    tree: Any, *, workflow_steps=None, current_step_index=None
-) -> None:
+def validate_execution(tree: Any, *, workflow_steps=None, current_step_index=None) -> None:
     """Validate stored structure without importing a project's custom steps."""
 
     try:
@@ -503,9 +481,7 @@ def validate_execution(
             if offset >= len(workflow_steps) or offset > current_step_index:
                 raise ValueError("Invalid execution offset for workflow position")
             if not same_snapshot(steps_of(tree["sequence"]), workflow_steps[offset:]):
-                raise ValueError(
-                    "Invalid execution state: root sequence differs from workflow snapshot"
-                )
+                raise ValueError("Invalid execution state: root sequence differs from workflow snapshot")
     except (KeyError, TypeError, yaml.YAMLError, RecursionError) as exc:
         raise ValueError(f"Invalid execution state: {exc}") from exc
 
@@ -526,6 +502,72 @@ def continuing_nodes(tree):
 def continuing_bindings(tree):
     for node in continuing_nodes(tree):
         yield node["binding"]
+
+
+def continuing_source_required(tree):
+    """Inspect executable continuation, including frozen and future expansions.
+
+    The tree has already passed validate_execution. Completed occurrences only
+    replay results; their authored alternatives and frozen children cannot run.
+    Parse each saved source once and never descend through opaque result data.
+    """
+    parsed, seen = {}, set()
+
+    def read(source):
+        if source not in parsed:
+            parsed[source] = yaml.safe_load(source)
+        return parsed[source]
+
+    pending = [(tree["sequence"], read(tree["sequence"]["source"]))]
+    while pending:
+        seq, steps = pending.pop()
+        if id(seq) in seen:
+            continue
+        seen.add(id(seq))
+        for config, node in zip(steps, seq["nodes"]):
+            if node["phase"] == "done":
+                continue
+            binding = node.get("binding")
+            if binding is not None and "execution" in binding:
+                return True
+            children = node.get("children", [])
+            kind = config.get("type", "command")
+            if not children and binding is None and contains_isolation(config):
+                return True
+            # New iterations reuse the first frozen expansion, not today's
+            # authored body. Finished children are executable templates only
+            # while another iteration can still be created.
+            if kind in LOOP_TYPES and children:
+                limit = config.get("max_iterations", 10)
+                if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+                    limit = 10
+                condition = config.get("condition", False)
+                static_false = condition is False or (
+                    type(condition) is str
+                    and (condition == "" or condition.strip().lower() == "false")
+                )
+                body_done = all(
+                    child_node["phase"] == "done"
+                    for child in children for child_node in child["nodes"]
+                )
+                if (
+                    len(children) < limit and not (body_done and static_false)
+                    and contains_isolation(read(children[0]["source"]))
+                ):
+                    return True
+            if "template" in node and contains_isolation(read(node["template"])):
+                return True
+            for index, child in enumerate(children):
+                if kind == "workflow":
+                    child_source = read(binding["definition"])["steps"]
+                elif kind == "fan-out":
+                    child_source = [{"id": "item", **read(node["template"])}]
+                elif kind in LOOP_TYPES and index > 0:
+                    child_source = read(children[0]["source"])
+                else:
+                    child_source = read(child["source"])
+                pending.append((child, child_source))
+    return False
 
 
 def preflight_execution(tree):
@@ -614,7 +656,7 @@ def scope_summaries(tree, run_status="running"):
         if status is None:
             status = (
                 run_status
-                if run_status in HALTING and active_path[: len(path)] == path
+                if run_status in HALTING and active_path[:len(path)] == path
                 else "running"
             )
         summaries.append(
@@ -662,10 +704,7 @@ def result_view(node):
     """Public result, distinct from the frozen result used to execute children."""
     result = node["result"]
     if "fan_results" in node:
-        return {
-            **result,
-            "output": {**result["output"], "results": node["fan_results"]},
-        }
+        return {**result, "output": {**result["output"], "results": node["fan_results"]}}
     return result
 
 
@@ -787,11 +826,8 @@ class Execution:
                 candidate["phase"] = "outputs"
             elif operation in {"finish", "settle"}:
                 candidate["phase"] = (
-                    "done"
-                    if candidate["outcome"] == "completed"
-                    else "blocked"
-                    if operation == "finish"
-                    else "children"
+                    "done" if candidate["outcome"] == "completed"
+                    else "blocked" if operation == "finish" else "children"
                 )
             if operation == "begin":
                 candidate["active"] = True
@@ -817,17 +853,11 @@ class Execution:
             if "children" in (changes or {}):
                 existing = {id(child) for child in previous}
                 new_children = tuple(
-                    child
-                    for child in candidate["children"]
-                    if id(child) not in existing
+                    child for child in candidate["children"] if id(child) not in existing
                 )
             # The same node rules are checked when a checkpoint is loaded.
-            check_node(
-                occurrence.config,
-                candidate,
-                changed=set(changes or ()),
-                new_children=new_children,
-            )
+            check_node(occurrence.config, candidate, changed=set(changes or ()),
+                       new_children=new_children)
             if operation == "bind" and "execution" in candidate["binding"]:
                 self.owners.bind(node, candidate["binding"]["execution"])
             if input_update is not None:
@@ -1007,20 +1037,15 @@ class Execution:
                 )
             return "aborted"
 
-        occurrence = Occurrence(
-            config, node, context, ancestry, path, public, qualified
-        )
+        occurrence = Occurrence(config, node, context, ancestry, path, public, qualified)
         calls = kind == "workflow"
         try:
             # Workflow calls are announced on every entry, including resumed bound calls.
             self.transition(
-                "begin",
-                occurrence,
+                "begin", occurrence,
                 announce=node["phase"] in {"ready", "blocked"} or calls,
             )
-            result = (
-                self.workflow(occurrence) if calls else self.execute_step(occurrence)
-            )
+            result = self.workflow(occurrence) if calls else self.execute_step(occurrence)
             outcome = self.finish(occurrence, result)
             if calls and outcome == "completed":
                 self.owners.release(node)
@@ -1081,8 +1106,7 @@ class Execution:
                     result.output = {**result.output, "results": []}
                 return result
             self.transition(
-                "expand",
-                occurrence,
+                "expand", occurrence,
                 {"result": data, "children": children, **expansion},
                 publish=True,
             )
@@ -1107,9 +1131,7 @@ class Execution:
                     config.get("condition", False), context
                 ):
                     child = occurrences(steps_of(node["children"][0]))
-                    self.transition(
-                        "iterate", occurrence, {"children": [*node["children"], child]}
-                    )
+                    self.transition("iterate", occurrence, {"children": [*node["children"], child]})
                     outcome, error = self.run(
                         child,
                         context,
@@ -1156,17 +1178,9 @@ class Execution:
         config, context = occurrence.config, occurrence.context
         if isinstance(result, SubtreeResult):
             self.transition(
-                "settle",
-                occurrence,
-                {
-                    "outcome": result.outcome,
-                    "error": result.error,
-                    **(
-                        {"fan_results": result.outputs}
-                        if result.outputs is not None
-                        else {}
-                    ),
-                },
+                "settle", occurrence,
+                {"outcome": result.outcome, "error": result.error,
+                 **({"fan_results": result.outputs} if result.outputs is not None else {})},
                 publish=result.outputs is not None,
             )
             return result.outcome
@@ -1178,15 +1192,10 @@ class Execution:
             outcome = "paused"
         elif result.status == StepStatus.FAILED:
             outcome = "aborted" if result.output.get("aborted") else "failed"
-            if (
-                not missing
-                and outcome == "failed"
-                and config.get("continue_on_error") is True
-            ):
+            if not missing and outcome == "failed" and config.get("continue_on_error") is True:
                 outcome = "completed"
         self.transition(
-            "finish",
-            occurrence,
+            "finish", occurrence,
             {
                 "result": self.record(config, result, context),
                 "outcome": outcome,
@@ -1207,6 +1216,10 @@ class Execution:
             try:
                 validate_runtime_call(config)
                 target = evaluate_expression(target, context)
+                if self.source_reader is None:
+                    self.source_reader = getattr(self.state, "_source_reader", None)
+                if self.source_reader is None and contains_isolation(config):
+                    self.source_reader = self.engine._retain_source(self.state)
                 metadata = self.owners.select(node, config, context, self.source_root, self.source_reader)
                 with ExitStack() as reads:
                     reader = self.source_reader
@@ -1215,6 +1228,11 @@ class Execution:
 
                         reader = reads.enter_context(SourceDir.from_lease(self.owners.calls[id(node)]["source"]))
                     definition = resolve_target(self.source_root, target, ancestry, **({"_source": reader} if reader is not None else {}))
+                    if reader is None and contains_isolation(definition.steps):
+                        # Ordinary lookup can reveal the first future isolation.
+                        # Verify the original selector and reread before freezing.
+                        reader = self.source_reader = self.engine._retain_source(self.state)
+                        definition = resolve_target(self.source_root, target, ancestry, _source=reader)
                 input_engine = self.engine
                 if metadata is not None:
                     from .engine import WorkflowEngine
@@ -1229,8 +1247,7 @@ class Execution:
                     **({"execution": metadata} if metadata is not None else {}),
                 }
                 self.transition(
-                    "bind",
-                    occurrence,
+                    "bind", occurrence,
                     {
                         "binding": binding,
                         "children": [occurrences(definition.steps)],
@@ -1327,16 +1344,7 @@ class Execution:
         return StepResult(status, output=output, error=error)
 
     def fan_out(
-        self,
-        config,
-        node,
-        context,
-        ancestry,
-        path,
-        public,
-        qualified,
-        *,
-        sequential=False,
+        self, config, node, context, ancestry, path, public, qualified, *, sequential=False
     ):
         output = node["result"]["output"]
         items = output.get("items", [])

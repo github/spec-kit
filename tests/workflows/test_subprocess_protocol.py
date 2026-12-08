@@ -1154,3 +1154,61 @@ def test_review9_no_timeout_finalization_is_bounded(projects, monkeypatch, mode)
     with pytest.raises(ProtocolError, match='finalization deadline'):
         WorkflowEngine(source).execute(definition('parent', [isolated(target)]))
     assert time.monotonic() - started < 8
+
+
+@pytest.mark.parametrize("observation", [True, False, OSError("unobservable"), ValueError("malformed")])
+@pytest.mark.parametrize("drained", [False, True])
+def test_round2_supervisor_observation_controls_cleanup(monkeypatch, observation, drained):
+    from types import SimpleNamespace
+    from specify_cli.workflows import _subprocess as worker
+    from specify_cli.workflows import _subprocess_processes as processes
+
+    supervisor = worker.Supervisor(object())
+    events = []
+    supervisor.job = 42
+    supervisor.drained = drained
+    supervisor.launch_roots.callback(lambda: events.append("roots-closed"))
+    monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: 0))
+
+    def terminate(job, code):
+        assert not supervisor.closed
+        assert job == 42
+        events.append("kill")
+
+    def wait(timeout):
+        assert supervisor.closed
+        assert 0 <= timeout <= 5
+        events.append("reap")
+
+    def observe(group, job, deadline):
+        assert (group, job, deadline) == (321, 42, 4)
+        if isinstance(observation, Exception):
+            raise observation
+        return observation
+
+    def close_channel(*, deadline):
+        assert 0 <= deadline <= 5
+        events.append("channel-closed")
+        return True
+
+    def join(timeout):
+        assert 0 <= timeout <= 1
+        events.append("drain")
+
+    supervisor.proc = SimpleNamespace(pid=321, wait=wait, stdin=None, stdout=None, stderr=None)
+    supervisor.channel = SimpleNamespace(close=close_channel)
+    supervisor.reader = SimpleNamespace(join=join, is_alive=lambda: False)
+    monkeypatch.setattr(supervisor, "wait_exit", lambda deadline: 0)
+    monkeypatch.setattr(processes, "quiescent", observe)
+    monkeypatch.setattr(worker._capture, "_windows", lambda: SimpleNamespace(
+        TerminateJobObject=terminate, CloseHandle=lambda job: events.append("job-closed"),
+    ))
+    assert supervisor.close() is (observation is True and drained)
+    assert supervisor.closed and supervisor.job is None and supervisor.reader_stop.is_set()
+    assert supervisor.scope not in worker._active
+    assert events.count("channel-closed") == 2
+    assert events[-2:] == ["job-closed", "roots-closed"]
+    assert events.index("kill") < events.index("reap")
+    before = list(events)
+    supervisor.kill()
+    assert events == before

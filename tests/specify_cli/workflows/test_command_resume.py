@@ -905,3 +905,88 @@ def test_review9_prepared_resume_import_uses_selected_source(tmp_path, monkeypat
         assert not sentinel.exists()
     finally:
         workflows._unload_custom_steps()
+
+
+def test_round3_missing_registry_refuses_cli_before_effects(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows import _commands as cli
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+    from specify_cli.workflows.base import RunStatus
+
+    state = RunState(run_id="missing-owner", workflow_id="sample", project_root=tmp_path,
+                     installed_workflow_id="sample", installed_registry_root=str(tmp_path / "absent"))
+    state.status = RunStatus.PAUSED
+    state.save()
+    state.definition_path.write_text("workflow: {id: sample, name: Sample}\nsteps: [{id: gate, type: gate, message: Review}]\n")
+    before = {p.name: p.read_bytes() for p in state.runs_dir.iterdir()}
+    monkeypatch.setattr(cli, "_require_specify_project", lambda **kwargs: tmp_path)
+    calls = []
+    original = cli._resolve_run_owner_root
+
+    def resolve(*args):
+        calls.append(args)
+        return original(*args)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("missing owner reached plugin, input, log or persistence effects")
+
+    monkeypatch.setattr(cli, "_resolve_run_owner_root", resolve)
+    monkeypatch.setattr(cli, "_load_project_workflow_plugins_or_exit", forbidden)
+    monkeypatch.setattr(WorkflowEngine, "_merge_inputs", forbidden)
+    monkeypatch.setattr(RunState, "save", forbidden)
+    monkeypatch.setattr(RunState, "append_log", forbidden)
+    result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json", "--input", "value=changed"])
+    assert result.exit_code == 1 and "owner is unavailable" in result.output
+    assert calls == [(str(tmp_path / "absent"), tmp_path)]
+    assert {p.name: p.read_bytes() for p in state.runs_dir.iterdir()} == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX same-project registry replacement")
+@pytest.mark.parametrize("owner_spelling", ["absolute", "parents"])
+def test_round3_explicit_same_project_registry_matches_artifacts(tmp_path, monkeypatch, owner_spelling):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli._file_handles import RunArtifacts
+    from specify_cli.workflows import _commands as cli
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+    from specify_cli.workflows.base import RunStatus
+
+    source = tmp_path / "source"
+    (source / "existing").mkdir(parents=True)
+    owner = source if owner_spelling == "absolute" else source / "existing" / ".."
+    registry = source / ".specify/workflows/workflow-registry.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text(json.dumps({"workflows": {"sample": {"enabled": False}}}))
+    state = RunState(run_id="same-owner", workflow_id="sample", project_root=source,
+                     installed_workflow_id="sample", installed_registry_root=str(owner))
+    state.status = RunStatus.PAUSED
+    state.save()
+    state.definition_path.write_text("workflow: {id: sample, name: Sample}\nsteps: [{id: gate, type: gate, message: Review}]\n")
+    before = {p.name: p.read_bytes() for p in state.runs_dir.iterdir()}
+    moved = tmp_path / "original"
+    original = RunArtifacts.__init__
+
+    def acquire(artifacts, *args, **kwargs):
+        original(artifacts, *args, **kwargs)
+        if not moved.exists():
+            source.rename(moved)
+            shutil.copytree(moved, source)
+            registry.write_text(json.dumps({"workflows": {"sample": {"enabled": True}}}))
+
+    continued = []
+
+    def resume(engine, prepared, inputs=None):
+        continued.append(True)
+        return prepared.state
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_require_specify_project", lambda **kw: Path("source"))
+    monkeypatch.setattr(RunArtifacts, "__init__", acquire)
+    monkeypatch.setattr(cli, "_load_project_workflow_plugins_or_exit", lambda *a, **kw: None)
+    monkeypatch.setattr(WorkflowEngine, "_load_integrations", lambda *a: None)
+    monkeypatch.setattr(WorkflowEngine, "_resume_prepared", resume)
+    result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+    assert not continued, result.output
+    assert result.exit_code == 1
+    assert {p.name: p.read_bytes() for p in (moved / ".specify/workflows/runs/same-owner").iterdir()} == before

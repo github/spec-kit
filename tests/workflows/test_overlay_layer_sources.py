@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 from unittest.mock import patch
 
 import pytest
@@ -325,3 +326,43 @@ class TestBaseWorkflowSourceContainment:
 
         with pytest.raises(OverlayLoadError, match="Symlinked workflow directories"):
             BaseWorkflowSource(project_dir).collect("wf")
+
+
+@pytest.mark.parametrize("leaf", ["local:review", "local\\review"])
+def test_round2_literal_posix_overlay_leaves(project_dir, leaf):
+    import os
+    from tests.workflows.subprocess_support import selected
+
+    if os.name == "nt":
+        pytest.skip("POSIX literal filesystem leaf names")
+    _write_overlay_file(project_dir, "wf", leaf,
+                        {"id": "review", "extends": "wf", "priority": 5, "edits": [{"remove": "a"}]})
+    ordinary = ProjectOverlaySource(project_dir).collect("wf")
+    with selected(project_dir) as source:
+        anchored = ProjectOverlaySource(project_dir, _source=source).collect("wf")
+    assert anchored == ordinary
+    assert len(anchored) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX literal overlay names and project exchange")
+def test_round3_literal_overlay_resolution_order_and_anchor(project_dir):
+    from specify_cli.workflows.overlay import WorkflowResolver
+    from tests.workflows.subprocess_support import selected
+    from tests.workflows.test_composition_execution import definition, install
+
+    install(project_dir, definition("wf", [{"id": "a", "type": "shell", "run": "original"}]))
+    for name, priority in (("local:review", 10), ("local\\review", 5)):
+        _write_overlay_file(project_dir, "wf", name, {
+            "id": "high" if priority == 10 else "low", "extends": "wf", "priority": priority,
+            "edits": [{"replace": "a", "step": {"id": "a", "type": "shell", "run": str(priority)}}],
+        })
+    ordinary = WorkflowResolver(project_dir).resolve("wf")
+    assert ordinary.steps[0]["run"] == "5"
+    with selected(project_dir) as source:
+        resolver = WorkflowResolver(project_dir, _source=source)
+        assert [layer.priority for layer in resolver.collect_all_layers("wf")[:-1]] == [5, 10]
+        assert resolver.resolve("wf").data == ordinary.data
+        project_dir.rename(project_dir.with_name(project_dir.name + "-retained"))
+        project_dir.mkdir()
+        install(project_dir, definition("wf", [{"id": "replacement", "type": "shell", "run": "replacement"}]))
+        assert resolver.resolve("wf").data == ordinary.data

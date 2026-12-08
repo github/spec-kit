@@ -23,6 +23,7 @@ def workflow_resume(
     from ..integrations.installer import IntegrationInstallError
     from ._execution import CheckpointError
     from .engine import WorkflowEngine
+    from ._command_resume_state import _prepare_registry_owner
 
     project_root = cli._require_specify_project(load_integrations=False)
     inputs = cli._parse_input_values(input_values, json_output=json_output)
@@ -34,6 +35,7 @@ def workflow_resume(
     with ExitStack() as resume_scope:
         try:
             prepared = resume_scope.enter_context(engine._prepare_resume(run_id))
+            _prepare_registry_owner(prepared, resume_scope, cli._resolve_run_owner_root)
             pre_state = prepared.state
         except FileNotFoundError as exc:
             if engine._execution_state.get() is not None:

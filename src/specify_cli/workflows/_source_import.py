@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 import threading
 
-from ._source_read import components
+from ._source_read import _descriptor_exhausted, components
 
 
 class _Namespace:
@@ -67,7 +67,9 @@ class Resource(importlib.resources.abc.Traversable):
                     return directory.kind()
             with self.namespace.directory(self.parts[:-1]) as directory:
                 return directory.kind(self.parts[-1])
-        except (FileNotFoundError, NotADirectoryError):
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            if _descriptor_exhausted(exc):
+                raise
             return None
 
     def is_dir(self):

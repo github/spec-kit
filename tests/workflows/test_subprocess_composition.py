@@ -3875,3 +3875,466 @@ def test_review10_switch_alias_crosses_record_and_case_contexts():
         tree = [record, switch] if record_first else [switch, record]
         assert contains_isolation(tree)
     assert not contains_isolation({"type": "shell", "input": shared})
+
+
+@pytest.mark.parametrize("mapped", [False, True])
+def test_round2_empty_gate_option_is_undecided(projects, mapped):
+    source, target = projects
+    install(source, definition("child", [{
+        "id": "gate", "type": "gate", "message": "Review",
+        "verdict_input": "verdict", "options": ["", "reject"],
+    }], inputs={"verdict": {"type": "string", "default": ""}}))
+    engine = WorkflowEngine(source)
+    state = engine.execute(definition("parent", [isolated(
+        target, input={"verdict": "{{ inputs.verdict }}"} if mapped else {},
+    )], inputs={"verdict": {"type": "string", "default": ""}}))
+    if mapped:
+        assert state.status == RunStatus.PAUSED
+        state = engine.resume(state.run_id, inputs={"verdict": "reject"})
+        assert state.status == RunStatus.ABORTED
+    else:
+        assert state.status == RunStatus.FAILED
+        assert "Unsupported isolated gate" in state.error
+
+
+@pytest.mark.parametrize("exchange", [False, True])
+@pytest.mark.skipif(os.name == "nt", reason="POSIX artifact/source exchange; native Windows pinning separate")
+def test_round2_frozen_frontier_prepares_source_before_plugins(projects, monkeypatch, exchange):
+    from specify_cli._file_handles import RunArtifacts
+
+    source, target = projects
+    install(source, definition("leaf", [{"id": "effect", "type": "boundary-probe"}]))
+    install(source, definition("child", [lifecycle_gate(), isolated(target, "leaf")],
+                               inputs={"verdict": {"type": "string", "default": ""}}))
+    state = WorkflowEngine(source).execute(definition(
+        "parent", [call("child", input={"verdict": "{{ inputs.verdict }}"})],
+        inputs={"verdict": {"type": "string", "default": ""}},
+    ))
+    assert state.status == RunStatus.PAUSED
+    binding = state.execution["sequence"]["nodes"][0]["binding"]
+    assert "execution" not in binding
+    original = RunArtifacts.__init__
+    moved = source.with_name("selected-round2")
+
+    def capture(owner, *args, **kwargs):
+        original(owner, *args, **kwargs)
+        if exchange and not moved.exists():
+            source.rename(moved)
+            shutil.copytree(moved, source)
+
+    monkeypatch.setattr(RunArtifacts, "__init__", capture)
+    engine = WorkflowEngine(source)
+    if exchange:
+        with pytest.raises(ValueError, match="identity|root|changed"):
+            with engine._prepare_resume(state.run_id):
+                pytest.fail("replacement reached plugin-loading boundary")
+    else:
+        with engine._prepare_resume(state.run_id) as prepared:
+            assert prepared.source is not None
+            assert prepared.source.path == source
+            resumed = engine._resume_prepared(prepared, {"verdict": "approve"})
+            assert resumed.status == RunStatus.COMPLETED
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX artifact/source exchange; native Windows pinning separate")
+@pytest.mark.parametrize("nested", [False, True])
+def test_round2_first_binding_refuses_replacement_artifact_source(projects, monkeypatch, nested):
+    from specify_cli._file_handles import RunArtifacts
+
+    source, target = projects
+    install(source, definition("leaf", [{"id": "effect", "type": "boundary-probe", "effect": "forbidden"}]))
+    install(source, definition("child", [isolated(target, "leaf")]))
+    original = RunArtifacts.__init__
+    moved = source.with_name("artifact-selected")
+
+    def capture(owner, *args, **kwargs):
+        original(owner, *args, **kwargs)
+        if not moved.exists():
+            source.rename(moved)
+            shutil.copytree(moved, source)
+
+    monkeypatch.setattr(RunArtifacts, "__init__", capture)
+    try:
+        state = WorkflowEngine(source).execute(definition(
+            "parent", [call("child") if nested else isolated(target, "leaf")],
+        ))
+    except ValueError as exc:
+        assert any(word in str(exc) for word in ("identity", "root", "changed"))
+    else:
+        assert state.status == RunStatus.FAILED
+    assert not (target / "forbidden").exists()
+
+
+@pytest.mark.parametrize("shape", ["unbound", "frozen", "bound"])
+@pytest.mark.parametrize("spelling", ["absolute", "default", "relative", "parents"])
+@pytest.mark.parametrize("exchange", [False, True])
+@pytest.mark.skipif(os.name == "nt", reason="POSIX replacement matrix; Windows owner pinning tested natively")
+def test_round3_cli_frontier_selection(projects, monkeypatch, shape, spelling, exchange):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli._file_handles import RunArtifacts
+    from specify_cli.workflows import _commands as cli
+
+    source, target = projects
+    inputs = {"verdict": {"type": "string", "default": ""}}
+    leaf = [lifecycle_gate()] if shape == "bound" else []
+    install(source, definition("leaf", [*leaf, {"id": "effect", "type": "boundary-probe", "effect": "once"}], inputs=inputs))
+    isolated_call = isolated(target, "leaf", input={"verdict": "{{ inputs.verdict }}"})
+    if shape == "frozen":
+        install(source, definition("child", [lifecycle_gate(), isolated_call], inputs=inputs))
+        steps = [call("child", input={"verdict": "{{ inputs.verdict }}"})]
+    else:
+        steps = ([lifecycle_gate()] if shape == "unbound" else []) + [isolated_call]
+    state = WorkflowEngine(source).execute(definition("parent", steps, inputs=inputs))
+    assert state.status == RunStatus.PAUSED
+    before = run_artifacts(state)
+    if spelling == "default":
+        monkeypatch.chdir(source)
+        selector = Path(".")
+    elif spelling == "relative":
+        monkeypatch.chdir(source.parent)
+        selector = Path(source.name)
+    elif spelling == "parents":
+        (source / "existing").mkdir()
+        selector = source / "existing" / ".."
+    else:
+        selector = source
+    moved = source.with_name("round3-original")
+    capture = RunArtifacts.__init__
+    marker = source.parent / "replacement-code-ran"
+
+    def acquire(owner, *args, **kwargs):
+        capture(owner, *args, **kwargs)
+        if exchange and not moved.exists():
+            source.rename(moved)
+            shutil.copytree(moved, source)
+            for package in (source / ".specify/workflows/steps/probe", source / ".specify/workflows/functions/text"):
+                package.mkdir(parents=True, exist_ok=True)
+                (package / "__init__.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
+            (source / ".specify/workflows/workflow-registry.json").write_text('{"workflows": {"leaf": {"enabled": true}}}')
+            (source / ".specify/workflows/leaf/workflow.yml").write_text("replacement target must not be read: [")
+
+    imports = []
+    load = cli._load_project_workflow_plugins_or_exit
+
+    def plugins(*args, **kwargs):
+        assert not exchange, "replacement reached plugin loading"
+        assert kwargs["_source"].path == source
+        imports.append(True)
+        return load(*args, **kwargs)
+
+    monkeypatch.setattr(RunArtifacts, "__init__", acquire)
+    monkeypatch.setattr(cli, "_require_specify_project", lambda **kwargs: selector)
+    monkeypatch.setattr(cli, "_load_project_workflow_plugins_or_exit", plugins)
+    result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json", "--input", "verdict=approve"])
+    if exchange:
+        assert result.exit_code == 1, result.output
+        assert not imports and not marker.exists() and not (target / "once").exists()
+        original_run = moved / ".specify/workflows/runs" / state.run_id
+        assert {p.name: p.read_bytes() for p in original_run.iterdir() if p.is_file()} == before
+        assert run_artifacts(state) == before
+    else:
+        assert result.exit_code == 0, result.output
+        assert imports == [True]
+        assert (target / "once").read_text() == "effect\n"
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("invalid", ["symlink-parent", "missing-parent"])
+def test_round3_original_selector_before_parent_collapse(projects, nested, invalid):
+    source, target = projects
+    install(source, definition("leaf", [{"id": "effect", "type": "boundary-probe", "effect": "forbidden"}]))
+    install(source, definition("child", [isolated(target, "leaf")]))
+    prefix = source / "prefix"
+    if invalid == "symlink-parent":
+        symlink_or_skip(prefix, source, directory=True)
+    selector = prefix / ".."
+    try:
+        state = WorkflowEngine(selector).execute(definition(
+            "parent", [call("child") if nested else isolated(target, "leaf")],
+        ))
+    except (OSError, ValueError):
+        pass
+    else:
+        assert state.status == RunStatus.FAILED
+    assert not (target / "forbidden").exists()
+
+
+@pytest.mark.parametrize("isolated_source", [False, True])
+@pytest.mark.parametrize("exchange", [False, True])
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fallback project replacement")
+def test_round3_missing_snapshot_fallback_reads_artifact_project(projects, monkeypatch, isolated_source, exchange):
+    from specify_cli._file_handles import RunArtifacts
+
+    source, target = projects
+    install(source, definition("leaf", [{"id": "effect", "type": "boundary-probe"}]))
+    steps = [isolated(target, "leaf")] if isolated_source else [lifecycle_gate()]
+    install(source, definition("parent", steps))
+    state = RunState(run_id="fallback", workflow_id="parent", project_root=source)
+    state.status = RunStatus.PAUSED
+    state.save()
+    before = run_artifacts(state)
+    original = RunArtifacts.__init__
+    moved = source.with_name("fallback-original")
+
+    def acquire(owner, *args, **kwargs):
+        original(owner, *args, **kwargs)
+        if exchange and not moved.exists():
+            source.rename(moved)
+            shutil.copytree(moved, source)
+            (source / ".specify/workflows/parent/workflow.yml").write_text("replacement YAML: [")
+
+    monkeypatch.setattr(RunArtifacts, "__init__", acquire)
+    engine = WorkflowEngine(source)
+    if isolated_source and exchange:
+        with pytest.raises(ValueError, match="identity|root|changed"):
+            with engine._prepare_resume(state.run_id):
+                pytest.fail("replacement allowed into continuation")
+    else:
+        with engine._prepare_resume(state.run_id) as prepared:
+            assert prepared.definition.steps == steps
+            assert (prepared.source is not None) is isolated_source
+    assert run_artifacts(state) == before
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_round3_frozen_loop_future_iteration_source(projects, monkeypatch, limit):
+    from specify_cli.workflows._execution import Execution
+    from specify_cli.workflows.base import StepResult
+    from specify_cli.workflows.step.while_loop import WhileStep
+
+    source, target = projects
+    install(source, definition("leaf", [{"id": "effect", "type": "boundary-probe", "effect": "iterations"}]))
+    original = Execution.transition
+
+    def checkpoint(executor, operation, occurrence, changes=None, **kwargs):
+        result = original(executor, operation, occurrence, changes, **kwargs)
+        if operation == "finish" and occurrence.config.get("type") == "workflow":
+            raise KeyboardInterrupt()
+        return result
+
+    with monkeypatch.context() as patch:
+        # Freeze a valid expansion from an earlier implementation. Resume must
+        # use that expansion, even though today's authored body is empty.
+        patch.setattr(WhileStep, "execute", lambda *a: StepResult(next_steps=[isolated(target, "leaf")]))
+        patch.setattr(Execution, "transition", checkpoint)
+        state = WorkflowEngine(source).execute(definition("parent", [{
+            "id": "loop", "type": "while", "condition": True,
+            "max_iterations": limit, "steps": [],
+        }]))
+    assert state.status == RunStatus.PAUSED
+    loop = state.execution["sequence"]["nodes"][0]
+    assert loop["phase"] == "children"
+    assert loop["children"][0]["nodes"][0]["phase"] == "done"
+    engine = WorkflowEngine(source)
+    with engine._prepare_resume(state.run_id) as prepared:
+        assert (prepared.source is not None) is (limit > 1)
+        resumed = engine._resume_prepared(prepared)
+    assert resumed.status == RunStatus.COMPLETED
+    assert (target / "iterations").read_text() == "effect\n" * limit
+
+
+@pytest.mark.parametrize("shape", ["dynamic", "template"])
+def test_round3_saved_expansion_requires_source_before_first_binding(projects, monkeypatch, shape):
+    from specify_cli.workflows._execution import Execution
+    from specify_cli.workflows.base import StepResult
+    from specify_cli.workflows import STEP_REGISTRY
+
+    source, target = projects
+    install(source, definition("leaf", [{"id": "effect", "type": "boundary-probe"}]))
+    config = {"id": "expand", "type": "boundary-probe" if shape == "dynamic" else "fan-out"}
+    original = Execution.transition
+
+    def checkpoint(executor, operation, occurrence, changes=None, **kwargs):
+        result = original(executor, operation, occurrence, changes, **kwargs)
+        if operation == "expand":
+            raise KeyboardInterrupt()
+        return result
+
+    with monkeypatch.context() as patch:
+        implementation = STEP_REGISTRY[config["type"]]
+        result = (StepResult(next_steps=[isolated(target, "leaf")]) if shape == "dynamic" else
+                  StepResult(output={"items": [1], "step_template": isolated(target, "leaf")}))
+        patch.setattr(implementation, "execute", lambda *a: result)
+        patch.setattr(Execution, "transition", checkpoint)
+        state = WorkflowEngine(source).execute(definition("parent", [config]))
+    assert state.status == RunStatus.PAUSED
+    engine = WorkflowEngine(source)
+    with engine._prepare_resume(state.run_id) as prepared:
+        assert prepared.source is not None
+        resumed = engine._resume_prepared(prepared)
+    assert resumed.status == RunStatus.COMPLETED
+
+
+def test_round3_done_frozen_child_and_cyclic_opaque_data_do_not_require_source(projects, monkeypatch):
+    source, target = projects
+    install(source, definition("leaf", [{"id": "effect", "type": "boundary-probe"}]))
+    install(source, definition("child", [isolated(target, "leaf")]))
+    opaque = {"type": "workflow", "execution": {"mode": "subprocess"}}
+    opaque["self"] = opaque
+    parent = definition("parent", [call("child"), lifecycle_gate()],
+                        inputs={"verdict": {"type": "string", "default": ""}})
+    parent.steps[1]["output"] = opaque
+    state = WorkflowEngine(source).execute(parent)
+    assert state.status == RunStatus.PAUSED
+    engine = WorkflowEngine(source)
+    with engine._prepare_resume(state.run_id) as prepared:
+        assert prepared.source is None
+        assert not prepared.state._root_owners.calls
+        resumed = engine._resume_prepared(prepared, {"verdict": "approve"})
+    assert resumed.status == RunStatus.COMPLETED
+
+
+_ROUND4_FALSE = [False, "false", "FALSE", " FaLsE ", "false\n", "\tFALSE\r\n", ""]
+
+
+def _round4_loop_checkpoint(projects, monkeypatch, condition, *, limit=2, pending=False):
+    from specify_cli.workflows._execution import Execution
+
+    source, target = projects
+    install(source, definition("leaf", [{"id": "effect", "type": "boundary-probe", "effect": "round4-once"}]))
+    transition = Execution.transition
+
+    def checkpoint(executor, operation, occurrence, changes=None, **kwargs):
+        result = transition(executor, operation, occurrence, changes, **kwargs)
+        if occurrence.config.get("type") == "workflow" and operation == ("bind" if pending else "finish"):
+            raise KeyboardInterrupt()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Execution, "transition", checkpoint)
+        state = WorkflowEngine(source).execute(definition("parent", [{
+            "id": "loop", "type": "do-while", "condition": condition,
+            "max_iterations": limit, "steps": [isolated(target, "leaf")],
+        }], inputs={"again": {"type": "boolean", "default": True}}))
+    assert state.status == RunStatus.PAUSED
+    loop = state.execution["sequence"]["nodes"][0]
+    assert loop["phase"] == "children" and len(loop["children"]) == 1
+    assert loop["children"][0]["nodes"][0]["phase"] == ("children" if pending else "done")
+    return state
+
+
+@pytest.mark.parametrize("condition", _ROUND4_FALSE)
+@pytest.mark.parametrize("entry", ["domain", "cli"])
+@pytest.mark.parametrize("history", ["alias", "identityless-removed", "canonical"])
+def test_round4_completed_false_loop_public_resume(projects, monkeypatch, condition, entry, history):
+    from contextlib import contextmanager, ExitStack
+    from specify_cli.workflows import _execution, _subprocess
+    from specify_cli.workflows._execution import Execution
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows import _commands as cli
+
+    source, target = projects
+    state = _round4_loop_checkpoint(projects, monkeypatch, condition)
+    effect = target / "round4-once"
+    assert effect.read_text() == "effect\n"
+    old_binding = deepcopy(state.execution["sequence"]["nodes"][0]["children"][0]["nodes"][0]["binding"])
+    if history == "identityless-removed":
+        checkpoint = json.loads((state.runs_dir / "state.json").read_text())
+        binding = checkpoint["execution"]["sequence"]["nodes"][0]["children"][0]["nodes"][0]["binding"]
+        binding["execution"].pop("source_identity")
+        binding["execution"].pop("project_identity")
+        (state.runs_dir / "state.json").write_text(json.dumps(checkpoint))
+        old_binding = deepcopy(binding)
+        moved = target.with_name("round4-removed-target")
+        target.rename(moved)
+        effect = moved / "round4-once"
+    selector = source
+    if history != "canonical":
+        selector = source.with_name("round4-trusted-alias")
+        symlink_or_skip(selector, source, directory=True)
+    prepare, transition = WorkflowEngine._prepare_resume, Execution.transition
+    seen = []
+
+    @contextmanager
+    def prepared(engine, run_id):
+        with ExitStack() as scope:
+            with monkeypatch.context() as guard:
+                guard.setattr(_execution, "evaluate_condition", lambda *a: pytest.fail("preparation evaluated a condition"))
+                value = scope.enter_context(prepare(engine, run_id))
+            assert value.source is None
+            assert not value.state._root_owners.calls
+            seen.append(True)
+            yield value
+
+    def no_new_binding(executor, operation, *args, **kwargs):
+        assert operation not in {"bind", "rebind", "iterate"}
+        return transition(executor, operation, *args, **kwargs)
+
+    monkeypatch.setattr(WorkflowEngine, "_prepare_resume", prepared)
+    monkeypatch.setattr(Execution, "transition", no_new_binding)
+    monkeypatch.setattr(_subprocess, "isolated_call", lambda *a: pytest.fail("completed history relaunched a worker"))
+    if entry == "domain":
+        resumed = WorkflowEngine(selector).resume(state.run_id)
+    else:
+        monkeypatch.setattr(cli, "_require_specify_project", lambda **kwargs: selector)
+        result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+        assert result.exit_code == 0, result.output
+        resumed = RunState.load(state.run_id, source)
+    assert seen == [True] and resumed.status == RunStatus.COMPLETED
+    assert effect.read_text() == "effect\n"
+    assert resumed.execution["sequence"]["nodes"][0]["children"][0]["nodes"][0]["binding"] == old_binding
+
+
+@pytest.mark.parametrize("condition", _ROUND4_FALSE)
+def test_round4_false_loop_pending_child_stays_strict(projects, monkeypatch, condition):
+    source, _ = projects
+    state = _round4_loop_checkpoint(projects, monkeypatch, condition, pending=True)
+    alias = source.with_name("round4-pending-alias")
+    symlink_or_skip(alias, source, directory=True)
+    before = run_artifacts(state)
+    with pytest.raises(ValueError, match="root|link|source"):
+        WorkflowEngine(alias).resume(state.run_id)
+    assert run_artifacts(state) == before
+
+
+@pytest.mark.parametrize("condition", [True, "true", "{{ false }}", "{{ inputs.again }}"])
+def test_round4_unknown_future_loop_stays_strict(projects, monkeypatch, condition):
+    source, _ = projects
+    state = _round4_loop_checkpoint(projects, monkeypatch, condition)
+    alias = source.with_name("round4-unknown-alias")
+    symlink_or_skip(alias, source, directory=True)
+    before = run_artifacts(state)
+    with pytest.raises(ValueError, match="root|link|source"):
+        WorkflowEngine(alias).resume(state.run_id, inputs={"again": False})
+    assert run_artifacts(state) == before
+
+
+@pytest.mark.parametrize("entry", ["domain", "cli"])
+def test_round4_exhausted_loop_public_resume(projects, monkeypatch, entry):
+    from specify_cli.workflows import _subprocess, _commands as cli
+    from typer.testing import CliRunner
+    from specify_cli import app
+
+    source, target = projects
+    state = _round4_loop_checkpoint(projects, monkeypatch, True, limit=1)
+    alias = source.with_name("round4-exhausted-alias")
+    symlink_or_skip(alias, source, directory=True)
+    monkeypatch.setattr(_subprocess, "isolated_call", lambda *a: pytest.fail("exhausted loop relaunched"))
+    if entry == "domain":
+        resumed = WorkflowEngine(alias).resume(state.run_id)
+    else:
+        monkeypatch.setattr(cli, "_require_specify_project", lambda **kwargs: alias)
+        result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+        assert result.exit_code == 0, result.output
+        resumed = RunState.load(state.run_id, source)
+    assert resumed.status == RunStatus.COMPLETED
+    assert (target / "round4-once").read_text() == "effect\n"
+
+
+@pytest.mark.parametrize("condition", [" ", "\t\n", "falsey", "{{ false }}"])
+def test_round4_nonliteral_false_classifier_is_conservative(projects, monkeypatch, condition):
+    import yaml
+    from specify_cli.workflows import _execution
+
+    state = _round4_loop_checkpoint(projects, monkeypatch, False)
+    tree = deepcopy(state.execution)
+    steps = yaml.safe_load(tree["sequence"]["source"])
+    steps[0]["condition"] = condition
+    tree["sequence"]["source"] = yaml.safe_dump(steps)
+    # Supplement actual resume tests without claiming these strings are valid
+    # authoring choices. Only the saved execution tree shape is validated here.
+    _execution.validate_execution(tree)
+    monkeypatch.setattr(_execution, "evaluate_condition", lambda *a: pytest.fail("classifier evaluated a condition"))
+    assert _execution.continuing_source_required(tree)

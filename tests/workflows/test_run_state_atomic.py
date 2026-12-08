@@ -527,9 +527,11 @@ def test_post_invocation_snapshot_does_not_revive_writes(snapshot_run):
 
 def test_post_invocation_snapshot_uses_captured_selection(snapshot_run, tmp_path):
     state, expected = snapshot_run()
+    selected_path = state.definition_path
     state.project_root = tmp_path / "different"
     state.run_id = "different"
     assert state.load_definition().data == expected.data
+    assert state.load_definition().source_path == selected_path
     assert not state.project_root.exists()
 
 
@@ -921,3 +923,36 @@ def test_unlink_denial_preserves_initiating_error(tmp_path, monkeypatch, owned_t
     assert path.read_bytes() == b"original target\n"
     assert os.path.exists(owned_temp["name"])
     original_unlink(owned_temp["name"])
+
+
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("malformed", [False, True])
+def test_round2_snapshot_metadata_uses_immutable_selection(tmp_path, monkeypatch, closed, malformed):
+    from pathlib import Path
+    from specify_cli._file_handles import RunArtifacts
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(tmp_path)
+    owner = RunArtifacts(Path("project"), "selected", create=True)
+    state = RunState(run_id="selected", project_root=Path("project"))
+    state._artifacts = owner
+    selected_path = project / ".specify/workflows/runs/selected/workflow.yml"
+    try:
+        owner.write_snapshot("workflow: [" if malformed else "workflow: {id: selected}\nsteps: []\n")
+        if closed:
+            owner.close()
+        state.project_root = tmp_path / "wrong"
+        state.run_id = "wrong"
+        owner.path = tmp_path / "wrong-owner"
+        monkeypatch.chdir(project)
+        if malformed:
+            with pytest.raises(ValueError) as caught:
+                state.load_definition()
+            assert str(selected_path) in str(caught.value)
+        else:
+            loaded = state.load_definition()
+            assert loaded.id == "selected"
+            assert loaded.source_path == selected_path
+    finally:
+        owner.close()

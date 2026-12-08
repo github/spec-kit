@@ -353,7 +353,7 @@ def isolated_gate_error(config, declared, reachable, values, inside_fan_out):
             (
                 o.lower()
                 for o in options
-                if isinstance(fixed, str) and o.lower() == fixed.lower()
+                if isinstance(fixed, str) and fixed != "" and o.lower() == fixed.lower()
             ),
             None,
         )

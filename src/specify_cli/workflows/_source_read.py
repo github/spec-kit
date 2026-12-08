@@ -14,6 +14,22 @@ import threading
 from specify_cli import _file_handles as native
 
 
+def _descriptor_exhausted(error):
+    """Import wrappers must not turn process-wide exhaustion into omission."""
+    import errno
+
+    pending, seen = [error], set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, OSError) and current.errno in {errno.EMFILE, errno.ENFILE}:
+            return True
+        pending.extend((current.__cause__, current.__context__))
+    return False
+
+
 def components(parts):
     if isinstance(parts, str):
         parts = (parts,)
@@ -27,6 +43,16 @@ def components(parts):
         ):
             raise ValueError(f"Invalid source component: {name!r}")
     return parts
+
+
+def _filesystem_leaf(name):
+    forbidden = "/\x00" + ("\\:" if os.name == "nt" else "")
+    if (
+        not isinstance(name, str) or not name or name in {".", ".."}
+        or any(c in name for c in forbidden)
+    ):
+        raise ValueError(f"Invalid source filesystem leaf: {name!r}")
+    return name
 
 
 class _Directory:
@@ -193,8 +219,19 @@ class SourceDir:
             with self._using():
                 return "directory"
         try:
-            with self.descend(parts[:-1]) as parent, parent._using() as held:
-                mode = native.source_mode(held.handle, parts[-1])
+            with self.descend(parts[:-1]) as parent:
+                return parent.leaf_kind(parts[-1])
+        except FileNotFoundError as exc:
+            if _descriptor_exhausted(exc):
+                raise
+            return None
+
+    def leaf_kind(self, name):
+        """Classify one enumerated filesystem leaf, not an import component."""
+        name = _filesystem_leaf(name)
+        try:
+            with self._using() as held:
+                mode = native.source_mode(held.handle, name)
                 if stat.S_ISLNK(mode):
                     raise OSError(errno.ELOOP, "Source links are not allowed")
                 return (
@@ -204,8 +241,17 @@ class SourceDir:
                     if stat.S_ISREG(mode)
                     else "other"
                 )
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
+            if _descriptor_exhausted(exc):
+                raise
             return None
+
+    def read_leaf_text(self, name, encoding="utf-8"):
+        name = _filesystem_leaf(name)
+        with self._using() as held:
+            data = native.source_bytes(held.handle, name)
+        with io.TextIOWrapper(io.BytesIO(data), encoding=encoding) as stream:
+            return stream.read()
 
     def read_bytes(self, parts):
         parts = components(parts)
