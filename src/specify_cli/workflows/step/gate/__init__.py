@@ -204,10 +204,14 @@ class GateStep(StepBase):
                     output=output,
                     error=f"Gate rejected by user at step {config.get('id', '?')!r}",
                 )
+            # A rejected verdict is consumed for both non-aborting outcomes so
+            # the next pass through a loop pauses for a fresh decision instead
+            # of re-reading the same reject. ``retry`` re-runs this gate
+            # immediately; ``skip`` lets downstream/rework steps run first.
+            if bound_verdict_input is not None:
+                context.inputs[bound_verdict_input] = ""
             if on_reject == "retry":
                 # Pause so the next resume re-executes this gate
-                if bound_verdict_input is not None:
-                    context.inputs[bound_verdict_input] = ""
                 return StepResult(status=StepStatus.PAUSED, output=output)
             # on_reject == "skip" → completed, downstream steps decide
             return StepResult(status=StepStatus.COMPLETED, output=output)
