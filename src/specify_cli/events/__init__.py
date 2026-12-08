@@ -1137,7 +1137,7 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
     from ..integration_state import installed_integration_keys, try_read_integration_json
     from ..integrations import INTEGRATION_REGISTRY
     from ..integrations._helpers import _resolve_integration_options
-    from ..integrations.base import _accepts_keyword, supports_context_delivery
+    from ..integrations.base import IntegrationBase, _accepts_keyword, supports_context_delivery
     from ..integrations.installer import dispatch_registry
 
     event = "session_start"
@@ -1188,7 +1188,16 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
                     handlers = integration.installed_event_handlers(project_root)
                     if handlers is None:
                         config_file = getattr(integration, "events_config_file", None)
-                        if config_file and getattr(integration, "events_format", None) in _EVENT_HANDLER_READERS:
+                        events_format = getattr(integration, "events_format", None)
+                        reports_handlers = (
+                            events_format in _EVENT_HANDLER_READERS
+                            or (
+                                events_format == "custom"
+                                and type(integration).installed_event_handlers
+                                is not IntegrationBase.installed_event_handlers
+                            )
+                        )
+                        if config_file and reports_handlers:
                             reason = f"the native events config {config_file!r} could not be read"
                             remedy = (
                                 f"Fix {config_file!r} or move it aside, then run "
@@ -1636,6 +1645,8 @@ def preflight_integration_events(
     integration: IntegrationBase,
     project_root: Path,
     parsed_options: dict[str, Any] | None = None,
+    *,
+    force: bool = False,
 ) -> ResolvedEvents:
     """Resolve events once and validate destinations before setup mutates files."""
     events = resolve_events(integration.key, integration.config, project_root, parsed_options)
@@ -1648,10 +1659,15 @@ def preflight_integration_events(
         config_file = getattr(integration, "events_config_file", None)
         if config_file:
             _ensure_safe_destination(project_root / config_file, project_root)
-        if getattr(integration, "events_format", None) == "ts-plugin":
+        fmt = getattr(integration, "events_format", None)
+        if fmt == "ts-plugin":
             _ensure_safe_destination(project_root / ".opencode/plugin/speckit-events.ts", project_root)
+        elif fmt == "custom":
+            preflight_custom = getattr(integration, "preflight_custom_events", None)
+            if callable(preflight_custom):
+                preflight_custom(project_root, filtered, force=force)
     else:
-        preflight_event_cleanup(integration, project_root)
+        preflight_event_cleanup(integration, project_root, force=force)
     return events
 
 
@@ -1695,10 +1711,11 @@ def preflight_event_cleanup(
     manifest: IntegrationManifest | None = None,
     *,
     include_plugin: bool = False,
+    force: bool = False,
 ) -> None:
     """Validate event cleanup destinations before mutating any files."""
-    _remove_native_event_hooks(integration, project_root, manifest, check_only=True)
-    _cleanup_shared_dispatcher(integration, project_root, manifest, check_only=True)
+    _remove_native_event_hooks(integration, project_root, manifest, force=force, check_only=True)
+    _cleanup_shared_dispatcher(integration, project_root, manifest, force=force, check_only=True)
     if include_plugin:
         _cleanup_opencode_plugin(integration, project_root, manifest, check_only=True)
 
@@ -1731,8 +1748,8 @@ def install_integration_events(
     # event integration doesn't orphan .specify/events.py permanently (the
     # new manifest no longer claims it and stale cleanup excludes it).
     if not filtered:
-        preflight_event_cleanup(integration, project_root, manifest)
-        _remove_native_event_hooks(integration, project_root, manifest)
+        preflight_event_cleanup(integration, project_root, manifest, force=force)
+        _remove_native_event_hooks(integration, project_root, manifest, force=force)
         _cleanup_shared_dispatcher(integration, project_root, manifest, force=force)
         return []
 
@@ -1760,6 +1777,14 @@ def install_integration_events(
 
     config_path = project_root / config_file
     _ensure_safe_destination(config_path, project_root)
+
+    if fmt == "custom":
+        install_custom = getattr(integration, "install_custom_events", None)
+        if not callable(install_custom):
+            raise TypeError("custom events integrations must implement install_custom_events")
+        created.extend(install_custom(project_root, manifest, filtered, force=force))
+        return created
+
     manifest.set_ownership(config_file, "partial")
 
     if fmt == "ts-plugin":
@@ -2000,6 +2025,7 @@ def _remove_native_event_hooks(
     project_root: Path,
     manifest: IntegrationManifest | None,
     *,
+    force: bool = False,
     check_only: bool = False,
 ) -> None:
     """Remove Specify-authored hooks from *this* integration's native config.
@@ -2009,6 +2035,12 @@ def _remove_native_event_hooks(
     reference it — #10).
     """
     fmt = getattr(integration, "events_format", None)
+    if fmt == "custom":
+        remove_custom = getattr(integration, "remove_custom_events", None)
+        if not callable(remove_custom):
+            raise TypeError("custom events integrations must implement remove_custom_events")
+        remove_custom(project_root, manifest, force=force, check_only=check_only)
+        return
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
         return
@@ -2155,8 +2187,8 @@ def remove_integration_events(
     other installed integration references it. Modified copies require force;
     unowned or recovered copies are always retained.
     """
-    preflight_event_cleanup(integration, project_root, manifest, include_plugin=True)
-    _remove_native_event_hooks(integration, project_root, manifest)
+    preflight_event_cleanup(integration, project_root, manifest, include_plugin=True, force=force)
+    _remove_native_event_hooks(integration, project_root, manifest, force=force)
     _cleanup_shared_dispatcher(integration, project_root, manifest, force=force)
     _cleanup_opencode_plugin(integration, project_root, manifest)
 
