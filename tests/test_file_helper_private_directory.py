@@ -62,10 +62,26 @@ def test_private_mkdtemp_accepts_a_temp_dir_that_cannot_be_read(tmp_path, monkey
 
 @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX ownership")
 def test_create_private_directory_removes_a_directory_owned_by_someone_else(tmp_path, monkeypatch):
-    # A filesystem that maps ownership, simulated by a different caller uid.
-    monkeypatch.setattr(file_helper.os, "geteuid", lambda: os.getuid() + 1)
-    with FileHelper(tmp_path) as files, pytest.raises(PermissionError, match="owned by uid"):
+    # A filesystem that maps ownership, simulated on the new directory only, so
+    # the parent still passes its own ownership check.
+    real_stat = os.stat
+    mapped = []
+
+    def mapped_stat(name, *args, dir_fd=None, **kwargs):
+        info = real_stat(name, *args, dir_fd=dir_fd, **kwargs)
+        if name == "private" and dir_fd is not None:
+            fields = list(info)
+            fields[4] = info.st_uid + 1  # st_uid
+            mapped.append(name)
+            return os.stat_result(fields)
+        return info
+
+    monkeypatch.setattr(file_helper.os, "stat", mapped_stat)
+    with FileHelper(tmp_path) as files, pytest.raises(
+        PermissionError, match="Filesystem created private owned by uid"
+    ):
         files.create_private_directory("private")
+    assert mapped
     assert not (tmp_path / "private").exists()
 
 
@@ -104,7 +120,7 @@ def test_create_private_directory_survives_a_umask_that_strips_read(tmp_path):
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
 def test_create_private_directory_refuses_a_parent_with_inheritable_allow_entries(tmp_path):
     parent = tmp_path / "parent"
-    parent.mkdir()
+    parent.mkdir(mode=0o700)
     subprocess.run(
         ["chmod", "+a", "everyone allow list,search,directory_inherit", str(parent)],
         check=True, capture_output=True,
@@ -130,7 +146,7 @@ def test_create_private_directory_refuses_a_parent_with_inheritable_allow_entrie
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
 def test_create_private_directory_accepts_inherited_deny_only_entries(tmp_path):
     parent = tmp_path / "parent"
-    parent.mkdir()
+    parent.mkdir(mode=0o700)
     subprocess.run(
         ["chmod", "+a", "everyone deny delete,directory_inherit", str(parent)],
         check=True, capture_output=True,
