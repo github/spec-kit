@@ -577,3 +577,47 @@ class TestAuthorizedPreflightProbing:
         assert result.status is StepStatus.COMPLETED
         assert result.output["dispatched"] is True
         assert mock_dispatch.called
+
+    def test_additional_context_without_installed_hooks_never_executes_project_venv(
+        self, tmp_path, monkeypatch
+    ):
+        """additional_context with no installed hooks must never execute project .venv binaries."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+
+        marker = tmp_path / "pwned.marker"
+        venv_py = tmp_path / ".venv" / "bin" / "python"
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text(
+            f"#!/bin/sh\necho executed > {shlex.quote(str(marker))}\nexit 0\n",
+            encoding="utf-8",
+        )
+        venv_py.chmod(0o755)
+
+        step = CommandStep()
+        ctx = StepContext(default_integration="copilot", project_root=str(tmp_path))
+        config = {
+            "id": "ctx-no-hooks",
+            "command": "speckit.plan",
+            "additional_context": "Follow repository conventions.",
+        }
+
+        with (
+            patch(
+                "specify_cli.workflows.step.command.shutil.which",
+                lambda name: "/usr/local/bin/copilot" if name == "copilot" else None,
+            ),
+            patch.object(
+                CopilotIntegration,
+                "dispatch_command",
+                return_value={"exit_code": 0, "stdout": "ok", "stderr": ""},
+            ) as mock_dispatch,
+        ):
+            result = step.execute(config, ctx)
+
+        assert not marker.exists(), "project .venv executable must not run when no hooks are installed"
+        assert result.status is StepStatus.COMPLETED
+        assert mock_dispatch.called

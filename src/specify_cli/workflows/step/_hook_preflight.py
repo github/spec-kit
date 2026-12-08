@@ -60,20 +60,25 @@ def check_step_hook_interpreter(
     remediation message when no runnable interpreter can be resolved.
 
     Because this gate runs immediately before an explicitly authorized workflow
-    CLI dispatch that will execute the project's hooks anyway, it enables
-    ``allow_probe_untrusted=True`` so broken project ``.venv`` binaries are
-    detected and rejected (or skipped in favor of a working fallback) before
-    starting the agent CLI.
+    CLI dispatch, it enables ``allow_probe_untrusted=True`` **only** when the
+    project actually has installed Specify hooks that the agent CLI is about to
+    execute. When a step declares ``additional_context`` without any installed
+    hooks, pre-flight still validates interpreter availability statically
+    (``allow_probe_untrusted=False``) so an untrusted project ``.venv`` binary
+    is never executed.
     """
     if not integration.supports_events():
         return None
     explicit = bool(config and _has_explicit_hook_dependency(config))
     target_root = project_root if project_root is not None else Path.cwd()
+    has_installed = has_installed_integration_events(integration, target_root)
+    if not explicit and not has_installed:
+        return None
     return preflight_hook_interpreter(
         integration,
         target_root,
         required=explicit,
-        allow_probe_untrusted=True,
+        allow_probe_untrusted=has_installed,
     )
 
 
