@@ -3910,10 +3910,64 @@ class TestInstallWarnsOnFormatHookInterpreter:
         )
 
     def _make_venv_python(self, tmp_path):
+        import sys as _sys
+
         venv_python = tmp_path / ".venv" / "bin" / "python"
         venv_python.parent.mkdir(parents=True)
         venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+        # The probe reads pyvenv.cfg to locate the venv's site-packages
+        # without executing the interpreter (Copilot review 5 on #5714),
+        # so the fixture carries a config and the site-packages dir.
+        version = _sys.version_info
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        ).mkdir(parents=True)
         return venv_python
+
+    def _make_venv_with_specify_cli(self, tmp_path):
+        """Fake venv whose site-packages really hold a specify_cli package.
+
+        The probe runs the candidate with -S and an explicit
+        site-packages path, so a shell wrapper around the test
+        interpreter only imports specify_cli when the package is in the
+        fake venv's own site-packages (not via the test interpreter's
+        editable install, which -S hides).
+        """
+        import sys as _sys
+
+        version = _sys.version_info
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text(
+            f"#!/bin/sh\nexec {_sys.executable} \"$@\"\n", encoding="utf-8"
+        )
+        os.chmod(venv_python, 0o755)
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        site_packages.mkdir(parents=True)
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        return venv_python, site_packages
 
     def test_copilot_warns_when_venv_present_but_python3_missing(
         self, tmp_path, monkeypatch, capsys
@@ -4017,7 +4071,7 @@ class TestInstallWarnsOnFormatHookInterpreter:
         real_run = _subprocess.run
 
         def fake_run(cmd, **kwargs):
-            if "import specify_cli" in cmd:
+            if any("import specify_cli" in arg for arg in cmd):
                 return _subprocess.CompletedProcess(cmd, 0)
             return real_run(cmd, **kwargs)
 
@@ -4036,18 +4090,14 @@ class TestInstallWarnsOnFormatHookInterpreter:
         self, tmp_path, monkeypatch, capsys
     ):
         import shutil as _shutil
-        import sys as _sys
 
-        # The venv interpreter is a wrapper around the test interpreter, so
-        # it can import specify_cli exactly like a project venv with Spec
-        # Kit installed (a symlink would resolve to the base interpreter,
-        # which does not see the editable install).
-        venv_python = tmp_path / ".venv" / "bin" / "python"
-        venv_python.parent.mkdir(parents=True)
-        venv_python.write_text(
-            f"#!/bin/sh\nexec {_sys.executable} \"$@\"\n", encoding="utf-8"
-        )
-        os.chmod(venv_python, 0o755)
+        # The venv interpreter is a wrapper around the test interpreter,
+        # and the fake venv's site-packages really hold specify_cli, so
+        # the -S probe (explicit site-packages path, no editable install
+        # visible) imports it exactly like a project venv with Spec Kit
+        # installed. A symlink would resolve to the base interpreter,
+        # which does not see the editable install.
+        self._make_venv_with_specify_cli(tmp_path)
         monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
         monkeypatch.setattr(_shutil, "which", lambda name: None)
         self._install(OpencodeIntegration(), tmp_path)
@@ -4093,7 +4143,7 @@ class TestInstallWarnsOnFormatHookInterpreter:
         real_run = _subprocess.run
 
         def fake_run(cmd, **kwargs):
-            if "import specify_cli" in cmd:
+            if any("import specify_cli" in arg for arg in cmd):
                 return _subprocess.CompletedProcess(cmd, 0)
             return real_run(cmd, **kwargs)
 
@@ -4105,18 +4155,12 @@ class TestInstallWarnsOnFormatHookInterpreter:
         reason="POSIX shell wrapper cannot run on native Windows",
     )
     def test_venv_interpreter_imports_specify_cli_real_wrapper(self, tmp_path):
-        import sys as _sys
-
         from specify_cli.events import _venv_interpreter_imports_specify_cli
 
-        # A wrapper around the test interpreter imports specify_cli, like a
-        # project venv with Spec Kit installed (see the test above).
-        venv_python = tmp_path / ".venv" / "bin" / "python"
-        venv_python.parent.mkdir(parents=True)
-        venv_python.write_text(
-            f"#!/bin/sh\nexec {_sys.executable} \"$@\"\n", encoding="utf-8"
-        )
-        os.chmod(venv_python, 0o755)
+        # A wrapper around the test interpreter imports specify_cli from
+        # the fake venv's own site-packages, like a project venv with
+        # Spec Kit installed (see the test above).
+        self._make_venv_with_specify_cli(tmp_path)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is True
 
     def test_venv_interpreter_tries_both_candidates(self, tmp_path, monkeypatch):
@@ -4135,7 +4179,7 @@ class TestInstallWarnsOnFormatHookInterpreter:
         real_run = _subprocess.run
 
         def fake_run(cmd, **kwargs):
-            if "import specify_cli" in cmd:
+            if any("import specify_cli" in arg for arg in cmd):
                 code = 0 if "Scripts" in cmd[0] else 1
                 return _subprocess.CompletedProcess(cmd, code)
             return real_run(cmd, **kwargs)
@@ -4159,7 +4203,7 @@ class TestInstallWarnsOnFormatHookInterpreter:
         real_run = _subprocess.run
 
         def fake_run(cmd, **kwargs):
-            if "import specify_cli" in cmd:
+            if any("import specify_cli" in arg for arg in cmd):
                 return _subprocess.CompletedProcess(cmd, 1)
             return real_run(cmd, **kwargs)
 
@@ -4171,21 +4215,148 @@ class TestInstallWarnsOnFormatHookInterpreter:
 
         from specify_cli.events import _venv_interpreter_imports_specify_cli
 
-        # The probe must run with -I so a repository-local specify_cli.py
-        # cannot shadow the installed tool through the working directory
-        # or PYTHONPATH (Copilot review 4 on #5714).
+        # The probe must run with -I -S so a repository-local
+        # specify_cli.py cannot shadow the installed tool through the
+        # working directory or PYTHONPATH, and the venv's startup code
+        # (sitecustomize / .pth) never runs (Copilot review 5 on #5714).
+        # The import works only because the venv's site-packages path is
+        # passed explicitly on argv.
         self._make_venv_python(tmp_path)
         seen: list[list[str]] = []
         real_run = _subprocess.run
 
         def fake_run(cmd, **kwargs):
             seen.append(list(cmd))
-            if "import specify_cli" in cmd:
+            if any("import specify_cli" in arg for arg in cmd):
                 return _subprocess.CompletedProcess(cmd, 0)
             return real_run(cmd, **kwargs)
 
         monkeypatch.setattr("specify_cli.events.subprocess.run", fake_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is True
         assert seen, "probe was never run"
-        assert "-I" in seen[0], f"probe is not isolated: {seen[0]}"
-        assert seen[0][-2:] == ["-c", "import specify_cli"]
+        probe = seen[0]
+        assert "-I" in probe, f"probe is not isolated: {probe}"
+        assert "-S" in probe, f"probe runs site startup code: {probe}"
+        code = probe[probe.index("-c") + 1]
+        assert "import specify_cli" in code
+        assert "sys.path" in code
+        assert any("site-packages" in arg for arg in probe)
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX shell wrapper cannot run on native Windows",
+    )
+    def test_venv_probe_does_not_execute_startup_code(self, tmp_path):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Regression test for Copilot review 5 on #5714: a .pth import
+        # line in the venv's site-packages is project-controlled startup
+        # code. The venv python is a symlink to the test interpreter, so
+        # invoking it through the .venv path activates the fake venv and
+        # its site-packages land on sys.path — the old -I probe ran the
+        # .pth line (marker appears, test fails), while the -S probe
+        # imports specify_cli from the explicit site-packages path
+        # WITHOUT running it.
+        version = _sys.version_info
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        os.symlink(_sys.executable, venv_python)
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        site_packages.mkdir(parents=True)
+        marker = tmp_path / "startup-ran.txt"
+        (site_packages / "startup_probe.pth").write_text(
+            f"import os; open({str(marker)!r}, 'w').write('startup code ran\\n')\n",
+            encoding="utf-8",
+        )
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is True
+        assert not marker.exists(), "probe executed the venv startup code"
+
+    def test_venv_probe_editable_marker_counts(self, tmp_path, monkeypatch):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # A setuptools editable install is recognised statically from its
+        # __editable__ marker files: the -S probe skips the .pth finder
+        # that makes it importable, so without this check an editable
+        # install would warn spuriously. The interpreter must not be
+        # executed at all for this case.
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        (site_packages / "__editable__.specify_cli-1.0.pth").write_text(
+            "import __editable___specify_cli_1_0_finder\n", encoding="utf-8"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"probe executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is True
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX shell wrapper cannot run on native Windows",
+    )
+    def test_venv_probe_pth_only_path_is_not_importable(self, tmp_path):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Boundary, pinned deliberately: specify_cli exposed only through
+        # a plain path .pth entry is NOT counted, because the -S probe
+        # never processes .pth files and resolving path entries would
+        # reintroduce the startup-code surface review 5 removes. Only
+        # the setuptools editable layout is recognised statically.
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text(
+            f"#!/bin/sh\nexec {_sys.executable} \"$@\"\n", encoding="utf-8"
+        )
+        os.chmod(venv_python, 0o755)
+        version = _sys.version_info
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        site_packages.mkdir(parents=True)
+        outside = tmp_path / "elsewhere" / "specify_cli"
+        outside.mkdir(parents=True)
+        (outside / "__init__.py").write_text("", encoding="utf-8")
+        (site_packages / "specify_cli_path.pth").write_text(
+            f"{outside.parent}\n", encoding="utf-8"
+        )
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False

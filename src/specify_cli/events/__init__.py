@@ -1248,6 +1248,98 @@ def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
     return True
 
 
+def _venv_site_packages(candidate: Path) -> list[Path]:
+    """Return a venv interpreter's site-packages dirs without executing it.
+
+    Reads ``.venv/pyvenv.cfg`` through FileHelper (``version``, ``home``,
+    ``include-system-site-packages``) and derives the layout: POSIX venvs
+    use ``lib/pythonX.Y/site-packages``, Windows venvs use
+    ``Lib/site-packages``. A venv that shares the base interpreter's
+    packages also contributes the base site-packages. A missing or
+    unreadable config, or an unknown layout, yields no paths, so the
+    caller treats the venv as unverifiable instead of executing it.
+    """
+    from ..file_helper import FileHelper, FileHelperError
+
+    venv_root = candidate.parent.parent
+    try:
+        with FileHelper(venv_root, allow_symlinks=True) as files:
+            config = files.read_text("pyvenv.cfg")
+    except (OSError, FileHelperError):
+        return []
+    version = ""
+    home = ""
+    system_site = False
+    for line in config.splitlines():
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip().lower()
+        value = value.strip().strip("\"").strip("'")
+        if key == "version":
+            version = value
+        elif key == "home":
+            home = value
+        elif key == "include-system-site-packages":
+            system_site = value.lower() == "true"
+    paths: list[Path] = []
+    if candidate.parent.name == "Scripts":
+        # Windows layout: version-independent.
+        paths.append(venv_root / "Lib" / "site-packages")
+    elif version:
+        major_minor = ".".join(version.split(".")[:2])
+        paths.append(venv_root / "lib" / f"python{major_minor}" / "site-packages")
+    else:
+        # Unknown version: enumerate lib/python*/site-packages.
+        try:
+            with FileHelper(venv_root, allow_symlinks=True) as files:
+                lib = files.iterdir("lib")
+        except (OSError, FileHelperError):
+            lib = ()
+        for entry in lib:
+            if entry.name.startswith("python"):
+                paths.append(entry / "site-packages")
+    if system_site and home:
+        base_prefix = Path(home).parent
+        if candidate.parent.name == "Scripts":
+            paths.append(base_prefix / "Lib" / "site-packages")
+        elif version:
+            major_minor = ".".join(version.split(".")[:2])
+            paths.append(
+                base_prefix / "lib" / f"python{major_minor}" / "site-packages"
+            )
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for path in paths:
+        if path not in seen:
+            seen.add(path)
+            unique.append(path)
+    return unique
+
+
+def _venv_has_editable_specify_cli(site_packages: Path) -> bool:
+    """Return True when site-packages holds an editable install of specify_cli.
+
+    Static filename check only: a setuptools editable install leaves
+    ``__editable__.specify_cli-<ver>.pth`` and a matching finder module,
+    so the install is recognised without executing the venv (the ``-S``
+    probe below skips the .pth finder that makes it importable).
+    A missing or unreadable directory simply counts as no marker.
+    """
+    from ..file_helper import FileHelper, FileHelperError
+
+    try:
+        with FileHelper(site_packages, allow_symlinks=True) as files:
+            entries = files.iterdir(
+                ".",
+                select=lambda name: name.startswith("__editable__")
+                and "specify_cli" in name,
+            )
+    except (OSError, FileHelperError):
+        return False
+    return len(entries) > 0
+
+
 def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
     """Return True when the project venv interpreter can import specify_cli.
 
@@ -1257,17 +1349,42 @@ def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
     not count as an interpreter the OpenCode hooks can use. Both
     candidates are tried in order, matching the plugin: a leftover
     interpreter that cannot run or import Spec Kit must not hide a
-    working second candidate. The probe runs isolated (``-I``) so a
-    repository-local ``specify_cli.py`` cannot shadow the installed tool
-    through the working directory or ``PYTHONPATH``.
+    working second candidate.
+
+    The probe never executes the venv's startup code (Copilot review 5
+    on #5714): it runs the candidate with ``-I -S`` — no site module, so
+    no sitecustomize / .pth processing, the same isolation
+    ``IntegrationBase._interpreter_runs`` uses — and imports specify_cli
+    from the venv's site-packages path passed explicitly on argv, so a
+    repository-local ``specify_cli.py`` still cannot shadow the installed
+    tool. A setuptools editable install is recognised statically from its
+    ``__editable__`` marker files. A venv that only exposes specify_cli
+    through a plain path ``.pth`` entry is not counted: the ``-S`` probe
+    cannot see it, and resolving path entries would reintroduce the
+    startup-code surface this probe removes.
     """
     for candidate in (
         project_root / ".venv" / "bin" / "python",
         project_root / ".venv" / "Scripts" / "python.exe",
     ):
+        site_packages = _venv_site_packages(candidate)
+        if any(_venv_has_editable_specify_cli(path) for path in site_packages):
+            return True
+        if not site_packages:
+            continue
         try:
             result = subprocess.run(
-                [str(candidate), "-I", "-c", "import specify_cli"],
+                [
+                    str(candidate),
+                    "-I",
+                    "-S",
+                    "-c",
+                    (
+                        "import sys; sys.path[:0] = sys.argv[1:]; "
+                        "import specify_cli"
+                    ),
+                    *[str(path) for path in site_packages],
+                ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
