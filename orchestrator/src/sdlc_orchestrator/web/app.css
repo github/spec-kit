@@ -93,3 +93,7 @@ pre{background:var(--zone);padding:10px;font:12.5px/1.5 ui-monospace,Menlo,monos
 .mute{color:var(--mute)}
 h3.gap{margin-top:18px}
 .cols.q2{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
+.envs{display:grid;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));gap:12px}
+.env h3{display:flex;justify-content:space-between;align-items:center}
+.env .ver{font-size:24px;font-weight:650;margin:2px 0 0;font-variant-numeric:tabular-nums}
+.env.prot{border-color:var(--fa)}

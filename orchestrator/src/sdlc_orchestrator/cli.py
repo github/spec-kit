@@ -12,10 +12,12 @@ skip, cancel, retry, flag-approval, project, recover, events, audit-verify.
 Phase 3 (agents): registry-sync, agents, skills, agent, logs.
 Phase 4 (dashboard): serve, token.
 Phase 5 (quality): quality sync|run|status|plan, defects, defect waive.
+Phase 6 (delivery): env, build, builds, deploy, rollback, ci.
 Run ``sdlc <command> --help`` for each.
 
 Exit status: 0 on success, 2 on an expected error (JSON ``error`` object on
-stdout), 3 when ``quality run`` finished but a check did not pass, 1 on an
+stdout), 3 when ``quality run``, ``build``, ``deploy execute`` or ``rollback``
+finished without passing, 1 on an
 unexpected failure.
 """
 
@@ -30,6 +32,7 @@ from typing import Any, Sequence
 
 from .domain import STAGES, Decision, OrchestratorError, ProjectState, TaskState
 from .engine import Orchestrator
+from .delivery import DeliveryConfigError
 from .quality import QualityConfigError
 from .registry import RegistryError
 from .ports import AdapterError
@@ -280,6 +283,105 @@ def _cmd_defect(args, adapter):
     return _engine(args, adapter, lambda e, root: q.waive(e, _pid(e, root), args.id, args.actor, args.reason))
 
 
+# -- Phase 6: builds, environments, deployments, CI ---------------------------
+
+def _cmd_env(args, adapter):
+    from .delivery import load
+    from .delivery import service as d
+
+    def go(e: Orchestrator, root: Path):
+        pid = _pid(e, root)
+        if args.action == "sync":
+            return d.sync(e, pid, load(root), actor=args.actor)
+        if args.action == "provision":
+            if not args.names:
+                raise OrchestratorError("environment_required", "Name the environment to provision.")
+            return [d.provision(e, root, pid, n, actor=args.actor) for n in args.names]
+        if args.action == "health":
+            return {"health": d.check_health(e, root, pid, args.names)}
+        return {"environments": d.report(e, root, pid)}
+    return _engine(args, adapter, go)
+
+
+def _cmd_build(args, adapter):
+    from .delivery import load
+    from .delivery import service as d
+    return _engine(args, adapter, lambda e, root: d.build(e, root, _pid(e, root), load(root).build,
+                                                          args.version, actor=args.actor))
+
+
+def _cmd_builds(args, adapter):
+    from .delivery import service as d
+    return _engine(args, adapter, lambda e, root: {"builds": d.builds(e, _pid(e, root), args.limit)})
+
+
+def _cmd_deploy(args, adapter):
+    import time
+    from .delivery import service as d
+
+    def need(what: str) -> str:
+        if not args.target:
+            raise OrchestratorError("argument_required", f"Give the {what}.")
+        return args.target
+
+    def done(result):
+        return None if result is None else {**result, "all_passed": result["status"] == "succeeded"}
+
+    def go(e: Orchestrator, root: Path):
+        pid = _pid(e, root)
+        if args.action != "list" and not args.actor:
+            raise OrchestratorError("missing_actor", "--actor is required; deployments are attributable.")
+        match args.action:
+            case "request":
+                if not args.version:
+                    raise OrchestratorError("argument_required", "Give --version.")
+                return d.request(e, root, pid, need("environment"), args.version, actor=args.actor,
+                                 confirm=args.confirm, reason=args.reason)
+            case "approve" | "reject":
+                return d.decide(e, pid, need("deployment id"), args.actor, approve=args.action == "approve",
+                                comment=args.comment or "")
+            case "cancel":
+                return d.cancel(e, pid, need("deployment id"), args.actor, args.reason or "")
+            case "recover":
+                return {"failed": d.recover(e, pid, args.actor)}
+            case "list":
+                return {"deployments": d.deployments(e, pid, environment=args.target)}
+            case "execute":
+                if args.watch is None:
+                    return done(d.execute(e, root, pid, actor=args.actor, deployment_id=args.target)) \
+                        or {"executed": None}
+                results = []
+                try:
+                    while True:                   # run approved deployments as they are approved
+                        result = d.execute(e, root, pid, actor=args.actor)
+                        if result is None:
+                            time.sleep(args.watch)
+                        else:
+                            results.append(result)
+                            print(json.dumps(result), file=sys.stderr)
+                except KeyboardInterrupt:
+                    return {"executed": results}
+    return _engine(args, adapter, go)
+
+
+def _cmd_rollback(args, adapter):
+    from .delivery import service as d
+    return _engine(args, adapter, lambda e, root: {
+        **(r := d.rollback(e, root, _pid(e, root), args.environment, actor=args.actor, reason=args.reason,
+                           confirm=args.confirm, to_version=args.to)),
+        "all_passed": r["status"] == "succeeded"})
+
+
+def _cmd_ci(args, adapter):
+    from .delivery import ci, load
+    from .quality import service as q
+
+    def go(e: Orchestrator, root: Path):
+        paths = [p for c in q.registered_checks(e).values() for p in (c.report, c.coverage) if p]
+        return ci.write(root, ci.render(load(root), paths), force=args.force)
+    return _engine(args, adapter, go)
+
+
 # -- Phase 4: API and dashboard ------------------------------------------------
 
 def _cmd_serve(args, adapter):
@@ -393,6 +495,33 @@ def build_parser() -> argparse.ArgumentParser:
     dw.add_argument("id", type=int)
     dw.add_argument("--reason", required=True)
 
+    envs = ["dev", "test", "staging", "prod"]
+    en = add("env", _cmd_env, "Sync, list, provision or health-check environments (environments.toml).")
+    en.add_argument("action", choices=["sync", "list", "provision", "health"])
+    en.add_argument("names", nargs="*", metavar="ENV")
+    en.add_argument("--actor", default="system")
+    bd = add("build", _cmd_build, "Build a version and run its quality checks (exit 3 if it fails).", actor=True)
+    bd.add_argument("--version", required=True)
+    add("builds", _cmd_builds, "List builds.").add_argument("--limit", type=int, default=50)
+    dp = add("deploy", _cmd_deploy, "Request, approve, execute and list deployments.", actor=False)
+    dp.add_argument("action", choices=["request", "approve", "reject", "execute", "cancel", "list", "recover"])
+    dp.add_argument("target", nargs="?", help="Environment (request, list) or deployment id")
+    dp.add_argument("--actor", help="Who is doing this, for the audit log (required except for list)")
+    dp.add_argument("--version")
+    dp.add_argument("--confirm", help="Type the environment name again (required for protected environments)")
+    dp.add_argument("--reason")
+    dp.add_argument("--comment")
+    dp.add_argument("--watch", type=float, metavar="SECONDS",
+                    help="With execute: keep running approved deployments, polling at this interval")
+    rb = add("rollback", _cmd_rollback, "Put an earlier good version back into an environment now.", actor=True)
+    rb.add_argument("environment", choices=envs)
+    rb.add_argument("--reason", required=True)
+    rb.add_argument("--to", help="Version to restore (default: the previous good one)")
+    rb.add_argument("--confirm")
+    cg = add("ci", _cmd_ci, "Generate the CI pipeline (.github/workflows/sdlc.yml).")
+    cg.add_argument("action", choices=["generate"])
+    cg.add_argument("--force", action="store_true", help="Replace a workflow that sdlc did not generate")
+
     srv = add("serve", _cmd_serve, "Serve the API, live event stream and dashboard.")
     srv.add_argument("--host", default="127.0.0.1")
     srv.add_argument("--port", type=int, default=8765)
@@ -426,6 +555,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except AdapterError as exc:
         _emit({"error": {"code": exc.code, "message": str(exc),
                          "retryable": exc.retryable, "details": exc.details}})
+        return 2
+    except DeliveryConfigError as exc:
+        _emit({"error": {"code": "invalid_environments_config", "message": str(exc), "retryable": False,
+                         "details": {"problems": exc.problems}}})
         return 2
     except QualityConfigError as exc:
         _emit({"error": {"code": "invalid_quality_config", "message": str(exc), "retryable": False,

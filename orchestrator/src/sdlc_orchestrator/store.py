@@ -256,6 +256,80 @@ _MIGRATIONS: tuple[str, ...] = (
     );
     CREATE INDEX defect_status ON defect(project_id, status, severity);
     """,
+    # 5: environments, builds, deployments, health, applied migrations (Phase 6)
+    """
+    CREATE TABLE environment (
+        project_id TEXT NOT NULL REFERENCES project(id),
+        name TEXT NOT NULL,
+        config_json TEXT NOT NULL,
+        config_hash TEXT NOT NULL,
+        config_version INTEGER NOT NULL,
+        registered INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (project_id, name)
+    );
+    CREATE TABLE build (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES project(id),
+        version TEXT NOT NULL,
+        commit_sha TEXT,
+        dirty INTEGER,
+        status TEXT NOT NULL,
+        problem TEXT,
+        artifact_path TEXT,
+        artifact_sha256 TEXT,
+        quality_json TEXT NOT NULL,
+        log_path TEXT,
+        actor TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT NOT NULL
+    );
+    CREATE INDEX build_version ON build(project_id, version, started_at);
+    CREATE TABLE deployment (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES project(id),
+        environment TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        build_id TEXT NOT NULL REFERENCES build(id),
+        version TEXT NOT NULL,
+        status TEXT NOT NULL,
+        reason TEXT,
+        requested_by TEXT NOT NULL,
+        requested_at TEXT NOT NULL,
+        decided_by TEXT,
+        decided_at TEXT,
+        decision_comment TEXT,
+        config_version INTEGER NOT NULL,
+        infra_hash TEXT,
+        plan_json TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT,
+        problem TEXT,
+        rolled_back_to TEXT,
+        log_path TEXT,
+        version_no INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE INDEX deployment_env ON deployment(project_id, environment, requested_at);
+    CREATE TABLE environment_health (
+        id INTEGER PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES project(id),
+        environment TEXT NOT NULL,
+        checked_at TEXT NOT NULL,
+        healthy INTEGER NOT NULL,
+        detail TEXT,
+        deployment_id TEXT
+    );
+    CREATE INDEX environment_health_env ON environment_health(project_id, environment, checked_at);
+    CREATE TABLE migration_applied (
+        project_id TEXT NOT NULL REFERENCES project(id),
+        environment TEXT NOT NULL,
+        name TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        deployment_id TEXT NOT NULL,
+        applied_at TEXT NOT NULL,
+        PRIMARY KEY (project_id, environment, name)
+    );
+    """,
 )
 
 

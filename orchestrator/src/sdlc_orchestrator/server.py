@@ -11,6 +11,15 @@ Standard library only. Routes (all JSON unless noted):
     POST /api/v1/project/state      {"action": "pause|resume|cancel|restart"}
     GET  /api/v1/quality | quality/runs[?check=] | quality/runs/{id} | defects[?status=&severity=&check=]
     POST /api/v1/defects/{id}/waive {"reason": "..."}   (approver)
+    GET  /api/v1/environments | deployments[?environment=] | deployments/{id} | builds
+    POST /api/v1/deployments {"environment", "version", "confirm", "reason"}
+         (operator; approver for staging; admin for prod)
+    POST /api/v1/deployments/{id}/decision {"decision": "approve|reject", "comment"}   (approver)
+    POST /api/v1/deployments/{id}/cancel {"reason"}
+
+Deployments are executed, rolled back, provisioned and health-checked only by
+the ``sdlc`` CLI, never by this server, so it never runs environment commands
+or holds their secrets.
 
 Authentication is a bearer token per person. Tokens are stored as SHA-256
 hashes in ``.specify/orchestrator/api-tokens.json`` with a role:
@@ -108,6 +117,8 @@ def required_role(method: str, path: str, body: dict[str, Any]) -> str:
     if method == "GET":
         return "viewer"
     parts = path.split("/")
+    if path.endswith("/deployments"):                # requesting: by how sensitive the environment is
+        return {"prod": "admin", "staging": "approver"}.get(body.get("environment"), "operator")
     if parts[-1] in ("decision", "waive"):          # approvals and accepting a defect's risk
         return "approver"
     if parts[-1] == "release":
@@ -294,6 +305,14 @@ class Handler(BaseHTTPRequestHandler):
                     return api.quality_run(run_id)
                 case ["defects"]:
                     return api.defects(query)
+                case ["environments"]:
+                    return api.environments()
+                case ["deployments"]:
+                    return api.deployments(query)
+                case ["deployments", dep_id]:
+                    return api.deployment(dep_id)
+                case ["builds"]:
+                    return api.builds()
                 case ["events"]:
                     return api.events(after=_int(query.get("after"), 0), limit=_int(query.get("limit"), 100),
                                       type_=query.get("type") or None, query=query.get("q") or None,
@@ -306,6 +325,12 @@ class Handler(BaseHTTPRequestHandler):
                     return api.command("release", actor, key, body)
                 case ["defects", defect_id, "waive"]:
                     return api.command("waive", actor, defect_id, body)
+                case ["deployments"]:
+                    return api.command("deploy-request", actor, None, body)
+                case ["deployments", dep_id, "decision"]:
+                    return api.command("deploy-decision", actor, dep_id, body)
+                case ["deployments", dep_id, "cancel"]:
+                    return api.command("deploy-cancel", actor, dep_id, body)
                 case ["project", "state"]:
                     return api.command("project", actor, None, body)
         raise ApiError(404, "not_found", "No such route.")

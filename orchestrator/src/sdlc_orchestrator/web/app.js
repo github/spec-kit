@@ -5,7 +5,9 @@
 const SN={not_started:"Not started",pending:"Pending",ready:"Ready",in_progress:"In progress",awaiting_approval:"Awaiting approval",completed:"Completed",failed:"Failed",blocked:"Blocked",skipped:"Skipped",cancelled:"Cancelled"};
 const SC={completed:"co",skipped:"co",in_progress:"ip",awaiting_approval:"aa",failed:"fa",blocked:"fa",ready:"wait",pending:"wait",not_started:"wait",cancelled:"wait"};
 const COLS={backlog:"Backlog",ready:"Ready",in_progress:"In progress",review:"Review",blocked:"Blocked",completed:"Completed"};
-const VIEWS=["overview","tasks","quality","agents","activity"];
+const VIEWS=["overview","tasks","quality","deploy","agents","activity"];
+const DS={succeeded:["co","Succeeded"],failed:["fa","Failed"],rolled_back:["aa","Rolled back"],awaiting_approval:["aa","Awaiting approval"],approved:["wait","Approved, waiting to run"],running:["ip","Running"],rejected:["fa","Rejected"],cancelled:["wait","Cancelled"]};
+const dchip=s=>`<span class="chip c-${(DS[s]||["wait"])[0]}">${esc((DS[s]||[0,s])[1])}</span>`;
 const RS={passed:"co",failed:"fa",error:"fa"};
 const SEV={critical:"fa",high:"fa",medium:"aa",low:"wait",info:"wait"};
 const rchip=s=>`<span class="chip c-${RS[s]||"wait"}">${esc(s?s[0].toUpperCase()+s.slice(1):"Never run")}</span>`;
@@ -78,6 +80,17 @@ function describe(e){const d=e.data||{};switch(e.type){
   case"stage.released_with_exception":return`Stage ${d.stage} released by ${e.actor} despite: ${(d.unmet||[]).join("; ")}. Reason: ${d.exception_reason}`;
   case"task.created":return`${d.ref} created: ${d.title}`;
   case"quality.run_recorded":return`${d.check} ${d.status}`+(d.executed!=null?`: ${d.passed} of ${d.executed} passed`:"")+(d.coverage!=null?`, coverage ${d.coverage}%`:"")+(d.problem?` (${d.problem})`:"");
+  case"build.recorded":return`Build ${d.version} ${d.status}${d.problem?": "+d.problem:""}`;
+  case"deployment.requested":return`Deployment of ${d.version} to ${d.environment} requested${d.pending_migrations?.length?` with ${d.pending_migrations.length} migration(s)`:""}`;
+  case"deployment.approved":return`Deployment of ${d.version} to ${d.environment} approved by ${e.actor}`;
+  case"deployment.rejected":return`Deployment of ${d.version} to ${d.environment} rejected by ${e.actor}: ${d.comment}`;
+  case"deployment.started":return`${d.kind==="rollback"?"Rollback":"Deployment"} of ${d.version} to ${d.environment} started`;
+  case"deployment.succeeded":return`${d.version} is live in ${d.environment}${d.migrations_applied?.length?` (${d.migrations_applied.length} migration(s) applied)`:""}`;
+  case"deployment.failed":return`Deployment to ${d.environment} failed: ${d.problem}`;
+  case"deployment.rolled_back":return`Deployment of ${d.version} to ${d.environment} failed and was rolled back to ${d.rolled_back_to}`;
+  case"deployment.rollback_requested":return`Rollback of ${d.environment} to ${d.version} by ${e.actor}: ${d.reason}`;
+  case"env.health_changed":return`${d.environment} is now ${d.healthy?"healthy":"unhealthy"}${d.healthy?"":": "+d.detail}`;
+  case"env.config_changed":return`${d.environment} configuration v${d.config_version}: changed ${(d.changed||[]).join(", ")}`;
   case"defect.opened":return`Defect ${d.defect} opened (${d.severity}): ${d.title}`;
   case"defect.reopened":return`Defect ${d.defect} reopened${d.regression?" as a regression":""}: ${d.title}`;
   case"defect.resolved":return`Defect ${d.defect} resolved: ${d.title}`;
@@ -119,6 +132,38 @@ async function quality(){
 }
 function labelCells(){V.querySelectorAll("table.st").forEach(t=>{const h=[...t.tHead.rows[0].cells].map(c=>c.textContent);t.querySelectorAll("tbody tr").forEach(r=>[...r.cells].forEach((c,i)=>c.dataset.l=h[i]||""))})}
 
+async function deploy(){
+  const [envs,builds,deps]=await Promise.all([api("environments"),api("builds"),api("deployments?limit=30")]);
+  const good=builds.filter(b=>b.status==="passed");
+  const card=e=>{const h=e.health,c=e.current,missing=e.secrets.filter(x=>!x.present).map(x=>x.name);
+    return `<div class="panel env${e.protected?" prot":""}"><h3><span>${esc(e.environment)}</span>${e.protected?`<span class="chip c-fa">protected</span>`:""}</h3>
+    <p class="ver">${c?esc(c.version):`<span class="mute">Nothing deployed</span>`}</p>
+    ${c?`<p class="mute">since ${day(c.finished_at)}${c.kind==="rollback"?" (rollback)":""}</p>`:""}
+    <dl class="kv"><dt>Health</dt><dd>${h?(h.healthy?`<span class="chip c-co">Healthy</span>`:`<span class="chip c-fa">Unhealthy</span>`)+`<br><small class="mute">${day(h.checked_at)}${h.healthy?"":" · "+esc(h.detail)}</small>`:`<span class="mute">Not checked</span>`}</dd>
+    <dt>Promotion</dt><dd>${e.requires?`after ${esc(e.requires)}`:"first stop"}${e.approval?" · needs approval":""}</dd>
+    <dt>Release gate</dt><dd>${e.stage_released?"Open":`<span class="c-fa">${esc(stageName(e.stage))} not released</span>`}</dd>
+    <dt>Config</dt><dd>v${e.config_version}</dd>
+    <dt>Secrets</dt><dd>${e.secrets.length?(missing.length?`<span class="c-fa">missing ${esc(missing.join(", "))}</span>`:`${e.secrets.length} set`):"None"}${e.secrets_problem?`<br><small class="c-fa">${esc(e.secrets_problem)}</small>`:""}</dd>
+    ${e.url?`<dt>URL</dt><dd><code>${esc(e.url)}</code></dd>`:""}</dl>
+    ${e.open.map(d=>`<div class="li">${dchip(d.status)}<div><button class="lnk" data-dep="${esc(d.id)}">${esc(d.version)}</button> <small class="mute">by ${esc(d.requested_by)}</small></div></div>`).join("")}</div>`};
+  V.innerHTML=`<h2>Environments and deployments</h2><p class="empty">Approved deployments are run by <code>sdlc deploy execute</code>; rollbacks by <code>sdlc rollback ENV</code>. This page never runs environment commands.</p>
+  <div class="envs">${envs.map(card).join("")||`<p class="empty">No environments. Add them to <code>.specify/orchestrator/environments.toml</code> and run <code>sdlc env sync</code>.</p>`}</div>
+  ${envs.length?`<h3 class="gap">Request a deployment</h3><div class="act"><div class="filters"><label>Version<select id="rv">${good.map(b=>`<option>${esc(b.version)}</option>`).join("")||"<option value=''>No passing builds</option>"}</select></label><label>Environment<select id="re">${envs.map(e=>`<option>${esc(e.environment)}</option>`).join("")}</select></label><label>Confirm (protected only)<input id="rc" placeholder="type the environment name"></label></div><label for="rr">Reason</label><textarea id="rr"></textarea><div class="btns"><button class="btn pri" data-deploy-request="1" type="button">Request deployment</button></div></div>`:""}
+  <h3 class="gap">Builds</h3><div class="scroll"><table class="st"><thead><tr><th>Version</th><th>Status</th><th>Commit</th><th>Quality checks</th><th>Built</th></tr></thead><tbody>${builds.map(b=>`<tr><td><b>${esc(b.version)}</b></td><td>${rchip(b.status)}${b.problem?`<br><small class="mute">${esc(b.problem)}</small>`:""}</td><td>${b.commit_sha?`<code>${esc(b.commit_sha.slice(0,10))}</code>${b.dirty?` <span class="chip c-aa">uncommitted changes</span>`:""}`:`<span class="mute">not a git checkout</span>`}</td><td>${b.checks.map(c=>`${rchip(c.status)} <button class="lnk" data-run="${esc(c.run_id)}">${esc(c.check)}</button>`).join(" ")||"None"}</td><td>${day(b.finished_at)} <small class="mute">by ${esc(b.actor)}</small></td></tr>`).join("")||`<tr><td colspan="5" class="empty">No builds. Run <code>sdlc build --version X</code>.</td></tr>`}</tbody></table></div>
+  <h3 class="gap">Deployment history</h3><div class="scroll"><table class="st"><thead><tr><th>Environment</th><th>Version</th><th>Status</th><th>Requested</th><th>Approved</th><th>Finished</th></tr></thead><tbody>${deps.map(d=>`<tr><td>${esc(d.environment)}${d.kind==="rollback"?` <span class="chip c-aa">rollback</span>`:""}</td><td><button class="lnk" data-dep="${esc(d.id)}">${esc(d.version)}</button></td><td>${dchip(d.status)}${d.problem?`<br><small class="mute">${esc(d.problem)}</small>`:""}</td><td>${esc(d.requested_by)}<br><small class="mute">${day(d.requested_at)}</small></td><td>${esc(d.decided_by||"–")}</td><td>${d.finished_at?day(d.finished_at):"–"}</td></tr>`).join("")||`<tr><td colspan="6" class="empty">No deployments yet.</td></tr>`}</tbody></table></div>`;
+  labelCells();
+}
+async function openDeployment(id){
+  const d=await api("deployments/"+encodeURIComponent(id));openDrawer={kind:"deployment",key:id};
+  const p=d.plan||{};
+  $("dlgT").textContent=`${d.kind==="rollback"?"Rollback":"Deployment"}: ${d.version} to ${d.environment}`;
+  $("dlgB").innerHTML=`<dl class="kv"><dt>Status</dt><dd>${dchip(d.status)}${d.problem?`<br><small>${esc(d.problem)}</small>`:""}</dd><dt>Requested</dt><dd>${esc(d.requested_by)} · ${day(d.requested_at)}${d.reason?`<br><small>${esc(d.reason)}</small>`:""}</dd><dt>Decision</dt><dd>${d.decided_by?`${esc(d.decided_by)} · ${day(d.decided_at)}${d.decision_comment?`<br><small>${esc(d.decision_comment)}</small>`:""}`:"–"}</dd><dt>Replaces</dt><dd>${esc(p.previous_version||"nothing")}</dd><dt>Build</dt><dd>${d.build?`${esc(d.build.version)} · ${d.build.commit_sha?`<code>${esc(d.build.commit_sha.slice(0,10))}</code>`:"no commit"}${d.build.artifact_sha256?` · artifact <code>${esc(d.build.artifact_sha256.slice(0,10))}</code>`:""}`:"–"}</dd><dt>Config</dt><dd>v${d.config_version}${d.infra_hash?` · infra <code>${esc(d.infra_hash.slice(0,10))}</code>`:""}</dd><dt>Migrations</dt><dd>${(p.pending_migrations||[]).length?esc(p.pending_migrations.join(", ")):"None pending"}${(p.migrations_not_reverted||[]).length?`<br><small class="c-aa">Not reverted by this rollback: ${esc(p.migrations_not_reverted.join(", "))}</small>`:""}</dd>${d.rolled_back_to?`<dt>Rolled back to</dt><dd>${esc(d.rolled_back_to)}</dd>`:""}</dl>
+  ${["awaiting_approval","approved"].includes(d.status)?`<div class="act"><label for="dc">Comment or reason (required to reject or cancel)</label><textarea id="dc"></textarea><div class="btns">${d.status==="awaiting_approval"?`<button class="btn pri" data-dep-act="approve">Approve</button><button class="btn" data-dep-act="reject">Reject</button>`:""}<button class="btn" data-dep-act="cancel">Cancel deployment</button></div></div>`:""}
+  ${d.log_tail?`<h3>Log</h3><pre>${esc(d.log_tail)}</pre>`:""}
+  <h3>History</h3>${d.history.slice().reverse().map(actRow).join("")||`<p class="empty">No history.</p>`}`;
+  if(!dlg.open)dlg.showModal();
+}
+
 async function agents(){
   const [ag,sk]=await Promise.all([api("agents"),api("skills")]);
   const pct=r=>r==null?"No runs yet":Math.round(r*100)+"%";
@@ -133,7 +178,7 @@ async function agents(){
 async function activity(){
   const qs=new URLSearchParams({order:"desc",limit:"200",...(actQ?{q:actQ}:{}),...(actType?{type:actType}:{})});
   const data=await api("events?"+qs);
-  const types=["task.state_changed","execution.started","execution.finished","approval.requested","approval.decided","task.escalated","task.unassignable","stage.released","stage.released_with_exception","task.created","quality.run_recorded","defect.opened","defect.reopened","defect.resolved","defect.waived","tasks.imported","agent.registered","project.state_changed"];
+  const types=["task.state_changed","execution.started","execution.finished","approval.requested","approval.decided","task.escalated","task.unassignable","stage.released","stage.released_with_exception","task.created","quality.run_recorded","defect.opened","defect.reopened","defect.resolved","defect.waived","build.recorded","deployment.requested","deployment.approved","deployment.rejected","deployment.succeeded","deployment.failed","deployment.rolled_back","deployment.rollback_requested","env.health_changed","env.config_changed","tasks.imported","agent.registered","project.state_changed"];
   V.innerHTML=`<h2>Activity and audit timeline</h2><div class="filters"><label>Search<input id="q" type="search" value="${esc(actQ)}" placeholder="Task, person, reason"></label><label>Event type<select id="qt"><option value="">All</option>${types.map(t=>`<option${t===actType?" selected":""}>${esc(t)}</option>`).join("")}</select></label></div>
   <div class="panel">${data.events.map(e=>`<div class="li"><span class="tm">${day(e.occurred_at)}</span><div><span class="chip">${esc(e.type)}</span> ${e.data?.ref?`<button class="lnk" data-task="${esc(e.data.ref)}">${esc(describe(e))}</button>`:esc(describe(e))}<br><small class="mute">by ${esc(e.actor)}</small></div></div>`).join("")||`<p class="empty">No events match.</p>`}</div>`;
   let h;$("q").addEventListener("input",e=>{clearTimeout(h);h=setTimeout(()=>{actQ=e.target.value;render().then(()=>{const q=$("q");q.focus();q.setSelectionRange(q.value.length,q.value.length)})},250)});
@@ -203,7 +248,11 @@ async function post(path,body,ok){
   try{await api(path,{method:"POST",body:JSON.stringify(body)});toast(ok);await refresh()}catch(e){if(e.message!=="unauthorized")toast(e.message)}
 }
 document.body.addEventListener("click",e=>{
-  const b=e.target.closest("[data-stage],[data-task],[data-cmd],[data-release],[data-check],[data-run],[data-defect],[data-waive]");if(!b)return;
+  const b=e.target.closest("[data-stage],[data-task],[data-cmd],[data-release],[data-check],[data-run],[data-defect],[data-waive],[data-dep],[data-dep-act],[data-deploy-request]");if(!b)return;
+  if(b.dataset.deployRequest)return post("deployments",{environment:$("re").value,version:$("rv").value,confirm:$("rc").value.trim(),reason:$("rr").value.trim()},"Deployment requested");
+  if(b.dataset.depAct){const id=openDrawer.key,c=($("dc")?.value||"").trim(),a=b.dataset.depAct;
+    return a==="cancel"?post("deployments/"+encodeURIComponent(id)+"/cancel",{reason:c},"Deployment cancelled"):post("deployments/"+encodeURIComponent(id)+"/decision",{decision:a,comment:c},a==="approve"?"Deployment approved":"Deployment rejected")}
+  if(b.dataset.dep)return openDeployment(b.dataset.dep).catch(err=>toast(err.message));
   if(b.dataset.waive)return post("defects/"+encodeURIComponent(b.dataset.waive)+"/waive",{reason:($("wr")?.value||"").trim()},"Defect waived");
   const open=b.dataset.check?openCheck(b.dataset.check):b.dataset.run?openRun(b.dataset.run):b.dataset.defect?openDefect(b.dataset.defect):null;
   if(open)return open.catch(err=>toast(err.message));
@@ -216,7 +265,7 @@ document.body.addEventListener("click",e=>{
 });
 
 // ---- routing and live updates ------------------------------------------
-const FN={overview,tasks,quality,agents,activity};
+const FN={overview,tasks,quality,deploy,agents,activity};
 function current(){const v=location.hash.slice(1);return VIEWS.includes(v)?v:"overview"}
 async function render(){
   const v=current();
@@ -226,7 +275,7 @@ async function render(){
 async function refresh(){
   if(current()!=="overview"){const [o,st]=await Promise.all([api("overview"),api("stages")]);stagesCache=st;header(o,st)}
   await render();
-  if(openDrawer)await ({task:openTask,stage:openStage,check:openCheck,run:openRun,defect:openDefect}[openDrawer.kind])(openDrawer.key).catch(()=>{});
+  if(openDrawer)await ({task:openTask,stage:openStage,check:openCheck,run:openRun,defect:openDefect,deployment:openDeployment}[openDrawer.kind])(openDrawer.key).catch(()=>{});
 }
 let pending=null;function soon(){clearTimeout(pending);pending=setTimeout(()=>refresh().catch(()=>{}),300)}
 window.addEventListener("hashchange",()=>render().catch(e=>toast(e.message)));

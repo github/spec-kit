@@ -18,7 +18,7 @@ Because of this boundary, upstream Spec Kit changes merge into the fork without
 touching this directory. Supporting another specification framework means
 writing another `SpecProvider` adapter.
 
-## Status: Phases 1–5 of 7
+## Status: Phases 1–6 of 7
 
 Phase 1 covers the Spec Kit adapter and artifact management:
 
@@ -156,7 +156,7 @@ sdlc audit-verify
 
 Tasks running in parallel share the working tree, so use `--parallel` above 1
 only for tasks that touch different files. Per-task git worktrees are planned
-for Phase 6.
+for Phase 7.
 
 ```sh
 sdlc registry-sync --actor ana     # discover + registry.toml, health checks
@@ -309,6 +309,107 @@ and the log) and defects (with a waive action). The overview shows open
 defects and failing checks. The API adds `GET /quality`, `/quality/runs`,
 `/quality/runs/{id}` and `/defects`, plus `POST /defects/{id}/waive`, which
 needs the approver role.
+
+## Phase 6: builds, environments and deployments
+
+Builds, environments and CI are declared in
+`.specify/orchestrator/environments.toml`. The environments are `dev`, `test`,
+`staging` and `prod`, each with its own commands, config and secrets.
+
+```toml
+[build]
+command = "python -m build"
+artifact = "dist/app.tar.gz"       # must be rewritten by the build; its hash is recorded
+checks = ["unit", "sast"]          # quality checks the build runs (default: every required one)
+
+[environments.prod]
+url = "https://portal.example.com"
+deploy = "scripts/deploy.sh"       # gets SDLC_ENV, SDLC_VERSION, SDLC_ARTIFACT, SDLC_COMMIT, config, secrets
+rollback = "scripts/deploy.sh --rollback"
+health = "curl -fsS https://portal.example.com/health"
+migrate = "alembic upgrade head"
+migrate_check = "alembic check"    # backward-compatibility validation, before anything changes
+migrations = "migrations/versions"
+config = { LOG_LEVEL = "info" }
+secrets = ["DATABASE_URL"]
+infra = ["infra/prod"]             # hashed into every deployment
+
+[ci]
+install = "pip install 'sdlc-orchestrator @ git+https://github.com/OWNER/REPO#subdirectory=orchestrator'"
+```
+
+**Builds.** `sdlc build --version V` runs the build command and records the
+commit, whether the working tree was clean, and the artifact's hash. It then
+runs the configured quality checks. A build passes only if all of that is
+evidenced.
+
+**A deployment is a request that must clear these checks before anything runs:**
+
+1. the build passed;
+2. the stage leading into the environment is released (dev needs
+   implementation, test needs integration testing, staging needs staging/UAT,
+   prod needs production), so stage and quality gates still apply;
+3. the build has already deployed successfully to the environment before it.
+   By default the order is dev → test → staging → prod;
+4. every declared secret has a value;
+5. no other deployment to that environment is open;
+6. for a protected environment (prod always), the environment name is typed as
+   confirmation, and the build comes from a clean git commit;
+7. if the environment needs approval (staging and prod by default), or pending
+   database migrations need approval: an approval. In a protected environment
+   it must come from someone other than the requester.
+
+**Execution** (`sdlc deploy execute`, or `--watch` to keep running) runs one
+deployment per environment at a time. The steps are the compatibility check,
+migrations, deploy, then health checks with retries. If deploy or health fails,
+the last good version is rolled back automatically, and a failed rollback is
+reported as such. `sdlc rollback ENV --reason ...` restores an earlier version
+on demand. It lists the migrations it does not revert, since migration tools
+own that.
+
+**Secrets** never enter the database, events, logs or `environments.toml`; only
+their names do. For prod, a value comes from
+`.specify/orchestrator/secrets/prod.env`, which must be mode 600, or from
+`SDLC_PROD_<NAME>`. A bare `<NAME>` in the environment is never used.
+Commands get only their own environment's secrets, and no
+`SDLC_<ENV>_*` variable of any environment. Secret values are replaced with
+`***` in logs.
+
+**Versioning:**
+
+- Every change to an environment's config gets a new config version, and the
+  audit log names the changed fields.
+- Each deployment records the config version and a hash of its `infra` files.
+- Applied migrations are recorded per environment. A migration edited after it
+  was applied blocks further deployments.
+
+**Health and provisioning.** `sdlc env health` records each environment's
+health, and the event log notes every change between healthy and unhealthy.
+`sdlc env provision ENV` runs the environment's provisioning command.
+
+**CI.** `sdlc ci generate` writes `.github/workflows/sdlc.yml`, which runs the
+build and the quality checks on every push and pull request. It overwrites
+only files it generated itself, and it does not deploy: deployments go through
+requests and approvals.
+
+**Execution stays out of the web server.** The dashboard's Deploy view shows
+each environment's live version, health, promotion rule, config version and
+secret presence, plus builds and deployment history. From it you can request,
+approve, reject and cancel deployments; requesting a prod deployment needs the
+admin role. Only the CLI runs deployments, rollbacks, provisioning and health
+checks, so the server never runs environment commands or holds their secrets.
+
+```sh
+sdlc env sync --actor ana
+sdlc build --version 1.5.1 --actor ci                      # exit 3 if it fails
+sdlc deploy request staging --version 1.5.1 --actor marc
+sdlc deploy approve dep_... --actor rita
+sdlc deploy execute --actor deployer                       # or: --watch 10
+sdlc deploy request prod --version 1.5.1 --confirm prod --actor marc
+sdlc rollback prod --reason "checkout errors" --confirm prod --actor ops
+sdlc env health
+sdlc ci generate
+```
 
 ## Use
 

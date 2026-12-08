@@ -260,7 +260,7 @@ class Dispatcher:
 
     Tasks running in parallel share the project's working tree, so keep
     ``parallel`` at 1 unless the tasks touch different files (``[P]`` tasks in
-    tasks.md are written that way). Per-task worktrees come with Phase 6.
+    tasks.md are written that way). Per-task worktrees are planned for Phase 7.
     """
 
     def __init__(self, db_path: Path, project_root: Path, project_id: str, *,

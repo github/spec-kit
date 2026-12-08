@@ -17,6 +17,7 @@ from .domain import (
     PRIORITIES, STAGE_BY_KEY, STAGES, Decision, OrchestratorError, ProjectState, TaskState,
 )
 from .engine import Orchestrator, _natural
+from .delivery import service as delivery
 from .quality import service as quality
 from .registry import STAGE_ENVIRONMENT
 
@@ -241,6 +242,33 @@ class Api:
         except OrchestratorError as exc:
             raise ApiError(400, exc.code, str(exc)) from exc
 
+    def environments(self) -> list[dict[str, Any]]:
+        return delivery.report(self.engine, self.root, self.pid)
+
+    def deployments(self, filters: Mapping[str, str]) -> list[dict[str, Any]]:
+        unknown = set(filters) - {"environment", "limit"}
+        if unknown:
+            raise ApiError(400, "unknown_filter", f"Unknown filter(s): {', '.join(sorted(unknown))}")
+        try:
+            limit = int(filters.get("limit") or 50)
+        except ValueError:
+            raise ApiError(400, "invalid_query", "limit must be an integer.") from None
+        return delivery.deployments(self.engine, self.pid, environment=filters.get("environment") or None,
+                                    limit=limit)
+
+    def deployment(self, deployment_id: str) -> dict[str, Any]:
+        found = delivery.deployments(self.engine, self.pid, deployment_id=deployment_id, limit=1)
+        if not found:
+            raise ApiError(404, "deployment_not_found", f"No deployment {deployment_id!r}.")
+        dep = found[0]
+        build = next(iter(delivery.builds(self.engine, self.pid, 1, build_id=dep["build_id"])), None)
+        history = [e for e in self.events(query=deployment_id, limit=100)["events"]
+                   if e["subject"] == f"deployment:{deployment_id}"]
+        return {**dep, "build": build, "log_tail": self.log_tail(dep["log_path"]), "history": history}
+
+    def builds(self) -> list[dict[str, Any]]:
+        return delivery.builds(self.engine, self.pid)
+
     def events(self, *, after: int = 0, limit: int = 100, type_: str | None = None,
                query: str | None = None, newest_first: bool = False) -> dict[str, Any]:
         """Filtered events. Ascending from ``after`` (for streams and paging), or newest first.
@@ -304,12 +332,18 @@ class Api:
                                                                  exception_reason=text("exception_reason") or None)},
             "project": lambda: e.set_project_state(pid, _project_target(text("action", True)), actor),
             "waive": lambda: quality.waive(e, pid, _defect_id(ref), actor, text("reason", True)),
+            "deploy-request": lambda: delivery.request(e, self.root, pid, text("environment", True),
+                                                       text("version", True), actor=actor,
+                                                       confirm=text("confirm") or None, reason=text("reason") or None),
+            "deploy-decision": lambda: delivery.decide(e, pid, ref, actor, approve=_approve(text("decision", True)),
+                                                       comment=text("comment")),
+            "deploy-cancel": lambda: delivery.cancel(e, pid, ref, actor, text("reason", True)),
         }
         if name not in handlers:
             raise ApiError(404, "unknown_command", f"No command {name!r}.")
         if name == "release" and ref not in STAGE_BY_KEY:
             raise ApiError(404, "unknown_stage", f"No stage {ref!r}.")
-        if ref is not None and name not in ("release", "project", "waive"):
+        if ref is not None and name in ("decision", "skip", "retry", "cancel", "approval-flag"):
             self._task(ref)
         try:
             result = handlers[name]()
@@ -331,6 +365,12 @@ def _defect_id(ref: str | None) -> int:
         return int(ref or "")
     except ValueError:
         raise ApiError(404, "defect_not_found", f"No defect {ref!r}.") from None
+
+
+def _approve(value: str) -> bool:
+    if value not in ("approve", "reject"):
+        raise ApiError(400, "invalid_body", "decision must be approve or reject.")
+    return value == "approve"
 
 
 def _bool(value: Any) -> bool:

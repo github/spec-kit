@@ -104,6 +104,9 @@ def _path(value: Any, where: str, problems: list[str]) -> str | None:
     if not isinstance(value, str) or not value.strip():
         problems.append(f"{where} must be a non-empty string")
         return None
+    if any(c in value for c in "\r\n\0\t"):
+        problems.append(f"{where} must not contain control characters")
+        return None
     p = PurePosixPath(value.replace("\\", "/"))
     if p.is_absolute() or ".." in p.parts or re.match(r"^[A-Za-z]:", value):
         problems.append(f"{where} must be a relative path inside the project")
