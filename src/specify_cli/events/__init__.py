@@ -2669,7 +2669,9 @@ def _copilot_cwd_is_root(cwd: Any, project_root: Path) -> bool:
     return not cwd_path.drive and not cwd_path.root and cwd_path.parts == ()
 
 
-def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path) -> dict[str, list[str]] | None:
+def _read_copilot_json_handlers(
+    integration: IntegrationBase, project_root: Path
+) -> dict[str, list[InstalledEventHandler]] | None:
     """Read owned, correctly routed handlers, or None for unreadable config."""
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
@@ -2688,7 +2690,7 @@ def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path
         return None
     target = "windows" if os.name == "nt" else "posix"
     field = "powershell" if target == "windows" else "bash"
-    result: dict[str, list[str]] = {}
+    result: dict[str, list[InstalledEventHandler]] = {}
     for canonical, native in getattr(integration, "CANONICAL_TO_NATIVE", {}).items():
         for entry in hooks.get(native, []):
             if not isinstance(entry, dict) or entry.get(_SPECKIT_MARKER) is not True:
@@ -2709,7 +2711,7 @@ def _read_copilot_json_handlers(integration: IntegrationBase, project_root: Path
                 continue
             parsed = _parse_dispatcher_command(command, integration, project_root, target_os=target)
             if parsed and parsed[1:] == (canonical, context_envelope_for(integration, canonical)):
-                result.setdefault(canonical, []).append(parsed[0])
+                result.setdefault(canonical, []).append(InstalledEventHandler(parsed[0], True))
     return result
 
 
