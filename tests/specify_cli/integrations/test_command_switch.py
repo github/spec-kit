@@ -1539,8 +1539,14 @@ def test_switch_early_branch_same_default_with_force_runs_preflight_before_write
     import specify_cli.integrations.command_switch as command_switch
 
     project = _init_project(tmp_path, "claude")
+    integration_json = project / ".specify" / "integration.json"
+    data = json.loads(integration_json.read_text(encoding="utf-8"))
+    data.setdefault("integration_settings", {}).setdefault("claude", {})["script"] = "ps"
+    integration_json.write_text(json.dumps(data), encoding="utf-8")
+    seen_scripts = []
 
-    def fail_preflight(*_args, **_kwargs):
+    def fail_preflight(_integration, _project_root, _options, selected_script, _action):
+        seen_scripts.append(selected_script)
         raise typer.Exit(1)
 
     def forbid_set_default(*_args, **_kwargs):
@@ -1549,8 +1555,11 @@ def test_switch_early_branch_same_default_with_force_runs_preflight_before_write
     monkeypatch.setattr(command_switch, "_preflight_setup_or_exit", fail_preflight)
     monkeypatch.setattr(command_switch, "_set_default_integration_or_exit", forbid_set_default)
 
-    result = _run_in_project(project, ["integration", "switch", "claude", "--force"])
+    result = _run_in_project(
+        project, ["integration", "switch", "claude", "--force", "--script", "sh"]
+    )
     assert result.exit_code == 1
+    assert seen_scripts == ["ps"]
 
 
 def test_switch_early_branch_installed_target_runs_preflight_before_writes(
@@ -1560,10 +1569,12 @@ def test_switch_early_branch_installed_target_runs_preflight_before_writes(
     import specify_cli.integrations.command_switch as command_switch
 
     project = _init_project(tmp_path, "claude")
-    install_result = _run_in_project(project, ["integration", "install", "codex", "--script", "sh"])
+    install_result = _run_in_project(project, ["integration", "install", "codex", "--script", "ps"])
     assert install_result.exit_code == 0, install_result.output
+    seen_scripts = []
 
-    def fail_preflight(*_args, **_kwargs):
+    def fail_preflight(_integration, _project_root, _options, selected_script, _action):
+        seen_scripts.append(selected_script)
         raise typer.Exit(1)
 
     def forbid_set_default(*_args, **_kwargs):
@@ -1572,5 +1583,6 @@ def test_switch_early_branch_installed_target_runs_preflight_before_writes(
     monkeypatch.setattr(command_switch, "_preflight_setup_or_exit", fail_preflight)
     monkeypatch.setattr(command_switch, "_set_default_integration_or_exit", forbid_set_default)
 
-    result = _run_in_project(project, ["integration", "switch", "codex"])
+    result = _run_in_project(project, ["integration", "switch", "codex", "--script", "sh"])
     assert result.exit_code == 1
+    assert seen_scripts == ["ps"]
