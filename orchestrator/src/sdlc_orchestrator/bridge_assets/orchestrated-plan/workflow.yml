@@ -1,0 +1,43 @@
+schema_version: "1.0"
+workflow:
+  id: "orchestrated-plan"
+  name: "Orchestrated planning"
+  version: "0.1.0"
+  author: "sdlc-orchestrator"
+  description: >-
+    Turns requirements into a specification, a technical plan and a task list
+    (specify -> plan -> tasks), and stops there. Each task is then run on its
+    own by the SDLC orchestrator; reviews of these documents are the
+    orchestrator's approval checkpoints, so this workflow has no gates.
+
+requires:
+  speckit_version: ">=1.4.0"
+
+inputs:
+  spec:
+    type: string
+    required: true
+    prompt: "Describe what you want to build"
+  integration:
+    type: string
+    default: "auto"
+    prompt: "Integration to use ('auto' uses the project's initialized integration)"
+
+steps:
+  - id: specify
+    command: speckit.specify
+    integration: "{{ inputs.integration }}"
+    input:
+      args: "{{ inputs.spec }}"
+
+  - id: plan
+    command: speckit.plan
+    integration: "{{ inputs.integration }}"
+    input:
+      args: "{{ inputs.spec }}"
+
+  - id: tasks
+    command: speckit.tasks
+    integration: "{{ inputs.integration }}"
+    input:
+      args: "{{ inputs.spec }}"

@@ -1,0 +1,46 @@
+schema_version: "1.0"
+workflow:
+  id: "orchestrated-task"
+  name: "Orchestrated task"
+  version: "0.2.0"
+  author: "sdlc-orchestrator"
+  description: >-
+    Runs one task from tasks.md in its own agent session and records what
+    happened for the SDLC orchestrator. Completion is decided by the
+    orchestrator's validators, not by this workflow.
+
+requires:
+  speckit_version: ">=1.4.0"
+
+inputs:
+  task_id:
+    type: string
+    required: true
+    prompt: "Task ID from tasks.md (for example T012)"
+  integration:
+    type: string
+    default: "auto"
+    prompt: "Integration to use ('auto' uses the project's initialized integration)"
+  instructions:
+    type: string
+    default: ""
+    prompt: "Reviewer instructions from a previous attempt (changes requested)"
+
+steps:
+  - id: report-start
+    type: orchestrator-report
+    event: task_started
+    task_id: "{{ inputs.task_id }}"
+
+  - id: implement
+    command: speckit.implement
+    integration: "{{ inputs.integration }}"
+    input:
+      args: "Implement only task {{ inputs.task_id }} from tasks.md. Do not start, change or mark any other task. {{ inputs.instructions }}"
+    continue_on_error: true
+
+  - id: report-finish
+    type: orchestrator-report
+    event: task_finished
+    task_id: "{{ inputs.task_id }}"
+    evidence_from: [implement]
