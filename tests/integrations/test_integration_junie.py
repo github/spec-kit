@@ -1178,6 +1178,7 @@ class TestJunieIntegration(MarkdownIntegrationTests):
             "[Run script](<C:\\my scripts\\speckit.git.commit.ps1>)",
             "![Diagram](<assets/my speckit.git.commit.png>)",
             "[run-script]: <scripts/my speckit.git.commit.sh>",
+            "   [run-script]: <scripts/my speckit.git.commit.sh>",
             "scripts/my\\ speckit.git.commit.sh",
             "scripts/my\\ nested\\ dir/my\\ speckit.git.commit.sh",
             "my\\ dir/speckit.git.commit.sh",
@@ -1217,12 +1218,29 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         assert hyphenate_command_refs("foo\\\\ speckit.git.commit") == "foo\\\\ speckit-git-commit"
         assert hyphenate_command_refs("/speckit.plan\\ foo") == "/speckit-plan\\ foo"
 
+        assert (
+            hyphenate_command_refs(
+                "    [run-script]: <scripts/my speckit.git.commit.sh>"
+            )
+            == "    [run-script]: <scripts/my speckit-git-commit-sh>"
+        )
+
         unclosed = "[Run](<scripts/my speckit.git.commit.sh"
         assert isinstance(hyphenate_command_refs(unclosed), str)
 
         t0 = time.monotonic()
-        assert isinstance(hyphenate_command_refs("](<" * 10_000), str)
-        assert isinstance(hyphenate_command_refs("](<\\<](<" * 10_000), str)
+        assert hyphenate_command_refs("](<" * 10_000 + " speckit.plan").endswith(
+            " speckit-plan"
+        )
+        assert hyphenate_command_refs("](<\\<](<" * 10_000 + " speckit.plan").endswith(
+            " speckit-plan"
+        )
+        assert hyphenate_command_refs(" [a]: <x> " * 10_000 + "speckit.plan").endswith(
+            "speckit-plan"
+        )
+        assert hyphenate_command_refs(
+            "   [a]: <scripts/x> " * 10_000 + "speckit.plan"
+        ).endswith("speckit-plan")
         assert time.monotonic() - t0 < 2.0
 
     @pytest.mark.parametrize(

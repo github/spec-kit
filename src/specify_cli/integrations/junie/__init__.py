@@ -222,6 +222,15 @@ def _is_escaped(line: str, idx: int) -> bool:
     return (bs % 2) == 1
 
 
+def _has_ref_link_prefix(line: str) -> bool:
+    """Whether ``line`` begins with at most three spaces followed by ``[``."""
+    n = len(line)
+    p = 0
+    while p < n and p < 3 and line[p] == " ":
+        p += 1
+    return p < n and line[p] == "["
+
+
 def _find_markdown_angle_link_dest_end(
     line: str, lt_idx: int, last_rparen: int
 ) -> int:
@@ -240,14 +249,14 @@ def _find_markdown_angle_link_dest_end(
         and line[k] == ":"
         and line[k - 1] == "]"
         and not _is_escaped(line, k - 1)
-        and (len(line) - len(line.lstrip(" "))) <= 3
-        and line.lstrip(" ").startswith("[")
+        and _has_ref_link_prefix(line)
     ):
         is_inline = False
     else:
         return -1
 
     j = lt_idx + 1
+    has_dir_sep = False
     while j < n:
         ch = line[j]
         if ch == "\\" and j + 1 < n and line[j + 1] in "<>":
@@ -257,12 +266,10 @@ def _find_markdown_angle_link_dest_end(
             return -1
         if ch == ">":
             break
+        if ch == "\\" or (ch == "/" and j > lt_idx + 1):
+            has_dir_sep = True
         j += 1
-    if j >= n or line[j] != ">":
-        return -1
-
-    dest = line[lt_idx + 1 : j]
-    if "/" not in dest[1:] and "\\" not in dest:
+    if j >= n or line[j] != ">" or not has_dir_sep:
         return -1
 
     tail = j + 1
