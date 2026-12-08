@@ -73,6 +73,21 @@ if ($PathsOnly) {
 
 # If paths-only mode, output paths and exit (no validation)
 if ($PathsOnly) {
+    # This read-only resolution is the only place that treats a saved pointer to a
+    # directory that is gone (renumbered or deleted specs dir) as no feature
+    # context (#5566). setup-plan and setup-tasks keep their historical
+    # create-the-directory behavior, and an explicit SPECIFY_FEATURE_DIRECTORY may
+    # still name a directory that does not exist yet. Fail before printing any
+    # path so callers never see FEATURE_DIR under a missing directory.
+    # [System.IO.Directory]::Exists is false for a dangling directory symlink,
+    # where Test-Path -PathType Container returns true (#5667 Windows CI).
+    $featureJson = Join-Path $paths.REPO_ROOT '.specify/feature.json'
+    if (-not $env:SPECIFY_FEATURE_DIRECTORY -and
+        (Test-Path -LiteralPath $featureJson -PathType Leaf) -and
+        -not [System.IO.Directory]::Exists($paths.FEATURE_DIR)) {
+        [Console]::Error.WriteLine("ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or run the specify command to create .specify/feature.json.")
+        exit 1
+    }
     if ($Json) {
         [PSCustomObject]@{
             REPO_ROOT    = $paths.REPO_ROOT

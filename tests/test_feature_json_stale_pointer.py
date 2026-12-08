@@ -2,6 +2,8 @@
 
 ``check-prerequisites --json --paths-only`` used to exit 0 and print paths under a
 directory that is gone; with no ``feature.json`` at all the same command exits 1.
+Only that read-only resolution changes: ``setup-plan`` keeps recreating the
+directory the saved pointer names, as it always has (#5566).
 """
 
 from __future__ import annotations
@@ -153,6 +155,26 @@ def test_valid_pointer_still_resolves(project: Path, port: str) -> None:
 
 
 @pytest.mark.parametrize("port", PORTS)
+def test_symlink_to_existing_directory_still_resolves(project: Path, port: str) -> None:
+    """A saved pointer may name a symlink; only a *dangling* one is no context."""
+    real = project / "specs" / "001-real"
+    real.mkdir(parents=True)
+    link = project / "specs" / "001-present"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this platform cannot create a symlink here")
+    _point_at(project, "specs/001-present")
+
+    result = _paths_only(project, port)
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert _path(payload["FEATURE_DIR"]) == link
+    assert _path(payload["IMPL_PLAN"]) == link / "plan.md"
+
+
+@pytest.mark.parametrize("port", PORTS)
 def test_missing_feature_json_still_fails(project: Path, port: str) -> None:
     result = _paths_only(project, port)
 
@@ -173,50 +195,36 @@ def test_env_var_pointing_at_missing_dir_is_kept(project: Path, port: str) -> No
     assert _path(payload["FEATURE_DIR"]) == project / "specs" / "999-not-created-yet"
 
 
-def _persist_later_pointer(project: Path, port: str) -> None:
-    """Session 1: a normal (persisting) check-prerequisites whose override names
-    a directory that does not exist yet. It fails, but the pointer is on disk."""
-    env = clean_env()
-    env["SPECIFY_FEATURE_DIRECTORY"] = "specs/002-later"
-    first = _check_prereqs(project, port, env, paths_only=False)
-    assert first.returncode == 1, first.stderr + first.stdout
-    persisted = json.loads(
-        (project / ".specify" / "feature.json").read_text(encoding="utf-8")
-    )
-    assert persisted["feature_directory"] == "specs/002-later"
+@pytest.mark.parametrize("port", PORTS)
+def test_full_check_keeps_its_own_validation_error(project: Path, port: str) -> None:
+    """Without --paths-only the check still fails in its usual validation step,
+    with its usual message; only the read-only resolution changed (#5566)."""
+    (project / "specs" / "001-gone").parent.mkdir(parents=True)
+    _point_at(project, "specs/001-gone")
+
+    result = _check_prereqs(project, port, clean_env(), paths_only=False)
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    assert "ERROR: Feature directory not found: " in result.stderr, result.stderr
+    assert MISSING_POINTER_ERROR not in result.stderr, result.stderr
 
 
 @pytest.mark.parametrize("port", PORTS)
-def test_failed_check_persists_pointer_and_blocks_setup_plan(
+def test_setup_plan_rebuilds_from_a_pointer_to_a_deleted_dir(
     project: Path, port: str
 ) -> None:
-    """Session 2: without the variable, the persisted stale pointer blocks
-    setup-plan instead of silently recreating the directory. --paths-only
-    disables persistence, so only this sequence covers the cross-session case.
+    """Cross-session: the saved pointer names a directory deleted since.
+
+    setup-plan, run without SPECIFY_FEATURE_DIRECTORY, keeps its historical
+    behavior and creates plan.md in a fresh directory (#5566).
     """
     later = project / "specs" / "002-later"
-    _persist_later_pointer(project, port)
-
-    second = _setup_plan(project, port)
-
-    assert second.returncode == 1, second.stderr + second.stdout
-    assert MISSING_POINTER_ERROR in second.stderr, second.stderr
-    assert not (later / "plan.md").exists()
-
-
-@pytest.mark.parametrize("port", PORTS)
-def test_creating_the_persisted_directory_recovers_setup_plan(
-    project: Path, port: str
-) -> None:
-    """Recovery: create the directory the persisted pointer names. (Deleting
-    feature.json would only remove the feature context; making the pointer's
-    target exist keeps the session going without rewriting anything.)
-    """
-    later = project / "specs" / "002-later"
-    _persist_later_pointer(project, port)
-
     later.mkdir(parents=True)
-    recovered = _setup_plan(project, port)
+    _point_at(project, "specs/002-later")
+    shutil.rmtree(later)
+    assert not later.exists()
 
-    assert recovered.returncode == 0, recovered.stderr
+    result = _setup_plan(project, port)
+
+    assert result.returncode == 0, result.stderr + result.stdout
     assert (later / "plan.md").is_file()

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -218,6 +219,24 @@ def main(argv: list[str] | None = None) -> int:
         return int(exc.code) if isinstance(exc.code, int) else 1
 
     if args.paths_only:
+        # This read-only resolution is the only place that treats a saved pointer
+        # to a directory that is gone (renumbered or deleted specs dir) as no
+        # feature context (#5566). setup-plan and setup-tasks keep their
+        # historical create-the-directory behavior, and an explicit
+        # SPECIFY_FEATURE_DIRECTORY may still name a directory that does not
+        # exist yet. Fail before printing any path so callers never see
+        # FEATURE_DIR under a missing directory.
+        if (
+            not os.environ.get("SPECIFY_FEATURE_DIRECTORY", "")
+            and (paths.repo_root / ".specify" / "feature.json").is_file()
+            and not paths.feature_dir.is_dir()
+        ):
+            print(
+                "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY "
+                "or run the specify command to create .specify/feature.json.",
+                file=sys.stderr,
+            )
+            return 1
         _print_paths_only(paths, args.json_mode)
         return 0
 

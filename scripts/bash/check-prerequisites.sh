@@ -109,6 +109,18 @@ unset _paths_output
 
 # If paths-only mode, output paths and exit (no validation)
 if $PATHS_ONLY; then
+    # This read-only resolution is the only place that treats a saved pointer to a
+    # directory that is gone (renumbered or deleted specs dir) as no feature
+    # context (#5566). setup-plan and setup-tasks keep their historical
+    # create-the-directory behavior, and an explicit SPECIFY_FEATURE_DIRECTORY
+    # may still name a directory that does not exist yet. Fail before printing
+    # any path so callers never see FEATURE_DIR under a missing directory.
+    if [[ -z "${SPECIFY_FEATURE_DIRECTORY:-}" ]] \
+        && [[ -f "$REPO_ROOT/.specify/feature.json" ]] \
+        && [[ ! -d "$FEATURE_DIR" ]]; then
+        echo "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or run the specify command to create .specify/feature.json." >&2
+        exit 1
+    fi
     if $JSON_MODE; then
         # Minimal JSON paths payload (no validation performed)
         if has_jq; then
