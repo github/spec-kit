@@ -336,3 +336,24 @@ class TestExtensionCatalogAddIntegrationCLI:
         assert config_path.read_bytes() == original
         output = _normalize_cli_output(result.output)
         assert f"Invalid catalog entry at index 0: '{field}' must be a scalar value" in output
+
+    def test_catalog_add_preserves_explicit_null_url_as_existing_entry(self, tmp_path):
+        """Explicit YAML `url: null` is not skipped by the loader and still blocks duplicate adds."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {"catalogs": [{"name": "team", "url": None}]},
+            sort_keys=False,
+        ).encode("utf-8")
+        config_path.write_bytes(original)
+
+        result = self._invoke([
+            "extension", "catalog", "add",
+            "https://example.com/extension-catalog.yml",
+            "--name", "team",
+        ], project)
+
+        assert result.exit_code == 1, result.output
+        assert config_path.read_bytes() == original
+        output = _normalize_cli_output(result.output)
+        assert "A catalog named 'team' already exists." in output

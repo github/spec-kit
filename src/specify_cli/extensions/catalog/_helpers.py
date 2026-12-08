@@ -37,10 +37,12 @@ def load_catalog_command_config(project_root: Path, config_path: Path) -> dict:
     return config
 
 
-def _scalar_catalog_field(entry: dict, field: str, index: int) -> str:
+def _scalar_catalog_field(
+    entry: dict, field: str, index: int, *, default: object = None
+) -> str:
     """Return a stripped scalar catalog field without stringifying collections."""
-    value = entry.get(field)
-    if value is None:
+    value = entry.get(field, default)
+    if value is None and default is None:
         return ""
     if isinstance(value, (dict, list, tuple, set, frozenset)):
         raise ValueError(
@@ -57,10 +59,12 @@ def displayed_catalog_names(catalogs: list, *, usable_only: bool = False) -> lis
     ``catalog remove`` match legacy whitespace-padded or blank entries by the
     same name ``catalog list`` displays (including ``catalog-{n}`` fallbacks).
 
-    Entries without a usable URL are skipped by the loader and never listed. By
-    default they keep their stripped name so ``catalog remove`` can still clean
-    them up; with ``usable_only=True`` they yield ``""`` so ``catalog add`` does
-    not treat an unlisted entry as an existing duplicate.
+    Entries with a missing or blank URL are skipped by the loader and never
+    listed (explicit ``url: null`` is not skipped by the loader and therefore
+    retains its entry). By default skipped entries keep their stripped name so
+    ``catalog remove`` can still clean them up; with ``usable_only=True`` they
+    yield ``""`` so ``catalog add`` does not treat an unlisted entry as an
+    existing duplicate.
     """
     valid_count = 0
     names: list[str] = []
@@ -68,7 +72,7 @@ def displayed_catalog_names(catalogs: list, *, usable_only: bool = False) -> lis
         if not isinstance(entry, dict):
             names.append("")
             continue
-        url = _scalar_catalog_field(entry, "url", index)
+        url = _scalar_catalog_field(entry, "url", index, default="")
         stripped = _scalar_catalog_field(entry, "name", index)
         if url:
             valid_count += 1
