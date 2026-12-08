@@ -158,7 +158,7 @@ class TestManifest:
 
         m = ExtensionManifest(EXT_DIR / "extension.yml")
         assert m.id == "github"
-        assert m.version == "1.0.7"
+        assert m.version == "1.0.8"
         assert [c["name"] for c in m.commands] == [COMMAND_NAME]
 
     def test_manifest_does_not_restore_legacy_alias(self):
@@ -967,6 +967,9 @@ class TestResolveTasksBashJsonEscape:
         "tab": "a\tb",
         "carriage_return": "a\rb",
         "control": "a\x01b",
+        "escape": "a\x1bb",
+        "delete": "a\x7fb",
+        "non_ascii": "aéタ\U0001f4cbb",
     }
 
     @staticmethod
