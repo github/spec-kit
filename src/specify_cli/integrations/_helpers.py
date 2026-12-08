@@ -246,6 +246,8 @@ def _preflight_setup_or_exit(
     parsed_options: dict[str, Any] | None,
     script_type: str,
     action: str,
+    *,
+    force: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
     """Run adapter and shared event preflight before any write."""
     from ..events import preflight_integration_events
@@ -253,7 +255,9 @@ def _preflight_setup_or_exit(
         integration.preflight_setup(
             project_root, parsed_options, script_type=script_type
         )
-        return preflight_integration_events(integration, project_root, parsed_options)
+        return preflight_integration_events(
+            integration, project_root, parsed_options, force=force
+        )
     except (ValueError, OSError) as exc:
         _exit_preflight_error(integration, action, exc)
 
@@ -263,11 +267,15 @@ def _preflight_cleanup_or_exit(
     project_root: Path,
     manifest: Any,
     action: str,
+    *,
+    force: bool = False,
 ) -> None:
     """Run shared event cleanup preflight before teardown mutates files."""
     from ..events import preflight_event_cleanup
     try:
-        preflight_event_cleanup(integration, project_root, manifest, include_plugin=True)
+        preflight_event_cleanup(
+            integration, project_root, manifest, include_plugin=True, force=force
+        )
     except (ValueError, OSError) as exc:
         _exit_preflight_error(integration, action, exc)
 
