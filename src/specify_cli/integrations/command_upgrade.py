@@ -87,6 +87,23 @@ def integration_upgrade(
         console.print("\nUse [cyan]--force[/cyan] to overwrite modified files, or resolve manually.")
         raise typer.Exit(1)
 
+    # Guard: Forge core commands move from dotted to hyphenated filenames, where
+    # the old manifest can't tell a custom or edited file from a generated one.
+    if key == "forge" and not force:
+        unrecognized = integration.unrecognized_commands(old_manifest)
+        if unrecognized:
+            console.print(
+                f"[red]Error:[/red] Upgrading 'forge' would overwrite {len(unrecognized)} "
+                "command file(s) that are not unmodified Spec Kit output:"
+            )
+            for rel in unrecognized:
+                console.print(f"    {rel}")
+            console.print(
+                "\nMove them elsewhere and retry, or use [cyan]--force[/cyan] to "
+                "overwrite them. No files were changed."
+            )
+            raise typer.Exit(1)
+
     selected_script = _resolve_integration_script_type(project_root, current, key, script)
 
     # Build parsed options from --integration-options so the integration

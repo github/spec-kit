@@ -24,6 +24,12 @@ filenames such as `speckit-specify.md`.
 Invoke them in the agent's chat as `/speckit-specify` or
 `/speckit-bug-assess` for the installed bug extension, not dotted commands.
 
+Projects set up when core commands had dotted filenames, such as
+`speckit.specify.md`, are renamed by `specify integration upgrade forge`. The
+upgrade stops if a hyphenated file already exists that Spec Kit did not generate
+or that was edited; move the file or use `--force` to overwrite it.
+`specify init --here --force` stops until that upgrade has run.
+
 Forge templates use `{{parameters}}` for arguments. Spec Kit strips incompatible
 `handoffs` frontmatter during core setup.
 

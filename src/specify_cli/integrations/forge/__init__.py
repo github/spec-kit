@@ -9,6 +9,9 @@ Forge has several unique behaviors compared to standard markdown agents:
 
 from __future__ import annotations
 
+import shutil
+import tempfile
+import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -95,6 +98,56 @@ class ForgeIntegration(MarkdownIntegration):
     def command_filename(self, template_name: str) -> str:
         """Match the hyphenated filenames presets and extensions are written to."""
         return format_forge_command_name(template_name) + ".md"
+
+    def tracks_dotted_commands(self, manifest: IntegrationManifest) -> bool:
+        """Whether *manifest* still owns files named ``speckit.<command>.md``."""
+        prefix = f"{self.registrar_config['dir']}/speckit."
+        return any(
+            rel.startswith(prefix) and (manifest.project_root / rel).exists()
+            for rel in manifest.files
+        )
+
+    def unrecognized_commands(self, manifest: IntegrationManifest) -> list[str]:
+        """List untracked files at core command paths that Spec Kit can't regenerate.
+
+        Before core commands used hyphenated filenames, only presets wrote these
+        paths, and the manifest has no hash for them. A file is an unmodified
+        generated command only if rendering it again gives the same bytes.
+        """
+        root = manifest.project_root
+        command_dir = self.registrar_config["dir"]
+        untracked = {}
+        for template in self.list_command_templates():
+            rel = f"{command_dir}/{self.command_filename(template.stem)}"
+            if rel not in manifest.files and ((root / rel).exists() or (root / rel).is_symlink()):
+                untracked[rel] = f"speckit.{template.stem}"
+        if not untracked:
+            return []
+
+        from ...presets import PresetManager
+
+        with tempfile.TemporaryDirectory() as tmp, warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            rendered = Path(tmp).resolve()
+            try:
+                shutil.copytree(root / ".specify", rendered / ".specify", symlinks=True)
+                (rendered / command_dir).mkdir(parents=True)
+                PresetManager(rendered)._reconcile_composed_commands(
+                    list(untracked.values()), extra_agents={self.key}
+                )
+            except Exception:  # noqa: BLE001, S110 - a file that can't be rendered is unrecognized
+                pass
+
+            def recognized(rel: str) -> bool:
+                try:
+                    return (
+                        not (root / rel).is_symlink()
+                        and (root / rel).read_bytes() == (rendered / rel).read_bytes()
+                    )
+                except OSError:
+                    return False
+
+            return [rel for rel in untracked if not recognized(rel)]
 
     def build_exec_args(
         self,
