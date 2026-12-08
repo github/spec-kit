@@ -1265,7 +1265,7 @@ def _venv_site_packages(candidate: Path) -> list[Path]:
     try:
         with FileHelper(venv_root, allow_symlinks=True) as files:
             config = files.read_text("pyvenv.cfg")
-    except (OSError, FileHelperError):
+    except (OSError, FileHelperError, UnicodeDecodeError):
         return []
     version = ""
     home = ""
@@ -1300,13 +1300,15 @@ def _venv_site_packages(candidate: Path) -> list[Path]:
             if entry.name.startswith("python"):
                 paths.append(entry / "site-packages")
     if system_site and home:
-        base_prefix = Path(home).parent
         if candidate.parent.name == "Scripts":
-            paths.append(base_prefix / "Lib" / "site-packages")
+            # Windows: `home` is the base install directory itself
+            # (e.g. C:\Python311), so its site-packages live under
+            # `home`, not under its parent.
+            paths.append(Path(home) / "Lib" / "site-packages")
         elif version:
             major_minor = ".".join(version.split(".")[:2])
             paths.append(
-                base_prefix / "lib" / f"python{major_minor}" / "site-packages"
+                Path(home).parent / "lib" / f"python{major_minor}" / "site-packages"
             )
     seen: set[Path] = set()
     unique: list[Path] = []
@@ -1368,6 +1370,11 @@ def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
         project_root / ".venv" / "Scripts" / "python.exe",
     ):
         site_packages = _venv_site_packages(candidate)
+        # A missing candidate is skipped without executing anything:
+        # its markers must not count, and there is no interpreter to
+        # probe. The existence probe does not execute the candidate.
+        if not _path_is_file(candidate):
+            continue
         if any(_venv_has_editable_specify_cli(path) for path in site_packages):
             return True
         if not site_packages:
@@ -1392,9 +1399,9 @@ def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):
-            # Missing, unrunnable, or timed-out candidate: try the next
-            # one instead of giving up (a missing file raises OSError
-            # here, so no existence pre-check is needed).
+            # Unrunnable or timed-out candidate: try the next one
+            # instead of giving up (missing candidates are skipped
+            # above, before any marker or probe decision).
             continue
         if result.returncode == 0:
             return True

@@ -4323,6 +4323,79 @@ class TestInstallWarnsOnFormatHookInterpreter:
         platform.system() == "Windows",
         reason="POSIX shell wrapper cannot run on native Windows",
     )
+    def test_venv_probe_undecodable_pyvenv_cfg_is_unverifiable(self, tmp_path):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # A pyvenv.cfg that is not valid UTF-8 must make the venv
+        # unverifiable, not abort the advisory check: install continues
+        # and warns, per the install_integration_events contract.
+        self._make_venv_python(tmp_path)
+        (tmp_path / ".venv" / "pyvenv.cfg").write_bytes(
+            b"\xff\xfehome = /usr/bin\nversion = "
+            + f"{_sys.version_info.major}.{_sys.version_info.minor}\n".encode()
+        )
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_site_packages_windows_system_site_uses_home(self, tmp_path):
+        from specify_cli.events import _venv_site_packages
+
+        # On Windows, pyvenv.cfg `home` is the base install directory
+        # itself (e.g. C:\Python311), not the directory holding the
+        # interpreter, so the base site-packages live under `home`,
+        # not under its parent.
+        candidate = tmp_path / ".venv" / "Scripts" / "python.exe"
+        candidate.parent.mkdir(parents=True)
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            "home = C:\\Python311\ninclude-system-site-packages = true\n"
+            "version = 3.14.0\n",
+            encoding="utf-8",
+        )
+        paths = _venv_site_packages(candidate)
+        assert paths == [
+            tmp_path / ".venv" / "Lib" / "site-packages",
+            Path("C:\\Python311") / "Lib" / "site-packages",
+        ]
+
+    def test_venv_probe_editable_marker_without_candidate_is_not_counted(
+        self, tmp_path, monkeypatch
+    ):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Editable markers alone do not prove the venv interpreter can
+        # run: with the candidate binary missing, the marker must not
+        # suppress the warning, and the interpreter must not be executed.
+        version = _sys.version_info
+        (tmp_path / ".venv").mkdir(parents=True)
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        site_packages.mkdir(parents=True)
+        (site_packages / "__editable__.specify_cli-1.0.pth").write_text(
+            "import __editable___specify_cli_1_0_finder\n", encoding="utf-8"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"probe executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
     def test_venv_probe_pth_only_path_is_not_importable(self, tmp_path):
         import sys as _sys
 
