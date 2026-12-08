@@ -73,7 +73,7 @@ def _validate_record_path(rel: Path, root: Path) -> Path:
         current = current / part
         if current.is_symlink():
             raise ValueError(
-                f"Refusing to record symlinked manifest path: {rel} "
+                f"Refusing to record symlinked manifest path: {rel.as_posix()} "
                 f"(symlinked at {current.relative_to(root).as_posix()})"
             )
     return _validate_rel_path(rel, root)
