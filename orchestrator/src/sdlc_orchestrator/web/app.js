@@ -39,7 +39,7 @@ function stageName(k){return stagesCache.find(s=>s.stage===k)?.name||k}
 
 // ---- views -------------------------------------------------------------
 async function overview(){
-  const [o,stages]=await Promise.all([api("overview"),api("stages")]);
+  const [o,stages,impacts]=await Promise.all([api("overview"),api("stages"),api("impacts")]);
   stagesCache=stages;header(o,stages);
   const cur=stages.find(s=>s.current);
   const k=o.kpis;
@@ -56,6 +56,7 @@ async function overview(){
   <div class="cols">
    <div class="panel"><h3>Approvals waiting (${o.approvals.length})</h3>${o.approvals.map(t=>`<div class="li"><div><button class="lnk" data-task="${esc(t.ref)}">${esc(t.ref)} ${esc(t.title)}</button><br><small class="mute">${esc(stageName(t.stage))}</small></div></div>`).join("")||`<p class="empty">Nothing waiting for approval.</p>`}</div>
    <div class="panel"><h3>Needs intervention (${o.intervention.length})</h3>${o.intervention.map(t=>`<div class="li">${chip(t.state)}<div><button class="lnk" data-task="${esc(t.ref)}">${esc(t.ref)} ${esc(t.title)}</button><br><small class="mute">${esc(t.reason)}</small></div></div>`).join("")||`<p class="empty">No failed or blocked tasks.</p>`}
+     <h3 class="gap">Requirement changes (${impacts.length})</h3>${impacts.slice(0,3).map(i=>`<div class="li">${i.reapproval?chip(i.reapproval.state):""}<div>${esc(Object.keys(i.changed).join(", "))} changed in ${esc(i.feature)} after approval${i.reapproval?` · <button class="lnk" data-task="${esc(i.reapproval.ref)}">re-approve ${esc(i.reapproval.ref)}</button>`:""}<br><small class="mute">Affects ${i.affected.checkpoints.length} later approval(s), ${i.affected.tasks.length} task(s), ${i.affected.checks.length} quality check(s), ${i.affected.deployments.length} deployment(s)</small></div></div>`).join("")||`<p class="empty">No approved documents changed.</p>`}
      <h3 class="gap">Next stages</h3>${o.next_stages.map(s=>`<div class="li"><button class="lnk" data-stage="${esc(s.stage)}">${esc(s.name)}</button><small class="mute">${s.gate_unmet.length?esc(s.gate_unmet.join("; ")):"Gate passes"}</small></div>`).join("")||`<p class="empty">Every stage is released.</p>`}</div>
    <div class="panel"><h3>Latest activity</h3>${o.activity.map(actRow).join("")||`<p class="empty">No activity yet.</p>`}</div>
   </div>`;
@@ -95,6 +96,10 @@ function describe(e){const d=e.data||{};switch(e.type){
   case"defect.reopened":return`Defect ${d.defect} reopened${d.regression?" as a regression":""}: ${d.title}`;
   case"defect.resolved":return`Defect ${d.defect} resolved: ${d.title}`;
   case"defect.waived":return`Defect ${d.defect} waived by ${e.actor}: ${d.reason}`;
+  case"intake.started":return`Planning started by ${e.actor}${d.feature?" for "+d.feature:""}`;
+  case"intake.planned":return`${d.feature} planned: ${(d.checkpoints||[]).length} approval checkpoint(s), ${d.tasks} task(s)`;
+  case"intake.failed":return`Planning failed: ${d.problem}`;
+  case"impact.detected":return`Approved documents changed in ${d.feature} (${(d.changed||[]).join(", ")}): re-approval needed for ${(d.approvals_invalidated||[]).join(", ")}; affects ${d.affected_tasks} task(s), ${d.affected_checks} check(s), ${d.affected_deployments} deployment(s)`;
   case"quality.check_registered":return`Quality check ${d.check} (${d.kind}) guards ${d.stage}${d.required?"":" (optional)"}`;
   default:return Object.entries(d).filter(([k,v])=>typeof v!=="object").map(([k,v])=>`${k}: ${v}`).join(", ")}}
 function actRow(e){const d=e.data||{};const target=d.ref?`<button class="lnk" data-task="${esc(d.ref)}">${esc(describe(e))}</button>`:esc(describe(e));
@@ -207,7 +212,7 @@ async function openTask(ref){
   if(["not_started","pending","ready","failed","blocked"].includes(t.state))actions.push(`<button class="btn" data-cmd="skip">Skip</button>`);
   if(!["completed","skipped","cancelled"].includes(t.state))actions.push(`<button class="btn" data-cmd="cancel">Cancel</button>`);
   $("dlgB").innerHTML=`<dl class="kv"><dt>Status</dt><dd>${chip(t.state)}${t.reason?`<br><small>${esc(t.reason)}</small>`:""}</dd><dt>Stage</dt><dd><button class="lnk" data-stage="${esc(t.stage)}">${esc(stageName(t.stage))}</button></dd><dt>Agent</dt><dd>${esc(t.agent||"Not run yet")}</dd><dt>Eligible agents</dt><dd>${esc(t.eligible_agents.join(", ")||"None registered or eligible")}</dd><dt>Skill</dt><dd>${t.skill?`<code>${esc(t.skill)}</code>`:"None"}</dd><dt>Priority</dt><dd>${esc(t.priority||"None")}</dd><dt>Environment</dt><dd>${esc(t.environment)}</dd><dt>Attempts</dt><dd>${t.attempt} of ${t.max_attempts}</dd><dt>Depends on</dt><dd>${t.depends_on.map(d=>`<button class="lnk" data-task="${esc(d)}">${esc(d)}</button>`).join(", ")||"Nothing"}</dd><dt>Needed by</dt><dd>${t.dependents.map(d=>`<button class="lnk" data-task="${esc(d)}">${esc(d)}</button>`).join(", ")||"Nothing"}</dd>${t.claimed_done_hint?`<dt>tasks.md</dt><dd>Ticked as done there. Not used as status.</dd>`:""}</dl>
-  ${actions.length?`<div class="act"><label for="cmt">Comment or reason (required to reject, request changes, skip or cancel)</label><textarea id="cmt"></textarea><div class="btns">${actions.join("")}</div></div>`:""}
+  ${actions.length?`<div class="act"><label for="cmt">Comment, reason or instructions (required to reject, skip or cancel; with Request changes or Restart it is passed to the agent on the next attempt)</label><textarea id="cmt"></textarea><div class="btns">${actions.join("")}</div></div>`:""}
   <h3>Executions</h3>${ex.length?ex.slice().reverse().map(e=>`<div class="li"><span class="tm">#${e.attempt}</span><div><b>${esc(e.status)}</b> on ${esc(e.executor)} · ${day(e.started_at)}${e.exit_code!=null?" · exit "+e.exit_code:""}${e.error?`<br><small class="c-fa">${esc(e.error)}</small>`:""}${e.validations.map(v=>`<br><small class="${v.passed?"c-co":"c-fa"}">${v.passed?"Passed":"Failed"}: ${esc(v.name)}</small>`).join("")}${(e.test_runs||[]).map(r=>`<br><small>${rchip(r.status)} <button class="lnk" data-run="${esc(r.id)}">${esc(r.check_key)}</button>: ${runCounts(r)}${r.coverage!=null?", coverage "+r.coverage+"%":""}</small>`).join("")}${e.log_path?`<br><small><code>${esc(e.log_path)}</code></small>`:""}</div></div>`).join(""):`<p class="empty">Not executed yet.</p>`}
   ${t.defects.length?`<h3>Defect this task fixes</h3>${t.defects.map(d=>`<div class="li">${schip(d.severity)}<button class="lnk" data-defect="${d.id}">#${d.id} ${esc(d.title)}</button><small class="mute">${esc(d.status)}</small></div>`).join("")}<p class="empty">The defect closes when a later run of ${esc(t.defects[0].check_key)} no longer reports it, not when this task completes.</p>`:""}
   ${t.log_tail?`<h3>Latest log</h3><pre>${esc(t.log_tail)}</pre>`:""}
@@ -258,7 +263,7 @@ document.body.addEventListener("click",e=>{
   if(open)return open.catch(err=>toast(err.message));
   if(b.dataset.cmd){const ref=openDrawer.key,cmt=($("cmt")?.value||"").trim(),cmd=b.dataset.cmd,p="tasks/"+encodeURIComponent(ref)+"/"+cmd;
     if(cmd==="decision")return post(p,{decision:b.dataset.arg,comment:cmt},"Decision recorded");
-    if(cmd==="retry")return post(p,{},"Task restarted");
+    if(cmd==="retry")return post(p,{instructions:cmt},"Task restarted");
     return post(p,{reason:cmt},cmd==="skip"?"Skip recorded":"Task cancelled")}
   if(b.dataset.release)return post("stages/"+encodeURIComponent(b.dataset.release)+"/release",{exception_reason:($("exr")?.value||"").trim()},"Stage released");
   if(b.dataset.task)openTask(b.dataset.task).catch(err=>toast(err.message));else openStage(b.dataset.stage).catch(err=>toast(err.message));

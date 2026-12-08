@@ -11,48 +11,14 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import subprocess
 import sys
-from pathlib import Path
+
 
 import pytest
 
 from sdlc_orchestrator import cli
 
 pytestmark = pytest.mark.integration
-
-SPECIFY = shutil.which("specify", path=str(Path(sys.executable).parent)) or shutil.which("specify")
-if SPECIFY is None:
-    pytest.skip("specify CLI not installed", allow_module_level=True)
-
-
-@pytest.fixture
-def isolated_path(monkeypatch, tmp_path):
-    """PATH with only Python's bin dir and the system basics: no agent CLIs."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for name in ("specify", "sdlc"):
-        found = shutil.which(name, path=str(Path(sys.executable).parent))
-        if found:
-            (bin_dir / Path(found).name).symlink_to(found)
-    system = ["/usr/bin", "/bin"] if os.name != "nt" else [os.environ.get("SystemRoot", r"C:\Windows")]
-    monkeypatch.setenv("PATH", os.pathsep.join([str(bin_dir), *system]))
-    for agent in ("claude", "copilot", "gemini"):
-        assert shutil.which(agent) is None
-
-
-@pytest.fixture
-def speckit_project(tmp_path, isolated_path):
-    root = tmp_path / "proj"
-    root.mkdir()
-    proc = subprocess.run(
-        [SPECIFY, "init", "--here", "--integration", "claude", "--script", "sh",
-         "--ignore-agent-tools", "--non-interactive", "--force"],
-        cwd=root, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
-    assert proc.returncode == 0, proc.stderr[-2000:]
-    return root
-
 
 def _sdlc(capsys, *argv):
     code = cli.main(list(argv))
@@ -64,9 +30,25 @@ def test_bridge_reports_a_failed_implement_inside_a_completed_run(speckit_projec
     proj = str(speckit_project)
 
     code, installed = _sdlc(capsys, "install-bridge", "--project", proj)
-    assert code == 0 and installed == {"step": "installed", "workflow": "installed"}
+    assert code == 0 and installed == {"step": "installed", "workflow": "installed",
+                                         "workflows": {"orchestrated-task": "installed",
+                                                       "orchestrated-plan": "installed",
+                                                       "orchestrated-revise": "installed"}}
     code, again = _sdlc(capsys, "install-bridge", "--project", proj)
-    assert code == 0 and again == {"step": "updated", "workflow": "already_installed"}
+    assert code == 0 and again == {"step": "updated", "workflow": "already_installed",
+                                     "workflows": {"orchestrated-task": "already_installed",
+                                                   "orchestrated-plan": "already_installed",
+                                                   "orchestrated-revise": "already_installed"}}
+
+    # An installed copy from an older release is replaced, not left stale.
+    installed_yml = speckit_project / ".specify" / "workflows" / "orchestrated-task" / "workflow.yml"
+    installed_yml.write_text(installed_yml.read_text().replace('version: "0.2.0"', 'version: "0.1.0"'))
+    code, upgraded = _sdlc(capsys, "install-bridge", "--project", proj)
+    assert code == 0 and upgraded["workflows"] == {"orchestrated-task": "updated",
+                                                   "orchestrated-plan": "already_installed",
+                                                   "orchestrated-revise": "already_installed"}
+    assert 'version: "0.2.0"' in installed_yml.read_text()
+    assert "inputs.instructions" in installed_yml.read_text()
 
     code, run = _sdlc(capsys, "run-task", "T001", "--project", proj)
     assert code == 0

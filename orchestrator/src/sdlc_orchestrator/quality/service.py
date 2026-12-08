@@ -22,13 +22,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from ..domain import STAGE_BY_KEY, OrchestratorError, TaskState, ValidationResult, can_transition
+from ..envsafe import safe_environ
 from ..engine import Claim, Orchestrator, _canonical, _new_id, _ts
 from .config import SEVERITIES, CheckSpec, severity_rank
 from .reports import (
@@ -135,7 +135,7 @@ def execute(engine: Orchestrator, spec: CheckSpec, project_root: Path,
         with open(root / log_rel, "w", encoding="utf-8", errors="replace") as log:
             proc = subprocess.run(list(spec.command), cwd=str(root), stdout=log, stderr=subprocess.STDOUT,
                                   stdin=subprocess.DEVNULL, timeout=spec.timeout,
-                                  env={**os.environ, **(env or {})})
+                                  env=safe_environ(env))
         exit_code = proc.returncode
     except subprocess.TimeoutExpired:
         problem = f"timed out after {spec.timeout:.0f}s"

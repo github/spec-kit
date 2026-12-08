@@ -52,6 +52,9 @@ from .store import Store, ensure_runtime_dir
 TOKENS = Path(".specify") / "orchestrator" / "api-tokens.json"
 ROLES = ("viewer", "operator", "approver", "admin")
 MAX_BODY = 64 * 1024
+REQUEST_TIMEOUT = 30.0      # seconds a client may stay silent mid-request before it is dropped
+MAX_CONNECTIONS = 64        # open connections at once; more are refused
+MAX_STREAMS = 16            # live event streams at once; more get 503
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8")}
@@ -113,18 +116,37 @@ def list_tokens(root: Path) -> list[dict[str, str]]:
 # ---------------------------------------------------------------------------
 # authorization
 
-def required_role(method: str, path: str, body: dict[str, Any]) -> str:
+def api_route(path: str) -> list[str] | None:
+    """The decoded segments of an ``/api/v1/...`` path, or None if any segment is malformed.
+
+    Authorization and dispatch both use this one decoded list, so an encoded
+    segment (``%64ecision``) cannot be matched by one and missed by the other.
+    """
+    segments = [unquote(p) for p in path[len("/api/v1/"):].split("/")]
+    if any(not seg or "/" in seg or "\\" in seg or seg in (".", "..")
+           or any(ord(c) < 32 or ord(c) == 127 for c in seg) for seg in segments):
+        return None
+    return segments
+
+
+def required_role(method: str, path: str | list[str], body: dict[str, Any]) -> str:
+    """The least role a request needs. Anything not listed needs operator; GETs need viewer."""
     if method == "GET":
         return "viewer"
-    parts = path.split("/")
-    if path.endswith("/deployments"):                # requesting: by how sensitive the environment is
-        return {"prod": "admin", "staging": "approver"}.get(body.get("environment"), "operator")
-    if parts[-1] in ("decision", "waive"):          # approvals and accepting a defect's risk
-        return "approver"
-    if parts[-1] == "release":
-        return "admin" if parts[-2] in ("staging_uat", "production") else "approver"
-    if path.endswith("/project/state"):
-        return "admin" if body.get("action") in ("cancel", "restart") else "operator"
+    route = api_route(path) if isinstance(path, str) else path
+    if route is None:
+        return "admin"
+    match route:
+        case ["deployments"]:                        # requesting: by how sensitive the environment is
+            return {"prod": "admin", "staging": "approver"}.get(body.get("environment"), "operator")
+        case ["tasks", _, "decision" | "skip"] | ["deployments", _, "decision"] | ["defects", _, "waive"]:
+            return "approver"                        # approvals, and anything that counts as done without work
+        case ["tasks", _, "approval-flag"]:
+            return "operator" if body.get("required") is True else "approver"   # removing a checkpoint
+        case ["stages", stage, "release"]:
+            return "admin" if stage in ("staging_uat", "production") else "approver"
+        case ["project", "state"]:
+            return "admin" if body.get("action") in ("cancel", "restart") else "operator"
     return "operator"
 
 
@@ -145,7 +167,8 @@ class OrchestratorServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, address: tuple[str, int], project_root: Path, *, auth: bool = True,
-                 poll_interval: float = 0.5, keepalive: float = 15.0) -> None:
+                 poll_interval: float = 0.5, keepalive: float = 15.0,
+                 max_connections: int = MAX_CONNECTIONS, max_streams: int = MAX_STREAMS) -> None:
         if not auth and not _is_loopback(address[0]):
             raise ValueError("--no-auth is only allowed on a loopback address")
         self.project_root = Path(project_root).resolve()
@@ -153,11 +176,25 @@ class OrchestratorServer(ThreadingHTTPServer):
         self.poll_interval = poll_interval
         self.keepalive = keepalive
         self.stopping = threading.Event()
+        self.connections = threading.BoundedSemaphore(max_connections)
+        self.streams = threading.BoundedSemaphore(max_streams)
         with Store.for_project(self.project_root) as store:
             Orchestrator(store).project_for_root(self.project_root)   # fail fast if not registered
         super().__init__(address, Handler)
         port = self.server_address[1]
         self.allowed_hosts = {f"{address[0]}:{port}", f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"}
+
+    def process_request(self, request, client_address) -> None:
+        if not self.connections.acquire(blocking=False):
+            self.shutdown_request(request)               # over the limit: drop, do not queue a thread
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.connections.release()
 
     def shutdown(self) -> None:
         self.stopping.set()
@@ -168,6 +205,7 @@ class Handler(BaseHTTPRequestHandler):
     server: OrchestratorServer
     protocol_version = "HTTP/1.1"
     server_version = "sdlc-orchestrator"
+    timeout = REQUEST_TIMEOUT
 
     def log_message(self, fmt: str, *args: Any) -> None:   # quiet by default; errors go to stderr below
         return
@@ -205,7 +243,10 @@ class Handler(BaseHTTPRequestHandler):
         if match is None:
             self._error(401, "unauthorized", "A valid bearer token is required.")
             return None
-        if ROLES.index(match.get("role", "viewer")) < ROLES.index(role):
+        if match.get("role") not in ROLES:                # a hand-edited tokens file: no access, not a 500
+            self._error(403, "forbidden", "This token has no valid role.")
+            return None
+        if ROLES.index(match["role"]) < ROLES.index(role):
             self._error(403, "forbidden", f"This needs the {role} role; you have {match.get('role')}.")
             return None
         return match["actor"]
@@ -236,19 +277,26 @@ class Handler(BaseHTTPRequestHandler):
                 body = self._body()
                 if body is None:
                     return
-            actor = self._actor(required_role(method, path, body))
+            route = api_route(path)
+            if route is None:
+                return self._error(400, "bad_path", "Malformed path segment.")
+            actor = self._actor(required_role(method, route, body))
             if actor is None:
                 return
-            route = [unquote(p) for p in path[len("/api/v1/"):].split("/")]
             query = {k: v[-1] for k, v in parse_qs(url.query).items()}
             if method == "GET" and route == ["stream"]:
-                return self._stream(query)
+                if not self.server.streams.acquire(blocking=False):
+                    return self._error(503, "too_many_streams", "Too many live streams; try again later.")
+                try:
+                    return self._stream(query)
+                finally:
+                    self.server.streams.release()
             result = self._with_api(lambda api: self._route(api, method, route, query, body, actor))
             self._json(200, result)
         except ApiError as exc:
             self._error(exc.status, exc.code, str(exc))
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
         except Exception as exc:  # never leak internals to the client
             print(f"sdlc serve: {method} {url.path}: {exc!r}", file=sys.stderr)
             self._error(500, "internal_error", "Unexpected server error.")
@@ -313,6 +361,10 @@ class Handler(BaseHTTPRequestHandler):
                     return api.deployment(dep_id)
                 case ["builds"]:
                     return api.builds()
+                case ["intakes"]:
+                    return api.intakes()
+                case ["impacts"]:
+                    return api.impacts(query)
                 case ["events"]:
                     return api.events(after=_int(query.get("after"), 0), limit=_int(query.get("limit"), 100),
                                       type_=query.get("type") or None, query=query.get("q") or None,

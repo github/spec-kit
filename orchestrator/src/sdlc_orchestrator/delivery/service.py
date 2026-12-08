@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import subprocess
 import time
@@ -36,6 +35,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from ..domain import OrchestratorError
+from ..envsafe import safe_environ
 from ..engine import Orchestrator, _canonical, _new_id, _ts
 from ..quality import service as quality
 from ..quality.reports import fingerprint_of
@@ -141,7 +141,7 @@ def build(engine: Orchestrator, project_root: Path, project_id: str, spec: Build
     before = fingerprint_of(root, spec.artifact)
     started = _ts(engine.clock())
     step = run_step("build", spec.command, cwd=root, timeout=spec.timeout, log_path=log,
-                    env={**os.environ, "SDLC_VERSION": version, "SDLC_BUILD_ID": build_id})
+                    env=safe_environ({"SDLC_VERSION": version, "SDLC_BUILD_ID": build_id}))
     problem, artifact_sha = step.problem, None
     if problem is None and spec.artifact:
         after = fingerprint_of(root, spec.artifact)
@@ -264,7 +264,8 @@ def request(engine: Orchestrator, project_root: Path, project_id: str, env: str,
                                 f"Migration(s) changed after being applied to {env}: {', '.join(modified)}.")
     pending = [n for n, _ in files if n not in applied]
     live = current(engine, project_id, env)
-    plan = {"pending_migrations": pending, "previous_version": live["version"] if live else None,
+    plan = {"pending_migrations": pending, "migration_sha256": {n: sha for n, sha in files if n not in applied},
+            "previous_version": live["version"] if live else None,
             "requires": spec.requires, "stage": stage, "secrets": list(spec.secrets),
             "commit": b["commit_sha"], "artifact_sha256": b["artifact_sha256"]}
     needs_approval = spec.approval or bool(pending and spec.approve_migrations)
@@ -356,7 +357,7 @@ def execute(engine: Orchestrator, project_root: Path, project_id: str, *, actor:
         engine._record(at, project_id, actor, "deployment.started", f"deployment:{dep['id']}",
                        {"deployment": dep["id"], "environment": dep["environment"], "version": dep["version"],
                         "kind": dep["kind"]})
-    spec, _ = _environment(engine, project_id, dep["environment"])
+    spec, config_version = _environment(engine, project_id, dep["environment"])
     plan = json.loads(dep["plan_json"])
     log = root / log_rel
     secrets, missing = resolve(root, spec.name, spec.secrets)
@@ -370,8 +371,11 @@ def execute(engine: Orchestrator, project_root: Path, project_id: str, *, actor:
 
     problem: str | None = None
     applied: list[str] = []
+    drift = _drift(engine, root, project_id, dep, spec, config_version, plan, b) if dep["kind"] == "deploy" else None
     if missing:
         problem = f"secret(s) missing at execution: {', '.join(missing)}"
+    elif drift:
+        problem = f"refused before any step ran: {drift}"
     elif dep["kind"] == "rollback":
         problem = step("rollback", spec.rollback).problem or _health(step, spec, sleep)
     else:
@@ -391,6 +395,35 @@ def execute(engine: Orchestrator, project_root: Path, project_id: str, *, actor:
                 return _finish_with_rollback(engine, root, project_id, dep, spec, env, log, hidden, problem,
                                              actor, sleep)
     return _finish(engine, root, project_id, dep, spec, actor, problem, applied)
+
+
+def _drift(engine: Orchestrator, root: Path, project_id: str, dep: Mapping[str, Any], spec: EnvSpec,
+           config_version: int, plan: Mapping[str, Any], b: Mapping[str, Any]) -> str | None:
+    """What changed since the deployment was requested (and approved), or None.
+
+    Approval covers a specific artifact, environment configuration, infra and
+    set of migrations; anything else would run content nobody approved.
+    """
+    if config_version != dep["config_version"]:
+        return (f"environment configuration changed since the request (v{dep['config_version']} -> "
+                f"v{config_version}); request the deployment again")
+    if b["artifact_path"] and b["artifact_sha256"]:
+        now = fingerprint_of(root, b["artifact_path"])
+        if now is None or now[2] != b["artifact_sha256"]:
+            return f"artifact {b['artifact_path']} is not the one built for {dep['version']}; rebuild or redeploy"
+    if dep["infra_hash"] != _infra_hash(root, spec):
+        return "infrastructure files changed since the request; request the deployment again"
+    applied = {r["name"] for r in engine._all(
+        "SELECT name FROM migration_applied WHERE project_id = ? AND environment = ?", (project_id, spec.name))}
+    pending_now = {n: sha for n, sha in _migrations(root, spec) if n not in applied}
+    approved = plan.get("migration_sha256")
+    if approved is None:                                  # requested before hashes were recorded
+        approved = {n: pending_now.get(n) for n in plan["pending_migrations"]}
+    if pending_now != approved:
+        changed = sorted(set(pending_now) ^ set(approved) |
+                         {n for n in set(pending_now) & set(approved) if pending_now[n] != approved[n]})
+        return f"migrations changed since the request: {', '.join(changed)}; request the deployment again"
+    return None
 
 
 def _health(step, spec: EnvSpec, sleep) -> str | None:
@@ -414,7 +447,7 @@ def _finish(engine: Orchestrator, root: Path, project_id: str, dep: Mapping[str,
         engine.db.execute("UPDATE deployment SET status = ?, finished_at = ?, problem = ?, rolled_back_to = ?,"
                           " version_no = version_no + 1 WHERE id = ?",
                           (status, at, problem, rolled_back_to, dep["id"]))
-        shas = dict(_migrations(root, spec))
+        shas = {**dict(_migrations(root, spec)), **json.loads(dep["plan_json"]).get("migration_sha256", {})}
         for name in applied:
             engine.db.execute("INSERT OR REPLACE INTO migration_applied VALUES (?, ?, ?, ?, ?, ?)",
                               (project_id, spec.name, name, shas.get(name, ""), dep["id"], at))

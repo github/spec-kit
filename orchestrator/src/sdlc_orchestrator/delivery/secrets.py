@@ -25,10 +25,9 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from ..domain import OrchestratorError
-from ..registry import ENVIRONMENTS
+from ..envsafe import safe_environ
 
 SECRETS_DIR = Path(".specify") / "orchestrator" / "secrets"
-_SCOPED = re.compile(r"^SDLC_(%s)_" % "|".join(e.upper() for e in ENVIRONMENTS))
 _LINE = re.compile(r"^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*$")
 _TAIL = 200_000
 
@@ -65,8 +64,7 @@ def resolve(project_root: Path, environment: str, names: Sequence[str]) -> tuple
 
 
 def command_env(config: Mapping[str, str], secrets: Mapping[str, str], extra: Mapping[str, str]) -> dict[str, str]:
-    base = {k: v for k, v in os.environ.items() if not _SCOPED.match(k)}
-    return {**base, **config, **secrets, **extra}
+    return safe_environ({**config, **secrets, **extra})
 
 
 def redact(text: str, values: Sequence[str]) -> str:

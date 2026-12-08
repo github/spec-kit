@@ -10,6 +10,7 @@ patched:
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -21,14 +22,18 @@ from .runner import SpecifyCli
 
 STEP_ID = "orchestrator-report"
 WORKFLOW_ID = "orchestrated-task"
+PLAN_WORKFLOW_ID = "orchestrated-plan"
+REVISE_WORKFLOW_ID = "orchestrated-revise"
+WORKFLOW_IDS = (WORKFLOW_ID, PLAN_WORKFLOW_ID, REVISE_WORKFLOW_ID)
 INBOX = Path(".specify") / "orchestrator" / "inbox"
 MAX_LINE_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True)
 class InstallResult:
-    step: str        # installed | updated
-    workflow: str    # installed | already_installed
+    step: str                      # installed | updated
+    workflow: str                  # the task workflow: installed | already_installed | updated
+    workflows: dict[str, str] = field(default_factory=dict)   # every bridge workflow -> the same states
 
 
 def _asset_dir(name: str) -> Path:
@@ -38,7 +43,23 @@ def _asset_dir(name: str) -> Path:
     return path
 
 
+def _declared_version(workflow_yml: Path) -> str | None:
+    """The ``workflow.version`` of a workflow file (first ``version:`` under ``workflow:``)."""
+    if not workflow_yml.is_file():
+        return None
+    in_workflow = False
+    for line in workflow_yml.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("workflow:"):
+            in_workflow = True
+        elif in_workflow and line and not line.startswith(" "):
+            break
+        elif in_workflow and (m := re.match(r'^\s+version:\s*"?([^"\s]+)"?\s*$', line)):
+            return m.group(1)
+    return None
+
+
 def install_bridge(project_root: Path, cli: SpecifyCli | None = None) -> InstallResult:
+    """Install or update the report step and every bridge workflow. Safe to re-run."""
     root = require_project(project_root)
     cli = cli or SpecifyCli(timeout=300)
 
@@ -52,16 +73,27 @@ def install_bridge(project_root: Path, cli: SpecifyCli | None = None) -> Install
                            "Installing the orchestrator-report step failed.",
                            details={"stderr_tail": err[-2000:]})
 
-    if (root / ".specify" / "workflows" / WORKFLOW_ID).is_dir():
-        workflow = "already_installed"
-    else:
-        code, _out, err = cli.call(root, ["workflow", "add", str(_asset_dir(WORKFLOW_ID)), "--dev"])
+    states: dict[str, str] = {}
+    for workflow_id in WORKFLOW_IDS:
+        asset = _asset_dir(workflow_id)
+        installed = root / ".specify" / "workflows" / workflow_id
+        state = "installed"
+        if installed.is_dir():
+            if _declared_version(installed / "workflow.yml") == _declared_version(asset / "workflow.yml"):
+                states[workflow_id] = "already_installed"
+                continue
+            code, _out, err = cli.call(root, ["workflow", "remove", workflow_id])
+            if code != 0:
+                raise AdapterError("bridge_workflow_update_failed", f"Removing the old {workflow_id} failed.",
+                                   details={"stderr_tail": err[-2000:]})
+            state = "updated"
+        code, _out, err = cli.call(root, ["workflow", "add", str(asset), "--dev"])
         if code != 0:
-            raise AdapterError("bridge_workflow_install_failed",
-                               "Installing the orchestrated-task workflow failed.",
+            raise AdapterError("bridge_workflow_install_failed", f"Installing the {workflow_id} workflow failed.",
                                details={"stderr_tail": err[-2000:]})
-        workflow = "installed"
-    return InstallResult(step="updated" if step_existed else "installed", workflow=workflow)
+        states[workflow_id] = state
+    return InstallResult(step="updated" if step_existed else "installed", workflow=states[WORKFLOW_ID],
+                         workflows=states)
 
 
 @dataclass

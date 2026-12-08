@@ -36,6 +36,13 @@ def test_build_records_artifact_hash_and_refuses_duplicate_versions(dp):
     assert dp.events("build.recorded")[-1]["data"]["version"] == "1.0.0"
 
 
+def test_build_commands_do_not_see_scoped_secrets(dp, monkeypatch):
+    monkeypatch.setenv("SDLC_PROD_DATABASE_URL", "prod-secret")
+    dp.configure(dev=env_block())
+    assert dp.build("1.0.0")["status"] == "passed"
+    assert [c["scoped"] for c in dp.calls() if c["step"] == "build"] == [[]]
+
+
 @pytest.mark.parametrize("behaviour,problem", [
     ({"build": 2}, "build exited 2"),
     ({"write_artifact": False}, "artifact dist/app.tar was not produced"),
@@ -193,6 +200,51 @@ def test_migrations_are_planned_checked_approved_and_recorded(migrating):
     migrating.ship("dev", "1.0.1")
     again = migrating.request("test", "1.0.1")
     assert again["plan"]["pending_migrations"] == [] and again["status"] == "approved"   # nothing to approve
+
+
+def _approved_test_deployment(migrating):
+    req = migrating.request("test", "1.0.0")
+    d.decide(migrating.engine, migrating.pid, req["deployment"], "dba", approve=True)
+    return req
+
+
+@pytest.mark.parametrize("tamper,expected", [
+    (lambda dp: (dp.root / "migrations" / "001_users.sql").write_text("drop table users;"), "migrations changed"),
+    (lambda dp: (dp.root / "migrations" / "002_sneaky.sql").write_text("grant all;"), "migrations changed"),
+    (lambda dp: (dp.root / "dist" / "app.tar").write_text("swapped"), "artifact dist/app.tar is not the one built"),
+    (lambda dp: dp.configure(dev=env_block(), test=env_block(
+        migrate=cmd("migrate"), migrate_check=cmd("migrate_check"), migrations="migrations",
+        approve_migrations=True, config={"LOG_LEVEL": "trace"})), "environment configuration changed"),
+])
+def test_what_was_approved_is_what_runs(migrating, tamper, expected):
+    """Audit finding: content changed after approval is refused before any step runs."""
+    _approved_test_deployment(migrating)
+    tamper(migrating)
+    result = migrating.execute()
+    assert result["status"] == "failed" and expected in result["problem"]
+    assert result["problem"].startswith("refused before any step ran")
+    assert [c for c in migrating.calls() if c["SDLC_ENV"] == "test"] == []
+    assert migrating.engine._all("SELECT name FROM migration_applied WHERE environment = 'test'") == []
+
+
+def test_applied_migrations_record_the_approved_hash(migrating):
+    import hashlib
+    _approved_test_deployment(migrating)
+    assert migrating.execute()["status"] == "succeeded"
+    (row,) = migrating.engine._all("SELECT name, sha256 FROM migration_applied WHERE environment = 'test'")
+    assert row["sha256"] == hashlib.sha256(b"create table users();").hexdigest()
+
+
+def test_changed_infra_after_request_is_refused(dp):
+    dp.release("implementation")
+    (dp.root / "infra").mkdir()
+    (dp.root / "infra" / "main.tf").write_text("resource {}")
+    dp.configure(dev=env_block(infra=["infra"]))
+    dp.build("1.0.0")
+    dp.request("dev", "1.0.0")
+    (dp.root / "infra" / "main.tf").write_text("resource { changed }")
+    result = dp.execute()
+    assert result["status"] == "failed" and "infrastructure files changed" in result["problem"]
 
 
 def test_editing_an_applied_migration_is_refused(migrating):

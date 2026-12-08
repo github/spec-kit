@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from .domain import OrchestratorError, TaskState, ValidationResult
+from .envsafe import safe_environ
 from .engine import Claim, Orchestrator
 from .ports import AdapterError, RunStatus
 from .speckit import SpecKitAdapter
@@ -46,8 +47,8 @@ class Validator(Protocol):
 
 
 def _task_env(claim: Claim) -> dict[str, str]:
-    return {**os.environ, "SDLC_TASK_REF": claim.external_ref, "SDLC_TASK_ID": claim.task_id,
-            "SDLC_EXECUTION_ID": claim.execution_id}
+    return safe_environ({"SDLC_TASK_REF": claim.external_ref, "SDLC_TASK_ID": claim.task_id,
+                         "SDLC_EXECUTION_ID": claim.execution_id, "SDLC_INSTRUCTIONS": claim.instructions})
 
 
 def _split(spec: str) -> tuple[str, ...]:
@@ -188,14 +189,36 @@ def execute_claim(engine: Orchestrator, adapter: SpecKitAdapter, root: Path, cla
                     raise
                 beat.lost.set()
 
+        from .intake import checkpoint_of, review_checkpoint, revision_inputs, unchanged_by_revision
+        cp = checkpoint_of(engine, claim.task_id)
         try:
-            if agent is not None and agent["kind"] == "command":
+            if cp is not None:
+                # A document checkpoint: no agent unless a reviewer asked for changes.
+                exit_code, error = 0, None
+                evidence: dict[str, Any] = {"checkpoint": cp["kind"], "feature": cp["feature"]}
+                if claim.instructions:
+                    chosen = (agent or {}).get("integration") or integration
+                    outcome = adapter.run_stage(root, "revise",
+                                                revision_inputs(root, cp, claim.instructions, chosen))
+                    run_id = outcome.run_id
+                    if run_id:
+                        attach(run_id, f".specify/workflows/runs/{run_id}/log.jsonl")
+                    evidence["revision_run"] = run_id
+                    if outcome.status is not RunStatus.COMPLETED:
+                        exit_code = 1
+                        error = f"revision run {outcome.status.value}" + (f": {outcome.error}" if outcome.error else "")
+                    elif unchanged_by_revision(root, cp):
+                        exit_code, error = 1, "the revision did not change the documents"
+            elif agent is not None and agent["kind"] == "command":
                 exit_code, evidence, error, log_rel = _run_command_agent(root, claim, agent["command"],
                                                                          adapter.cli.timeout)
                 attach(log=log_rel)
             else:
                 chosen = (agent or {}).get("integration") or integration
-                outcome = adapter.run_stage(root, "task", {"task_id": claim.external_ref, "integration": chosen})
+                inputs = {"task_id": claim.external_ref, "integration": chosen}
+                if claim.instructions:
+                    inputs["instructions"] = f"Reviewer instructions for this attempt: {claim.instructions}"
+                outcome = adapter.run_stage(root, "task", inputs)
                 run_id = outcome.run_id
                 if run_id:
                     attach(run_id, f".specify/workflows/runs/{run_id}/log.jsonl")
@@ -210,9 +233,14 @@ def execute_claim(engine: Orchestrator, adapter: SpecKitAdapter, root: Path, cla
                               "lease lost during execution; result discarded")
         from .quality.service import task_validators
         project_id = engine._task_by_id(claim.task_id)["project_id"]
-        validators = [*skill_validators(engine, claim.skill), *extra_validators,
-                      *task_validators(engine, project_id, claim.stage, executor)]
-        validations = [v.run(root, claim) for v in validators] if exit_code == 0 else []
+        if cp is not None:                  # the documents are the evidence, plus the stage's quality checks
+            validators = list(task_validators(engine, project_id, claim.stage, executor))
+            validations = [*review_checkpoint(engine, root, cp), *(v.run(root, claim) for v in validators)] \
+                if exit_code == 0 else []
+        else:
+            validators = [*skill_validators(engine, claim.skill), *extra_validators,
+                          *task_validators(engine, project_id, claim.stage, executor)]
+            validations = [v.run(root, claim) for v in validators] if exit_code == 0 else []
         if beat.lost.is_set():
             return WorkResult(claim.external_ref, claim.execution_id, executor, run_id, "discarded",
                               "lease lost during execution; result discarded")
@@ -229,7 +257,8 @@ def _finish(engine: Orchestrator, claim: Claim, executor: str, run_id: str | Non
         return WorkResult(claim.external_ref, claim.execution_id, executor, run_id, "discarded", str(exc))
     validations = kwargs.get("validations") or []
     problem = None if state in (TaskState.COMPLETED, TaskState.AWAITING_APPROVAL) else (
-        kwargs.get("error") or "; ".join(f"{v.name} failed" for v in validations if not v.passed) or None)
+        kwargs.get("error") or "; ".join(f"{v.name} failed" + (f" ({v.details[:300]})" if v.details else "")
+                                         for v in validations if not v.passed) or None)
     return WorkResult(claim.external_ref, claim.execution_id, executor, run_id, state.value, problem)
 
 
@@ -260,7 +289,7 @@ class Dispatcher:
 
     Tasks running in parallel share the project's working tree, so keep
     ``parallel`` at 1 unless the tasks touch different files (``[P]`` tasks in
-    tasks.md are written that way). Per-task worktrees are planned for Phase 7.
+    tasks.md are written that way). Per-task worktrees are not provided; see VALIDATION.md.
     """
 
     def __init__(self, db_path: Path, project_root: Path, project_id: str, *,

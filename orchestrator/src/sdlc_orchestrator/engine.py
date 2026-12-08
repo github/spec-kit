@@ -17,6 +17,7 @@ import hashlib
 import json
 import re
 import uuid
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -60,6 +61,7 @@ class Claim:
     execution_id: str
     attempt: int
     lease_until: str
+    instructions: str = ""     # the reviewer's comment when the last decision requested changes
 
 
 @dataclass
@@ -262,7 +264,7 @@ class Orchestrator:
         return task_id
 
     def _set_dependencies(self, at: str, project_id: str, task_id: str, refs: list[str],
-                          actor: str) -> None:
+                          actor: str, *, check_cycle: bool = True) -> None:
         ids = []
         for ref in refs:
             dep = self._task(project_id, ref)
@@ -275,7 +277,7 @@ class Orchestrator:
             return
         self.db.execute("DELETE FROM task_dependency WHERE task_id = ?", (task_id,))
         self.db.executemany("INSERT INTO task_dependency VALUES (?, ?)", [(task_id, d) for d in set(ids)])
-        if self._has_cycle(project_id):
+        if check_cycle and self._has_cycle(project_id):
             raise OrchestratorError("dependency_cycle", "These dependencies would create a cycle.")
         task = self._task(project_id, task_id)
         self._record(at, project_id, actor, "task.dependencies_changed", f"task:{task_id}",
@@ -334,10 +336,13 @@ class Orchestrator:
             for item in imported.tasks:
                 task_id = self._task(project_id, item.external_id)["id"]
                 self._set_dependencies(at, project_id, task_id,
-                                       [d for d in item.depends_on if d in refs], actor)
+                                       [d for d in item.depends_on if d in refs], actor, check_cycle=False)
+            if self._has_cycle(project_id):              # once for the whole list; the transaction rolls back
+                raise OrchestratorError("dependency_cycle", "These dependencies would create a cycle.")
             if feature is not None:
-                for gone in self._all("SELECT * FROM task WHERE project_id = ? AND feature = ?",
-                                      (project_id, feature)):
+                # Document checkpoints belong to the feature but not to its task list.
+                for gone in self._all("SELECT * FROM task WHERE project_id = ? AND feature = ?"
+                                      " AND id NOT IN (SELECT task_id FROM checkpoint)", (project_id, feature)):
                     if gone["external_ref"] not in refs and TaskState(gone["state"]) in OPEN:
                         self._close_execution(at, gone["id"], "cancelled")
                         self._transition(at, gone, TaskState.CANCELLED, actor,
@@ -398,41 +403,60 @@ class Orchestrator:
     # readiness
 
     def _recompute(self, at: str, project_id: str) -> None:
-        """Move released tasks between Pending, Ready and Blocked until stable."""
-        for _ in range(10_000):
-            changed = False
-            tasks = {t["id"]: t for t in self._all("SELECT * FROM task WHERE project_id = ?", (project_id,))}
-            deps: dict[str, list[str]] = {}
-            for row in self._all("SELECT d.task_id, d.depends_on_id FROM task_dependency d"
-                                 " JOIN task t ON t.id = d.task_id WHERE t.project_id = ?", (project_id,)):
-                deps.setdefault(row["task_id"], []).append(row["depends_on_id"])
-            for task in tasks.values():
-                state = TaskState(task["state"])
-                if state not in SCHEDULABLE:
-                    continue
-                dep_rows = [tasks[d] for d in deps.get(task["id"], [])]
-                blocker = next((d for d in sorted(dep_rows, key=lambda r: r["external_ref"])
-                                if TaskState(d["state"]) in BLOCKING), None)
-                if blocker is not None:
-                    target = TaskState.BLOCKED
-                    reason = f"dependency {blocker['external_ref']} is {blocker['state']}"
-                elif all(TaskState(d["state"]) in DONE for d in dep_rows):
-                    reason = self._agent_block(task)
-                    target = TaskState.BLOCKED if reason else TaskState.READY
-                else:
-                    target, reason = TaskState.PENDING, None
-                if target is not state:
-                    self._transition(at, task, target, "system", reason=reason)
-                    if target is TaskState.BLOCKED and reason and reason.startswith("no eligible agent"):
-                        self._record(at, project_id, "system", "task.unassignable", f"task:{task['id']}",
-                                     {"ref": task["external_ref"], "skill": task["skill"], "reason": reason})
-                    changed = True
-                elif target is TaskState.BLOCKED and task["reason"] != reason:
-                    self.db.execute("UPDATE task SET reason = ?, version = version + 1 WHERE id = ?",
-                                    (reason, task["id"]))
-            if not changed:
-                return
-        raise RuntimeError("readiness did not converge")
+        """Move released tasks between Pending, Ready and Blocked until stable.
+
+        One read of the tasks and dependencies, then a worklist: a task is
+        looked at again only when one of its dependencies changed state.
+        """
+        tasks = {t["id"]: t for t in self._all(
+            "SELECT id, project_id, external_ref, state, version, reason, skill, stage FROM task"
+            " WHERE project_id = ? ORDER BY rowid", (project_id,))}
+        deps: dict[str, list[str]] = {}
+        dependents: dict[str, list[str]] = {}
+        for row in self._all("SELECT d.task_id, d.depends_on_id FROM task_dependency d"
+                             " JOIN task t ON t.id = d.task_id WHERE t.project_id = ?", (project_id,)):
+            deps.setdefault(row["task_id"], []).append(row["depends_on_id"])
+            dependents.setdefault(row["depends_on_id"], []).append(row["task_id"])
+        agents_registered = self._one("SELECT 1 AS x FROM agent WHERE registered = 1") is not None
+        queue = deque(tasks)
+        queued = set(queue)
+        steps = 0
+        while queue:
+            steps += 1
+            if steps > 50 * (len(tasks) + 1):
+                raise RuntimeError("readiness did not converge")
+            task_id = queue.popleft()
+            queued.discard(task_id)
+            task = tasks[task_id]
+            state = TaskState(task["state"])
+            if state not in SCHEDULABLE:
+                continue
+            dep_rows = [tasks[d] for d in deps.get(task_id, []) if d in tasks]
+            blocker = next((d for d in sorted(dep_rows, key=lambda r: r["external_ref"])
+                            if TaskState(d["state"]) in BLOCKING), None)
+            if blocker is not None:
+                target = TaskState.BLOCKED
+                reason = f"dependency {blocker['external_ref']} is {blocker['state']}"
+            elif all(TaskState(d["state"]) in DONE for d in dep_rows):
+                reason = self._agent_block(task) if agents_registered else None
+                target = TaskState.BLOCKED if reason else TaskState.READY
+            else:
+                target, reason = TaskState.PENDING, None
+            if target is not state:
+                self._transition(at, task, target, "system", reason=reason)
+                tasks[task_id] = {**task, "state": target.value, "reason": reason, "version": task["version"] + 1,
+                                  "updated_at": at}
+                if target is TaskState.BLOCKED and reason and reason.startswith("no eligible agent"):
+                    self._record(at, project_id, "system", "task.unassignable", f"task:{task_id}",
+                                 {"ref": task["external_ref"], "skill": task["skill"], "reason": reason})
+                for nxt in dependents.get(task_id, ()):
+                    if nxt not in queued:
+                        queue.append(nxt)
+                        queued.add(nxt)
+            elif target is TaskState.BLOCKED and task["reason"] != reason:
+                self.db.execute("UPDATE task SET reason = ?, version = version + 1 WHERE id = ?",
+                                (reason, task_id))
+                tasks[task_id] = {**task, "reason": reason, "version": task["version"] + 1}
 
     def _agent_block(self, task: Mapping[str, Any]) -> str | None:
         """Why no registered agent could ever run this task, or None.
@@ -491,7 +515,7 @@ class Orchestrator:
                          {"ref": task["external_ref"], "task_id": task["id"], "attempt": attempt,
                           "executor": executor, "lease_until": lease_until})
             return Claim(task["id"], task["external_ref"], task["title"], task["stage"], task["skill"],
-                         task["feature"], execution_id, attempt, lease_until)
+                         task["feature"], execution_id, attempt, lease_until, task["instructions"] or "")
 
     def _running(self, execution_id: str, executor: str) -> dict[str, Any]:
         row = self._one("SELECT * FROM execution WHERE id = ?", (execution_id,))
@@ -530,7 +554,8 @@ class Orchestrator:
             for v in validations:
                 self.db.execute("INSERT INTO validation(execution_id, name, passed, details, recorded_at)"
                                 " VALUES (?, ?, ?, ?, ?)", (execution_id, v.name, int(v.passed), v.details, at))
-            failed = [v.name for v in validations if not v.passed]
+            failed = [f"{v.name} ({v.details[:300]})" if v.details else v.name
+                      for v in validations if not v.passed]
             if exit_code != 0:
                 problem = error or f"execution exited {exit_code}"
             elif not validations:
@@ -618,15 +643,18 @@ class Orchestrator:
                          {"ref": task["external_ref"], "decision": decision.value, "comment": comment})
             if decision is Decision.APPROVE:
                 target = TaskState.COMPLETED
-                self._transition(at, task, target, actor, reason=f"approved by {actor}")
+                self._transition(at, task, target, actor, reason=f"approved by {actor}", instructions=None)
             elif decision is Decision.REJECT:
                 target = TaskState.FAILED
-                self._transition(at, task, target, actor, reason=f"rejected by {actor}: {comment}")
+                self._transition(at, task, target, actor, reason=f"rejected by {actor}: {comment}",
+                                 instructions=None)
             else:
                 # Requested changes do not use up the retry budget.
                 target = TaskState.READY
+                # The comment becomes the agent's instructions for the next attempt.
                 self._transition(at, task, target, actor, reason=f"changes requested by {actor}: {comment}",
-                                 max_attempts=max(task["max_attempts"], task["attempt"] + 1))
+                                 max_attempts=max(task["max_attempts"], task["attempt"] + 1),
+                                 instructions=comment.strip())
             self._recompute(at, project_id)
             return target
 
@@ -647,15 +675,19 @@ class Orchestrator:
             self._transition(at, task, TaskState.CANCELLED, actor, reason=reason or "cancelled")
             self._recompute(at, project_id)
 
-    def retry(self, project_id: str, ref: str, actor: str) -> None:
-        """Restart a failed, skipped or cancelled task with a fresh retry budget."""
+    def retry(self, project_id: str, ref: str, actor: str, instructions: str | None = None) -> None:
+        """Restart a failed, skipped or cancelled task with a fresh retry budget.
+
+        ``instructions`` (optional) are passed to the agent on the next attempt.
+        """
         self._require_actor(actor)
         with self._tx() as at:
             task = self._task(project_id, ref)
             if task["state"] not in {TaskState.FAILED.value, TaskState.SKIPPED.value, TaskState.CANCELLED.value}:
                 raise OrchestratorError("not_retryable", f"{task['external_ref']} is {task['state']}.")
             entry = TaskState.PENDING if self._released(project_id, task["stage"]) else TaskState.NOT_STARTED
-            self._transition(at, task, entry, actor, reason=f"restarted by {actor}", attempt=0, not_before=None)
+            self._transition(at, task, entry, actor, reason=f"restarted by {actor}", attempt=0, not_before=None,
+                             instructions=(instructions or "").strip() or None)
             self._recompute(at, project_id)
 
     def set_requires_approval(self, project_id: str, ref: str, required: bool, actor: str) -> None:
@@ -726,6 +758,18 @@ class Orchestrator:
                         "subject": r["subject"], "actor": body["actor"], "data": body["data"],
                         "published_at": r["published_at"]})
         return out
+
+    def subject_events(self, project_id: str, subjects: Sequence[str], limit: int = 200) -> list[dict[str, Any]]:
+        """The newest ``limit`` events about these subjects, oldest first (indexed, not scanned)."""
+        if not subjects:
+            return []
+        marks = ",".join("?" * len(subjects))
+        rows = self._all(f"SELECT * FROM outbox WHERE project_id = ? AND subject IN ({marks})"
+                         f" ORDER BY seq DESC LIMIT ?", (project_id, *subjects, max(1, min(limit, 1000))))
+        return [{"seq": r["seq"], "id": r["event_id"], "type": r["type"], "version": 1,
+                 "occurred_at": r["occurred_at"], "project_id": r["project_id"], "subject": r["subject"],
+                 "actor": (body := json.loads(r["payload_json"]))["actor"], "data": body["data"],
+                 "published_at": r["published_at"]} for r in reversed(rows)]
 
     def last_event_seq(self, project_id: str) -> int:
         row = self._one("SELECT COALESCE(MAX(seq), 0) AS s FROM outbox WHERE project_id = ?", (project_id,))

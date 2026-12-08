@@ -74,7 +74,7 @@ def test_tokens_are_stored_only_as_hashes_and_can_be_revoked(seeded):
     token = add_token(seeded, "rita", "approver")
     stored = (seeded / ".specify" / "orchestrator" / "api-tokens.json").read_text()
     assert token.startswith("sdlc_") and token not in stored
-    assert (seeded / ".specify" / "orchestrator" / ".gitignore").read_text().strip().endswith("*")
+    assert "\n*\n" in (seeded / ".specify" / "orchestrator" / ".gitignore").read_text()
     assert {"actor": "rita", "role": "approver"} in list_tokens(seeded)
     assert revoke_tokens(seeded, "rita") == 1 and list_tokens(seeded) == []
     with pytest.raises(ValueError):
@@ -89,6 +89,19 @@ def test_tokens_are_stored_only_as_hashes_and_can_be_revoked(seeded):
     ("POST", "/api/v1/stages/production/release", {}, "admin"),
     ("POST", "/api/v1/project/state", {"action": "pause"}, "operator"),
     ("POST", "/api/v1/project/state", {"action": "cancel"}, "admin"),
+    # Percent-encoded segments are decoded before the role is chosen (audit finding).
+    ("POST", "/api/v1/tasks/T001/%64ecision", {}, "approver"),
+    ("POST", "/api/v1/project/stat%65", {"action": "cancel"}, "admin"),
+    ("POST", "/api/v1/stages/production/%72elease", {}, "admin"),
+    ("POST", "/api/v1/stages/%70roduction/release", {}, "admin"),
+    ("POST", "/api/v1/deployment%73", {"environment": "prod"}, "admin"),
+    ("POST", "/api/v1/defects/1/%77aive", {}, "approver"),
+    # Skipping or removing a checkpoint is an approver's call; adding one is not.
+    ("POST", "/api/v1/tasks/T001/skip", {}, "approver"),
+    ("POST", "/api/v1/tasks/T001/approval-flag", {"required": False}, "approver"),
+    ("POST", "/api/v1/tasks/T001/approval-flag", {"required": "false"}, "approver"),
+    ("POST", "/api/v1/tasks/T001/approval-flag", {"required": True}, "operator"),
+    ("POST", "/api/v1/tasks/%2F/decision", {}, "admin"),
 ])
 def test_required_role(method, path, body, role):
     assert required_role(method, path, body) == role
@@ -109,6 +122,35 @@ def test_roles_limit_what_a_token_can_change(server, tokens):
     assert status == 200 and body == {"state": "completed"}
     status, body, _ = call(server, "GET", "/api/v1/events?type=approval.decided", token=tokens["viewer"])
     assert body["events"][-1]["actor"] == "approver-person"          # the token's person, not the client's claim
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/api/v1/tasks/T001/%64ecision", {"decision": "approve"}),
+    ("/api/v1/tasks/T001/%64%65cision", {"decision": "approve"}),
+    ("/api/v1/project/stat%65", {"action": "cancel"}),
+    ("/api/v1/stages/production/%72elease", {"exception_reason": "x"}),
+])
+def test_percent_encoded_routes_get_the_same_role_check(server, tokens, path, body):
+    status, reply, _ = call(server, "POST", path, token=tokens["operator"], body=body)
+    assert status == 403 and reply["error"]["code"] == "forbidden"
+
+
+@pytest.mark.parametrize("path", ["/api/v1/tasks/a%2Fb/decision", "/api/v1/tasks//decision",
+                                  "/api/v1/tasks/%00/retry", "/api/v1/tasks/../retry"])
+def test_malformed_segments_are_refused(server, tokens, path):
+    status, reply, _ = call(server, "POST", path, token=tokens["admin"], body={})
+    assert status == 400 and reply["error"]["code"] == "bad_path"
+
+
+def test_a_token_with_an_unknown_role_gets_no_access(server, seeded, tokens):
+    path = seeded / ".specify" / "orchestrator" / "api-tokens.json"
+    data = json.loads(path.read_text())
+    for t in data if isinstance(data, list) else data["tokens"]:
+        if t["actor"] == "viewer-person":
+            t["role"] = "superuser"
+    path.write_text(json.dumps(data))
+    status, body, _ = call(server, "GET", "/api/v1/overview", token=tokens["viewer"])
+    assert status == 403 and body["error"]["code"] == "forbidden"
 
 
 def test_revoked_token_stops_working_immediately(server, seeded, tokens):
@@ -276,6 +318,59 @@ def test_stream_needs_a_token_and_a_numeric_last_event_id(server, tokens):
     status, body, _ = call(server, "GET", "/api/v1/stream", token=tokens["viewer"],
                            headers={"Last-Event-ID": "abc"})
     assert status == 400 and body["error"]["code"] == "invalid_query"
+
+
+def _closed_by_server(sock, within: float) -> bool:
+    sock.settimeout(within)
+    try:
+        return sock.recv(1) == b""
+    except (socket.timeout, ConnectionResetError):
+        return False
+    finally:
+        sock.close()
+
+
+def test_a_silent_client_is_dropped_after_the_request_timeout(seeded, monkeypatch):
+    from sdlc_orchestrator import server as server_module
+    monkeypatch.setattr(server_module.Handler, "timeout", 0.3)
+    srv = _start(seeded)
+    try:
+        sock = socket.create_connection(("127.0.0.1", srv.server_address[1]), timeout=3)
+        sock.sendall(b"GET /api/v1/overview HTTP/1.1\r\n")        # ... and never finishes
+        assert _closed_by_server(sock, 3)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_connections_and_streams_are_capped(seeded, tokens):
+    srv = _start(seeded, max_connections=2, max_streams=1)
+    port = srv.server_address[1]
+    try:
+        stream = socket.create_connection(("127.0.0.1", port), timeout=3)
+        stream.sendall(f"GET /api/v1/stream HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                       f"Authorization: Bearer {tokens['viewer']}\r\n\r\n".encode())
+        assert b"200" in stream.recv(64)
+        status, body, _ = call(srv, "GET", "/api/v1/stream", token=tokens["viewer"])
+        assert status == 503 and body["error"]["code"] == "too_many_streams"
+        idle = socket.create_connection(("127.0.0.1", port), timeout=3)      # 2 of 2 in use
+        time.sleep(0.2)
+        refused = socket.create_connection(("127.0.0.1", port), timeout=3)   # over the cap
+        assert _closed_by_server(refused, 2)
+        idle.close()
+        stream.close()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:                                  # slots come back
+            try:
+                if call(srv, "GET", "/api/v1/overview", token=tokens["viewer"])[0] == 200:
+                    break
+            except (ConnectionError, http.client.HTTPException):
+                time.sleep(0.1)
+        else:
+            pytest.fail("connection slots were not released")
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_a_refused_body_is_never_parsed_as_the_next_request(server, tokens):

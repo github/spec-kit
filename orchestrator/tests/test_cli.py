@@ -68,3 +68,25 @@ def test_serve_refuses_no_auth_off_loopback(project, capsys):
     code, payload = _run(capsys, "serve", "--host", "0.0.0.0", "--port", "0", "--no-auth",
                          "--project", str(project))
     assert code == 2 and payload["error"]["code"] == "invalid_serve_options"
+
+
+def test_git_keeps_the_configuration_and_ignores_runtime_state(tmp_path):
+    import shutil
+    import subprocess
+    from sdlc_orchestrator.store import _OLD_GITIGNORE, ensure_runtime_dir
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    folder = tmp_path / ".specify" / "orchestrator"
+    folder.mkdir(parents=True)
+    (folder / ".gitignore").write_text(_OLD_GITIGNORE)              # written by an earlier release
+    ensure_runtime_dir(folder)
+    shared = ["registry.toml", "quality.toml", "environments.toml", "notifications.toml", ".gitignore"]
+    local = ["state.db", "api-tokens.json", "secrets/prod.env", "logs/exe_1.log", "inbox/a.jsonl"]
+    for rel in shared[:-1] + local:
+        (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+        (folder / rel).write_text("x")
+    out = subprocess.run(["git", "-C", str(tmp_path), "status", "--porcelain", "--untracked-files=all"],
+                         capture_output=True, text=True, check=True).stdout
+    tracked = sorted(line[3:].removeprefix(".specify/orchestrator/") for line in out.splitlines())
+    assert tracked == sorted(shared)

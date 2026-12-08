@@ -122,6 +122,21 @@ def test_result_is_discarded_when_task_is_cancelled_mid_run(env):
     assert next(t for t in engine.tasks(pid))["state"] == "cancelled"
 
 
+def test_command_agent_receives_reviewer_instructions(env, capsys):
+    from sdlc_orchestrator.domain import Decision
+    engine, pid, project = env
+    _register(engine, _cmd("import os; print('instr=' + os.environ['SDLC_INSTRUCTIONS'])"))
+    engine.add_task(pid, "T001", "build it", stage="implementation", skill="build")
+    engine.set_requires_approval(pid, "T001", True, "ana")
+    _dispatcher(engine, pid, project).run()
+    assert cli.main(["logs", "T001", "--project", str(project)]) == 0
+    assert json.loads(capsys.readouterr().out)["latest_log_tail"].strip() == "instr="
+    engine.decide(pid, "T001", Decision.REQUEST_CHANGES, "bo", "log every refusal")
+    _dispatcher(engine, pid, project).run()
+    assert cli.main(["logs", "T001", "--project", str(project)]) == 0
+    assert json.loads(capsys.readouterr().out)["latest_log_tail"].strip() == "instr=log every refusal"
+
+
 def test_work_uses_the_dispatcher_once_agents_are_registered(env, capsys):
     engine, pid, project = env
     manifest = project / ".specify" / "orchestrator" / "registry.toml"

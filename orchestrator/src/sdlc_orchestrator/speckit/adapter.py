@@ -12,10 +12,14 @@ from .tasks_import import parse_tasks
 
 # Orchestrator stage -> Spec Kit workflow ID. ``full_cycle`` is Spec Kit's
 # bundled specify -> plan -> tasks -> implement workflow with review gates;
-# ``task`` is the bridge workflow that runs one task.
+# ``plan`` is the bridge workflow that stops after tasks (the orchestrator
+# then runs each task); ``task`` is the bridge workflow that runs one task;
+# ``revise`` edits documents after a reviewer requested changes.
 DEFAULT_STAGE_WORKFLOWS: Mapping[str, str] = {
     "full_cycle": "speckit",
+    "plan": "orchestrated-plan",
     "task": "orchestrated-task",
+    "revise": "orchestrated-revise",
 }
 
 SUPPORTED_SPECKIT = ">=1.4,<2"

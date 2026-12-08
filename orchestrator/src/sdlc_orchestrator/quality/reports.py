@@ -11,7 +11,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import math
 import xml.etree.ElementTree as ET
+import xml.parsers.expat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -66,10 +68,25 @@ def fingerprint_of(project_root: Path, rel: str | None) -> tuple[int, int, str] 
     return st.st_mtime_ns, st.st_size, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+class _Doctype(Exception):
+    pass
+
+
+def _refuse(*_args: Any) -> None:
+    raise _Doctype
+
+
 def _xml(data: bytes, what: str) -> ET.Element:
-    head = data[:4096].lower()
-    if b"<!doctype" in head or b"<!entity" in data.lower():
-        raise ReportError(f"{what}: XML with a DOCTYPE or entities is refused")
+    # Ask expat itself: it decodes the document (UTF-16 included) and sees a
+    # DOCTYPE wherever it is, which a byte scan cannot.
+    probe = xml.parsers.expat.ParserCreate()
+    probe.StartDoctypeDeclHandler = probe.EntityDeclHandler = _refuse
+    try:
+        probe.Parse(data, True)
+    except _Doctype:
+        raise ReportError(f"{what}: XML with a DOCTYPE or entities is refused") from None
+    except xml.parsers.expat.ExpatError as exc:
+        raise ReportError(f"{what}: not valid XML ({exc})") from exc
     try:
         return ET.fromstring(data)
     except ET.ParseError as exc:
@@ -132,8 +149,15 @@ def parse_sarif(data: bytes) -> list[Finding]:
         raise ReportError(f"SARIF report: not valid JSON ({exc})") from exc
     if not isinstance(doc, dict) or not isinstance(doc.get("runs"), list):
         raise ReportError("SARIF report: no 'runs' array")
+    try:
+        return _sarif_findings(doc["runs"])
+    except (AttributeError, TypeError, ValueError, KeyError, IndexError) as exc:
+        raise ReportError(f"SARIF report: malformed result ({type(exc).__name__})") from exc
+
+
+def _sarif_findings(runs: list[Any]) -> list[Finding]:
     findings: dict[str, Finding] = {}
-    for run in doc["runs"]:
+    for run in runs:
         driver = ((run or {}).get("tool") or {}).get("driver") or {}
         rules = {r.get("id"): r for r in driver.get("rules") or [] if isinstance(r, dict)}
         for result in (run or {}).get("results") or []:
@@ -143,6 +167,8 @@ def parse_sarif(data: bytes) -> list[Finding]:
             rule = rules.get(rule_id, {})
             message = ((result.get("message") or {}).get("text")
                        or ((rule.get("shortDescription") or {}).get("text")) or rule_id)
+            if not isinstance(message, str):
+                raise TypeError("message text is not a string")
             loc = ((result.get("locations") or [{}])[0] or {}).get("physicalLocation") or {}
             uri = (loc.get("artifactLocation") or {}).get("uri")
             line = (loc.get("region") or {}).get("startLine")
@@ -165,9 +191,12 @@ def parse_coverage(data: bytes) -> float:
         if root.tag != "coverage" or rate is None:
             raise ReportError("coverage report: expected Cobertura <coverage line-rate=...>")
         try:
-            return round(float(rate) * 100, 2)
+            value = float(rate)
         except ValueError as exc:
             raise ReportError("coverage report: line-rate is not a number") from exc
+        if not math.isfinite(value) or not 0 <= value <= 1:
+            raise ReportError("coverage report: line-rate must be between 0 and 1")
+        return round(value * 100, 2)
     found = hit = 0
     for line in data.decode("utf-8", errors="replace").splitlines():
         if m := re.match(r"^LF:(\d+)$", line):
@@ -176,4 +205,6 @@ def parse_coverage(data: bytes) -> float:
             hit += int(m.group(1))
     if not found:
         raise ReportError("coverage report: neither Cobertura XML nor LCOV with LF/LH lines")
+    if hit > found:
+        raise ReportError("coverage report: more lines hit (LH) than found (LF)")
     return round(hit / found * 100, 2)

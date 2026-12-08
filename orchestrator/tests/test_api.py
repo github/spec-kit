@@ -97,7 +97,9 @@ def test_task_detail_shows_executions_validations_dependents_and_history(seeded)
         {"name": "unit tests", "passed": False, "details": "1 failed"}]
     seqs = [e["seq"] for e in t["history"]]
     assert seqs == sorted(seqs) and any(e["type"] == "task.state_changed" for e in t["history"])
-    assert all(e["subject"].endswith(t["id"]) or e["data"].get("task_id") == t["id"] for e in t["history"])
+    mine = {f"task:{t['id']}", f"execution:{ex['id']}"}
+    assert {e["subject"] for e in t["history"]} == mine          # the task and its executions, nothing else
+    assert {"execution.started", "execution.finished"} <= {e["type"] for e in t["history"]}
     with pytest.raises(ApiError) as err:
         api.task("T999")
     assert err.value.status == 404
@@ -108,7 +110,11 @@ def test_log_tail_never_reads_outside_the_project(seeded, project, tmp_path):
     (tmp_path / "secret.txt").write_text("secret", encoding="utf-8")
     assert api.log_tail("../secret.txt") is None
     (project / "run.log").write_text("x" * 50 + "END", encoding="utf-8")
-    assert api.log_tail("run.log", limit=3) == "END"
+    assert api.log_tail("run.log") is None                       # inside the project, but not a log folder
+    logs = project / ".specify" / "orchestrator" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "run.log").write_text("x" * 50 + "END", encoding="utf-8")
+    assert api.log_tail(".specify/orchestrator/logs/run.log", limit=3) == "END"
 
 
 def test_events_filter_by_type_and_text_and_page_both_ways(seeded):
@@ -182,3 +188,22 @@ def test_active_agents_counts_running_executions_even_for_unregistered_agents(se
     engine.add_task(pid, "T005", "Task T005", stage="implementation")
     engine.claim(pid, "copilot", task_ref="T005")                 # copilot never ran registry-sync
     assert api.overview()["kpis"]["active_agents"] == 1
+
+
+def test_log_tail_refuses_symlinks_and_paths_outside_the_log_folders(tmp_path):
+    from sdlc_orchestrator.api import read_log_tail
+    logs = tmp_path / ".specify" / "orchestrator" / "logs"
+    runs = tmp_path / ".specify" / "workflows" / "runs" / "r1"
+    secrets = tmp_path / ".specify" / "orchestrator" / "secrets"
+    for d in (logs, runs, secrets):
+        d.mkdir(parents=True)
+    (secrets / "prod.env").write_text("DATABASE_URL=postgres://secret\n")
+    (logs / "exe_1.log").write_text("built ok\n")
+    assert read_log_tail(tmp_path, ".specify/orchestrator/logs/exe_1.log") == "built ok\n"
+    (runs / "log.jsonl").symlink_to(secrets / "prod.env")              # an agent swaps its run log
+    assert read_log_tail(tmp_path, ".specify/workflows/runs/r1/log.jsonl") is None
+    (tmp_path / ".specify" / "workflows" / "runs" / "r2").symlink_to(secrets)   # or links the folder
+    assert read_log_tail(tmp_path, ".specify/workflows/runs/r2/prod.env") is None
+    assert read_log_tail(tmp_path, ".specify/orchestrator/secrets/prod.env") is None
+    assert read_log_tail(tmp_path, ".specify/orchestrator/logs/../secrets/prod.env") is None
+    assert read_log_tail(tmp_path, None) is None

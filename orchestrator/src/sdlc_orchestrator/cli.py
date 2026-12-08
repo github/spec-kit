@@ -13,6 +13,7 @@ Phase 3 (agents): registry-sync, agents, skills, agent, logs.
 Phase 4 (dashboard): serve, token.
 Phase 5 (quality): quality sync|run|status|plan, defects, defect waive.
 Phase 6 (delivery): env, build, builds, deploy, rollback, ci.
+Phase 7 (intake): start, impact; doctor, backup, notify.
 Run ``sdlc <command> --help`` for each.
 
 Exit status: 0 on success, 2 on an expected error (JSON ``error`` object on
@@ -31,6 +32,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .domain import STAGES, Decision, OrchestratorError, ProjectState, TaskState
+from .notify import NotifyConfigError
 from .engine import Orchestrator
 from .delivery import DeliveryConfigError
 from .quality import QualityConfigError
@@ -163,6 +165,50 @@ def _cmd_work(args, adapter):
     return _engine(args, adapter, go)
 
 
+# -- Phase 7: requirements intake and change impact -----------------------------
+
+def _cmd_start(args, adapter):
+    from . import intake
+    text = args.requirements
+    if args.file:
+        if text:
+            raise OrchestratorError("invalid_start", "Give requirements as text or --file, not both.")
+        text = Path(args.file).read_text(encoding="utf-8")
+    return _engine(args, adapter, lambda e, root: intake.start(
+        e, adapter, root, e.ensure_project(root, actor=args.actor), actor=args.actor, requirements=text,
+        feature=args.feature, integration=args.integration))
+
+
+def _cmd_impact(args, adapter):
+    from . import intake
+    if args.action == "list":
+        return _engine(args, adapter, lambda e, root: intake.impacts(e, _pid(e, root), args.feature))
+    if not args.actor:
+        raise OrchestratorError("actor_required", "impact check needs --actor.")
+    return _engine(args, adapter, lambda e, root: intake.analyze_changes(
+        e, adapter, root, _pid(e, root), actor=args.actor, feature=args.feature))
+
+
+def _cmd_notify(args, adapter):
+    from . import notify
+    if args.action == "status":
+        return _engine(args, adapter, lambda e, root: notify.status(e, _pid(e, root)))
+    if args.watch:
+        return _engine(args, adapter, lambda e, root: notify.watch(e, root, _pid(e, root), interval=args.interval)
+                       or {"stopped": True})
+    return _engine(args, adapter, lambda e, root: notify.deliver(e, root, _pid(e, root)))
+
+
+def _cmd_doctor(args, adapter):
+    from . import ops
+    return _engine(args, adapter, lambda e, root: ops.doctor(e, root, _pid(e, root)))
+
+
+def _cmd_backup(args, adapter):
+    from . import ops
+    return _engine(args, adapter, lambda e, root: ops.backup(e.store, Path(args.to)))
+
+
 def _cmd_registry_sync(args, adapter):
     from . import registry
     from .assignment import sync_registry
@@ -196,13 +242,8 @@ def _cmd_logs(args, adapter):
         for row in rows:
             validations[row["id"]] = e._all("SELECT name, passed, details FROM validation"
                                             " WHERE execution_id = ? ORDER BY id", (row["id"],))
-        latest_log = None
-        if rows and rows[-1]["log_path"]:
-            path = (root / rows[-1]["log_path"]).resolve()
-            if path.is_relative_to(root) and path.is_file():
-                with open(path, "rb") as fh:
-                    fh.seek(max(0, path.stat().st_size - args.tail_bytes))
-                    latest_log = fh.read().decode("utf-8", errors="replace")
+        from .api import read_log_tail
+        latest_log = read_log_tail(root, rows[-1]["log_path"], args.tail_bytes) if rows else None
         return {"task": task["external_ref"], "state": task["state"], "reason": task["reason"],
                 "executions": [{**r, "validations": validations[r["id"]]} for r in rows],
                 "latest_log_tail": latest_log}
@@ -220,7 +261,8 @@ def _cmd_skip(args, adapter):
 
 
 def _cmd_retry(args, adapter):
-    return _engine(args, adapter, lambda e, root: e.retry(_pid(e, root), args.task, args.actor)
+    return _engine(args, adapter, lambda e, root: e.retry(_pid(e, root), args.task, args.actor,
+                                                          instructions=args.instructions)
                    or {"restarted": args.task})
 
 
@@ -459,7 +501,9 @@ def build_parser() -> argparse.ArgumentParser:
         p = add(name, func, text, actor=True)
         p.add_argument("task")
         p.add_argument("--reason", required=True)
-    add("retry", _cmd_retry, "Restart a failed, skipped or cancelled task.", actor=True).add_argument("task")
+    rt = add("retry", _cmd_retry, "Restart a failed, skipped or cancelled task.", actor=True)
+    rt.add_argument("task")
+    rt.add_argument("--instructions", help="Additional instructions passed to the agent on the next attempt")
     flag = add("flag-approval", _cmd_flag, "Require approval for a task (for example a critical change).", actor=True)
     flag.add_argument("task")
     flag.add_argument("--off", action="store_true")
@@ -522,6 +566,25 @@ def build_parser() -> argparse.ArgumentParser:
     cg.add_argument("action", choices=["generate"])
     cg.add_argument("--force", action="store_true", help="Replace a workflow that sdlc did not generate")
 
+    st = add("start", _cmd_start, "Plan requirements into a feature with approval checkpoints and tasks.",
+             actor=True)
+    st.add_argument("requirements", nargs="?", help="What to build, in plain language")
+    st.add_argument("--file", help="Read the requirements from this file")
+    st.add_argument("--feature", help="Adopt a feature already planned under specs/ instead")
+    st.add_argument("--integration", default="auto")
+    im = add("impact", _cmd_impact, "Check approved documents for changes and record what they affect.")
+    im.add_argument("action", nargs="?", default="check", choices=["check", "list"])
+    im.add_argument("--feature")
+    im.add_argument("--actor", help="Who is checking (required for check)")
+
+    nt = add("notify", _cmd_notify, "Send outbox events to the webhooks in notifications.toml.")
+    nt.add_argument("action", nargs="?", default="send", choices=["send", "status"])
+    nt.add_argument("--watch", action="store_true", help="Keep sending until interrupted")
+    nt.add_argument("--interval", type=float, default=5.0)
+    add("doctor", _cmd_doctor, "Check this installation: database, audit chain, bridge, config, secrets.")
+    add("backup", _cmd_backup, "Write a consistent, verified copy of the state database.") \
+        .add_argument("--to", required=True, help="New file to write (never overwritten)")
+
     srv = add("serve", _cmd_serve, "Serve the API, live event stream and dashboard.")
     srv.add_argument("--host", default="127.0.0.1")
     srv.add_argument("--port", type=int, default=8765)
@@ -563,6 +626,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except QualityConfigError as exc:
         _emit({"error": {"code": "invalid_quality_config", "message": str(exc), "retryable": False,
                          "details": {"problems": exc.problems}}})
+        return 2
+    except NotifyConfigError as exc:
+        _emit({"error": {"code": "invalid_notifications_config", "message": str(exc), "retryable": False,
+                         "details": {"problems": exc.problems}}})
+        return 2
+    except FileExistsError as exc:
+        _emit({"error": {"code": "file_exists", "message": str(exc), "retryable": False, "details": {}}})
         return 2
     except RegistryError as exc:
         _emit({"error": {"code": "invalid_registry", "message": str(exc), "retryable": False,

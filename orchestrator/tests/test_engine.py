@@ -181,6 +181,7 @@ def test_approval_checkpoint(env):
     engine.set_requires_approval(pid, "T001", True, "ana")
     claim, state = _complete(engine, pid)
     assert state is TaskState.AWAITING_APPROVAL
+    assert claim.instructions == ""
 
     with pytest.raises(OrchestratorError) as err:
         engine.decide(pid, "T001", Decision.REJECT, "ana")
@@ -191,12 +192,32 @@ def test_approval_checkpoint(env):
     assert engine.decide(pid, "T001", Decision.REQUEST_CHANGES, "ana", "use scoped tokens") is TaskState.READY
     claim, state = _complete(engine, pid)
     assert state is TaskState.AWAITING_APPROVAL
+    assert claim.instructions == "use scoped tokens"          # the next attempt carries the instructions
     assert engine.decide(pid, "T001", Decision.APPROVE, "ana") is TaskState.COMPLETED
     decided = engine.db.execute("SELECT decision, decided_by FROM approval ORDER BY id").fetchall()
     assert decided == [("request_changes", "ana"), ("approve", "ana")]
     with pytest.raises(OrchestratorError) as err:
         engine.decide(pid, "T001", Decision.APPROVE, "ana")
     assert err.value.code == "not_awaiting_approval"
+
+
+def test_instructions_only_follow_a_request_for_changes(env):
+    engine, pid = env
+    _release_impl(engine, pid)
+    engine.add_task(pid, "T001", "auth middleware", stage="implementation")
+    engine.set_requires_approval(pid, "T001", True, "ana")
+    _complete(engine, pid)
+    engine.decide(pid, "T001", Decision.REJECT, "ana", "wrong approach entirely")
+    engine.retry(pid, "T001", "ana")
+    claim, _ = _complete(engine, pid)
+    assert claim.instructions == ""                           # a rejection is not an instruction
+    engine.decide(pid, "T001", Decision.REQUEST_CHANGES, "ana", "add rate limits")
+    claim, _ = _complete(engine, pid)
+    assert claim.instructions == "add rate limits"
+    engine.decide(pid, "T001", Decision.REJECT, "ana", "still wrong")
+    engine.retry(pid, "T001", "ana", instructions="  start from the RFC  ")
+    claim, _ = _complete(engine, pid)
+    assert claim.instructions == "start from the RFC"         # given on restart
 
 
 def test_approval_stages_default_to_checkpoints(env):

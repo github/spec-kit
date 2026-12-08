@@ -15,6 +15,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from ..envsafe import safe_environ
 from ..ports import AdapterError, RunOutcome, RunStatus
 
 _STATUS = {
@@ -46,7 +47,7 @@ class SpecifyCli:
 
     def call(self, project_root: Path, args: Sequence[str]) -> tuple[int, str, str]:
         argv = [self._resolve(), *args]
-        env = None if self.env is None else {**os.environ, **self.env}
+        env = safe_environ(self.env)
         try:
             proc = subprocess.run(
                 argv, cwd=str(project_root), capture_output=True, text=True,

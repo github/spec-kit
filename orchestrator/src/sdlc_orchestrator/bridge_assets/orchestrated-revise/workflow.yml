@@ -1,0 +1,41 @@
+schema_version: "1.0"
+workflow:
+  id: "orchestrated-revise"
+  name: "Orchestrated document revision"
+  version: "0.1.0"
+  author: "sdlc-orchestrator"
+  description: >-
+    Revises specification or planning documents in place after a reviewer
+    requested changes at an SDLC orchestrator approval checkpoint. The
+    orchestrator checks the documents again afterwards and asks for approval
+    again; this workflow only edits.
+
+requires:
+  speckit_version: ">=1.4.0"
+
+inputs:
+  documents:
+    type: string
+    required: true
+    prompt: "Space-separated project-relative paths of the documents to revise"
+  instructions:
+    type: string
+    required: true
+    prompt: "The reviewer's instructions"
+  integration:
+    type: string
+    default: "auto"
+    prompt: "Integration to use ('auto' uses the project's initialized integration)"
+
+steps:
+  - id: revise
+    type: prompt
+    integration: "{{ inputs.integration }}"
+    timeout: 3600
+    prompt: >-
+      A reviewer asked for changes to these Spec-Driven Development documents:
+      {{ inputs.documents }}. Revise those files in place to address the
+      reviewer's instructions below. Keep each document's structure and
+      headings. Resolve a [NEEDS CLARIFICATION] marker only where the
+      instructions answer it. Do not create, edit or delete any other file,
+      and do not start implementation. Reviewer instructions: {{ inputs.instructions }}

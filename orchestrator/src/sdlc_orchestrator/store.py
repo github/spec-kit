@@ -330,6 +330,63 @@ _MIGRATIONS: tuple[str, ...] = (
         PRIMARY KEY (project_id, environment, name)
     );
     """,
+    # 6: requirements intake, document checkpoints, change impact, reviewer instructions
+    """
+    ALTER TABLE task ADD COLUMN instructions TEXT;
+    CREATE TABLE intake (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES project(id),
+        requirements TEXT NOT NULL,
+        requirements_sha256 TEXT NOT NULL,
+        feature TEXT,
+        run_id TEXT,
+        status TEXT NOT NULL,            -- running | planned | failed
+        problem TEXT,
+        actor TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        finished_at TEXT
+    );
+    CREATE TABLE checkpoint (
+        task_id TEXT PRIMARY KEY REFERENCES task(id),
+        project_id TEXT NOT NULL REFERENCES project(id),
+        intake_id TEXT REFERENCES intake(id),
+        feature TEXT NOT NULL,
+        kind TEXT NOT NULL,              -- requirements | specification | ux | architecture | planning
+        documents_json TEXT NOT NULL,    -- feature-relative paths it covers
+        baseline_json TEXT,              -- {path: sha256} when last validated
+        supersedes TEXT REFERENCES task(id),
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX checkpoint_feature ON checkpoint(project_id, feature, kind);
+    CREATE TABLE impact (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES project(id),
+        feature TEXT NOT NULL,
+        checkpoint_task_id TEXT NOT NULL REFERENCES task(id),
+        reapproval_task_id TEXT REFERENCES task(id),
+        changed_json TEXT NOT NULL,
+        affected_json TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        detected_at TEXT NOT NULL
+    );
+    CREATE INDEX impact_feature ON impact(project_id, feature, detected_at);
+    CREATE TABLE webhook_cursor (
+        project_id TEXT NOT NULL REFERENCES project(id),
+        name TEXT NOT NULL,
+        last_seq INTEGER NOT NULL,
+        failures INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT,
+        last_error TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (project_id, name)
+    );
+    -- performance: per-subject history, readiness and audit lookups at 10k+ tasks
+    CREATE INDEX outbox_subject ON outbox(project_id, subject, seq);
+    CREATE INDEX outbox_project ON outbox(project_id, seq);
+    CREATE INDEX execution_task ON execution(task_id, attempt);
+    CREATE INDEX validation_execution ON validation(execution_id);
+    CREATE INDEX approval_task ON approval(task_id, id);
+    """,
 )
 
 
@@ -349,13 +406,18 @@ class ArtifactChanges:
         return bool(self.added or self.changed or self.removed)
 
 
+_OLD_GITIGNORE = "# Created by sdlc-orchestrator: local runtime state\n*\n"
+GITIGNORE = ("# Created by sdlc-orchestrator. State, logs, inbox, token hashes and secrets are local;\n"
+             "# the *.toml configuration (registry, quality, environments, notifications) is shared.\n"
+             "*\n!.gitignore\n!*.toml\n")
+
+
 def ensure_runtime_dir(directory: Path) -> Path:
-    """Create the orchestrator's directory, ignored by git: state, logs, inbox and
-    token hashes are local runtime data."""
+    """Create the orchestrator's directory, with a .gitignore that keeps only configuration."""
     directory.mkdir(parents=True, exist_ok=True)
     ignore = directory / ".gitignore"
-    if not ignore.exists():
-        ignore.write_text("# Created by sdlc-orchestrator: local runtime state\n*\n", encoding="utf-8")
+    if not ignore.exists() or ignore.read_text(encoding="utf-8") == _OLD_GITIGNORE:
+        ignore.write_text(GITIGNORE, encoding="utf-8")
     return directory
 
 

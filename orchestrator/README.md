@@ -18,7 +18,9 @@ Because of this boundary, upstream Spec Kit changes merge into the fork without
 touching this directory. Supporting another specification framework means
 writing another `SpecProvider` adapter.
 
-## Status: Phases 1–6 of 7
+## Status: Phases 1–7 complete
+
+The validation report for Phase 7 is [VALIDATION.md](VALIDATION.md).
 
 Phase 1 covers the Spec Kit adapter and artifact management:
 
@@ -155,8 +157,8 @@ sdlc audit-verify
     latest log tail.
 
 Tasks running in parallel share the working tree, so use `--parallel` above 1
-only for tasks that touch different files. Per-task git worktrees are planned
-for Phase 7.
+only for tasks that touch different files. Per-task git worktrees are not
+provided (see "Known limits" in [VALIDATION.md](VALIDATION.md)).
 
 ```sh
 sdlc registry-sync --actor ana     # discover + registry.toml, health checks
@@ -411,12 +413,148 @@ sdlc env health
 sdlc ci generate
 ```
 
+## Phase 7: requirements intake, change impact, hardening and operations
+
+**From requirements to an approved plan.** `sdlc start "what to build" --actor ana`:
+
+1. Installs or updates the bridge. Installed workflows from an older release
+   are replaced, not left stale.
+2. Runs the `orchestrated-plan` bridge workflow: specify, then plan, then
+   tasks, stopping before implementation.
+3. Opens one approval checkpoint per document stage: requirements (`REQ-001`),
+   specification (`SPEC-001`), UI/UX (`UX-001`), architecture (`ARCH-001`) and
+   development plan (`PLAN-001`).
+4. Loads `tasks.md` as implementation tasks and releases the requirements
+   stage.
+
+`--file` reads the requirements from a file. `--feature 001-x` adopts a
+feature planned directly with Spec Kit, or one whose planning run was
+interrupted and then resumed with `specify workflow resume`.
+
+Checkpoints are run by the worker like any task. Instead of an agent, the
+documents are the evidence:
+
+| Checkpoint | Documents | Checked |
+|---|---|---|
+| requirements | `spec.md` | present, no `[NEEDS CLARIFICATION`, numbered `FR-###` requirements |
+| specification | `spec.md`, `checklists/*` | no open clarifications, every checklist item ticked |
+| UI/UX | `spec.md` | a User Scenarios / User Stories section |
+| architecture | `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/*` | present, no open clarifications |
+| development plan | `tasks.md` | parses into at least one task, no dependency cycle |
+
+A draft with open questions fails, and its problem text names each one. It
+never reaches a person for approval.
+
+**Instructions to agents.** A reviewer has two ways to give an agent
+instructions for its next attempt:
+
+- *Request changes* with a comment: on the dashboard or with
+  `sdlc decide --decision request_changes`.
+- *Restart* with instructions: `sdlc retry T012 --instructions "..."`, or
+  Restart on the dashboard.
+
+How the instructions reach the agent:
+
+- **Code tasks:** an `instructions` input to `orchestrated-task`, and
+  `SDLC_INSTRUCTIONS` for command agents.
+- **Checkpoints:** the agent revises the documents in place through the
+  `orchestrated-revise` bridge workflow, and they are checked again.
+
+A revision that changes nothing fails.
+
+**Change impact.** `sdlc impact --actor ana` compares documents against the
+versions that were approved. When an approved document has changed, it:
+
+- records the impact: changed documents, later approval checkpoints, the
+  feature's tasks (completed ones flagged for re-verification), quality checks
+  of the affected stages, and live or pending deployments;
+- emits `impact.detected`;
+- opens a re-approval checkpoint (`REQ-001.r2`), which holds back stages not
+  yet released.
+
+Documents edited while their checkpoint is waiting for approval are reported
+too. `sdlc impact list` and the dashboard overview show the impact history.
+
+**Notifications.** `notifications.toml` sends outbox events to webhooks:
+
+```toml
+[webhooks.approvals]
+url_secret = "APPROVALS_URL"          # value in .specify/orchestrator/secrets/notifications.env
+signing_secret = "APPROVALS_KEY"      # X-SDLC-Signature: sha256=HMAC(body)
+events = ["approval.requested", "deployment.*", "impact.detected"]
+```
+
+How delivery works:
+
+- `sdlc notify --watch` delivers at least once, in order per webhook, with
+  backoff from 1 minute up to 1 hour.
+- `X-SDLC-Delivery` carries the event id, so receivers can de-duplicate.
+- A new webhook starts at the current end of the outbox; it is not sent the
+  event history.
+- Redirects are not followed, and plain http is allowed only to loopback.
+
+**Operations.**
+
+- `sdlc doctor` checks the database (integrity, schema), the audit chain,
+  Spec Kit and the bridge versions, every configuration file, secret file
+  permissions, `.gitignore`, expired leases, running deployments, stuck
+  planning runs, failing webhooks and API tokens. It exits 3 on errors.
+- `sdlc backup --to FILE` writes a consistent online copy of the state
+  database through SQLite's backup API, checks its integrity and makes it
+  private. It never overwrites an existing file.
+- The orchestrator's `.gitignore` now keeps the `*.toml` configuration in
+  version control; it still ignores state, logs, tokens and secrets.
+
+**Security fixes** from the Phase 7 audit, each with a regression test that
+fails without the fix:
+
+- Percent-encoded path segments (`/tasks/T1/%64ecision`) no longer skip the
+  role check: authorization and routing use the same decoded route.
+- Skipping a task and removing an approval checkpoint need the approver role.
+- `SDLC_<ENV>_*` secrets no longer reach agents, validators, quality checks,
+  builds or `specify`.
+- `deploy execute` refuses to run if the artifact, environment configuration,
+  infrastructure files or migrations changed after the request was approved.
+  Applied migrations record the approved hash.
+- Malformed SARIF is a report error instead of crashing the worker.
+- XML with a DOCTYPE is refused even when encoded in UTF-16 or placed after
+  4 KB of comments.
+- Coverage must be a finite value from 0 to 1, and LCOV may not hit more
+  lines than it found.
+- Logs are read only from the log folders, never through a symlink.
+- Request timeouts, plus caps on connections (64) and live streams (16).
+- A tokens file with an unknown role gives no access instead of a 500 error.
+
+**Performance.** Readiness is recomputed with a worklist, a dependency cycle
+is checked once per import, and indexes cover task history and lookups. With
+10,000 tasks:
+
+- task import: 53 s → 0.85 s;
+- claim and finish: 84 ms → 38 ms;
+- task detail: 94 ms → 53 ms.
+
+Task history is now complete: it is read from an index instead of scanning at
+most 20,000 events. The figures are in [VALIDATION.md](VALIDATION.md).
+
+```sh
+sdlc start "A todo app where users sign in with email" --actor ana
+sdlc work                                   # checks REQ-001
+sdlc retry REQ-001 --instructions "Magic link sign-in" --actor ana
+sdlc decide REQ-001 --decision approve --actor rita
+sdlc release specification --actor rita
+sdlc impact --actor ana                     # after documents change
+sdlc notify --watch
+sdlc doctor
+sdlc backup --to backups/state-2026-12-08.db
+```
+
 ## Use
 
 ```sh
 pip install -e orchestrator          # needs the `specify` CLI on PATH
 cd path/to/spec-kit-project
-sdlc install-bridge                  # adds the workflow and step via specify
+sdlc start "what to build" --actor ana   # plan, checkpoints, tasks (Phase 7)
+sdlc install-bridge                  # adds the workflows and step via specify
 sdlc features
 sdlc scan-artifacts 001-my-feature   # records document versions
 sdlc import-tasks 001-my-feature     # tasks, dependencies, parse issues
@@ -438,5 +576,7 @@ From the repository root:
 ```
 
 The integration tests initialize a real Spec Kit project with the `specify`
-CLI from this checkout, install the bridge, and run the `orchestrated-task`
-workflow end to end.
+CLI from this checkout, install the bridge, and run the bridge workflows end
+to end. A scripted stand-in for the coding agent (`tests/integration/fake_agent.py`,
+on PATH as `claude`) writes the documents, so `sdlc start`, checkpoint
+revisions and change impact run through Spec Kit's real workflow engine.

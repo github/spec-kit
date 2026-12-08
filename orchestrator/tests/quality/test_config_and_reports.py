@@ -82,6 +82,9 @@ def test_junit_counts_come_from_cases_not_header_attributes():
     b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "aaaa">]><testsuite>&a;</testsuite>',
     b"<testsuite><testcase",
     b"<html/>",
+    # Audit findings: a DOCTYPE in UTF-16, or after 4 KB of comments, is still refused.
+    '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x [<!ENTITY a "aa">]><testsuite>&a;</testsuite>'.encode("utf-16"),
+    b"<?xml version='1.0'?>" + b"<!--" + b"x" * 5000 + b"-->" + b'<!DOCTYPE x [<!ENTITY a "aa">]><testsuite>&a;</testsuite>',
 ])
 def test_unsafe_or_wrong_junit_is_refused(data):
     with pytest.raises(ReportError):
@@ -105,6 +108,20 @@ def test_sarif_severity_from_security_score_then_level():
         ("sqli", "critical"), ("style", "low"), ("weak", "high"), ("xss", "medium")]
 
 
+@pytest.mark.parametrize("result", [
+    {"message": "plain string"},
+    {"ruleId": "r", "message": {"text": 42}},
+    {"ruleId": "r", "message": {"text": "m"}, "partialFingerprints": ["a"]},
+    {"ruleId": "r", "message": {"text": "m"}, "locations": ["nowhere"]},
+    {"ruleId": "r", "message": {"text": "m"}, "properties": ["x"]},
+])
+def test_malformed_sarif_is_a_report_error_not_a_crash(result):
+    with pytest.raises(ReportError):
+        parse_sarif(_sarif(result))
+    with pytest.raises(ReportError):
+        parse_sarif(json.dumps({"runs": [["not", "a", "run"]]}).encode())
+
+
 def test_sarif_fingerprint_survives_line_moves_when_tool_gives_one():
     def one(line):
         return parse_sarif(_sarif({"ruleId": "r", "message": {"text": "m"}, "partialFingerprints": {"h": "abc"},
@@ -118,6 +135,11 @@ def test_coverage_from_cobertura_and_lcov():
     assert parse_coverage(b"TN:\nSF:a.js\nLF:10\nLH:5\nend_of_record\nSF:b.js\nLF:10\nLH:10\n") == 75.0
     with pytest.raises(ReportError):
         parse_coverage(b"nothing useful")
+    for bad in (b"inf", b"nan", b"5", b"-0.1"):              # must be a finite fraction
+        with pytest.raises(ReportError):
+            parse_coverage(b'<coverage line-rate="' + bad + b'"/>')
+    with pytest.raises(ReportError):
+        parse_coverage(b"SF:a.js\nLF:10\nLH:11\n")
 
 
 def test_reports_must_stay_inside_the_project(project, tmp_path):

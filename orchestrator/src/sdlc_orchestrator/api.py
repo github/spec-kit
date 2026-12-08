@@ -9,6 +9,8 @@ stored or hand-maintained.
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -182,9 +184,9 @@ class Api:
         approvals = self.engine._all(
             "SELECT requested_at, decision, decided_by, comment, decided_at FROM approval"
             " WHERE task_id = ? ORDER BY id", (row["id"],))
-        mine = lambda e: e["subject"] == f"task:{row['id']}" or e["data"].get("task_id") == row["id"]
-        history, _ = self._scan(mine, limit=200, newest_first=True)   # most recent 200, shown oldest first
-        history.reverse()
+        # Every event about a task is on the task or one of its executions: most recent 200, oldest first.
+        history = self.engine.subject_events(
+            self.pid, [f"task:{row['id']}", *(f"execution:{x['id']}" for x in executions)], limit=200)
         return {
             **view,
             "dependents": sorted((t["ref"] for t in all_tasks.values() if view["ref"] in t["depends_on"]),
@@ -197,14 +199,7 @@ class Api:
         }
 
     def log_tail(self, rel: str | None, limit: int = 8000) -> str | None:
-        if not rel:
-            return None
-        path = (self.root / rel).resolve()
-        if not path.is_relative_to(self.root.resolve()) or not path.is_file():
-            return None
-        with open(path, "rb") as fh:
-            fh.seek(max(0, path.stat().st_size - limit))
-            return fh.read().decode("utf-8", errors="replace")
+        return read_log_tail(self.root, rel, limit)
 
     def agents(self) -> list[dict[str, Any]]:
         return agent_report(self.engine, self.pid)
@@ -262,12 +257,22 @@ class Api:
             raise ApiError(404, "deployment_not_found", f"No deployment {deployment_id!r}.")
         dep = found[0]
         build = next(iter(delivery.builds(self.engine, self.pid, 1, build_id=dep["build_id"])), None)
-        history = [e for e in self.events(query=deployment_id, limit=100)["events"]
-                   if e["subject"] == f"deployment:{deployment_id}"]
+        history = self.engine.subject_events(self.pid, [f"deployment:{deployment_id}"], limit=100)
         return {**dep, "build": build, "log_tail": self.log_tail(dep["log_path"]), "history": history}
 
     def builds(self) -> list[dict[str, Any]]:
         return delivery.builds(self.engine, self.pid)
+
+    def intakes(self) -> list[dict[str, Any]]:
+        from . import intake
+        return intake.intakes(self.engine, self.pid)
+
+    def impacts(self, filters: Mapping[str, str]) -> list[dict[str, Any]]:
+        from . import intake
+        unknown = set(filters) - {"feature"}
+        if unknown:
+            raise ApiError(400, "invalid_query", f"Unknown filter(s): {sorted(unknown)}.")
+        return intake.impacts(self.engine, self.pid, filters.get("feature"))
 
     def events(self, *, after: int = 0, limit: int = 100, type_: str | None = None,
                query: str | None = None, newest_first: bool = False) -> dict[str, Any]:
@@ -325,7 +330,7 @@ class Api:
             "decision": lambda: {"state": e.decide(pid, ref, _decision(text("decision", True)), actor,
                                                    text("comment")).value},
             "skip": lambda: e.skip(pid, ref, actor, text("reason", True)),
-            "retry": lambda: e.retry(pid, ref, actor),
+            "retry": lambda: e.retry(pid, ref, actor, instructions=text("instructions")),
             "cancel": lambda: e.cancel(pid, ref, actor, text("reason", True)),
             "approval-flag": lambda: e.set_requires_approval(pid, ref, _bool(body.get("required")), actor),
             "release": lambda: {"exception_for": e.release_stage(pid, ref, actor,
@@ -351,6 +356,29 @@ class Api:
             status = 404 if exc.code.endswith("not_found") else 409
             raise ApiError(status, exc.code, str(exc)) from exc
         return result if isinstance(result, dict) else {"ok": True}
+
+
+# Logs are only ever read from these folders, and never through a symlink: an
+# agent that swaps its run log for a link to the secrets folder gets nothing.
+LOG_ROOTS = (Path(".specify") / "orchestrator" / "logs", Path(".specify") / "workflows" / "runs")
+
+
+def read_log_tail(root: Path, rel: str | None, limit: int = 8000) -> str | None:
+    if not rel:
+        return None
+    root = Path(root).resolve()
+    candidate = root / rel
+    if not any(candidate.resolve().is_relative_to(root / base) for base in LOG_ROOTS):
+        return None
+    try:                                               # and the file itself must not be a link
+        fd = os.open(candidate, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        fh.seek(max(0, os.fstat(fd).st_size - limit))
+        return fh.read().decode("utf-8", errors="replace")
 
 
 def _decision(value: str) -> Decision:
