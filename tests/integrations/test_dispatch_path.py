@@ -400,6 +400,50 @@ def test_docker_plugin_probe_and_dispatch_share_search_environment(tmp_path, mon
     assert result["stdout"] == "run:" + expected
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX execvpe with an empty PATH")
+def test_docker_plugin_empty_path_bare_override_probes_local_docker(tmp_path, monkeypatch):
+    from specify_cli.integrations.docker_agent import DockerAgentIntegration
+
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    docker = caller / "docker"
+    docker.write_text(
+        '#!/bin/sh\n'
+        'if [ "$1" = agent ] && [ "$2" = version ]; then exit 0; fi\n'
+        'if [ "$1" = agent ] && [ "$2" = run ]; then printf plugin; exit 0; fi\n'
+        'printf "unexpected:%s" "$1"; exit 1\n',
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    monkeypatch.chdir(caller)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("SPECKIT_INTEGRATION_DOCKER_AGENT_EXECUTABLE", "docker")
+
+    result = DockerAgentIntegration().dispatch_command(
+        "plan", project_root=caller, stream=False, integration_args=["agent.yaml"]
+    )
+    assert result["exit_code"] == 0
+    assert result["stdout"] == "plugin"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX execvpe with an empty PATH")
+def test_docker_plugin_empty_path_bare_override_without_plugin_returns_none(tmp_path, monkeypatch):
+    from specify_cli._utils import docker_agent_command
+    from specify_cli.integrations._context import integration_dispatch
+
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    docker = caller / "docker"
+    docker.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    docker.chmod(0o755)
+    monkeypatch.chdir(caller)
+    monkeypatch.setenv("PATH", "")
+
+    with integration_dispatch():
+        assert docker_agent_command("docker") is None
+        assert docker_agent_command("./missing/docker") is None
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX PATH separator in directory name")
 def test_path_separator_in_caller_never_selects_decoy(tmp_path, monkeypatch):
     parent = tmp_path / "work"

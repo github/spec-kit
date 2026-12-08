@@ -132,6 +132,104 @@ class TestPruneEmptyParents:
         assert outside.is_dir()
         assert root.is_dir()
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows pins directories against rename")
+    @pytest.mark.parametrize("replacement", ["symlink", "directory"])
+    def test_preserves_replaced_root_during_helper_creation(self, tmp_path, monkeypatch, replacement):
+        from specify_cli.file_helper import FileHelper
+
+        root = tmp_path / "project"
+        (root / "a" / "b").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        (outside / "a" / "b").mkdir(parents=True)
+        retained = tmp_path / "retained"
+        original_init = FileHelper.__post_init__
+        swapped = False
+
+        def swap_root(self):
+            nonlocal swapped
+            if Path(self.root) == root and not swapped:
+                root.rename(retained)
+                if replacement == "symlink":
+                    root.symlink_to(outside, target_is_directory=True)
+                else:
+                    root.mkdir()
+                    (root / "a" / "b").mkdir(parents=True)
+                swapped = True
+            original_init(self)
+
+        monkeypatch.setattr(FileHelper, "__post_init__", swap_root)
+        _prune_empty_parents(root, root / "a" / "b", set())
+
+        assert swapped
+        assert (retained / "a" / "b").is_dir()
+        assert (outside / "a" / "b").is_dir()
+        if replacement == "directory":
+            assert (root / "a" / "b").is_dir()
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows pins directories against rename")
+    @pytest.mark.parametrize("replacement", ["symlink", "directory"])
+    def test_preserves_replaced_root_during_pruning(self, tmp_path, monkeypatch, replacement):
+        from specify_cli.file_helper import FileHelper
+
+        root = tmp_path / "project"
+        (root / "a" / "b").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        (outside / "a" / "b").mkdir(parents=True)
+        retained = tmp_path / "retained"
+        original_check = FileHelper.is_empty_dir
+        swapped = False
+
+        def swap_after_check(self, path):
+            nonlocal swapped
+            empty = original_check(self, path)
+            if not swapped:
+                root.rename(retained)
+                if replacement == "symlink":
+                    root.symlink_to(outside, target_is_directory=True)
+                else:
+                    root.mkdir()
+                    (root / "a" / "b").mkdir(parents=True)
+                swapped = True
+            return empty
+
+        monkeypatch.setattr(FileHelper, "is_empty_dir", swap_after_check)
+        _prune_empty_parents(root, root / "a" / "b", set())
+
+        assert swapped
+        assert (retained / "a" / "b").is_dir()
+        assert (outside / "a" / "b").is_dir()
+        if replacement == "directory":
+            assert (root / "a" / "b").is_dir()
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows pins directories against rename")
+    def test_root_swap_after_removal_anchor_does_not_redirect_pruning(self, tmp_path, monkeypatch):
+        from specify_cli.file_helper import FileHelper
+
+        root = tmp_path / "project"
+        (root / "a" / "b").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        (outside / "a" / "b").mkdir(parents=True)
+        retained = tmp_path / "retained"
+        original_path = FileHelper._path
+        swapped = False
+
+        def swap_after_anchor(self, path, *args, **kwargs):
+            nonlocal swapped
+            result = original_path(self, path, *args, **kwargs)
+            if kwargs.get("root_handle") is not None and result.name == "b" and not swapped:
+                root.rename(retained)
+                root.symlink_to(outside, target_is_directory=True)
+                swapped = True
+            return result
+
+        monkeypatch.setattr(FileHelper, "_path", swap_after_anchor)
+        _prune_empty_parents(root, root / "a" / "b", set())
+
+        assert swapped
+        assert not (retained / "a" / "b").exists()
+        assert (retained / "a").is_dir()
+        assert (outside / "a" / "b").is_dir()
+
     def test_unavailable_helper_preserves_directories(self, tmp_path, monkeypatch):
         import specify_cli.integrations.manifest as manifest
 

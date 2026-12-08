@@ -119,6 +119,105 @@ def _before_windows_removal(monkeypatch, name, before):
     monkeypatch.setattr(file_helper, "_windows_delete", remove)
 
 
+def test_child_directory_root_retains_selected_child(root):
+    (root / "child" / "empty").mkdir(parents=True)
+    with FileHelper(root) as parent:
+        with parent.child_directory_root("child") as child:
+            child.rmdir("empty")
+        with pytest.raises(FileHelperError, match="closed"):
+            child.rmdir("empty")
+    assert (root / "child").is_dir()
+    assert not (root / "child" / "empty").exists()
+
+
+@pytest.mark.parametrize("name", ["", ".", "..", "child/", "child/nested", "../child"])
+def test_child_directory_root_rejects_non_child_names(root, name):
+    with FileHelper(root) as parent:
+        with pytest.raises(PathEscapeError):
+            with parent.child_directory_root(name):
+                pytest.fail("accepted a non-child name")
+
+
+def test_child_directory_root_rejects_link_even_when_links_allowed(root, link):
+    (root / "target").mkdir()
+    link(root / "alias", root / "target")
+    with FileHelper(root, allow_symlinks=True) as parent:
+        with pytest.raises((OSError, FileHelperError)):
+            with parent.child_directory_root("alias"):
+                pytest.fail("accepted a linked child")
+    assert (root / "target").is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX deletion capability probe")
+def test_child_directory_root_requires_retained_deletion_anchor(root, monkeypatch):
+    (root / "child").mkdir()
+    monkeypatch.setattr(file_helper, "_DELETE_DIR_FD_SUPPORTED", False)
+    with FileHelper(root) as parent:
+        with pytest.raises(OSError) as exc:
+            with parent.child_directory_root("child"):
+                pytest.fail("accepted an unanchored child")
+    assert exc.value.errno == errno.ENOTSUP
+    assert (root / "child").is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX deletion capability probe")
+def test_child_directory_root_requires_child_anchor(root, monkeypatch):
+    (root / "child").mkdir()
+    with FileHelper(root) as parent:
+        monkeypatch.setattr(file_helper, "_DELETE_DIR_FD_SUPPORTED", False)
+        with pytest.raises(OSError) as exc:
+            with parent.child_directory_root("child"):
+                pytest.fail("accepted an unanchored child")
+    assert exc.value.errno == errno.ENOTSUP
+    assert (root / "child").is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="portable model of Windows identity comparison")
+@pytest.mark.parametrize("same_identity", [False, True])
+@pytest.mark.parametrize("kind,size", [("fileid128", 16), ("legacy64", 8)])
+def test_child_directory_root_compares_windows_handle_identities(root, monkeypatch, same_identity, kind, size):
+    (root / "child").mkdir()
+    identity = _WindowsFileIdentity(kind, 1, b"1" * size)
+    different = _WindowsFileIdentity(kind, 1, b"2" * size)
+    parent = FileHelper(root)
+    original_init = FileHelper.__post_init__
+    queried = []
+
+    def init_child(self):
+        original_init(self)
+        object.__setattr__(self, "_windows_root_handle", 104)
+        object.__setattr__(self, "_windows_root_id", identity)
+
+    @contextmanager
+    def deletion_root(self):
+        yield file_helper._WindowsDirectory(self.root, 101)
+
+    @contextmanager
+    def selected_child(self, directory, name):
+        yield file_helper._WindowsDirectory(self.root / name, 103)
+
+    def file_id(handle, *, kind):
+        queried.append((handle, kind))
+        return different if handle == 103 and not same_identity else identity
+
+    monkeypatch.setattr(FileHelper, "__post_init__", init_child)
+    monkeypatch.setattr(FileHelper, "_deletion_root", deletion_root)
+    monkeypatch.setattr(FileHelper, "_child_deletion_directory", selected_child)
+    monkeypatch.setattr(FileHelper, "_deletion_entry_mode", lambda *args, **kwargs: stat.S_IFDIR)
+    monkeypatch.setattr(file_helper, "_windows_file_id", file_id)
+    try:
+        if same_identity:
+            with parent.child_directory_root("child") as child:
+                assert child.root == root / "child"
+        else:
+            with pytest.raises(FileHelperError, match="Child root changed"):
+                with parent.child_directory_root("child"):
+                    pytest.fail("accepted a different child")
+        assert queried == [(103, kind), (104, kind)]
+    finally:
+        parent.close()
+
+
 @pytest.mark.parametrize("allow", [False, True])
 def test_plain_operations(root, allow):
     files = FileHelper(root, allow_symlinks=allow)

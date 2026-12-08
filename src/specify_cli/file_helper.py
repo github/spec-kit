@@ -819,6 +819,40 @@ class FileHelper:
             yield self._root_anchor
 
     @contextmanager
+    def child_directory_root(self, name: str) -> Iterator["FileHelper"]:
+        """Establish a direct, non-link child as a separately retained root.
+
+        The child is opened relative to this helper's retained root before its
+        pathname is used to construct the new helper. Both handles must select
+        the same directory; an unavailable deletion anchor is an error.
+        """
+        parts = Path(name).parts
+        if len(parts) != 1 or parts[0] != name or parts[0] in (".", "..") or Path(name).anchor:
+            raise PathEscapeError(f"Expected a direct child directory name: {name}")
+        with self._deletion_root() as parent:
+            with self._child_deletion_directory(parent, name) as selected:
+                with FileHelper(self.root / name, allow_symlinks=self.allow_symlinks) as child:
+                    with child._deletion_root():
+                        if isinstance(selected, int):
+                            anchor = child._root_anchor
+                            if not isinstance(anchor, int) or not os.path.samestat(
+                                os.fstat(selected), os.fstat(anchor)
+                            ):
+                                raise FileHelperError(f"Child root changed during establishment: {name}")
+                        else:
+                            reference = child._windows_root_handle
+                            identity = child._windows_root_id
+                            if reference is None or identity is None or _windows_file_id(
+                                selected.handle, kind=identity.kind
+                            ) != _windows_file_id(reference, kind=identity.kind):
+                                raise FileHelperError(f"Child root changed during establishment: {name}")
+                        self._require_rmdir_directory(
+                            self._canonical_root / name,
+                            self._deletion_entry_mode(self._canonical_root / name, parent=parent),
+                        )
+                    yield child
+
+    @contextmanager
     def _child_deletion_directory(
         self, parent: int | _WindowsDirectory, name: str, *, readable: bool = False
     ) -> Iterator[int | _WindowsDirectory]:

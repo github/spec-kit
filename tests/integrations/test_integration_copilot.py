@@ -1873,7 +1873,11 @@ def context_delivery_install(tmp_path):
 
 
 def test_copilot_context_delivery_install(tmp_path, context_delivery_install):
-    from specify_cli.events import ADDITIONAL_CONTEXT_HANDLER, context_delivery_error
+    from specify_cli.events import (
+        ADDITIONAL_CONTEXT_HANDLER,
+        InstalledEventHandler,
+        context_delivery_error,
+    )
 
     copilot = context_delivery_install
     native = json.loads((tmp_path / copilot.events_config_file).read_text(encoding="utf-8"))
@@ -1881,7 +1885,9 @@ def test_copilot_context_delivery_install(tmp_path, context_delivery_install):
     assert entry["type"] == "command"
     assert entry["__speckit_event__"] is True
     assert all(ADDITIONAL_CONTEXT_HANDLER in entry[field] for field in ("bash", "powershell"))
-    assert copilot.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
+    assert copilot.installed_event_handlers(tmp_path) == {
+        "session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]
+    }
     assert context_delivery_error(copilot, tmp_path) is None
 
 
@@ -1930,7 +1936,7 @@ def test_copilot_context_delivery_selects_current_platform_command(
 ):
     from types import SimpleNamespace
 
-    from specify_cli.events import ADDITIONAL_CONTEXT_HANDLER
+    from specify_cli.events import ADDITIONAL_CONTEXT_HANDLER, InstalledEventHandler
 
     copilot = context_delivery_install
     path = tmp_path / copilot.events_config_file
@@ -1941,14 +1947,20 @@ def test_copilot_context_delivery_selects_current_platform_command(
     path.write_text(json.dumps(native), encoding="utf-8")
     with monkeypatch.context() as patcher:
         patcher.setattr("specify_cli.events.os", SimpleNamespace(name=target))
-        assert copilot.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}
+        assert copilot.installed_event_handlers(tmp_path) == {
+            "session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]
+        }
         entry[other], entry[selected] = valid, "broken"
         path.write_text(json.dumps(native), encoding="utf-8")
         assert copilot.installed_event_handlers(tmp_path) == {}
 
 
 def test_copilot_context_delivery_reader_maps_owned_handlers(tmp_path, context_delivery_install):
-    from specify_cli.events import ADDITIONAL_CONTEXT_HANDLER, _dispatcher_command
+    from specify_cli.events import (
+        ADDITIONAL_CONTEXT_HANDLER,
+        InstalledEventHandler,
+        _dispatcher_command,
+    )
 
     copilot = context_delivery_install
     path = tmp_path / copilot.events_config_file
@@ -1962,8 +1974,11 @@ def test_copilot_context_delivery_reader_maps_owned_handlers(tmp_path, context_d
     native["hooks"]["unknown"] = [start]
     path.write_text(json.dumps(native), encoding="utf-8")
     assert copilot.installed_event_handlers(tmp_path) == {
-        "session_start": [ADDITIONAL_CONTEXT_HANDLER, ADDITIONAL_CONTEXT_HANDLER],
-        "session_end": ["end-handler"],
+        "session_start": [
+            InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True),
+            InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True),
+        ],
+        "session_end": [InstalledEventHandler("end-handler", True)],
     }
 
 
@@ -2115,7 +2130,11 @@ def test_copilot_context_delivery_reader_rejects_invalid_hooks(
 
 
 def test_copilot_context_delivery_accepts_root_cwd_variants(tmp_path, context_delivery_install):
-    from specify_cli.events import ADDITIONAL_CONTEXT_HANDLER, context_delivery_error
+    from specify_cli.events import (
+        ADDITIONAL_CONTEXT_HANDLER,
+        InstalledEventHandler,
+        context_delivery_error,
+    )
 
     copilot = context_delivery_install
     path = tmp_path / copilot.events_config_file
@@ -2123,7 +2142,9 @@ def test_copilot_context_delivery_accepts_root_cwd_variants(tmp_path, context_de
         native = json.loads(path.read_text(encoding="utf-8"))
         native["hooks"]["sessionStart"][0]["cwd"] = cwd
         path.write_text(json.dumps(native), encoding="utf-8")
-        assert copilot.installed_event_handlers(tmp_path) == {"session_start": [ADDITIONAL_CONTEXT_HANDLER]}, cwd
+        assert copilot.installed_event_handlers(tmp_path) == {
+            "session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]
+        }, cwd
         assert context_delivery_error(copilot, tmp_path) is None, cwd
 
 
@@ -2193,7 +2214,11 @@ def test_copilot_context_delivery_env_handling(
 ):
     from types import SimpleNamespace
 
-    from specify_cli.events import ADDITIONAL_CONTEXT_HANDLER, context_delivery_error
+    from specify_cli.events import (
+        ADDITIONAL_CONTEXT_HANDLER,
+        InstalledEventHandler,
+        context_delivery_error,
+    )
 
     copilot = context_delivery_install
     path = tmp_path / copilot.events_config_file
@@ -2205,7 +2230,7 @@ def test_copilot_context_delivery_env_handling(
         patcher.setattr("specify_cli.events.os", SimpleNamespace(name=target_os))
         if accepted:
             assert copilot.installed_event_handlers(tmp_path) == {
-                "session_start": [ADDITIONAL_CONTEXT_HANDLER]
+                "session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]
             }
             assert context_delivery_error(copilot, tmp_path) is None
         else:
