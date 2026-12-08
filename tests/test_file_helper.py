@@ -4704,6 +4704,38 @@ def test_file_probe_returns_false_for_a_dangling_leaf_link(root, link):
         assert not files.file_exists("alias")
 
 
+def test_file_probe_executable_distinguishes_executable_and_plain_files(root):
+    (root / "directory").mkdir()
+    (root / "plain").write_text("data", encoding="utf-8")
+    os.chmod(root / "plain", 0o644)
+    (root / "program").write_text("#!/bin/sh\n", encoding="utf-8")
+    os.chmod(root / "program", 0o755)
+    with FileHelper(root) as files:
+        assert files.file_is_executable("program")
+        assert not files.file_is_executable("plain")
+        assert not files.file_is_executable("missing")
+    with FileHelper(root) as files, pytest.raises(UnsupportedPathError):
+        files.file_is_executable("directory")
+
+
+def test_file_probe_executable_follows_a_leaf_symlink(root, link, tmp_path):
+    target = tmp_path / "outside.py"
+    target.write_text("data", encoding="utf-8")
+    os.chmod(target, 0o755)
+    link(root / "alias", target)
+    with FileHelper(root, allow_symlinks=True) as files:
+        assert files.file_is_executable("alias")
+    os.chmod(target, 0o644)
+    with FileHelper(root, allow_symlinks=True) as files:
+        assert not files.file_is_executable("alias")
+
+
+def test_file_probe_executable_returns_false_for_a_dangling_leaf_link(root, link):
+    link(root / "alias", root / "missing")
+    with FileHelper(root, allow_symlinks=True) as files:
+        assert not files.file_is_executable("alias")
+
+
 def test_iterdir_rejects_missing_and_non_directory_entries(root):
     with pytest.raises(FileNotFoundError):
         FileHelper(root).iterdir("missing")

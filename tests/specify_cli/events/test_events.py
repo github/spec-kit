@@ -4067,7 +4067,11 @@ class TestInstallWarnsOnFormatHookInterpreter:
         # cannot execute the POSIX shell wrapper the real-interpreter
         # variant below uses, so the success path is covered here with a
         # mocked probe and there with the real wrapper.
-        self._make_venv_python(tmp_path)
+        venv_python = self._make_venv_python(tmp_path)
+        # The stub must be runnable for the mocked probe to be reached:
+        # the executability gate (Copilot review 7 on #5714) skips a
+        # candidate with no execute bit before probing.
+        os.chmod(venv_python, 0o755)
         real_run = _subprocess.run
 
         def fake_run(cmd, **kwargs):
@@ -4135,11 +4139,14 @@ class TestInstallWarnsOnFormatHookInterpreter:
         from specify_cli.events import _venv_interpreter_imports_specify_cli
 
         assert _venv_interpreter_imports_specify_cli(tmp_path) is False
-        self._make_venv_python(tmp_path)
+        venv_python = self._make_venv_python(tmp_path)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is False
         # The success case is covered with a mocked probe (platform-
         # neutral): native Windows cannot execute the POSIX shell wrapper
-        # the real-interpreter variant below uses.
+        # the real-interpreter variant below uses. The stub must be
+        # runnable for the mocked probe to be reached (Copilot review 7
+        # on #5714 gates the probe on executability).
+        os.chmod(venv_python, 0o755)
         real_run = _subprocess.run
 
         def fake_run(cmd, **kwargs):
@@ -4172,10 +4179,15 @@ class TestInstallWarnsOnFormatHookInterpreter:
         # (probe fails) while the Windows one can. The OpenCode plugin
         # tries both, so the helper must too instead of stopping after
         # the first failure.
-        self._make_venv_python(tmp_path)
+        venv_python = self._make_venv_python(tmp_path)
         scripts_python = tmp_path / ".venv" / "Scripts" / "python.exe"
         scripts_python.parent.mkdir(parents=True, exist_ok=True)
         scripts_python.write_text("", encoding="utf-8")
+        # Both candidates must be runnable for the mocked probes to be
+        # reached (Copilot review 7 on #5714 gates each candidate on
+        # executability before probing).
+        os.chmod(venv_python, 0o755)
+        os.chmod(scripts_python, 0o755)
         real_run = _subprocess.run
 
         def fake_run(cmd, **kwargs):
@@ -4196,10 +4208,15 @@ class TestInstallWarnsOnFormatHookInterpreter:
 
         # Negative case for the fallback: both candidates exist but
         # neither can import Spec Kit, so the helper stays False.
-        self._make_venv_python(tmp_path)
+        venv_python = self._make_venv_python(tmp_path)
         scripts_python = tmp_path / ".venv" / "Scripts" / "python.exe"
         scripts_python.parent.mkdir(parents=True, exist_ok=True)
         scripts_python.write_text("", encoding="utf-8")
+        # Both candidates must be runnable so the mocked probe failures,
+        # not the executability gate (Copilot review 7 on #5714), decide
+        # the result.
+        os.chmod(venv_python, 0o755)
+        os.chmod(scripts_python, 0o755)
         real_run = _subprocess.run
 
         def fake_run(cmd, **kwargs):
@@ -4221,7 +4238,10 @@ class TestInstallWarnsOnFormatHookInterpreter:
         # (sitecustomize / .pth) never runs (Copilot review 5 on #5714).
         # The import works only because the venv's site-packages path is
         # passed explicitly on argv.
-        self._make_venv_python(tmp_path)
+        venv_python = self._make_venv_python(tmp_path)
+        # The stub must be runnable for the probe to run at all
+        # (Copilot review 7 on #5714 gates the probe on executability).
+        os.chmod(venv_python, 0o755)
         seen: list[list[str]] = []
         real_run = _subprocess.run
 
@@ -4297,7 +4317,10 @@ class TestInstallWarnsOnFormatHookInterpreter:
         # that makes it importable, so without this check an editable
         # install would warn spuriously. The interpreter must not be
         # executed at all for this case.
-        self._make_venv_python(tmp_path)
+        venv_python = self._make_venv_python(tmp_path)
+        # The stub must be runnable for its markers to count (Copilot
+        # review 7 on #5714); the probe itself is still never run here.
+        os.chmod(venv_python, 0o755)
         version = _sys.version_info
         site_packages = (
             tmp_path
@@ -4370,6 +4393,51 @@ class TestInstallWarnsOnFormatHookInterpreter:
         # suppress the warning, and the interpreter must not be executed.
         version = _sys.version_info
         (tmp_path / ".venv").mkdir(parents=True)
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        site_packages.mkdir(parents=True)
+        (site_packages / "__editable__.specify_cli-1.0.pth").write_text(
+            "import __editable___specify_cli_1_0_finder\n", encoding="utf-8"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"probe executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_editable_marker_without_executable_candidate_is_not_counted(
+        self, tmp_path, monkeypatch
+    ):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Copilot review 7 on #5714: the missing-candidate fix only
+        # checked existence, so a candidate that exists but has no
+        # execute bit still counted through its editable markers,
+        # suppressing the warning for a venv that cannot run. The
+        # interpreter must not be executed in this test.
+        version = _sys.version_info
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text(
+            f"#!/bin/sh\nexec {_sys.executable} \"$@\"\n", encoding="utf-8"
+        )
+        os.chmod(venv_python, 0o644)
         (tmp_path / ".venv" / "pyvenv.cfg").write_text(
             f"home = /usr/bin\ninclude-system-site-packages = false\n"
             f"version = {version.major}.{version.minor}.{version.micro}\n",

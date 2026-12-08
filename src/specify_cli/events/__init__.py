@@ -1221,6 +1221,25 @@ def _path_is_file(path: Path) -> bool:
         return False
 
 
+def _path_is_executable(path: Path) -> bool:
+    """Return True when *path* names an existing executable regular file.
+
+    Probed through FileHelper, like _path_is_file: the migration guard
+    forbids direct ``os.access``/``stat`` calls in this module. The
+    check does not execute the file, so it is safe for a
+    project-controlled venv interpreter. A symlink to a system
+    interpreter still counts. Any policy or OS failure counts as not
+    executable.
+    """
+    from ..file_helper import FileHelper, FileHelperError
+
+    try:
+        with FileHelper(path.parent, allow_symlinks=True) as files:
+            return files.file_is_executable(path.name)
+    except (OSError, FileHelperError):
+        return False
+
+
 def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
     """Return True when *interpreter* resolves to a runnable Python (#5619).
 
@@ -1360,20 +1379,23 @@ def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
     from the venv's site-packages path passed explicitly on argv, so a
     repository-local ``specify_cli.py`` still cannot shadow the installed
     tool. A setuptools editable install is recognised statically from its
-    ``__editable__`` marker files. A venv that only exposes specify_cli
-    through a plain path ``.pth`` entry is not counted: the ``-S`` probe
-    cannot see it, and resolving path entries would reintroduce the
-    startup-code surface this probe removes.
+    ``__editable__`` marker files, but only when the candidate is an
+    existing executable file: a venv whose interpreter cannot run must
+    still warn, even when its markers are present (Copilot review 7 on
+    #5714). A venv that only exposes specify_cli through a plain path
+    ``.pth`` entry is not counted: the ``-S`` probe cannot see it, and
+    resolving path entries would reintroduce the startup-code surface
+    this probe removes.
     """
     for candidate in (
         project_root / ".venv" / "bin" / "python",
         project_root / ".venv" / "Scripts" / "python.exe",
     ):
         site_packages = _venv_site_packages(candidate)
-        # A missing candidate is skipped without executing anything:
-        # its markers must not count, and there is no interpreter to
-        # probe. The existence probe does not execute the candidate.
-        if not _path_is_file(candidate):
+        # A missing or unrunnable candidate is skipped without executing
+        # anything: its markers must not count, and there is no
+        # interpreter to probe. The probes do not execute the candidate.
+        if not _path_is_file(candidate) or not _path_is_executable(candidate):
             continue
         if any(_venv_has_editable_specify_cli(path) for path in site_packages):
             return True
