@@ -254,6 +254,9 @@ Each workflow run persists its state at `.specify/workflows/runs/<run_id>/`:
   [`capture: true`](../workflow-steps/types.md#capturing-command-and-prompt-output) is stored here in
   plain text.
 - `inputs.json` — resolved input values
+- `workflow.yml` — the workflow definition saved when the run started, with
+  project overlays applied. [`specify workflow definition`](cli.md#workflow-definition)
+  reads this snapshot when reporting the root workflow.
 - `log.jsonl` — step-by-step execution log
 
 This enables `specify workflow resume` to replay completed occurrences and
@@ -269,6 +272,7 @@ gate) or failed.
 | Project overlays | `.specify/workflows/overlays/{id}/*.yml` | YAML | Project-local workflow edits |
 | Run state | `.specify/workflows/runs/{run_id}/state.json` | JSON | Persisted execution state |
 | Run inputs | `.specify/workflows/runs/{run_id}/inputs.json` | JSON | Resolved input values |
+| Run definition | `.specify/workflows/runs/{run_id}/workflow.yml` | YAML | Snapshot of the root workflow definition |
 | Run log | `.specify/workflows/runs/{run_id}/log.jsonl` | JSONL | Append-only event log |
 | Catalog cache | `.specify/workflows/.cache/*.json` | JSON | Cached catalog entries (1hr TTL) |
 | Project catalogs | `.specify/workflow-catalogs.yml` | YAML | Project-level catalog sources |
