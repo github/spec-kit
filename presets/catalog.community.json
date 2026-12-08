@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-07T00:00:00Z",
+  "updated_at": "2026-12-08T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/presets/catalog.community.json",
   "presets": {
     "a11y-governance": {
@@ -316,14 +316,14 @@
     "cross-platform-governance": {
       "name": "Cross-Platform Governance",
       "id": "cross-platform-governance",
-      "version": "0.2.5",
+      "version": "0.2.6",
       "description": "Adds Bash/PowerShell parity, read-only checks, scoped native-override review, Unix man-pages, bilingual help, Verb-Noun discipline, and traceable Spec Kit evidence to scripting projects.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-cross-platform-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-cross-platform-governance/archive/refs/tags/v0.2.5.zip",
-      "sha256": "eeb88517330858ceae706d35d79bb7ff04e7c37f1f17faf66159eb7e4d917cdc",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-cross-platform-governance/archive/refs/tags/v0.2.6.zip",
+      "sha256": "28ff71a029eee3da3034cf88a92e6d9eef1702373344b0067df45df9afc66dac",
       "homepage": "https://github.com/hindermath/spec-kit-preset-cross-platform-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-cross-platform-governance/blob/v0.2.5/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-cross-platform-governance/blob/v0.2.6/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.0"
@@ -340,7 +340,7 @@
         "man-page"
       ],
       "created_at": "2026-04-27T00:00:00Z",
-      "updated_at": "2026-11-02T00:00:00Z"
+      "updated_at": "2026-12-08T00:00:00Z"
     },
     "db-standards": {
       "name": "Database Standards",
