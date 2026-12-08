@@ -16,6 +16,7 @@ module owns the domain API, Typer application, and registration.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -37,7 +38,7 @@ from ..integrations._file_changes import unlink as _unlink_file
 from ..integrations._file_changes import write_text as _write_text
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from ..integrations.base import IntegrationBase
     from ..integrations.manifest import IntegrationManifest
@@ -1402,12 +1403,13 @@ def _iter_windows_path_candidates(
     return matches
 
 
-def _py_launcher_runs(path: str) -> bool:
+def _py_launcher_runs(path: str, *, cwd: Path | None = None) -> bool:
     """Return True when the Windows ``py`` launcher runs a Python 3 interpreter."""
     try:
         return (
             subprocess.run(
                 [path, "-3", "-I", "-S", "-c", "pass"],
+                cwd=str(cwd) if cwd is not None else None,
                 check=False,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -1418,6 +1420,30 @@ def _py_launcher_runs(path: str) -> bool:
         )
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def _invoke_interpreter_probe(
+    probe: Callable[..., bool],
+    path: str,
+    project_root: Path | None,
+) -> bool:
+    """Invoke an interpreter probe with ``cwd=project_root`` when accepted.
+
+    Real probes (``IntegrationBase._interpreter_runs`` and
+    ``_py_launcher_runs``) accept ``cwd`` so cwd-sensitive shims resolve
+    against *project_root* rather than Specify's working directory. Falling
+    back to a single-argument call preserves existing monkeypatched stubs.
+    """
+    if project_root is not None:
+        try:
+            params = inspect.signature(probe).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "cwd" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        ):
+            return probe(path, cwd=project_root)
+    return probe(path)
 
 
 def _interpreter_can_import_specify_cli(
@@ -1511,7 +1537,9 @@ def _check_executable_path(
             else _interpreter_can_import_specify_cli(str(candidate))
         )
         return (ok, ok)
-    ok = IntegrationBase._interpreter_runs(str(candidate))
+    ok = _invoke_interpreter_probe(
+        IntegrationBase._interpreter_runs, str(candidate), project_root
+    )
     return (ok, ok)
 
 
@@ -1543,9 +1571,11 @@ def _validate_path_match(
     if not (_is_windows() or probe_posix or allow_probe_untrusted):
         return (True, False)
     if is_py_launcher:
-        ok = _py_launcher_runs(found)
+        ok = _invoke_interpreter_probe(_py_launcher_runs, found, project_root)
         return (ok, ok)
-    ok = IntegrationBase._interpreter_runs(found)
+    ok = _invoke_interpreter_probe(
+        IntegrationBase._interpreter_runs, found, project_root
+    )
     return (ok, ok)
 
 
@@ -1610,7 +1640,9 @@ def check_hook_interpreter(
     if _is_absolute_interpreter(cleaned):
         candidate = Path(cleaned)
         ok, verified = _check_executable_path(
-            candidate, allow_probe_untrusted=allow_probe_untrusted
+            candidate,
+            allow_probe_untrusted=allow_probe_untrusted,
+            project_root=project_root,
         )
         if ok:
             return HookInterpreterStatus(
@@ -1634,7 +1666,9 @@ def check_hook_interpreter(
         rel = Path(cleaned.replace("\\", "/")) if os.name != "nt" else Path(cleaned)
         candidate = base / rel
         ok, verified = _check_executable_path(
-            candidate, allow_probe_untrusted=allow_probe_untrusted
+            candidate,
+            allow_probe_untrusted=allow_probe_untrusted,
+            project_root=project_root,
         )
         if ok:
             return HookInterpreterStatus(
@@ -1722,6 +1756,7 @@ def _check_chain_candidate(
             candidate_path,
             allow_probe_untrusted=allow_probe_untrusted,
             probe_posix=probe_posix,
+            project_root=project_root,
         )
         if ok:
             return HookInterpreterStatus(
@@ -2586,7 +2621,9 @@ def _resolve_interpreter(project_root: Path) -> str:
             if _is_path_inside_project(found, project_root):
                 if not _check_executable_path_static(Path(found)):
                     continue
-            elif not IntegrationBase._interpreter_runs(found):
+            elif not _invoke_interpreter_probe(
+                IntegrationBase._interpreter_runs, found, project_root
+            ):
                 continue
         return name
     if _is_windows():
@@ -2595,7 +2632,9 @@ def _resolve_interpreter(project_root: Path) -> str:
             if _is_path_inside_project(py_launcher, project_root):
                 if _check_executable_path_static(Path(py_launcher)):
                     return _PY_LAUNCHER_SENTINEL
-            elif _py_launcher_runs(py_launcher):
+            elif _invoke_interpreter_probe(
+                _py_launcher_runs, py_launcher, project_root
+            ):
                 return _PY_LAUNCHER_SENTINEL
         return "python"
     return "python3"

@@ -1598,3 +1598,89 @@ class TestSecurityAndCrossPlatformEdgeCases:
         assert staged_venv_primary.interpreter == ".venv/bin/python"
         assert staged_venv_primary.resolved_path == str(venv_py)
         assert staged_venv_primary.resolution_kind == "venv"
+
+    def test_liveness_probes_run_with_project_root_cwd(self, tmp_path, monkeypatch):
+        """PATH, py-launcher, and explicit-path liveness probes use project_root as cwd."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        proj = tmp_path / "target_project"
+        caller_cwd = tmp_path / "caller_dir"
+        ext_bin = tmp_path / "ext_bin"
+        proj.mkdir()
+        caller_cwd.mkdir()
+        ext_bin.mkdir()
+
+        expected_proj = str(proj.resolve())
+        expected_caller = str(caller_cwd.resolve())
+
+        def _cwd_checked_shim(dest: Path, required_dir: str, *, require_py3: bool = False) -> Path:
+            prefix = 'if [ "$1" != "-3" ]; then exit 1; fi; shift\n' if require_py3 else ""
+            return _write_exec_shim(
+                dest,
+                (
+                    "#!/bin/sh\n"
+                    f'{prefix}if [ "$(pwd -P)" != {shlex.quote(required_dir)} ]; then exit 1; fi\n'
+                    f'exec {shlex.quote(sys.executable)} "$@"\n'
+                ),
+            )
+
+        path_py3 = _cwd_checked_shim(ext_bin / "python3", expected_proj)
+        path_py_launcher = _cwd_checked_shim(
+            ext_bin / "py", expected_proj, require_py3=True
+        )
+        abs_good = _cwd_checked_shim(tmp_path / "abs_good_python", expected_proj)
+        abs_caller_only = _cwd_checked_shim(
+            tmp_path / "abs_caller_only_python", expected_caller
+        )
+        venv_good = _cwd_checked_shim(
+            proj / ".venv" / "bin" / "python", expected_proj
+        )
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.chdir(caller_cwd)
+        monkeypatch.setenv("PATH", str(ext_bin))
+
+        # PATH python3 and py -3 probes succeed because cwd is proj, not caller_cwd.
+        path_status = check_hook_interpreter(
+            "python3", proj, allow_probe_untrusted=True
+        )
+        assert path_status.available is True
+        assert path_status.verified is True
+        assert path_status.resolved_path == str(path_py3)
+
+        launcher_status = check_hook_interpreter(
+            "py -3", proj, allow_probe_untrusted=True
+        )
+        assert launcher_status.available is True
+        assert launcher_status.verified is True
+        assert launcher_status.resolved_path == str(path_py_launcher)
+
+        # Explicit absolute and relative-venv probes use proj as cwd, rejecting caller-only shims.
+        abs_ok = check_hook_interpreter(
+            str(abs_good), proj, allow_probe_untrusted=True
+        )
+        assert abs_ok.available is True
+        assert abs_ok.verified is True
+
+        abs_bad = check_hook_interpreter(
+            str(abs_caller_only), proj, allow_probe_untrusted=True
+        )
+        assert abs_bad.available is False
+
+        venv_ok = check_hook_interpreter(
+            ".venv/bin/python", proj, allow_probe_untrusted=True
+        )
+        assert venv_ok.available is True
+        assert venv_ok.verified is True
+        assert venv_ok.resolved_path == str(venv_good)
+
+        # A PATH shim that only passes in caller_cwd is rejected when targeting proj.
+        _cwd_checked_shim(ext_bin / "python3", expected_caller)
+        caller_only_path = check_hook_interpreter(
+            "python3", proj, allow_probe_untrusted=True
+        )
+        assert caller_only_path.available is False
+
+        # Process cwd remained unchanged throughout all probes.
+        assert Path.cwd() == caller_cwd

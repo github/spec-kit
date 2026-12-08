@@ -1180,7 +1180,7 @@ class IntegrationBase(ABC):
         )
 
     @staticmethod
-    def _interpreter_runs(path: str) -> bool:
+    def _interpreter_runs(path: str, *, cwd: Path | None = None) -> bool:
         """Return True when *path* executes as a Python interpreter.
 
         Runs isolated (``-I``) without ``site`` (``-S``) and discards
@@ -1191,6 +1191,7 @@ class IntegrationBase(ABC):
             return (
                 subprocess.run(
                     [path, "-I", "-S", "-c", ""],
+                    cwd=str(cwd) if cwd is not None else None,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
