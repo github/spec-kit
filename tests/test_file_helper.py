@@ -4704,6 +4704,7 @@ def test_file_probe_returns_false_for_a_dangling_leaf_link(root, link):
         assert not files.file_exists("alias")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX execute-bit semantics")
 def test_file_probe_executable_distinguishes_executable_and_plain_files(root):
     (root / "directory").mkdir()
     (root / "plain").write_text("data", encoding="utf-8")
@@ -4718,6 +4719,7 @@ def test_file_probe_executable_distinguishes_executable_and_plain_files(root):
         files.file_is_executable("directory")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX execute-bit semantics")
 def test_file_probe_executable_follows_a_leaf_symlink(root, link, tmp_path):
     target = tmp_path / "outside.py"
     target.write_text("data", encoding="utf-8")

@@ -4419,6 +4419,10 @@ class TestInstallWarnsOnFormatHookInterpreter:
         monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is False
 
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX execute-bit semantics: chmod cannot clear the execute bit on Windows",
+    )
     def test_venv_probe_editable_marker_without_executable_candidate_is_not_counted(
         self, tmp_path, monkeypatch
     ):
