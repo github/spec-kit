@@ -13,22 +13,7 @@ These are one time installations required to be able to test your changes locall
 1. Install [Git](https://git-scm.com/downloads)
 1. Have an [AI coding agent available](https://github.github.io/spec-kit/integrations/index.html)
 
-<details>
-<summary><b>💡 Hint if you are using <code>VSCode</code> or <code>GitHub Codespaces</code> as your IDE</b></summary>
-
-<br>
-
-Provided you have [Docker](https://docker.com) installed on your machine, you can leverage [Dev Containers](https://containers.dev) through this [VSCode extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-containers), to easily set up your development environment, with aforementioned tools already installed and configured, thanks to the `.devcontainer/devcontainer.json` file (located at the root of the project).
-
-To do so, simply:
-
-- Checkout the repo
-- Open it with VSCode
-- Open the [Command Palette](https://code.visualstudio.com/docs/getstarted/userinterface#_command-palette) and select "Dev Containers: Open Folder in Container..."
-
-On [GitHub Codespaces](https://github.com/features/codespaces) it's even simpler, as it leverages the `.devcontainer/devcontainer.json` automatically upon opening the codespace.
-
-</details>
+The repository's Dev Container setup, including its use through GitHub Codespaces, is deprecated. For new contributor environments, follow the [local development guide](https://github.github.io/spec-kit/how-to/local-development.html).
 
 ## Submitting a pull request
 
@@ -210,10 +195,13 @@ which Copilot follows the generated assessment skills against feature requests.
 The other agentic workflows currently operate independently of the Specify CLI.
 
 This does not mean every change goes through the full workflow. Small fixes can
-use the normal issue, pull request, review, and test process. Dogfooding
-scaffolding and artifacts under `.github/agents/`, `.github/prompts/`,
-`.github/copilot-instructions.md`, `.grok/`, `.specify/`, and `specs/` are
-intentionally gitignored. The automated assessment workflow is ephemeral and
+use the normal issue, pull request, review, and test process. The `specs`
+branch tracks `specs/`, the generated Copilot skills under
+`.github/skills/speckit-*/`, and the shared `.specify/` bootstrap.
+The active feature selection (`.specify/feature.json`), machine-local overrides,
+and adapter packages remain ignored, as does alternate agent scaffolding under `.github/agents/`,
+`.github/prompts/`, `.github/copilot-instructions.md`, and `.grok/`.
+The automated assessment workflow is ephemeral and
 neither commits nor pushes its generated Copilot skills, so its output does not
 enter repository history.
 

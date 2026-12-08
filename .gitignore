@@ -51,12 +51,9 @@ docs/dev
 .specify/extensions/.backup/
 .specify/extensions/*/local-config.yml
 
-# The following directories/file are intentionally ignored so that they are not accidentally
-# committed to the repository. They contain the scaffolding `specify init --integration copilot`
-# (or other agents) does and they are meant for dogfooding Spec Kit during its own feature development.
+# Keep alternate agent scaffolding local. The `specs` branch tracks its
+# Copilot skills and shared `.specify/` bootstrap.
 .github/agents/
 .github/prompts/
 .github/copilot-instructions.md
 .grok/
-.specify/
-specs/

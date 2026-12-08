@@ -1,0 +1,10 @@
+{
+  "ai": "copilot",
+  "ai_skills": true,
+  "allow_symlinks": false,
+  "feature_numbering": "sequential",
+  "here": true,
+  "integration": "copilot",
+  "script": "sh",
+  "speckit_version": "1.4.9"
+}
