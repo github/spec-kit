@@ -302,6 +302,7 @@ Format bases implement setup and teardown. Custom layouts may override:
 | `preflight_setup(project_root, parsed_options=None, *, script_type=None) -> None` | Reject setup before shared files are written; raise `ValueError` or `OSError` |
 | `setup(project_root, manifest, parsed_options=None, **opts) -> list[Path]` | Write and record agent files; return created paths |
 | `planned_setup_outputs(project_root, parsed_options=None, **opts) -> list[Path]` | Paths `setup()` will write for core commands; `switch` refuses without `--force` when one is a modified tracked file. Override when `setup()` writes outside `commands_dest()`/`skills_dest()` or adds companion files; a `ValueError` or `OSError` stops an unforced switch |
+| `planned_setup_merge_outputs(project_root, parsed_options=None, **opts) -> list[Path]` | Existing files `setup()` merges into in place, keeping their other content (Copilot's `.vscode/settings.json` in commands mode); `switch` refuses without `--force` when a modified tracked file is linked to one. The default is none |
 | `teardown(project_root, manifest, *, force=False) -> tuple[list[Path], list[Path]]` | Return removed and preserved paths; inherited behavior preserves modified files unless forced |
 | `stale_cleanup_exclusions() -> set[str]` | Project-relative paths upgrade must not delete as stale |
 

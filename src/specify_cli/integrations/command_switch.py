@@ -47,11 +47,19 @@ def _setup_output_matcher(
     path or that refers to the same existing file (device and inode), so
     symlinks (including through not-yet-created ``..`` components), hard
     links and case-insensitive spellings that ``setup()`` would write
-    through match too. The native event config ``setup()`` merges into
-    (``planned_event_merge_outputs()``) keeps user entries, so it matches
-    only by device and inode: a file hard-linked to it.
+    through match too. Files ``setup()`` merges into in place keep their
+    other content, so they match only by device and inode (a file linked to
+    one): the integration's own merges (``planned_setup_merge_outputs()``,
+    Copilot's ``.vscode/settings.json``), the native event config
+    (``planned_event_merge_outputs()``) and, with no target events, that
+    config when it still holds Spec Kit hooks to strip
+    (``planned_event_cleanup_outputs()``).
     """
-    from ..events import planned_event_merge_outputs, planned_event_outputs
+    from ..events import (
+        planned_event_cleanup_outputs,
+        planned_event_merge_outputs,
+        planned_event_outputs,
+    )
     from ..extensions import ExtensionManager
     from ..presets import PresetManager
 
@@ -78,7 +86,13 @@ def _setup_output_matcher(
     paths = {os.path.normcase(path) for path in planned}
     merged = [
         _real_path(project_root / item)
-        for item in planned_event_merge_outputs(integration, events or {})
+        for item in [
+            *integration.planned_setup_merge_outputs(
+                project_root, parsed_options=parsed_options, **opts
+            ),
+            *planned_event_merge_outputs(integration, events or {}),
+            *planned_event_cleanup_outputs(integration, project_root, events or {}),
+        ]
     ]
     identities = {_file_identity(path) for path in [*planned, *merged]} - {None}
 

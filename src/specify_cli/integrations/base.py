@@ -1364,6 +1364,20 @@ class IntegrationBase(ABC):
         base = self.commands_dest(project_root)
         return [base / self.command_filename(template.stem) for template in templates]
 
+    def planned_setup_merge_outputs(
+        self,
+        project_root: Path,
+        parsed_options: dict[str, Any] | None = None,
+        **opts: Any,
+    ) -> list[Path]:
+        """Return existing files ``setup()`` merges into in place.
+
+        A merge keeps the file's other content, so ``integration switch``
+        matches these only by device and inode (a file linked to one), not by
+        path. The default is none.
+        """
+        return []
+
     def setup(
         self,
         project_root: Path,

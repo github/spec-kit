@@ -1668,6 +1668,41 @@ def planned_event_merge_outputs(integration: IntegrationBase, events: ResolvedEv
     return [Path(config_file)]
 
 
+def planned_event_cleanup_outputs(
+    integration: IntegrationBase, project_root: Path, events: ResolvedEvents
+) -> list[Path]:
+    """Return the native config ``install_integration_events()`` strips in place.
+
+    Side-effect-free. With no event mapped, install still removes Spec Kit's
+    own hooks from the native config, rewriting it in place. The config is
+    listed only when it holds Spec Kit's hook marker, so a config the cleanup
+    leaves untouched is not.
+    """
+    config_file = getattr(integration, "events_config_file", None)
+    if (
+        not config_file
+        or not getattr(integration, "CANONICAL_TO_NATIVE", {})
+        or _maps_any_event(integration, events)
+    ):
+        return []
+    fmt = getattr(integration, "events_format", "json-nested")
+    if fmt in ("toml", "toml-vibe"):
+        marker = "speckit_marker"
+    elif fmt == "ts-plugin":
+        marker = "speckit-events.ts"
+    else:
+        marker = _SPECKIT_MARKER
+    from ..file_helper import FileHelper
+
+    # A missing, symlinked or unreadable config gets no in-place strip.
+    try:
+        with FileHelper(project_root) as files:
+            text = files.read_text(config_file)
+    except (OSError, ValueError):
+        return []
+    return [Path(config_file)] if marker in text else []
+
+
 def _remove_native_event_hooks(
     integration: IntegrationBase,
     project_root: Path,

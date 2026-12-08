@@ -1675,13 +1675,19 @@ def test_switch_guard_sees_the_event_dispatcher_target_rewrites(tmp_path, alias)
     assert _project_file_state(project) == before
 
 
-@pytest.mark.parametrize("alias", ["hardlinked-skill", "target-without-events"])
+@pytest.mark.parametrize(
+    "alias", ["hardlinked-skill", "target-without-events", "target-without-events-owned-hook"]
+)
 def test_switch_guard_sees_a_file_hard_linked_to_the_native_event_config(tmp_path, alias):
-    """Codex's setup merges into .codex/config.toml in place, so a hard link there writes through."""
+    """Codex's setup merges into .codex/config.toml in place, so a hard link there writes through.
+
+    With no Codex events, setup still strips Spec Kit's own hooks from that
+    file in place, so a linked file holding one blocks the switch too.
+    """
     project = tmp_path / "proj"
     (project / ".specify").mkdir(parents=True)
     events = "integrations:\n  claude:\n    events:\n      session_start:\n        command: speckit.plan\n"
-    if alias != "target-without-events":
+    if alias == "hardlinked-skill":
         events += "  codex:\n    events:\n      session_start:\n        command: speckit.plan\n"
     (project / ".specify" / "integration-events.yml").write_text(events, encoding="utf-8")
     result = _run_in_project(project, [
@@ -1691,6 +1697,12 @@ def test_switch_guard_sees_a_file_hard_linked_to_the_native_event_config(tmp_pat
     assert result.exit_code == 0, result.output
     skill = project / ".claude/skills/speckit-plan/SKILL.md"
     content = skill.read_bytes() + b"\nUser's planning instructions\n"
+    if alias == "target-without-events-owned-hook":
+        content += (
+            b'\n[[hooks.SessionStart]]\nmatcher = "*"\n\n[[hooks.SessionStart.hooks]]\n'
+            b'type = "command"\ncommand = "old-hook"\nspeckit_marker = true\n\n'
+            b"More of the user's notes\n"
+        )
     skill.write_bytes(content)
     config = project / ".codex/config.toml"
     config.parent.mkdir()
@@ -1705,6 +1717,50 @@ def test_switch_guard_sees_a_file_hard_linked_to_the_native_event_config(tmp_pat
     assert skill.read_bytes() == content
     if alias == "target-without-events":
         assert result.exit_code == 0, result.output
+        return
+    assert result.exit_code == 1, result.output
+    assert ".claude/skills/speckit-plan/SKILL.md" in result.output
+    assert "No files were changed" in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.parametrize("link", ["hardlink", "symlink", "none", "hardlink-skills-mode"])
+def test_switch_guard_sees_a_file_linked_to_the_copilot_vscode_settings(tmp_path, link):
+    """Copilot's commands mode merges into an existing .vscode/settings.json in place.
+
+    Skills mode does not touch that file, so a link there doesn't block it.
+    """
+    project = _init_project(tmp_path, "claude")
+    skill = project / ".claude/skills/speckit-plan/SKILL.md"
+    content = b'{"notes": "User\'s planning instructions"}\n'
+    skill.write_bytes(content)
+    settings = project / ".vscode/settings.json"
+    settings.parent.mkdir()
+    try:
+        if link.startswith("hardlink"):
+            settings.hardlink_to(skill)
+        elif link == "symlink":
+            settings.symlink_to(skill)
+        else:
+            settings.write_bytes(content)
+    except OSError as exc:
+        pytest.skip(f"links unavailable: {exc}")
+    before = _project_file_state(project)
+
+    args = ["integration", "switch", "copilot"]
+    if link != "hardlink-skills-mode":
+        args += ["--integration-options", "--commands"]
+
+    result = _run_in_project(project, args)
+
+    assert skill.read_bytes() == content
+    if link == "none":
+        assert result.exit_code == 0, result.output
+        assert "chat.promptFilesRecommendations" in settings.read_text(encoding="utf-8")
+        return
+    if link == "hardlink-skills-mode":
+        assert result.exit_code == 0, result.output
+        assert (project / ".github/skills/speckit-plan/SKILL.md").is_file()
         return
     assert result.exit_code == 1, result.output
     assert ".claude/skills/speckit-plan/SKILL.md" in result.output
@@ -1745,7 +1801,11 @@ def test_switch_keeps_flat_generic_command_in_codex_skills_directory(tmp_path):
 
 @pytest.mark.parametrize(("key", "options"), _integration_mode_cases())
 def test_setup_output_matcher_matches_every_command_file(tmp_path, monkeypatch, key, options):
-    """The switch guard recognises each command file setup() writes, and no other file."""
+    """The switch guard recognises each command file setup() writes, and no other file.
+
+    A file setup() merges into in place (Copilot's ``.vscode/settings.json``)
+    matches too: it is the same file.
+    """
     from specify_cli.integrations import get_integration
     from specify_cli.integrations.command_switch import _setup_output_matcher
 
@@ -1763,10 +1823,57 @@ def test_setup_output_matcher_matches_every_command_file(tmp_path, monkeypatch, 
         rel for rel in manifest["files"]
         if ("speckit" in rel and not rel.startswith(".specify/")) or rel == ".rovodev/prompts.yml"
     }
+    merges = {
+        (project / item).relative_to(project).as_posix()
+        for item in get_integration(key).planned_setup_merge_outputs(
+            project,
+            parsed_options=setting.get("parsed_options"),
+            raw_options=setting.get("raw_options"),
+        )
+    }
 
     # Hermes writes its skills under the home directory, so no project file.
     assert commands or key == "hermes"
-    assert {rel for rel in manifest["files"] if writes(rel)} == commands
+    assert {rel for rel in manifest["files"] if writes(rel)} == commands | merges
+
+
+@pytest.mark.parametrize(("key", "options"), _integration_mode_cases())
+def test_setup_output_matcher_matches_every_existing_file_setup_changes(tmp_path, monkeypatch, key, options):
+    """Each existing project file setup() changes is planned, in full or as a merge."""
+    from specify_cli.integrations import get_integration
+    from specify_cli.integrations.command_switch import _setup_output_matcher
+    from specify_cli.integrations.manifest import IntegrationManifest
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    project = _init_project(tmp_path, key, options)
+    state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+    setting = state.get("integration_settings", {}).get(key, {})
+    files = [
+        path for path in project.rglob("*")
+        if path.is_file() and not path.relative_to(project).as_posix().startswith(".specify/")
+    ]
+    # An empty JSON object: setup rewrites command files and merges its keys
+    # into JSON settings, so both show up as changed.
+    for path in files:
+        path.write_bytes(b"{}\n")
+    writes = _setup_output_matcher(
+        get_integration(key), project, setting.get("parsed_options"),
+        setting.get("raw_options"), script_type="sh",
+    )
+
+    type(get_integration(key))().setup(
+        project, IntegrationManifest(key, project),
+        parsed_options=setting.get("parsed_options"),
+        raw_options=setting.get("raw_options"), script_type="sh",
+    )
+
+    changed = {
+        path.relative_to(project).as_posix() for path in files
+        if not path.exists() or path.read_bytes() != b"{}\n"
+    }
+    # Hermes writes its skills under the home directory, so no project file.
+    assert changed or key == "hermes"
+    assert {rel for rel in changed if not writes(rel)} == set()
 
 
 def test_switch_to_hermes_keeps_project_local_generic_skill(tmp_path, monkeypatch):

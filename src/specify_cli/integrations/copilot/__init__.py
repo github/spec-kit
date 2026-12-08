@@ -673,6 +673,17 @@ class CopilotIntegration(IntegrationBase):
             )
         return planned
 
+    def planned_setup_merge_outputs(
+        self,
+        project_root: Path,
+        parsed_options: dict[str, Any] | None = None,
+        **opts: Any,
+    ) -> list[Path]:
+        """Return ``.vscode/settings.json``, which commands mode merges into."""
+        if self.is_skills_mode(parsed_options, project_root) or not self._vscode_settings_path():
+            return []
+        return [project_root / ".vscode" / "settings.json"]
+
     def setup(
         self,
         project_root: Path,

@@ -501,7 +501,13 @@ target's `setup()` rewrites in full (`planned_event_outputs()`: the shared
 `.specify/events.py` dispatcher and OpenCode's plugin). The native config the
 installer merges hooks into keeps user entries, so it counts only through a
 hard link (`planned_event_merge_outputs()`, matched by device and inode): the
-merge writes in place. It counts the files enabled presets and extensions register
+merge writes in place. With no events for the target, the installer still
+strips Spec Kit's own hooks from that config in place, so it counts the same
+way while it holds them (`planned_event_cleanup_outputs()`). Files the
+target's own `setup()` merges into, such as Copilot's `.vscode/settings.json`
+in commands mode, count the same way too
+(`planned_setup_merge_outputs(project_root, parsed_options=None, **opts)`,
+empty by default). It counts the files enabled presets and extensions register
 for the target after `setup()` too (`PresetManager.planned_register_agent_outputs()`
 and `ExtensionManager.planned_register_agent_outputs()`, both built on
 `CommandRegistrar.planned_command_outputs()`): custom preset commands, command
