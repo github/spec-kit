@@ -39,6 +39,7 @@ def register(app: typer.Typer) -> None:
     from . import command_list  # noqa: F401 — registers handler via decorator
     from . import command_status  # noqa: F401 — registers handler via decorator
     from . import command_use  # noqa: F401 — registers handler via decorator
+    from . import command_refresh  # noqa: F401 — registers handler via decorator
     from . import command_search  # noqa: F401 — registers handler via decorator
     from . import command_info  # noqa: F401 — registers handler via decorator
     from . import command_scaffold  # noqa: F401 — registers handler via decorator

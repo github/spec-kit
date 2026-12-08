@@ -628,6 +628,35 @@ def _resync_manifest_after_registration(
         )
 
 
+def _reregister_integration_artifacts(
+    project_root: Path,
+    agent_key: str,
+    *,
+    extensions_continuing: str,
+    presets_continuing: str,
+    manifest_continuing: str,
+) -> None:
+    """Re-register enabled extensions/presets for *agent_key* and resync manifest hashes."""
+    manifest, unmodified_files = _snapshot_manifest_before_registration(project_root, agent_key)
+    _register_extensions_for_agent(
+        project_root,
+        agent_key,
+        continuing=extensions_continuing,
+    )
+    _register_presets_for_agent(
+        project_root,
+        agent_key,
+        continuing=presets_continuing,
+    )
+    if manifest is not None:
+        _resync_manifest_after_registration(
+            manifest,
+            agent_key,
+            unmodified_files=unmodified_files,
+            continuing=manifest_continuing,
+        )
+
+
 def _unregister_presets_for_agent(
     project_root: Path,
     agent_key: str,
