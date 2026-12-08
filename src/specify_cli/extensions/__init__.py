@@ -863,10 +863,12 @@ class ExtensionRegistry:
         """Save registry to disk."""
         from ..integrations._file_changes import after_file_change, before_file_change
 
+        from ..file_helper import FileHelper
+
         before_file_change(self.registry_path)
         self.extensions_dir.mkdir(parents=True, exist_ok=True)
-        with open(self.registry_path, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, indent=2)
+        with FileHelper(self.extensions_dir) as files:
+            files.write_text(self.registry_path.name, json.dumps(self.data, indent=2))
         after_file_change(self.registry_path)
 
     def add(self, extension_id: str, metadata: dict):
@@ -3182,7 +3184,19 @@ class ExtensionManager:
                     except OSError:
                         pass
 
+            discard_failed_package()
+
+        def discard_failed_package() -> None:
             preserved = set(stranded_configs)
+            if stranded_configs and not generic_active:
+                from ..file_helper import FileHelper
+
+                with FileHelper(dest_dir) as files:
+                    preserved.update(
+                        path.name for path in files.iterdir(
+                            ".", select=lambda name: name.endswith(("-config.yml", "-config.local.yml"))
+                        )
+                    )
             if did_remove:
                 backup_dir = self.extensions_dir / ".backup" / manifest.id
                 if backup_dir.is_dir() and not backup_dir.is_symlink():
@@ -3319,7 +3333,17 @@ class ExtensionManager:
                     self.registry.data = registry_snapshot
                 raise
 
-        with output_journal, track_skill_resource_writes() as attempt_resource_writes:
+        @contextlib.contextmanager
+        def cleanup_native_package_on_failure():
+            try:
+                yield
+            except Exception:
+                if not generic_active:
+                    with changing_file(dest_dir, removal=True):
+                        discard_failed_package()
+                raise
+
+        with cleanup_native_package_on_failure(), output_journal, track_skill_resource_writes() as attempt_resource_writes:
             try:
                 publish_outputs()
             except Exception as exc:

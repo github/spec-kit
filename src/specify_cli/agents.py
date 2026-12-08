@@ -732,6 +732,15 @@ class CommandRegistrar:
         commands_dir = _resolved_dir or self._resolve_agent_dir(
             agent_name, agent_config, project_root,
         )
+        if agent_name == "copilot" and commands_dir == project_root / ".github/agents":
+            from .extensions import ExtensionError
+            from .file_helper import FileHelper, FileHelperError
+
+            try:
+                with FileHelper(project_root, allow_symlinks=True) as files:
+                    commands_dir = files.directory_path(".github/agents")
+            except FileHelperError as exc:
+                raise ExtensionError(f"Cannot register extension output: {exc}") from exc
         resolved_resources: dict[str, list[str]] = {}
         if extension_id and agent_config.get("extension") == "/SKILL.md":
             resolved_resources = (

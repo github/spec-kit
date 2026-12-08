@@ -396,6 +396,13 @@ class FileHelper:
         if not stat.S_ISDIR(path.stat().st_mode):
             raise NotADirectoryError(path)
 
+    def directory_path(self, path: Path | str) -> Path:
+        """Resolve a contained directory, including one yet to be created."""
+        destination = self._path(path, allow_missing=True)
+        if destination.exists():
+            self._require_directory(destination)
+        return destination
+
     def directory_exists(self, path: Path | str) -> bool:
         """Return False for absence only; reject wrong types and forbidden paths."""
         try:

@@ -3212,6 +3212,40 @@ class TestFailedInstallRollsBackNativeOutputs:
         manager = self._install_expecting_failure(project_dir, temp_dir)
         self._assert_no_outputs(project_dir, manager)
 
+    def test_copilot_rollback_restores_internal_symlink_outputs(self, project_dir, temp_dir, monkeypatch):
+        from specify_cli.extensions import HookExecutor
+
+        _create_init_options(project_dir, ai="copilot", ai_skills=False)
+        shared = project_dir / "shared"
+        shared.mkdir()
+        link = project_dir / ".github/agents"
+        link.parent.mkdir(exist_ok=True)
+        if not _can_create_symlink(temp_dir):
+            pytest.skip("directory symlinks unavailable")
+        link.symlink_to(shared, target_is_directory=True)
+        existing = shared / "speckit.test-ext.hello.agent.md"
+        existing.write_text("before")
+        def fail(executor, manifest):
+            assert existing.read_text() != "before"
+            raise RuntimeError("hook failure")
+        monkeypatch.setattr(HookExecutor, "register_hooks", fail)
+        manager = ExtensionManager(project_dir)
+        with pytest.raises(RuntimeError, match="hook failure"):
+            manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+        assert link.is_symlink()
+        assert list(shared.iterdir()) == [existing]
+        assert existing.read_text() == "before"
+        assert not (manager.extensions_dir / "test-ext/extension.yml").exists()
+
+    def test_failed_registry_serialization_keeps_existing_bytes(self, project_dir):
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("existing", {"version": "1.0"})
+        registry = manager.registry.registry_path
+        original = registry.read_bytes()
+        with pytest.raises(TypeError):
+            manager.registry.add("invalid", {"version": object()})
+        assert registry.read_bytes() == original
+
     def test_registry_failure_rolls_back_home_skills_and_project_marker(
         self, project_dir, temp_dir, monkeypatch
     ):
