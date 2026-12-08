@@ -123,7 +123,7 @@ def integration_uninstall(
         )
         removed, skipped = manifest.uninstall(project_root, force=force)
     else:
-        _preflight_cleanup_or_exit(integration, project_root, manifest, "uninstall")
+        _preflight_cleanup_or_exit(integration, project_root, manifest, "uninstall", force=force)
         removed, skipped = integration.teardown(project_root, manifest, force=force)
 
     # Extension/preset artifacts are tracked in their own registries, not the

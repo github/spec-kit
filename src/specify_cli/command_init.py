@@ -746,6 +746,7 @@ def register(app: typer.Typer) -> None:
                 integration_parsed_options or None,
                 selected_script,
                 "initialize",
+                force=force,
             )
         except (typer.Exit, SystemExit) as exc:
             _cleanup_failed_init_dir(exc)
@@ -806,6 +807,7 @@ def register(app: typer.Typer) -> None:
                         script_type=selected_script,
                         raw_options=integration_options,
                         events=events_map,
+                        force=force,
                     )
                     manifest.save()
                     integration_settings = _with_integration_setting(

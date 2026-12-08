@@ -100,7 +100,7 @@ def integration_install(
         integration, current, key, integration_options
     )
     events_map = _preflight_setup_or_exit(
-        integration, project_root, parsed_options, selected_script, "install"
+        integration, project_root, parsed_options, selected_script, "install", force=force
     )
 
     # Ensure shared infrastructure is present (safe to run unconditionally;
@@ -143,6 +143,7 @@ def integration_install(
             script_type=selected_script,
             raw_options=raw_options,
             events=events_map,
+            force=force,
         )
         manifest.save()
         new_installed = _dedupe_integration_keys([*installed_keys, integration.key])
