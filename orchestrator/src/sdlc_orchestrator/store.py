@@ -201,6 +201,16 @@ class ArtifactChanges:
         return bool(self.added or self.changed or self.removed)
 
 
+def ensure_runtime_dir(directory: Path) -> Path:
+    """Create the orchestrator's directory, ignored by git: state, logs, inbox and
+    token hashes are local runtime data."""
+    directory.mkdir(parents=True, exist_ok=True)
+    ignore = directory / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("# Created by sdlc-orchestrator: local runtime state\n*\n", encoding="utf-8")
+    return directory
+
+
 class Store:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -213,7 +223,9 @@ class Store:
 
     @classmethod
     def for_project(cls, project_root: Path) -> "Store":
-        return cls(Path(project_root) / DEFAULT_DB)
+        path = Path(project_root) / DEFAULT_DB
+        ensure_runtime_dir(path.parent)
+        return cls(path)
 
     def close(self) -> None:
         self.db.close()

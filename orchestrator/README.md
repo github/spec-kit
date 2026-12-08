@@ -18,7 +18,7 @@ Because of this boundary, upstream Spec Kit changes merge into the fork without
 touching this directory. Supporting another specification framework means
 writing another `SpecProvider` adapter.
 
-## Status: Phases 1–3 of 7
+## Status: Phases 1–4 of 7
 
 Phase 1 covers the Spec Kit adapter and artifact management:
 
@@ -165,6 +165,57 @@ sdlc work --parallel 2 --max-tasks 10
 sdlc logs T012
 sdlc agent disable copilot --actor ana
 ```
+
+## Phase 4: API, live events and dashboard
+
+`sdlc serve` starts one process that serves three things:
+
+- **A JSON API** under `/api/v1` (`api.py` holds the read models and commands,
+  `server.py` the HTTP layer). It exposes the overview, the 13 stages, a stage's
+  tasks, gate and deliverables, tasks with Kanban columns and filters, a
+  task's executions, validations, approvals, log tail and history, agents,
+  skills and the event timeline. Its commands are approve, reject or request
+  changes, skip, retry, cancel, flag for approval, release a stage, and pause,
+  resume, cancel or restart the project. Clients see only these shapes, never
+  the engine's tables.
+- **A live event stream** at `/api/v1/stream` (server-sent events read from the
+  outbox). Each event carries its sequence number as `id`, so a client that
+  reconnects with `Last-Event-ID` gets every event it missed, in order. The
+  overview returns `event_seq`, so the snapshot and the stream join without a
+  gap.
+- **The dashboard** at `/`. It has an overview with KPIs and a 13-station
+  pipeline you can drill into, a Kanban board with filters, agent and skill
+  monitoring, and the activity and audit timeline. Every number comes from
+  the API, and pages refresh from the event stream. The dashboard uses no
+  build step or third-party code, and the page runs under a strict Content
+  Security Policy (no inline script or style).
+
+Access control:
+
+- Each person gets their own bearer token. Only its SHA-256 is stored, in
+  `.specify/orchestrator/api-tokens.json`, which is git-ignored.
+- Roles nest: `viewer` < `operator` < `approver` < `admin`.
+  - Reading needs `viewer`.
+  - Approval decisions need `approver`.
+  - Releasing a stage needs `approver`, or `admin` for staging/UAT and production.
+  - Cancelling or restarting the project needs `admin`.
+  - Everything else needs `operator`.
+- The token's person, never a client-supplied name, is recorded as the actor
+  in the audit log.
+- `--no-auth` is refused unless the server listens on a loopback address.
+  Requests on loopback must carry a matching `Host` header, which blocks DNS
+  rebinding.
+
+```sh
+sdlc token add --actor rita --role approver   # prints the token once
+sdlc token list
+sdlc serve --port 8765                        # http://127.0.0.1:8765/
+sdlc token revoke --actor rita
+```
+
+The server uses only the Python standard library. It is meant for one team on
+one machine or behind a reverse proxy that terminates TLS. It does not serve
+HTTPS itself.
 
 ## Use
 

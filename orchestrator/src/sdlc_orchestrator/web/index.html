@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SDLC Dashboard</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="bar">
+  <h1 id="pname">SDLC orchestrator</h1>
+  <span class="meta" id="meta"></span>
+  <nav class="tabs" aria-label="Views">
+    <a href="#overview">Overview</a><a href="#tasks">Tasks</a><a href="#agents">Agents</a><a href="#activity">Activity</a>
+  </nav>
+  <div class="live" id="livebox"><span class="pulse" aria-hidden="true"></span><span id="livetxt">Connecting</span></div>
+</header>
+<main id="view" aria-live="polite"><p class="empty">Loading…</p></main>
+<dialog id="dlg" aria-labelledby="dlgT"><div class="dh"><h2 id="dlgT"></h2><button class="btn" id="dlgX" type="button">Close</button></div><div class="db" id="dlgB"></div></dialog>
+<dialog id="login" class="login" aria-labelledby="loginT">
+  <form id="loginForm" class="db">
+    <h2 id="loginT">Sign in</h2>
+    <p>Paste the API token from <code>sdlc token add NAME --role viewer</code>. It is kept for this browser tab only.</p>
+    <label for="tok">Token</label>
+    <input id="tok" type="password" autocomplete="off" spellcheck="false" required>
+    <p class="err" id="loginErr" role="alert"></p>
+    <div class="btns"><button class="btn pri" type="submit">Sign in</button></div>
+  </form>
+</dialog>
+<div class="toast" id="toast" role="status"></div>
+<script src="/app.js"></script>
+</body>
+</html>

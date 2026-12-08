@@ -10,6 +10,7 @@
 Phase 2 (engine): init, load-tasks, release, status, tasks, work, decide,
 skip, cancel, retry, flag-approval, project, recover, events, audit-verify.
 Phase 3 (agents): registry-sync, agents, skills, agent, logs.
+Phase 4 (dashboard): serve, token.
 Run ``sdlc <command> --help`` for each.
 
 Exit status: 0 on success, 2 on an expected adapter error (JSON ``error``
@@ -246,6 +247,37 @@ def _cmd_audit(args, adapter):
     return _engine(args, adapter, lambda e, root: {"broken_at": e.verify_audit()})
 
 
+# -- Phase 4: API and dashboard ------------------------------------------------
+
+def _cmd_serve(args, adapter):
+    from .server import serve
+    from .speckit.features import require_project
+    root = require_project(args.project)
+    try:
+        serve(root, host=args.host, port=args.port, auth=not args.no_auth)
+    except ValueError as exc:
+        raise OrchestratorError("invalid_serve_options", str(exc)) from None
+    return {"stopped": True}
+
+
+def _cmd_token(args, adapter):
+    from .server import add_token, list_tokens, revoke_tokens
+    from .speckit.features import require_project
+    root = require_project(args.project)
+    if args.action == "list":
+        return {"tokens": list_tokens(root)}
+    if not args.actor:
+        raise OrchestratorError("missing_actor", "--actor is required to add or revoke a token")
+    if args.action == "revoke":
+        return {"revoked": revoke_tokens(root, args.actor)}
+    try:
+        token = add_token(root, args.actor, args.role)
+    except ValueError as exc:
+        raise OrchestratorError("invalid_token_request", str(exc)) from None
+    return {"actor": args.actor, "role": args.role, "token": token,
+            "note": "Shown once; only its hash is stored."}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sdlc", description="SDLC orchestrator for Spec Kit projects.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -313,6 +345,16 @@ def build_parser() -> argparse.ArgumentParser:
     lg = add("logs", _cmd_logs, "Executions, validation results and the latest log tail for a task.")
     lg.add_argument("task")
     lg.add_argument("--tail-bytes", type=int, default=8000)
+
+    srv = add("serve", _cmd_serve, "Serve the API, live event stream and dashboard.")
+    srv.add_argument("--host", default="127.0.0.1")
+    srv.add_argument("--port", type=int, default=8765)
+    srv.add_argument("--no-auth", action="store_true",
+                     help="Skip tokens (loopback only); every change is recorded as actor 'local'")
+    tok = add("token", _cmd_token, "Add, list or revoke API tokens (stored as hashes).")
+    tok.add_argument("action", choices=["add", "list", "revoke"])
+    tok.add_argument("--actor", help="Person the token belongs to; recorded on every change")
+    tok.add_argument("--role", default="viewer", choices=["viewer", "operator", "approver", "admin"])
 
     add("features", _cmd_features, "List features under specs/.")
     add("import-tasks", _cmd_import, "Parse a feature's tasks.md into tasks and dependencies.") \

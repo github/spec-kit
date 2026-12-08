@@ -44,3 +44,27 @@ def test_unknown_stage(project):
     with pytest.raises(AdapterError) as err:
         SpecKitAdapter().run_stage(project, "deploy", {})
     assert err.value.code == "unknown_stage"
+
+
+def test_token_add_list_revoke(project, capsys):
+    p = ("--project", str(project))
+    code, added = _run(capsys, "token", "add", "--actor", "rita", "--role", "approver", *p)
+    assert code == 0 and added["token"].startswith("sdlc_") and added["role"] == "approver"
+    assert (project / ".specify" / "orchestrator" / ".gitignore").exists()   # even before `sdlc init`
+    code, listed = _run(capsys, "token", "list", *p)
+    assert listed == {"tokens": [{"actor": "rita", "role": "approver"}]}       # never the token itself
+    assert added["token"] not in json.dumps(listed)
+    code, revoked = _run(capsys, "token", "revoke", "--actor", "rita", *p)
+    assert code == 0 and revoked == {"revoked": 1}
+
+
+def test_token_add_needs_an_actor(project, capsys):
+    code, payload = _run(capsys, "token", "add", "--project", str(project))
+    assert code == 2 and payload["error"]["code"] == "missing_actor"
+
+
+def test_serve_refuses_no_auth_off_loopback(project, capsys):
+    _run(capsys, "init", "--project", str(project))
+    code, payload = _run(capsys, "serve", "--host", "0.0.0.0", "--port", "0", "--no-auth",
+                         "--project", str(project))
+    assert code == 2 and payload["error"]["code"] == "invalid_serve_options"

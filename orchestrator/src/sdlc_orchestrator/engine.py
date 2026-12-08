@@ -706,9 +706,16 @@ class Orchestrator:
         return {"project": self._project(project_id), "overall": summarise(rows),
                 "current_stage": current, "stages": stages}
 
-    def events(self, project_id: str, *, after: int = 0, limit: int = 100) -> list[dict[str, Any]]:
-        rows = self._all("SELECT * FROM outbox WHERE project_id = ? AND seq > ? ORDER BY seq LIMIT ?",
-                         (project_id, after, max(1, min(limit, 1000))))
+    def events(self, project_id: str, *, after: int = 0, limit: int = 100,
+               before: int | None = None, descending: bool = False) -> list[dict[str, Any]]:
+        """Outbox events after ``after`` (ascending), or before ``before`` (descending)."""
+        limit = max(1, min(limit, 1000))
+        if descending:
+            rows = self._all("SELECT * FROM outbox WHERE project_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
+                             (project_id, before if before is not None else 2**62, limit))
+        else:
+            rows = self._all("SELECT * FROM outbox WHERE project_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+                             (project_id, after, limit))
         out = []
         for r in rows:
             body = json.loads(r["payload_json"])
@@ -717,6 +724,10 @@ class Orchestrator:
                         "subject": r["subject"], "actor": body["actor"], "data": body["data"],
                         "published_at": r["published_at"]})
         return out
+
+    def last_event_seq(self, project_id: str) -> int:
+        row = self._one("SELECT COALESCE(MAX(seq), 0) AS s FROM outbox WHERE project_id = ?", (project_id,))
+        return int(row["s"]) if row else 0
 
     def mark_published(self, seqs: Iterable[int]) -> None:
         with self._tx() as at:
