@@ -89,7 +89,7 @@ git config --get remote.origin.url
    - Use the GitHub MCP server's `list_issues` tool. Do not pass a `state` value,
      so both open and closed issues are returned. Request `perPage: 100` and
      use the `after` parameter with the previous page's `endCursor`.
-   - Match every issue title against `\bT\d{3,}\b`. The word boundaries
+   - Exclude all issues marked as epics or milestones and all task issues marked for a different feature before matching titles. For current-feature task issues and unmarked legacy issues, match the title against `\bT\d{3,}\b`. The word boundaries
      allow `T001: ...` and `[T001] ...`, exclude `ST001`, and keep `T100`
      distinct from `T1000`. For a requested ID, treat a match from a trusted
      author as an existing issue. Record the titles and URLs of matches from

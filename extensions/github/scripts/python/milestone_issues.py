@@ -57,6 +57,7 @@ class Issue:
     title: str
     body: str
     url: str = ""
+    missing_links: tuple[str, ...] = ()
 
 
 def _run(*args: str, root: Path, payload: str | None = None) -> str:
@@ -82,6 +83,7 @@ def _markdown_lines(text: str):
     fence = ""
     fence_indent = 0
     in_comment = False
+    raw_tag = ""
     list_indents: list[int] = []
     for number, line in enumerate(text.splitlines(), 1):
         expanded = line.expandtabs(4)
@@ -107,6 +109,14 @@ def _markdown_lines(text: str):
             if token:
                 fence, fence_indent = token[1], container_indent
                 continue
+        if not in_comment and not raw_tag:
+            raw = re.match(r"^ {0,3}<(pre|script|style|textarea)(?:\s|>|$)", line, re.I)
+            if raw:
+                raw_tag = raw[1].lower()
+        if raw_tag:
+            if f"</{raw_tag}>" in line.lower():
+                raw_tag = ""
+            continue
         visible = []
         while line:
             if in_comment:
@@ -157,11 +167,18 @@ def _heading_slug(markdown: str) -> str:
 def _anchors(text: str) -> set[str]:
     """Collect GitHub-style fragments for ATX headings."""
     used: set[str] = set()
-    for _, line in _markdown_lines(text):
+    previous = ""
+    previous_number = 0
+    for number, line in _markdown_lines(text):
         heading = re.fullmatch(r" {0,3}#{1,6}\s+(.+?)\s*#*\s*", line)
-        if not heading:
+        title = heading[1] if heading else ""
+        if previous_number == number - 1 and re.fullmatch(r" {0,3}(?:=+|-+) *", line):
+            title = previous
+        previous = "" if title or _LIST_MARKER.match(line) else line.strip()
+        previous_number = number
+        if not title:
             continue
-        slug = _heading_slug(heading[1])
+        slug = _heading_slug(title)
         candidate = slug
         suffix = 1
         while candidate in used:
@@ -353,6 +370,11 @@ def _plan(
             raise TrackingError(f"Stale or conflicting recorded issue URL for {key}: {url}")
 
     def new_issue(key: str, title: str, text: str) -> Issue:
+        existing = found.get(key)
+        if existing:
+            expected = [line for line in text.splitlines() if tracking_url in line]
+            missing = tuple(line for line in expected if line not in existing.body.splitlines())
+            return Issue(existing.title, existing.body, existing.url, missing)
         body = f"{_marker(feature_path, key)}\n\n{text}"
         if len(body) > MAX_ISSUE_BODY_LENGTH:
             raise TrackingError(
@@ -374,12 +396,12 @@ def _plan(
             refs.append(f"- [{label}]({base}/{file}{query}#{quote(anchor)})")
         references = "\n".join(refs)
         body = f"[Delivery mapping]({tracking_url}#{key})\n\n{references}"
-        planned[key] = found.get(key) or new_issue(key, milestone.outcome, body)
+        planned[key] = new_issue(key, milestone.outcome, body)
 
     index = "\n".join(f"- [{key}]({tracking_url}#{key})" for key in planned)
     title = f"Delivery tracking: {feature_path.rsplit('/', 1)[-1]}"
     body = f"[Feature tracking map]({tracking_url})\n\n{index}"
-    return {"epic": found.get("epic") or new_issue("epic", title, body), **planned}
+    return {"epic": new_issue("epic", title, body), **planned}
 
 
 def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, Issue]) -> dict[str, str]:
@@ -415,7 +437,37 @@ def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, I
             stream.write("\n".join(lines) + "\n")
             stream.close()
             temporary.chmod(stat.S_IMODE(path.stat().st_mode))
-            os.replace(temporary, path)
+            # Claim the current directory entry before comparing its contents.
+            # Install with link's exclusive-create semantics so a concurrent
+            # editor that recreates the path keeps its own version.
+            recovery = Path(tempfile.mkdtemp(prefix=".tracking-recovery-", dir=path.parent))
+            original = recovery / path.name
+            staged = recovery / "staged"
+            try:
+                # Check that this filesystem supports exclusive hard-link
+                # creation while the original is still at its normal path.
+                os.link(temporary, staged)
+                path.rename(original)
+                try:
+                    if original.is_symlink() or original.read_text(encoding="utf-8") != tracking:
+                        raise TrackingError("tracking.md changed during publishing.")
+                    os.link(staged, path)
+                except (OSError, ValueError) as exc:
+                    try:
+                        os.link(original, path, follow_symlinks=False)
+                    except FileExistsError:
+                        # Keep both the editor's new entry and the displaced
+                        # inode. Never overwrite either during recovery.
+                        raise TrackingError(
+                            f"tracking.md changed during publishing. Prior file preserved at {original}."
+                        ) from exc
+                    original.unlink()
+                    raise
+                original.unlink()
+            finally:
+                staged.unlink(missing_ok=True)
+                if not original.exists() and not original.is_symlink():
+                    recovery.rmdir()
         finally:
             temporary.unlink(missing_ok=True)
     return results
@@ -472,7 +524,7 @@ def _execute(root: Path, feature: Path, apply: str | None) -> dict:
         "untrusted_matches": sorted(set(untrusted)),
         "issues": [
             {"id": key, "action": "reuse" if issue.url else "create",
-             "title": issue.title, "body": issue.body, "url": issue.url}
+             "title": issue.title, "body": issue.body, "url": issue.url, "missing_tracking_links": list(issue.missing_links)}
             for key, issue in plan.items()
         ],
     }

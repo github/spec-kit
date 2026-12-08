@@ -499,3 +499,34 @@ def test_oversized_new_issue_is_rejected_before_preview_confirmation(tracking_mo
     )
     with pytest.raises(tracking_module.TrackingError, match="milestone-validation.*65,536"):
         tracking_module._plan(REPO, FEATURE, "commit", tracking, docs, [])
+
+
+def test_rendered_anchors_exclude_pre_and_include_setext(tracking_module):
+    assert tracking_module._anchors("<pre>\n## Hidden\n</pre>\n\nVisible\n=======\n") == {"visible"}
+
+
+def test_concurrent_save_at_final_install(tracking_module, project, github, monkeypatch):
+    root, feature = project
+    path = feature / "tracking.md"
+    preview = tracking_module._execute(root, feature, None)
+    link = tracking_module.os.link
+    def save_first(source, destination, **kwargs):
+        if destination == path:
+            path.write_text("concurrent edit")
+        return link(source, destination, **kwargs)
+    monkeypatch.setattr(tracking_module.os, "link", save_first)
+    with pytest.raises(tracking_module.TrackingError, match="changed during publishing"):
+        tracking_module._execute(root, feature, preview["confirmation"])
+    assert path.read_text() == "concurrent edit"
+
+
+def test_reused_issue_preview_flags_obsolete_mapping(tracking_module, project, github):
+    root, feature = project
+    preview = tracking_module._execute(root, feature, None)
+    tracking_module._execute(root, feature, preview["confirmation"])
+    github.issues[0]["body"] = github.issues[0]["body"].splitlines()[0]
+    github.issues[1]["body"] = github.issues[1]["body"].replace("/blob/main/", "/blob/old/")
+    issues = tracking_module._execute(root, feature, None)["issues"]
+    assert len(issues[0]["missing_tracking_links"]) == 3
+    assert len(issues[1]["missing_tracking_links"]) == 1
+    assert not issues[2]["missing_tracking_links"]
