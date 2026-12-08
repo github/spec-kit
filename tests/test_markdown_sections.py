@@ -163,6 +163,34 @@ def test_fenced_headings_neither_match_nor_end_section(fence: str, close: str) -
 
 
 @pytest.mark.parametrize(
+    "prefix",
+    [
+        "   <!--\n## Target\n```\n--> trailing text\n",
+        "<!-- ## Target -->\n",
+        "```md\n<!--\n```\n",
+        "---\n<!--\n---\n",
+        "    <!--\n",
+        "\t<!--\n",
+        "Text with <!-- inline\n",
+    ],
+    ids=["multiline", "single-line", "fenced", "front-matter", "four-spaces", "tab", "inline"],
+)
+def test_html_comment_block_boundaries(prefix: str) -> None:
+    assert replace_section(
+        prefix + "## Target\nold\n## Next\nkeep\n", "new\n", "target",
+        preset="team", contribution="body.md", artifact="spec-template",
+    ) == prefix + "## Target\nnew\n## Next\nkeep\n"
+
+
+def test_unclosed_html_comment_heading_is_not_selectable() -> None:
+    with pytest.raises(SectionReplacementError, match="SECTION_NOT_FOUND"):
+        replace_section(
+            "<!--\n## Target\nold\n", "new\n", "target",
+            preset="team", contribution="body.md", artifact="spec-template",
+        )
+
+
+@pytest.mark.parametrize(
     "content,code,count,lines",
     [
         ("# No target\n", "SECTION_NOT_FOUND", 0, []),

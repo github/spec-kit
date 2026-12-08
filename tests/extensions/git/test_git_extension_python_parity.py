@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import requires_bash
-from tests.parity_helpers import collation_range_locale
+from tests.parity_helpers import WINDOWS_POWERSHELL, collation_range_locale
 from tests.extensions.git.test_git_extension import (
     _GIT_ENV,
     HAS_PWSH,
@@ -947,6 +947,145 @@ class TestAutoCommitParity:
         p = _run_py("auto-commit", py_proj, "after_specify")
         _assert_parity(b, p)
         assert "Not a Git repository" in p.stderr
+
+
+def _run_variant(variant: str, script: str, cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    if variant == "bash":
+        return _run_bash(f"{script}.sh", cwd, *args)
+    if variant == "python":
+        return _run_py(script, cwd, *args)
+    exe = "pwsh" if variant == "pwsh" else WINDOWS_POWERSHELL
+    return _run_pwsh(f"{script}.ps1", cwd, *args, exe=exe)
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        pytest.param("bash", marks=requires_bash),
+        pytest.param(
+            "pwsh", marks=pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+        ),
+        pytest.param(
+            "windows-powershell-5.1",
+            marks=pytest.mark.skipif(
+                not WINDOWS_POWERSHELL, reason="Windows PowerShell 5.1 not available"
+            ),
+        ),
+        "python",
+    ],
+)
+class TestGitConfigYamlComments:
+    """YAML comments in git-config.yml are not part of the configured values."""
+
+    @staticmethod
+    def _subject(project: Path) -> str:
+        return subprocess.run(
+            ["git", "log", "-1", "--format=%s"],
+            cwd=project,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    def _auto_commit(self, variant: str, project: Path, config: str) -> str:
+        _write_config(project, f"auto_commit:\n{config}")
+        (project / "change.txt").write_text("dirty\n", encoding="utf-8")
+        result = _run_variant(variant, "auto-commit", project, "after_specify")
+        assert result.returncode == 0, result.stdout + result.stderr
+        return self._subject(project)
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            "  default: true  # all commands\n",
+            "  after_specify:\n    enabled: true  # this command\n",
+        ],
+        ids=["default", "enabled"],
+    )
+    def test_true_with_trailing_comment_commits(
+        self, tmp_path: Path, variant: str, config: str
+    ):
+        project = _setup_py_project(tmp_path)
+        assert (
+            self._auto_commit(variant, project, config)
+            == "[Spec Kit] Auto-commit after specify"
+        )
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            "  default: false  # true enables all\n",
+            "  default: true\n  after_specify:\n    enabled: false  # not this one\n",
+            "  after_specify:\n    enabled: false\n    # enabled: true\n",
+        ],
+        ids=["default", "enabled", "commented-out-enabled"],
+    )
+    def test_disabled_event_with_comment_does_not_commit(
+        self, tmp_path: Path, variant: str, config: str
+    ):
+        project = _setup_py_project(tmp_path)
+        assert self._auto_commit(variant, project, config) == "seed"
+
+    def test_documented_example_commits(self, tmp_path: Path, variant: str):
+        """The config shown in speckit.git.commit.md works when copied as is."""
+        project = _setup_py_project(tmp_path)
+        config = (
+            "  default: false          # Global toggle\n"
+            "  after_specify:\n"
+            "    enabled: true          # Override per-command\n"
+            '    message: "[Spec Kit] Add specification"\n'
+        )
+        assert (
+            self._auto_commit(variant, project, config)
+            == "[Spec Kit] Add specification"
+        )
+
+    MESSAGES = pytest.mark.parametrize(
+        "value,expected",
+        [
+            ('"Add spec"  # shown in the log', "Add spec"),
+            ("""'Add spec'  # it's "quoted" here""", "Add spec"),
+            ("Add spec  # shown in the log", "Add spec"),
+            ('"Close #12 and #13"', "Close #12 and #13"),
+            ('"Close #12"  # not #13', "Close #12"),
+            ("Fix#12", "Fix#12"),
+            ("# no message yet", None),
+        ],
+        ids=[
+            "double-quoted",
+            "single-quoted",
+            "unquoted",
+            "hash-in-quotes",
+            "hash-in-quotes-and-comment",
+            "hash-without-space",
+            "only-a-comment",
+        ],
+    )
+
+    @MESSAGES
+    def test_auto_commit_message(
+        self, tmp_path: Path, variant: str, value: str, expected: str | None
+    ):
+        project = _setup_py_project(tmp_path)
+        config = (
+            "  after_specify:\n"
+            "    enabled: true\n"
+            f"    message: {value}\n"
+            '    # message: "Old message"\n'
+        )
+        assert self._auto_commit(variant, project, config) == (
+            expected or "[Spec Kit] Auto-commit after specify"
+        )
+
+    @MESSAGES
+    def test_init_commit_message(
+        self, tmp_path: Path, variant: str, value: str, expected: str | None
+    ):
+        project = _setup_py_project(tmp_path, git=False)
+        _write_config(project, f"init_commit_message: {value}\n")
+        result = _run_variant(variant, "initialize-repo", project)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._subject(project) == (expected or "[Spec Kit] Initial commit")
 
 
 class TestGitCommonPython:
