@@ -1684,3 +1684,76 @@ class TestSecurityAndCrossPlatformEdgeCases:
 
         # Process cwd remained unchanged throughout all probes.
         assert Path.cwd() == caller_cwd
+
+    def test_relative_project_root_probes_do_not_double_path(
+        self, tmp_path, monkeypatch
+    ):
+        """Relative project_root anchors candidate paths before setting subprocess cwd."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        proj = tmp_path / "project"
+        (proj / "relbin").mkdir(parents=True)
+        expected_proj = str(proj.resolve())
+
+        extra_site = tmp_path / "extra_site"
+        (extra_site / "specify_cli").mkdir(parents=True)
+        (extra_site / "specify_cli" / "__init__.py").write_text("", encoding="utf-8")
+
+        manifest = IntegrationManifest("opencode", proj)
+        install_integration_events(
+            OpencodeIntegration(),
+            proj,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        def _proj_cwd_shim(dest: Path, *, require_py3: bool = False) -> Path:
+            prefix = 'if [ "$1" != "-3" ]; then exit 1; fi; shift\n' if require_py3 else ""
+            return _write_exec_shim(
+                dest,
+                (
+                    "#!/bin/sh\n"
+                    f'{prefix}if [ "$(pwd -P)" != {shlex.quote(expected_proj)} ]; then exit 1; fi\n'
+                    f'exec {shlex.quote(sys.executable)} "$@"\n'
+                ),
+            )
+
+        _proj_cwd_shim(proj / ".venv" / "bin" / "python")
+        _proj_cwd_shim(proj / "relbin" / "python3")
+        _proj_cwd_shim(proj / "relbin" / "py", require_py3=True)
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PATH", "relbin")
+        monkeypatch.setenv("PYTHONPATH", str(extra_site))
+
+        rel_root = Path("project")
+
+        venv_status = check_hook_interpreter(
+            ".venv/bin/python", rel_root, allow_probe_untrusted=True
+        )
+        assert venv_status.available is True
+        assert venv_status.verified is True
+
+        path_status = check_hook_interpreter(
+            "python3", rel_root, allow_probe_untrusted=True
+        )
+        assert path_status.available is True
+        assert path_status.verified is True
+
+        launcher_status = check_hook_interpreter(
+            "py -3", rel_root, allow_probe_untrusted=True
+        )
+        assert launcher_status.available is True
+        assert launcher_status.verified is True
+
+        oc_status = check_integration_hook_interpreter(
+            OpencodeIntegration(),
+            rel_root,
+            inspect_installed=True,
+            allow_probe_untrusted=True,
+        )
+        assert oc_status.available is True
+        assert oc_status.verified is True
+        assert oc_status.resolution_kind == "venv"

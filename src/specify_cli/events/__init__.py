@@ -1403,12 +1403,20 @@ def _iter_windows_path_candidates(
     return matches
 
 
+def _anchor_probe_executable(path: str, cwd: Path | None) -> str:
+    """Anchor a relative executable path to ``Path.cwd()`` before switching ``cwd``."""
+    if cwd is not None and _is_relative_interpreter_path(path):
+        return str(Path.cwd() / path)
+    return path
+
+
 def _py_launcher_runs(path: str, *, cwd: Path | None = None) -> bool:
     """Return True when the Windows ``py`` launcher runs a Python 3 interpreter."""
+    exec_path = _anchor_probe_executable(path, cwd)
     try:
         return (
             subprocess.run(
-                [path, "-3", "-I", "-S", "-c", "pass"],
+                [exec_path, "-3", "-I", "-S", "-c", "pass"],
                 cwd=str(cwd) if cwd is not None else None,
                 check=False,
                 stdin=subprocess.DEVNULL,
@@ -1455,10 +1463,11 @@ def _interpreter_can_import_specify_cli(
     configurations accepted by the installed OpenCode plugin match preflight.
     Only called when untrusted probing is explicitly authorized.
     """
+    exec_path = _anchor_probe_executable(path, cwd)
     try:
         return (
             subprocess.run(
-                [path, "-c", "import specify_cli"],
+                [exec_path, "-c", "import specify_cli"],
                 cwd=str(cwd) if cwd is not None else None,
                 check=False,
                 stdin=subprocess.DEVNULL,
@@ -1530,15 +1539,16 @@ def _check_executable_path(
         return (False, False)
     if not allow_probe_untrusted:
         return (True, False)
+    probe_target = _anchor_probe_executable(str(candidate), project_root)
     if require_specify_cli:
         ok = (
-            _interpreter_can_import_specify_cli(str(candidate), cwd=project_root)
+            _interpreter_can_import_specify_cli(probe_target, cwd=project_root)
             if project_root is not None
-            else _interpreter_can_import_specify_cli(str(candidate))
+            else _interpreter_can_import_specify_cli(probe_target)
         )
         return (ok, ok)
     ok = _invoke_interpreter_probe(
-        IntegrationBase._interpreter_runs, str(candidate), project_root
+        IntegrationBase._interpreter_runs, probe_target, project_root
     )
     return (ok, ok)
 
@@ -1570,11 +1580,12 @@ def _validate_path_match(
 
     if not (_is_windows() or probe_posix or allow_probe_untrusted):
         return (True, False)
+    probe_target = _anchor_probe_executable(found, project_root)
     if is_py_launcher:
-        ok = _invoke_interpreter_probe(_py_launcher_runs, found, project_root)
+        ok = _invoke_interpreter_probe(_py_launcher_runs, probe_target, project_root)
         return (ok, ok)
     ok = _invoke_interpreter_probe(
-        IntegrationBase._interpreter_runs, found, project_root
+        IntegrationBase._interpreter_runs, probe_target, project_root
     )
     return (ok, ok)
 

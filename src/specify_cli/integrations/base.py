@@ -1187,10 +1187,17 @@ class IntegrationBase(ABC):
         I/O so the probe is a fast liveness check that cannot trigger
         ``sitecustomize``/user startup hooks.
         """
+        exec_path = path
+        if (
+            cwd is not None
+            and ("/" in path or "\\" in path)
+            and not Path(path).is_absolute()
+        ):
+            exec_path = str(Path.cwd() / path)
         try:
             return (
                 subprocess.run(
-                    [path, "-I", "-S", "-c", ""],
+                    [exec_path, "-I", "-S", "-c", ""],
                     cwd=str(cwd) if cwd is not None else None,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
