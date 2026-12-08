@@ -253,9 +253,11 @@ descriptor-relative or change their documented concurrency limitations.
 - `stat(path)` returns the metadata of an existing entry after the normal policy
   walk: allowed contained links, including a leaf link, are resolved, and the
   resolved entry itself is not followed. On POSIX the entry is queried relative
-  to the anchored parent hierarchy, so a parent swapped after resolution cannot
-  redirect it. On Windows the parent hierarchy is pinned but the leaf is still
-  queried by absolute pathname, so that protection does not apply there (see
+  to the parent directory once that directory is opened through the anchored
+  hierarchy, so the lookup stays anchored from that open onward: a parent
+  swapped after it cannot redirect the query. On Windows the parent hierarchy
+  is pinned but the leaf is still queried by absolute pathname, so that
+  protection does not apply there (see
   Safety limits and migration). The root itself is queried without following a
   link, so a root replaced by a link after construction is not followed.
   Missing entries raise `FileNotFoundError`. It is a
@@ -337,15 +339,17 @@ descriptor-relative or change their documented concurrency limitations.
   `closefd=False`. Writing, truncating, flushing and any rollback belong to the
   caller; nothing is written or truncated by the helper. There is no newline
   translation on either platform.
-- `rewrite_descriptor(fd, content)` (static) replaces the whole content of a
-  descriptor returned by `open_rewrite`: it seeks to offset 0, writes every
-  byte (retrying short writes), truncates to the new length after writing, then
-  `fsync`s, adding `F_FULLFSYNC` on macOS where the filesystem supports it. An
-  append-mode descriptor is refused (`EINVAL`) before anything is written,
-  since its writes ignore the seek and the truncate would cut them off. Like
-  any write, it may clear the set-user-ID and set-group-ID bits on POSIX, and
-  they are not restored. A failure can leave partial content; restoring it is
-  the caller's job.
+- `rewrite_descriptor(fd, content)` (static) replaces the whole content of an
+  open descriptor. It is intended only for descriptors returned by
+  `open_rewrite`, and does not check where a descriptor came from. It seeks to
+  offset 0, writes every byte (retrying short writes), truncates to the new
+  length after writing, then `fsync`s, adding `F_FULLFSYNC` on macOS where the
+  filesystem supports it. On POSIX only, an append-mode descriptor is refused
+  (`EINVAL`) before anything is written, since its writes ignore the seek and
+  the truncate would cut them off. Windows has no such check. Like any write,
+  it may clear the set-user-ID and set-group-ID bits on POSIX, and they are not
+  restored. A failure can leave partial content; restoring it is the caller's
+  job.
 - `delete(path, recursive=False)` unlinks files/links or removes directories.
   Nonrecursive directory deletion requires an empty directory. The established
   root cannot be deleted. Recursive enumeration and each removal use anchored

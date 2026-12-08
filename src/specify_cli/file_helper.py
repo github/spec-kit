@@ -407,10 +407,12 @@ class FileHelper:
     def stat(self, path: Path | str) -> os.stat_result:
         """Return the metadata of an existing entry, resolving only allowed links.
 
-        On POSIX the leaf is queried relative to the anchored parent, so a
-        parent swapped after resolution cannot redirect it. On Windows the
-        parent hierarchy is pinned but the leaf is queried by absolute
-        pathname, so that protection does not apply there.
+        On POSIX the leaf is queried relative to the parent directory once
+        that directory is opened through the anchored hierarchy, so the lookup
+        stays anchored from that open onward and a parent swapped after it
+        cannot redirect it. On Windows the parent hierarchy is pinned but the
+        leaf is queried by absolute pathname, so that protection does not
+        apply there.
         """
         destination = self._path(path)
         if destination == self._canonical_root:
@@ -696,15 +698,16 @@ class FileHelper:
     def rewrite_descriptor(fd: int, content: bytes) -> None:
         """Replace everything in the open file ``fd`` with ``content``, flushed to disk.
 
-        Only for a descriptor from ``open_rewrite``. It writes from offset 0
-        whatever the current offset, truncates after writing (so the old bytes'
-        space is reused rather than freed first), then ``fsync``s, adding
-        ``F_FULLFSYNC`` on macOS where the filesystem supports it. An append-mode
-        descriptor is refused before anything is written, since its writes
-        ignore the seek and the truncate would then cut them off. On POSIX the
-        write may clear the set-user-ID and set-group-ID bits; they are not
-        restored. A failure can leave partial content; restoring it is the
-        caller's job.
+        Intended only for a descriptor from ``open_rewrite``; where ``fd``
+        came from is not checked. It writes from offset 0 whatever the current
+        offset, truncates after writing (so the old bytes' space is reused
+        rather than freed first), then ``fsync``s, adding
+        ``F_FULLFSYNC`` on macOS where the filesystem supports it. On POSIX
+        only, an append-mode descriptor is refused before anything is written,
+        since its writes ignore the seek and the truncate would then cut them
+        off; Windows has no such check. On POSIX the write may clear the
+        set-user-ID and set-group-ID bits; they are not restored. A failure
+        can leave partial content; restoring it is the caller's job.
         """
         if os.name != "nt":
             import fcntl
