@@ -16,7 +16,7 @@ from typing import Any
 # against it, and the condition gate below reuses it rather than describing the
 # same shape a second time, so widening what indexing accepts cannot leave the
 # evaluator and the gate disagreeing.
-_INDEXED_SEGMENT = re.compile(r"^([\w-]+)\[(-?\d+)\]$")
+_INDEXED_SEGMENT = re.compile(r"^([\w-]+)\[(-?\d+(?:\]\[-?\d+)*)\]$")
 
 _PLAIN_SEGMENT = re.compile(r"^[\w-]+$")
 
@@ -24,24 +24,28 @@ _PLAIN_SEGMENT = re.compile(r"^[\w-]+$")
 def _resolve_dot_path(obj: Any, path: str) -> Any:
     """Resolve a dotted path like ``steps.specify.output.file`` against *obj*.
 
-    Supports dict key access and list indexing, including the negative form
-    Python and Jinja2 both accept (e.g., ``task_list[0]``, ``task_list[-1]``).
+    Supports dict key access and repeated list indices, including negative
+    indices. An invalid single index retains the legacy ``None`` result.
     """
     parts = path.split(".")
     current = obj
     for part in parts:
-        # Handle list indexing: name[0], name[-1]
         idx_match = _INDEXED_SEGMENT.match(part)
         if idx_match:
-            key, idx = idx_match.group(1), int(idx_match.group(2))
-            if isinstance(current, dict):
-                current = current.get(key)
-            else:
+            key, suffix = idx_match.groups()
+            if not isinstance(current, dict):
                 return None
-            if isinstance(current, list) and -len(current) <= idx < len(current):
+            current = current.get(key)
+            indexes = suffix.split("][")
+            for index in indexes:
+                idx = int(index)
+                if len(indexes) == 1 and (
+                    not isinstance(current, list) or not -len(current) <= idx < len(current)
+                ):
+                    return None
+                if not isinstance(current, list):
+                    raise TypeError(f"Cannot index a non-list value in {part!r}")
                 current = current[idx]
-            else:
-                return None
         elif isinstance(current, dict):
             current = current.get(part)
         else:
