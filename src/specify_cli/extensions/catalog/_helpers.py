@@ -73,10 +73,19 @@ def displayed_catalog_names(catalogs: list, *, usable_only: bool = False) -> lis
             names.append("")
             continue
         url = _scalar_catalog_field(entry, "url", index, default="")
+        if not url:
+            if usable_only:
+                names.append("")
+            else:
+                # Ignored blank-URL entries may carry collection-valued names;
+                # skip those while retaining scalar names for cleanup.
+                raw_name = entry.get("name")
+                if isinstance(raw_name, (dict, list, tuple, set, frozenset)):
+                    names.append("")
+                else:
+                    names.append(str(raw_name).strip() if raw_name is not None else "")
+            continue
         stripped = _scalar_catalog_field(entry, "name", index)
-        if url:
-            valid_count += 1
-            names.append(stripped or f"catalog-{valid_count}")
-        else:
-            names.append("" if usable_only else stripped)
+        valid_count += 1
+        names.append(stripped or f"catalog-{valid_count}")
     return names

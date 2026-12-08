@@ -540,3 +540,27 @@ class TestExtensionCatalogRemoveCLI:
         output = _normalize_cli_output(result.output)
         assert f"Multiple catalog entries match '{target}'" in output
         assert "Removed catalog" not in output
+
+    def test_remove_ignores_blank_url_entry_with_collection_name(self, tmp_path):
+        """Blank-URL entries with collection-valued names do not block removing valid catalogs."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        {"name": ["legacy"], "url": "   "},
+                        {"name": "team", "url": "https://example.com/team.json"},
+                    ]
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        result = self._invoke(["extension", "catalog", "remove", "team"], project)
+
+        assert result.exit_code == 0, result.output
+        assert not config_path.exists()
+        output = _normalize_cli_output(result.output)
+        assert "Removed catalog 'team'" in output

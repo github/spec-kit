@@ -357,3 +357,34 @@ class TestExtensionCatalogAddIntegrationCLI:
         assert config_path.read_bytes() == original
         output = _normalize_cli_output(result.output)
         assert "A catalog named 'team' already exists." in output
+
+    def test_catalog_add_ignores_blank_url_entry_with_collection_name(self, tmp_path):
+        """Blank-URL entries skipped by the loader do not block adding valid catalogs."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {"catalogs": [{"name": ["legacy"], "url": "   "}]},
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        result = self._invoke([
+            "extension", "catalog", "add",
+            "https://example.com/extension-catalog.yml",
+            "--name", "team",
+        ], project)
+
+        assert result.exit_code == 0, result.output
+        saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert saved["catalogs"] == [
+            {"name": ["legacy"], "url": "   "},
+            {
+                "name": "team",
+                "url": "https://example.com/extension-catalog.yml",
+                "priority": 10,
+                "install_allowed": False,
+                "description": "",
+            },
+        ]
