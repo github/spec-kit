@@ -11,10 +11,12 @@ Phase 2 (engine): init, load-tasks, release, status, tasks, work, decide,
 skip, cancel, retry, flag-approval, project, recover, events, audit-verify.
 Phase 3 (agents): registry-sync, agents, skills, agent, logs.
 Phase 4 (dashboard): serve, token.
+Phase 5 (quality): quality sync|run|status|plan, defects, defect waive.
 Run ``sdlc <command> --help`` for each.
 
-Exit status: 0 on success, 2 on an expected adapter error (JSON ``error``
-object on stdout), 1 on an unexpected failure.
+Exit status: 0 on success, 2 on an expected error (JSON ``error`` object on
+stdout), 3 when ``quality run`` finished but a check did not pass, 1 on an
+unexpected failure.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from typing import Any, Sequence
 
 from .domain import STAGES, Decision, OrchestratorError, ProjectState, TaskState
 from .engine import Orchestrator
+from .quality import QualityConfigError
 from .registry import RegistryError
 from .ports import AdapterError
 from .speckit import SpecKitAdapter
@@ -247,6 +250,36 @@ def _cmd_audit(args, adapter):
     return _engine(args, adapter, lambda e, root: {"broken_at": e.verify_audit()})
 
 
+# -- Phase 5: quality gates and defects ---------------------------------------
+
+def _cmd_quality(args, adapter):
+    from .quality import load
+    from .quality import service as q
+
+    def go(e: Orchestrator, root: Path):
+        if args.action == "sync":
+            return q.sync_checks(e, load(root), actor=args.actor)
+        pid = _pid(e, root)
+        if args.action == "run":
+            results = q.run_checks(e, root, pid, actor=args.actor, keys=args.check, stage=args.stage)
+            return {"runs": results, "all_passed": all(r["status"] == "passed" for r in results)}
+        if args.action == "plan":
+            return q.plan(e, pid, actor=args.actor)
+        return q.report(e, pid)
+    return _engine(args, adapter, go)
+
+
+def _cmd_defects(args, adapter):
+    from .quality import service as q
+    return _engine(args, adapter, lambda e, root: {"defects": q.defects(
+        e, _pid(e, root), status=args.status, severity=args.severity, check=args.check)})
+
+
+def _cmd_defect(args, adapter):
+    from .quality import service as q
+    return _engine(args, adapter, lambda e, root: q.waive(e, _pid(e, root), args.id, args.actor, args.reason))
+
+
 # -- Phase 4: API and dashboard ------------------------------------------------
 
 def _cmd_serve(args, adapter):
@@ -346,6 +379,20 @@ def build_parser() -> argparse.ArgumentParser:
     lg.add_argument("task")
     lg.add_argument("--tail-bytes", type=int, default=8000)
 
+    ql = add("quality", _cmd_quality, "Sync, run and report quality checks (quality.toml) and gates.")
+    ql.add_argument("action", choices=["sync", "run", "status", "plan"])
+    ql.add_argument("check", nargs="*", help="Checks to run (default: all, or those guarding --stage)")
+    ql.add_argument("--stage", choices=stages, help="Run only the checks guarding this stage")
+    ql.add_argument("--actor", default="system")
+    df = add("defects", _cmd_defects, "List defects from test failures and scan findings.")
+    df.add_argument("--status", choices=["open", "waived", "resolved"])
+    df.add_argument("--severity", choices=["info", "low", "medium", "high", "critical"])
+    df.add_argument("--check")
+    dw = add("defect", _cmd_defect, "Waive an open defect (accept its risk); the reason is audited.", actor=True)
+    dw.add_argument("action", choices=["waive"])
+    dw.add_argument("id", type=int)
+    dw.add_argument("--reason", required=True)
+
     srv = add("serve", _cmd_serve, "Serve the API, live event stream and dashboard.")
     srv.add_argument("--host", default="127.0.0.1")
     srv.add_argument("--port", type=int, default=8765)
@@ -372,10 +419,17 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        _emit(args.func(args, SpecKitAdapter()))
+        result = args.func(args, SpecKitAdapter())
+        _emit(result)
+        if isinstance(result, dict) and result.get("all_passed") is False:
+            return 3                                   # a quality run that did not pass, for CI
     except AdapterError as exc:
         _emit({"error": {"code": exc.code, "message": str(exc),
                          "retryable": exc.retryable, "details": exc.details}})
+        return 2
+    except QualityConfigError as exc:
+        _emit({"error": {"code": "invalid_quality_config", "message": str(exc), "retryable": False,
+                         "details": {"problems": exc.problems}}})
         return 2
     except RegistryError as exc:
         _emit({"error": {"code": "invalid_registry", "message": str(exc), "retryable": False,

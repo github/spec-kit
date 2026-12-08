@@ -7,8 +7,9 @@ One execution:
    ``orchestrated-task`` workflow, a ``command`` agent by running its command;
 3. evidence is collected (the bridge's ``task_finished`` record, or the
    command's exit code) and the log location is recorded;
-4. validators run, only after a clean exit: the skill's own validators plus
-   any given on the command line;
+4. validators run, only after a clean exit: the skill's own validators, any
+   given on the command line, and the quality checks configured to validate
+   tasks in this stage (recorded as test runs linked to the execution);
 5. the engine decides the task's next state.
 
 Validators are run by the orchestrator, not inside the agent's session, so an
@@ -207,7 +208,10 @@ def execute_claim(engine: Orchestrator, adapter: SpecKitAdapter, root: Path, cla
         if beat.lost.is_set():
             return WorkResult(claim.external_ref, claim.execution_id, executor, run_id, "discarded",
                               "lease lost during execution; result discarded")
-        validators = [*skill_validators(engine, claim.skill), *extra_validators]
+        from .quality.service import task_validators
+        project_id = engine._task_by_id(claim.task_id)["project_id"]
+        validators = [*skill_validators(engine, claim.skill), *extra_validators,
+                      *task_validators(engine, project_id, claim.stage, executor)]
         validations = [v.run(root, claim) for v in validators] if exit_code == 0 else []
         if beat.lost.is_set():
             return WorkResult(claim.external_ref, claim.execution_id, executor, run_id, "discarded",

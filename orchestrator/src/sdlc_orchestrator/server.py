@@ -4,11 +4,13 @@ Standard library only. Routes (all JSON unless noted):
 
     GET  /                          dashboard (HTML, JS and CSS from the package)
     GET  /api/v1/overview | stages | stages/{key} | tasks | tasks/{ref}
-         | agents | skills | events
+         | agents | skills | events (and the quality routes below)
     GET  /api/v1/stream             server-sent events, resumable with Last-Event-ID
     POST /api/v1/tasks/{ref}/{decision|skip|retry|cancel|approval-flag}
     POST /api/v1/stages/{key}/release
     POST /api/v1/project/state      {"action": "pause|resume|cancel|restart"}
+    GET  /api/v1/quality | quality/runs[?check=] | quality/runs/{id} | defects[?status=&severity=&check=]
+    POST /api/v1/defects/{id}/waive {"reason": "..."}   (approver)
 
 Authentication is a bearer token per person. Tokens are stored as SHA-256
 hashes in ``.specify/orchestrator/api-tokens.json`` with a role:
@@ -106,7 +108,7 @@ def required_role(method: str, path: str, body: dict[str, Any]) -> str:
     if method == "GET":
         return "viewer"
     parts = path.split("/")
-    if parts[-1] == "decision":
+    if parts[-1] in ("decision", "waive"):          # approvals and accepting a defect's risk
         return "approver"
     if parts[-1] == "release":
         return "admin" if parts[-2] in ("staging_uat", "production") else "approver"
@@ -284,6 +286,14 @@ class Handler(BaseHTTPRequestHandler):
                     return api.agents()
                 case ["skills"]:
                     return api.skills()
+                case ["quality"]:
+                    return api.quality()
+                case ["quality", "runs"]:
+                    return api.quality_runs(query)
+                case ["quality", "runs", run_id]:
+                    return api.quality_run(run_id)
+                case ["defects"]:
+                    return api.defects(query)
                 case ["events"]:
                     return api.events(after=_int(query.get("after"), 0), limit=_int(query.get("limit"), 100),
                                       type_=query.get("type") or None, query=query.get("q") or None,
@@ -294,6 +304,8 @@ class Handler(BaseHTTPRequestHandler):
                     return api.command(command, actor, ref, body)
                 case ["stages", key, "release"]:
                     return api.command("release", actor, key, body)
+                case ["defects", defect_id, "waive"]:
+                    return api.command("waive", actor, defect_id, body)
                 case ["project", "state"]:
                     return api.command("project", actor, None, body)
         raise ApiError(404, "not_found", "No such route.")

@@ -40,7 +40,8 @@ def test_overview_counts_come_from_engine_state(seeded):
     o = api.overview()
     assert o["project"]["name"] == "Portal"
     assert o["kpis"] == {"total": 4, "completed": 1, "running": 0, "waiting": 0, "awaiting_approval": 1,
-                         "failed": 1, "blocked": 1, "cancelled": 0, "active_agents": 0}
+                         "failed": 1, "blocked": 1, "cancelled": 0, "active_agents": 0,
+                         "open_defects": 0, "failing_checks": 0}
     assert o["percent"] == 25
     assert [t["ref"] for t in o["approvals"]] == ["T002"]
     assert [t["ref"] for t in o["intervention"]] == ["T003", "T004"]

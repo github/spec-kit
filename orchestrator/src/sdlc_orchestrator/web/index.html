@@ -12,7 +12,7 @@
   <h1 id="pname">SDLC orchestrator</h1>
   <span class="meta" id="meta"></span>
   <nav class="tabs" aria-label="Views">
-    <a href="#overview">Overview</a><a href="#tasks">Tasks</a><a href="#agents">Agents</a><a href="#activity">Activity</a>
+    <a href="#overview">Overview</a><a href="#tasks">Tasks</a><a href="#quality">Quality</a><a href="#agents">Agents</a><a href="#activity">Activity</a>
   </nav>
   <div class="live" id="livebox"><span class="pulse" aria-hidden="true"></span><span id="livetxt">Connecting</span></div>
 </header>
@@ -21,7 +21,7 @@
 <dialog id="login" class="login" aria-labelledby="loginT">
   <form id="loginForm" class="db">
     <h2 id="loginT">Sign in</h2>
-    <p>Paste the API token from <code>sdlc token add NAME --role viewer</code>. It is kept for this browser tab only.</p>
+    <p>Paste the API token from <code>sdlc token add --actor NAME --role viewer</code>. It is kept for this browser tab only.</p>
     <label for="tok">Token</label>
     <input id="tok" type="password" autocomplete="off" spellcheck="false" required>
     <p class="err" id="loginErr" role="alert"></p>

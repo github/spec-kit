@@ -18,7 +18,7 @@ Because of this boundary, upstream Spec Kit changes merge into the fork without
 touching this directory. Supporting another specification framework means
 writing another `SpecProvider` adapter.
 
-## Status: Phases 1–4 of 7
+## Status: Phases 1–5 of 7
 
 Phase 1 covers the Spec Kit adapter and artifact management:
 
@@ -216,6 +216,99 @@ sdlc token revoke --actor rita
 The server uses only the Python standard library. It is meant for one team on
 one machine or behind a reverse proxy that terminates TLS. It does not serve
 HTTPS itself.
+
+## Phase 5: testing orchestration, quality gates and defects
+
+Quality checks are declared in `.specify/orchestrator/quality.toml`. Any
+command can be a check, as long as it writes a JUnit or SARIF report or only
+sets its exit code, so the orchestrator depends on no particular test tool.
+There are twelve kinds:
+`unit`, `integration`, `functional`, `e2e`, `api`, `ui`, `regression`,
+`security`, `static_analysis`, `dependency_scan`, `performance` and
+`accessibility`.
+
+```toml
+[checks.unit]
+kind = "unit"
+stage = "unit_testing"                 # the stage whose gate it guards
+command = "pytest -q --junitxml=.specify/orchestrator/reports/unit.xml --cov --cov-report=xml:.specify/orchestrator/reports/coverage.xml"
+report = ".specify/orchestrator/reports/unit.xml"
+coverage = ".specify/orchestrator/reports/coverage.xml"   # Cobertura XML or LCOV
+min_coverage = 80
+validate_tasks_in = ["implementation"] # also a validator for every task there
+generate = { skill = "test.unit", title = "Write unit tests" }
+
+[checks.sast]
+kind = "static_analysis"
+stage = "security_performance"
+command = "semgrep scan --sarif --output .specify/orchestrator/reports/sast.sarif"
+format = "sarif"
+report = ".specify/orchestrator/reports/sast.sarif"
+```
+
+**What a run records.** Each run records:
+
+- test cases generated, meaning cases this check had never reported before;
+- cases executed, passed, failed and skipped;
+- coverage;
+- findings by severity;
+- regressions, meaning cases that passed last time;
+- the report's hash and the log.
+
+**Rules that stop a run from counting as evidence when it isn't:**
+
+- **The report must be rewritten during the run.** If it is missing, unchanged
+  from before, unparseable, outside the project or has a DOCTYPE, the run is an
+  `error`, never a pass.
+- **Counts come from the individual test cases**, not from the summary
+  attributes a tool writes at the top of its report.
+- **A JUnit check with fewer than `min_tests` executed tests fails** (the
+  default is 1), so an empty suite cannot pass.
+
+**Defects.**
+
+- Failing tests and scan findings become defects. Each has a severity and a
+  priority, and they are de-duplicated by a stable fingerprint.
+- Defects at or above `remediate_at` get a `FIX-<id>` remediation task in
+  `remediation_stage`.
+- Only a later run that no longer reports the defect resolves it, and that run
+  skips its fix task if nobody has started it. Completing the fix task does not
+  close the defect.
+- A defect that comes back is reopened and flagged as a regression.
+- An approver can waive an open defect with a reason, which is audited. Waiving
+  stops it blocking gates and stands down its unstarted fix task.
+- Runs made as task validators record results and can resolve defects, but
+  they never open defects, because the task is still being worked on.
+
+**Gates.** A stage's gate now also covers every required check guarding a
+released stage upstream of it. A failing unit check therefore blocks
+integration testing and every later stage, through to production. A check is
+not passing when:
+
+- it has never run, or its last run was an error;
+- a threshold failed;
+- it has open defects at or above `block_at` (high by default);
+- it is out of date, meaning a task in its stage or an earlier one completed
+  work after it ran.
+
+The only ways past a failing check are a waiver of the individual defect, or
+`release --exception "reason"`. Both are audited.
+
+```sh
+sdlc quality sync --actor ana          # load quality.toml
+sdlc quality plan --actor ana          # QA-<check> test-writing tasks
+sdlc quality run --stage unit_testing --actor ci   # exit 3 if any check did not pass
+sdlc quality status                    # checks, latest runs, blocked gates
+sdlc defects --status open
+sdlc defect waive 12 --reason "accepted for pilot" --actor rita
+```
+
+The dashboard has a **Quality** view, listing blocked gates, checks with their
+latest runs, and defects. It adds drawers for checks, runs (with failing tests
+and the log) and defects (with a waive action). The overview shows open
+defects and failing checks. The API adds `GET /quality`, `/quality/runs`,
+`/quality/runs/{id}` and `/defects`, plus `POST /defects/{id}/waive`, which
+needs the approver role.
 
 ## Use
 

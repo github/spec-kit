@@ -17,7 +17,7 @@ code{font:13px ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
 .pulse{width:9px;height:9px;border-radius:50%;background:#ffffff80}
 .live.on .pulse{background:#7dffb0}.live.bad .pulse{background:#ffb4b4}
 main{padding:20px max(3vw,16px) 40px;max-width:1400px;margin:0 auto}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5em,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule);margin-bottom:22px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(7.6em,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule);margin-bottom:22px}
 .kpi{background:var(--bg);padding:12px 14px}
 .kpi b{display:block;font-size:clamp(24px,3vw,32px);line-height:1.1;font-weight:650;font-variant-numeric:tabular-nums}
 .kpi span{font-size:13px;color:var(--mute)}
@@ -92,3 +92,4 @@ pre{background:var(--zone);padding:10px;font:12.5px/1.5 ui-monospace,Menlo,monos
 @keyframes mv{to{background-position:22px 0}}
 .mute{color:var(--mute)}
 h3.gap{margin-top:18px}
+.cols.q2{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}

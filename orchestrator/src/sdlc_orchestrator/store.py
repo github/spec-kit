@@ -182,6 +182,80 @@ _MIGRATIONS: tuple[str, ...] = (
     ALTER TABLE execution ADD COLUMN log_path TEXT;
     CREATE INDEX execution_executor ON execution(executor, started_at);
     """,
+    # 4: quality checks, test runs, test cases and defects (Phase 5)
+    """
+    CREATE TABLE quality_check (
+        key TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        required INTEGER NOT NULL,
+        config_json TEXT NOT NULL,
+        registered INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE test_run (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES project(id),
+        check_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        trigger TEXT NOT NULL,
+        execution_id TEXT REFERENCES execution(id),
+        actor TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT NOT NULL,
+        exit_code INTEGER,
+        status TEXT NOT NULL,
+        problem TEXT,
+        generated INTEGER,
+        executed INTEGER,
+        passed INTEGER,
+        failed INTEGER,
+        skipped INTEGER,
+        errors INTEGER,
+        coverage REAL,
+        findings_json TEXT NOT NULL,
+        report_sha256 TEXT,
+        log_path TEXT
+    );
+    CREATE INDEX test_run_check ON test_run(project_id, check_key, started_at);
+    CREATE INDEX test_run_execution ON test_run(execution_id);
+    CREATE TABLE test_case (
+        run_id TEXT NOT NULL REFERENCES test_run(id),
+        check_key TEXT NOT NULL,
+        case_key TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        duration REAL,
+        message TEXT,
+        PRIMARY KEY (run_id, case_key)
+    );
+    CREATE INDEX test_case_key ON test_case(check_key, case_key);
+    CREATE TABLE defect (
+        id INTEGER PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES project(id),
+        check_key TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        source TEXT NOT NULL,
+        title TEXT NOT NULL,
+        detail TEXT,
+        location TEXT,
+        severity TEXT NOT NULL,
+        priority TEXT,
+        regression INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL,
+        first_run_id TEXT NOT NULL,
+        last_run_id TEXT NOT NULL,
+        occurrences INTEGER NOT NULL,
+        task_id TEXT REFERENCES task(id),
+        waived_by TEXT,
+        waiver_reason TEXT,
+        opened_at TEXT NOT NULL,
+        resolved_at TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
+        UNIQUE (project_id, fingerprint)
+    );
+    CREATE INDEX defect_status ON defect(project_id, status, severity);
+    """,
 )
 
 

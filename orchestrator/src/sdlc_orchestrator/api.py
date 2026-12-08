@@ -17,6 +17,7 @@ from .domain import (
     PRIORITIES, STAGE_BY_KEY, STAGES, Decision, OrchestratorError, ProjectState, TaskState,
 )
 from .engine import Orchestrator, _natural
+from .quality import service as quality
 from .registry import STAGE_ENVIRONMENT
 
 API_VERSION = 1
@@ -110,6 +111,10 @@ class Api:
                 "failed": counts["failed"], "blocked": counts["blocked"],
                 "cancelled": counts["cancelled"],
                 "active_agents": active,
+                "open_defects": self.engine._one("SELECT COUNT(*) AS n FROM defect WHERE project_id = ?"
+                                                 " AND status = 'open'", (self.pid,))["n"],
+                "failing_checks": sum(1 for c in quality.report(self.engine, self.pid)["checks"]
+                                      if c["required"] and not c["passing"]),
             },
             "approvals": [t for t in tasks if t["state"] == "awaiting_approval"],
             "intervention": [t for t in tasks if t["state"] in ("failed", "blocked")],
@@ -144,7 +149,8 @@ class Api:
             "SELECT path, kind, sha256, seen_at FROM artifact_version v WHERE removed_at IS NULL"
             " AND id = (SELECT MAX(id) FROM artifact_version WHERE path = v.path)"
             f" AND kind IN ({','.join('?' * len(kinds))}) ORDER BY path", kinds) if kinds else []
-        return {**summary, "tasks": [t for t in self._tasks() if t["stage"] == key],
+        checks = [c for c in quality.report(self.engine, self.pid)["checks"] if c["stage"] == key]
+        return {**summary, "tasks": [t for t in self._tasks() if t["stage"] == key], "quality": checks,
                 "gate_unmet": [] if summary["released"] else self.engine.stage_gate(self.pid, key),
                 "deliverables": deliverables}
 
@@ -171,6 +177,7 @@ class Api:
                 "SELECT name, passed, details FROM validation WHERE execution_id = ? ORDER BY id", (e["id"],))
             for v in e["validations"]:
                 v["passed"] = bool(v["passed"])
+            e["test_runs"] = quality.runs(self.engine, self.pid, execution_id=e["id"])
         approvals = self.engine._all(
             "SELECT requested_at, decision, decided_by, comment, decided_at FROM approval"
             " WHERE task_id = ? ORDER BY id", (row["id"],))
@@ -185,6 +192,7 @@ class Api:
             "executions": executions, "approvals": approvals,
             "log_tail": self.log_tail(executions[-1]["log_path"]) if executions else None,
             "history": history,
+            "defects": [d for d in quality.defects(self.engine, self.pid) if d["task_ref"] == view["ref"]],
         }
 
     def log_tail(self, rel: str | None, limit: int = 8000) -> str | None:
@@ -202,6 +210,36 @@ class Api:
 
     def skills(self) -> list[dict[str, Any]]:
         return skill_report(self.engine, self.pid)
+
+    def quality(self) -> dict[str, Any]:
+        return quality.report(self.engine, self.pid)
+
+    def quality_runs(self, filters: Mapping[str, str]) -> list[dict[str, Any]]:
+        unknown = set(filters) - {"check", "limit"}
+        if unknown:
+            raise ApiError(400, "unknown_filter", f"Unknown filter(s): {', '.join(sorted(unknown))}")
+        try:
+            limit = int(filters.get("limit") or 50)
+        except ValueError:
+            raise ApiError(400, "invalid_query", "limit must be an integer.") from None
+        return quality.runs(self.engine, self.pid, check=filters.get("check") or None, limit=limit)
+
+    def quality_run(self, run_id: str) -> dict[str, Any]:
+        found = quality.runs(self.engine, self.pid, run_id=run_id, limit=1)
+        if not found:
+            raise ApiError(404, "run_not_found", f"No test run {run_id!r}.")
+        run = found[0]
+        return {**run, "failing_cases": quality.failing_cases(self.engine, run_id),
+                "log_tail": self.log_tail(run["log_path"])}
+
+    def defects(self, filters: Mapping[str, str]) -> list[dict[str, Any]]:
+        unknown = set(filters) - {"status", "severity", "check"}
+        if unknown:
+            raise ApiError(400, "unknown_filter", f"Unknown filter(s): {', '.join(sorted(unknown))}")
+        try:
+            return quality.defects(self.engine, self.pid, **{k: v or None for k, v in filters.items()})
+        except OrchestratorError as exc:
+            raise ApiError(400, exc.code, str(exc)) from exc
 
     def events(self, *, after: int = 0, limit: int = 100, type_: str | None = None,
                query: str | None = None, newest_first: bool = False) -> dict[str, Any]:
@@ -265,12 +303,13 @@ class Api:
             "release": lambda: {"exception_for": e.release_stage(pid, ref, actor,
                                                                  exception_reason=text("exception_reason") or None)},
             "project": lambda: e.set_project_state(pid, _project_target(text("action", True)), actor),
+            "waive": lambda: quality.waive(e, pid, _defect_id(ref), actor, text("reason", True)),
         }
         if name not in handlers:
             raise ApiError(404, "unknown_command", f"No command {name!r}.")
         if name == "release" and ref not in STAGE_BY_KEY:
             raise ApiError(404, "unknown_stage", f"No stage {ref!r}.")
-        if ref is not None and name not in ("release", "project"):
+        if ref is not None and name not in ("release", "project", "waive"):
             self._task(ref)
         try:
             result = handlers[name]()
@@ -285,6 +324,13 @@ def _decision(value: str) -> Decision:
         return Decision(value)
     except ValueError as exc:
         raise ApiError(400, "invalid_body", f"decision must be one of {[d.value for d in Decision]}.") from exc
+
+
+def _defect_id(ref: str | None) -> int:
+    try:
+        return int(ref or "")
+    except ValueError:
+        raise ApiError(404, "defect_not_found", f"No defect {ref!r}.") from None
 
 
 def _bool(value: Any) -> bool:

@@ -368,6 +368,8 @@ class Orchestrator:
                 " AND state NOT IN (?, ?)", (project_id, prereq, *[s.value for s in DONE]))
             if open_tasks:
                 unmet.append(f"{prereq} has {len(open_tasks)} unfinished task(s)")
+        from .quality.service import gate_unmet   # quality gates of every released upstream stage
+        unmet.extend(gate_unmet(self, project_id, stage))
         return unmet
 
     def release_stage(self, project_id: str, stage: str, actor: str, *,
