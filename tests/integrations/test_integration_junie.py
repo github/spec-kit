@@ -1166,6 +1166,93 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         assert "'Consult docs/setup.md alongside speckit-git-commit'" in text
         assert "`Consult docs/setup.md alongside speckit-git-commit`" in text
 
+    def test_angle_bracket_links_and_escaped_space_shell_paths(self):
+        """Explicit angle-bracket link destinations and backslash-escaped spaces keep dots while non-paths hyphenate."""
+        import time
+
+        for preserved in (
+            "[Run script](<scripts/my speckit.git.commit.sh>)",
+            "[Run script]( <scripts/my speckit.git.commit.sh> )",
+            "[Run script](<./my speckit.git.commit.sh>)",
+            "[Run script](</usr/local/my speckit.git.commit.sh>)",
+            "[Run script](<C:\\my scripts\\speckit.git.commit.ps1>)",
+            "![Diagram](<assets/my speckit.git.commit.png>)",
+            "[run-script]: <scripts/my speckit.git.commit.sh>",
+            "scripts/my\\ speckit.git.commit.sh",
+            "scripts/my\\ nested\\ dir/my\\ speckit.git.commit.sh",
+            "my\\ dir/speckit.git.commit.sh",
+            "my\\ /speckit.git.commit.sh",
+            "scripts/\\ speckit.git.commit.sh",
+            "C:\\my\\ speckit.git.commit.ps1",
+            "`scripts/my\\ speckit.git.commit.sh`",
+        ):
+            assert hyphenate_command_refs(preserved) == preserved
+
+        assert (
+            hyphenate_command_refs(
+                "[Run speckit.git.commit](<scripts/my speckit.git.commit.sh>)"
+            )
+            == "[Run speckit-git-commit](<scripts/my speckit.git.commit.sh>)"
+        )
+        assert (
+            hyphenate_command_refs(
+                '[Run script](<scripts/my speckit.git.commit.sh> "run speckit.git.commit")'
+            )
+            == '[Run script](<scripts/my speckit.git.commit.sh> "run speckit-git-commit")'
+        )
+        assert (
+            hyphenate_command_refs(
+                "[Run scripts/a.sh or speckit.git.commit](<scripts/my speckit.git.commit.sh>)"
+            )
+            == "[Run scripts/a.sh or speckit-git-commit](<scripts/my speckit.git.commit.sh>)"
+        )
+        assert hyphenate_command_refs("[Run](</speckit.git.commit>)") == "[Run](</speckit-git-commit>)"
+        assert hyphenate_command_refs("[Run](<speckit.git.commit>)") == "[Run](<speckit-git-commit>)"
+        assert hyphenate_command_refs("Use <speckit.git.commit>") == "Use <speckit-git-commit>"
+        assert (
+            hyphenate_command_refs("Run scripts/my\\ speckit.git.commit.sh then speckit.plan")
+            == "Run scripts/my\\ speckit.git.commit.sh then speckit-plan"
+        )
+        assert hyphenate_command_refs("foo\\ speckit.git.commit") == "foo\\ speckit-git-commit"
+        assert hyphenate_command_refs("foo\\\\ speckit.git.commit") == "foo\\\\ speckit-git-commit"
+        assert hyphenate_command_refs("/speckit.plan\\ foo") == "/speckit-plan\\ foo"
+
+        unclosed = "[Run](<scripts/my speckit.git.commit.sh"
+        assert isinstance(hyphenate_command_refs(unclosed), str)
+
+        t0 = time.monotonic()
+        assert isinstance(hyphenate_command_refs("](<" * 10_000), str)
+        assert isinstance(hyphenate_command_refs("](<\\<](<" * 10_000), str)
+        assert time.monotonic() - t0 < 2.0
+
+    @pytest.mark.parametrize(
+        ("source_id", "extension_id", "expected_script_dir"),
+        [
+            ("git", "git", ".specify/extensions/git/scripts"),
+            ("my-preset", None, ".specify/scripts"),
+        ],
+    )
+    def test_registrar_preserves_angle_bracket_and_escaped_space_script_refs(
+        self, tmp_path, source_id, extension_id, expected_script_dir
+    ):
+        """Both extension and preset registration keep angle-bracket and escaped-space script paths while hyphenating prose refs."""
+        text = self._register_junie_command(
+            tmp_path,
+            source_id,
+            (
+                "[Run script](<scripts/my speckit.git.commit.sh>) and "
+                "scripts/my\\ speckit.git.commit.sh.\n"
+                "Run speckit.plan and consult docs/setup.md alongside speckit.git.commit.\n"
+            ),
+            extension_id=extension_id,
+        )
+        assert (
+            f"[Run script](<{expected_script_dir}/my speckit.git.commit.sh>)" in text
+        )
+        assert f"{expected_script_dir}/my\\ speckit.git.commit.sh" in text
+        assert "speckit-git-commit-sh" not in text
+        assert "Run speckit-plan and consult docs/setup.md alongside speckit-git-commit." in text
+
     def test_junie_hook_instruction_injection(self):
         """Verify junie injects the dot-to-hyphen note for hooks."""
         junie = get_integration("junie")

@@ -212,6 +212,71 @@ def _rewrite_segment(
     return _SPECKIT_REWRITE_REF.sub(repl, segment)
 
 
+def _is_escaped(line: str, idx: int) -> bool:
+    """Whether ``line[idx]`` is preceded by an odd number of backslashes."""
+    bs = 0
+    j = idx - 1
+    while j >= 0 and line[j] == "\\":
+        bs += 1
+        j -= 1
+    return (bs % 2) == 1
+
+
+def _find_markdown_angle_link_dest_end(
+    line: str, lt_idx: int, last_rparen: int
+) -> int:
+    """Return closing ``>`` index for a Markdown ``<...>`` directory path destination, else ``-1``."""
+    n = len(line)
+    if lt_idx <= 0 or line[lt_idx] != "<":
+        return -1
+
+    k = lt_idx - 1
+    while k >= 0 and line[k] in " \t":
+        k -= 1
+    if k >= 1 and line[k] == "(" and line[k - 1] == "]" and not _is_escaped(line, k - 1):
+        is_inline = True
+    elif (
+        k >= 2
+        and line[k] == ":"
+        and line[k - 1] == "]"
+        and not _is_escaped(line, k - 1)
+        and (len(line) - len(line.lstrip(" "))) <= 3
+        and line.lstrip(" ").startswith("[")
+    ):
+        is_inline = False
+    else:
+        return -1
+
+    j = lt_idx + 1
+    while j < n:
+        ch = line[j]
+        if ch == "\\" and j + 1 < n and line[j + 1] in "<>":
+            j += 2
+            continue
+        if ch in "<\r\n":
+            return -1
+        if ch == ">":
+            break
+        j += 1
+    if j >= n or line[j] != ">":
+        return -1
+
+    dest = line[lt_idx + 1 : j]
+    if "/" not in dest[1:] and "\\" not in dest:
+        return -1
+
+    tail = j + 1
+    while tail < n and line[tail] in " \t":
+        tail += 1
+    if is_inline:
+        if tail < n and (line[tail] == ")" or (line[tail] in "\"'(" and tail < last_rparen)):
+            return j
+        return -1
+    if tail == n or line[tail] in "\r\n\"'(":
+        return j
+    return -1
+
+
 def _hyphenate_line(line: str) -> str:
     """Stream-normalize dotted ``speckit.*`` refs on one line with O(1) extra memory."""
     if "speckit." not in line:
@@ -232,6 +297,8 @@ def _hyphenate_line(line: str) -> str:
     last_closed_bracket_has_space = False
     last_closed_bracket_has_prefix = False
     last_env_var_end = -1
+    last_closed_escaped_space_end = -1
+    last_rparen = -2
 
     def emit_replacement(start: int, end: int, replacement: str) -> None:
         nonlocal out, last_emitted
@@ -245,7 +312,31 @@ def _hyphenate_line(line: str) -> str:
     while i < n:
         ch = line[i]
 
-        if ch in "/\\":
+        if ch == "<":
+            if last_rparen == -2:
+                last_rparen = line.rfind(")")
+            angle_end = _find_markdown_angle_link_dest_end(line, i, last_rparen)
+            if angle_end >= 0:
+                last_sep = -1
+                last_sep_is_dir = False
+                last_sep_explicit = False
+                since_sep_valid = False
+                since_sep_len = 0
+                between_starts_speckit = False
+                last_closed_bracket_end = -1
+                last_env_var_end = -1
+                last_closed_escaped_space_end = -1
+                i = angle_end + 1
+                continue
+
+        if ch in "/\\" and not (
+            ch == "\\"
+            and i + 1 < n
+            and line[i + 1] == " "
+            and last_sep == i - 1
+            and line[last_sep] == "/"
+            and last_sep_is_dir
+        ):
             is_dir = False
             if i >= 1:
                 prev = line[i - 1]
@@ -261,7 +352,7 @@ def _hyphenate_line(line: str) -> str:
                     and (not last_closed_bracket_has_space or last_closed_bracket_has_prefix)
                 ):
                     is_dir = True
-                elif last_env_var_end == i - 1:
+                elif last_env_var_end == i - 1 or last_closed_escaped_space_end == i - 1:
                     is_dir = True
             last_sep = i
             last_sep_is_dir = is_dir
@@ -273,16 +364,27 @@ def _hyphenate_line(line: str) -> str:
             between_starts_speckit = False
             last_closed_bracket_end = -1
             last_env_var_end = -1
+            last_closed_escaped_space_end = -1
             i += 1
             continue
 
-        if _is_segment_char(ch) or (
-            ch in ("(", "[") and _find_inline_bracket_end(line, i) >= 0
+        if (
+            _is_segment_char(ch)
+            or (ch in ("(", "[") and _find_inline_bracket_end(line, i) >= 0)
+            or (
+                ch == "\\"
+                and i + 1 < n
+                and line[i + 1] == " "
+                and last_sep == i - 1
+                and line[last_sep] == "/"
+                and last_sep_is_dir
+            )
         ):
             seg_start = i
             seg_bracket_end = -1
             seg_bracket_has_space = False
             seg_bracket_has_prefix = False
+            seg_ended_escaped_space = False
             while i < n:
                 cur = line[i]
                 if _is_segment_char(cur):
@@ -290,6 +392,7 @@ def _hyphenate_line(line: str) -> str:
                         if since_sep_len == 0:
                             between_starts_speckit = line.startswith("speckit.", last_sep + 1)
                         since_sep_len += 1
+                    seg_ended_escaped_space = False
                     i += 1
                 elif cur in ("(", "["):
                     b_end = _find_inline_bracket_end(line, i)
@@ -315,7 +418,15 @@ def _hyphenate_line(line: str) -> str:
                     seg_bracket_end = b_end
                     seg_bracket_has_space = b_space
                     seg_bracket_has_prefix = b_prefix
+                    seg_ended_escaped_space = False
                     i = b_end + 1
+                elif cur == "\\" and i + 1 < n and line[i + 1] == " ":
+                    if last_sep >= 0:
+                        if since_sep_len == 0:
+                            between_starts_speckit = line.startswith("speckit.", last_sep + 1)
+                        since_sep_len += 2
+                    seg_ended_escaped_space = True
+                    i += 2
                 else:
                     break
 
@@ -332,6 +443,7 @@ def _hyphenate_line(line: str) -> str:
                 and _is_valid_env_var_end(line, seg_start, seg_end)
                 else -1
             )
+            last_closed_escaped_space_end = seg_end - 1 if seg_ended_escaped_space else -1
 
             preceded_by_dir = seg_start >= 2 and line[seg_start - 1] in "/\\" and last_sep_is_dir
             followed_by_dir = False
@@ -339,7 +451,7 @@ def _hyphenate_line(line: str) -> str:
                 end_ch = line[seg_end - 1]
                 if end_ch == "%":
                     followed_by_dir = last_env_var_end == seg_end - 1
-                elif _is_path_char(end_ch):
+                elif _is_path_char(end_ch) or seg_ended_escaped_space:
                     followed_by_dir = True
                 elif seg_bracket_end == seg_end - 1 and (
                     not seg_bracket_has_space or seg_bracket_has_prefix
@@ -362,6 +474,7 @@ def _hyphenate_line(line: str) -> str:
             since_sep_valid = False
         last_closed_bracket_end = -1
         last_env_var_end = -1
+        last_closed_escaped_space_end = -1
         i += 1
 
     if out is None:
@@ -376,9 +489,11 @@ def hyphenate_command_refs(text: str) -> str:
 
     Streams line-by-line with O(1) extra state per line. Explicit path syntax
     (tokens directly adjacent to ``/`` or ``\\``, including Windows drive
-    roots, ``%VAR%`` directories, dotted ancestor directories, and bracketed
-    directory components) keeps its dots, while bare, slash-prefixed, quoted,
-    and underscore-emphasized command references are hyphenated.
+    roots, ``%VAR%`` directories, dotted ancestor directories, bracketed
+    directory components, shell paths with ``\\ `` escaped spaces, and
+    angle-bracket Markdown link path destinations) keeps its dots, while bare,
+    slash-prefixed, quoted, and underscore-emphasized command references are
+    hyphenated.
     """
     if "speckit." not in text:
         return text
