@@ -1306,13 +1306,54 @@ def _check_executable_path_static(candidate: Path) -> bool:
     return is_static_executable_file(candidate, windows=_is_windows())
 
 
-def _iter_windows_path_candidates(command: str) -> list[str]:
+def _resolve_path_dir(
+    entry: str, base: Path, *, allow_empty_as_base: bool
+) -> Path | None:
+    """Resolve one PATH directory entry against *base* without changing process cwd."""
+    cleaned = entry.strip().strip('"') if _is_windows() else entry
+    if not cleaned:
+        return base.absolute() if allow_empty_as_base else None
+    dir_path = Path(cleaned)
+    if dir_path.is_absolute():
+        return dir_path
+    if os.name != "nt" and PureWindowsPath(cleaned).is_absolute():
+        return dir_path
+    return (base / dir_path).absolute()
+
+
+def _which_in_project(command: str, project_root: Path | None) -> str | None:
+    """Resolve bare *command* on PATH using *project_root* for relative/empty entries."""
+    if shutil.which is not _STDLIB_WHICH:
+        return shutil.which(command)
+    if _is_windows():
+        matches = _iter_windows_path_candidates(command, project_root=project_root)
+        return matches[0] if matches else None
+    raw_path = os.environ.get("PATH")
+    if raw_path is None:
+        raw_path = os.defpath
+    if not raw_path:
+        return None
+    base = project_root if project_root is not None else Path.cwd()
+    resolved_dirs: list[str] = []
+    for entry in raw_path.split(os.pathsep):
+        resolved = _resolve_path_dir(entry, base, allow_empty_as_base=True)
+        if resolved is not None:
+            resolved_dirs.append(str(resolved))
+    if not resolved_dirs:
+        return None
+    return _STDLIB_WHICH(command, path=os.pathsep.join(resolved_dirs))
+
+
+def _iter_windows_path_candidates(
+    command: str, project_root: Path | None = None
+) -> list[str]:
     """Enumerate matching PATH/PATHEXT files for *command* (matching Get-Command -All).
 
     Preserves monkeypatched ``shutil.which`` hooks in tests while enumerating
     every ``PATH`` directory and ``PATHEXT`` extension in production so a
     Microsoft Store alias preceding a real ``python.exe`` does not hide it.
-    Unlike ``shutil.which`` on Windows, does not implicitly prepend ``os.curdir``.
+    Resolves relative ``PATH`` entries against *project_root* (or ``Path.cwd()``)
+    without changing process cwd, and does not implicitly prepend ``os.curdir``.
     """
     if shutil.which is not _STDLIB_WHICH:
         found = shutil.which(command)
@@ -1332,13 +1373,13 @@ def _iter_windows_path_candidates(command: str) -> list[str]:
     lower_exts = {ext.lower() for ext in exts}
     cmd_has_ext = Path(command).suffix.lower() in lower_exts
 
+    base = project_root if project_root is not None else Path.cwd()
     seen: set[str] = set()
     matches: list[str] = []
     for entry in raw_path.split(os.pathsep):
-        cleaned_dir = entry.strip().strip('"')
-        if not cleaned_dir:
+        dir_path = _resolve_path_dir(entry, base, allow_empty_as_base=False)
+        if dir_path is None:
             continue
-        dir_path = Path(cleaned_dir)
         raw_names = (
             [command, *(f"{command}{ext}" for ext in exts)]
             if cmd_has_ext
@@ -1379,12 +1420,20 @@ def _py_launcher_runs(path: str) -> bool:
         return False
 
 
-def _interpreter_can_import_specify_cli(path: str) -> bool:
-    """Return True when *path* can import ``specify_cli`` (matching OpenCode's venv probe)."""
+def _interpreter_can_import_specify_cli(
+    path: str, *, cwd: Path | None = None
+) -> bool:
+    """Return True when *path* can import ``specify_cli`` (matching OpenCode's venv probe).
+
+    Invokes ``-c 'import specify_cli'`` without ``-I`` so ``PYTHONPATH``
+    configurations accepted by the installed OpenCode plugin match preflight.
+    Only called when untrusted probing is explicitly authorized.
+    """
     try:
         return (
             subprocess.run(
-                [path, "-I", "-c", "import specify_cli"],
+                [path, "-c", "import specify_cli"],
+                cwd=str(cwd) if cwd is not None else None,
                 check=False,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -1440,6 +1489,7 @@ def _check_executable_path(
     allow_probe_untrusted: bool = False,
     probe_posix: bool = False,
     require_specify_cli: bool = False,
+    project_root: Path | None = None,
 ) -> tuple[bool, bool]:
     """Validate *candidate* as an interpreter file and return ``(available, verified)``.
 
@@ -1455,7 +1505,11 @@ def _check_executable_path(
     if not allow_probe_untrusted:
         return (True, False)
     if require_specify_cli:
-        ok = _interpreter_can_import_specify_cli(str(candidate))
+        ok = (
+            _interpreter_can_import_specify_cli(str(candidate), cwd=project_root)
+            if project_root is not None
+            else _interpreter_can_import_specify_cli(str(candidate))
+        )
         return (ok, ok)
     ok = IntegrationBase._interpreter_runs(str(candidate))
     return (ok, ok)
@@ -1526,7 +1580,7 @@ def check_hook_interpreter(
         )
 
     if cleaned == _PY_LAUNCHER_SENTINEL:
-        found = shutil.which("py")
+        found = _which_in_project("py", project_root)
         if found:
             ok, verified = _validate_path_match(
                 found,
@@ -1599,7 +1653,7 @@ def check_hook_interpreter(
             verified=False,
         )
 
-    found = shutil.which(cleaned)
+    found = _which_in_project(cleaned, project_root)
     if found:
         ok, verified = _validate_path_match(
             found,
@@ -1694,6 +1748,7 @@ def _check_chain_candidate(
             allow_probe_untrusted=allow_probe_untrusted,
             probe_posix=probe_posix,
             require_specify_cli=require_specify_cli_for_venv,
+            project_root=project_root,
         )
         if ok:
             return HookInterpreterStatus(
@@ -1715,9 +1770,11 @@ def _check_chain_candidate(
     is_py_launcher = cleaned == _PY_LAUNCHER_SENTINEL
     cmd_name = "py" if is_py_launcher else cleaned
     if _is_windows() and enumerate_windows_path:
-        path_matches = _iter_windows_path_candidates(cmd_name)
+        path_matches = _iter_windows_path_candidates(
+            cmd_name, project_root=project_root
+        )
     else:
-        found = shutil.which(cmd_name)
+        found = _which_in_project(cmd_name, project_root)
         path_matches = [found] if found else []
 
     for match in path_matches:
@@ -1927,6 +1984,78 @@ def _extract_opencode_fixed_interpreter(source: str) -> str:
     return "python" if _is_windows() else "python3"
 
 
+def _check_opencode_portable_chain(
+    project_root: Path | None,
+    *,
+    allow_probe_untrusted: bool = False,
+) -> HookInterpreterStatus:
+    """Evaluate the portable OpenCode plugin's staged interpreter resolution.
+
+    Mirrors ``_TS_PLUGIN_TEMPLATE``'s ``resolveDispatcher`` order:
+    1. Project venvs (``.venv/bin/python``, ``.venv/Scripts/python.exe``) that
+       can import ``specify_cli``.
+    2. Platform PATH interpreters (``python``, ``py -3`` on Windows;
+       ``python3``, ``python`` on POSIX).
+    3. Any runnable project venv interpreter as a final fallback.
+
+    During non-executing static diagnostics (``allow_probe_untrusted=False``),
+    project venvs are never spawned and are reported as statically available
+    with ``verified=False``.
+    """
+    venv_candidates = (".venv/bin/python", ".venv/Scripts/python.exe")
+    if _is_windows():
+        path_candidates = ("python", _PY_LAUNCHER_SENTINEL)
+        primary = "python"
+    else:
+        path_candidates = ("python3", "python")
+        primary = "python3"
+
+    if not allow_probe_untrusted:
+        return _check_candidate_chain(
+            (*venv_candidates, *path_candidates),
+            project_root,
+            primary=primary,
+            probe_posix=True,
+            enumerate_windows_path=False,
+            allow_probe_untrusted=False,
+        )
+
+    staged: list[tuple[str, bool]] = [
+        *((cand, True) for cand in venv_candidates),
+        *((cand, False) for cand in path_candidates),
+        *((cand, False) for cand in venv_candidates),
+    ]
+    tried: list[str] = []
+    for candidate, require_specify_cli in staged:
+        if candidate not in tried:
+            tried.append(candidate)
+        status = _check_chain_candidate(
+            candidate,
+            project_root,
+            probe_posix=True,
+            enumerate_windows_path=False,
+            allow_probe_untrusted=True,
+            require_specify_cli_for_venv=require_specify_cli,
+        )
+        if status.available:
+            kind = status.resolution_kind
+            if kind == "path" and candidate != primary:
+                kind = "fallback"
+            return HookInterpreterStatus(
+                available=True,
+                interpreter=status.interpreter,
+                resolved_path=status.resolved_path,
+                resolution_kind=kind,
+                tried=tuple(tried),
+                verified=status.verified,
+            )
+    return HookInterpreterStatus(
+        available=False,
+        interpreter=primary,
+        resolution_kind="missing",
+        tried=tuple(tried),
+        verified=False,
+    )
 def _opencode_plugin_uses_project_venv(source: str) -> bool:
     """Return True when an OpenCode plugin probes project-local ``.venv`` paths."""
     return (
@@ -2209,29 +2338,19 @@ def check_integration_hook_interpreter(
                 allow_probe_untrusted=allow_probe_untrusted,
             )
     elif fmt == "ts-plugin":
-        if _is_windows():
-            candidates: tuple[str, ...] = (
-                ".venv/Scripts/python.exe",
-                ".venv/bin/python",
-                "python",
-                _PY_LAUNCHER_SENTINEL,
-            )
-            primary = "python"
-        else:
-            candidates = (
-                ".venv/bin/python",
-                ".venv/Scripts/python.exe",
-                "python3",
-                "python",
-            )
-            primary = "python3"
+        use_portable_staged = True
+        candidates: tuple[str, ...] = ()
+        primary = "python" if _is_windows() else "python3"
         require_specify_cli_for_venv = False
         fixed_opencode_interp: str | None = None
         if inspect_installed:
             plugin_source = _read_project_text_if_present(
                 project_root, ".opencode/plugin/speckit-events.ts"
             )
-            if plugin_source is not None:
+            if plugin_source is not None and not _opencode_plugin_supports_portable_fallback(
+                plugin_source
+            ):
+                use_portable_staged = False
                 (
                     resolved_candidates,
                     resolved_primary,
@@ -2242,7 +2361,12 @@ def check_integration_hook_interpreter(
                 else:
                     candidates = resolved_candidates
                     primary = resolved_primary
-        if fixed_opencode_interp is not None:
+        if use_portable_staged:
+            status = _check_opencode_portable_chain(
+                project_root,
+                allow_probe_untrusted=allow_probe_untrusted,
+            )
+        elif fixed_opencode_interp is not None:
             status = check_hook_interpreter(
                 fixed_opencode_interp,
                 project_root,
@@ -2455,7 +2579,7 @@ def _resolve_interpreter(project_root: Path) -> str:
     if venv_rel is not None:
         return venv_rel
     for name in ("python3", "python"):
-        found = shutil.which(name)
+        found = _which_in_project(name, project_root)
         if not found:
             continue
         if _is_windows():
@@ -2466,7 +2590,7 @@ def _resolve_interpreter(project_root: Path) -> str:
                 continue
         return name
     if _is_windows():
-        py_launcher = shutil.which("py")
+        py_launcher = _which_in_project("py", project_root)
         if py_launcher:
             if _is_path_inside_project(py_launcher, project_root):
                 if _check_executable_path_static(Path(py_launcher)):

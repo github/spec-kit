@@ -1257,7 +1257,9 @@ class TestSecurityAndCrossPlatformEdgeCases:
         # 1. Static diagnostic accepts the legacy venv without spawning it, marked unverified.
         monkeypatch.setattr(
             "specify_cli.events._interpreter_can_import_specify_cli",
-            lambda path: (_ for _ in ()).throw(AssertionError("must not probe statically")),
+            lambda path, **_kw: (_ for _ in ()).throw(
+                AssertionError("must not probe statically")
+            ),
         )
         static_status = check_integration_hook_interpreter(
             OpencodeIntegration(), proj, inspect_installed=True
@@ -1270,7 +1272,7 @@ class TestSecurityAndCrossPlatformEdgeCases:
         # 2. Authorized preflight probes canImportSpecifyCli and confirms the legacy venv works.
         monkeypatch.setattr(
             "specify_cli.events._interpreter_can_import_specify_cli",
-            lambda path: Path(path) == venv_py,
+            lambda path, **_kw: Path(path) == venv_py,
         )
         probed_ok = preflight_hook_interpreter(
             OpencodeIntegration(),
@@ -1288,7 +1290,7 @@ class TestSecurityAndCrossPlatformEdgeCases:
         #    ONLY to python3 on POSIX (never `python`), matching the legacy ternary.
         monkeypatch.setattr(
             "specify_cli.events._interpreter_can_import_specify_cli",
-            lambda path: False,
+            lambda path, **_kw: False,
         )
         monkeypatch.setattr(
             "specify_cli.events.shutil.which",
@@ -1401,3 +1403,198 @@ class TestSecurityAndCrossPlatformEdgeCases:
             exe_name = Path(POWERSHELL_EXE).name.lower()
             if shutil.which("powershell.exe") or shutil.which("powershell"):
                 assert exe_name in ("powershell.exe", "powershell")
+
+    def test_legacy_opencode_venv_probe_honors_pythonpath(self, tmp_path, monkeypatch):
+        """Authorized OpenCode specify_cli probe runs without -I so PYTHONPATH works."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        from specify_cli.events import _interpreter_can_import_specify_cli
+
+        extra_site = tmp_path / "extra_site"
+        (extra_site / "specify_cli").mkdir(parents=True)
+        (extra_site / "specify_cli" / "__init__.py").write_text("", encoding="utf-8")
+
+        # Shim mimics a venv that has no specify_cli in site-packages (-S) and relies on PYTHONPATH.
+        venv_py = _write_exec_shim(
+            tmp_path / "venv_py",
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -S "$@"\n',
+        )
+        monkeypatch.delenv("PYTHONPATH", raising=False)
+        assert _interpreter_can_import_specify_cli(str(venv_py), cwd=tmp_path) is False
+
+        monkeypatch.setenv("PYTHONPATH", str(extra_site))
+        assert _interpreter_can_import_specify_cli(str(venv_py), cwd=tmp_path) is True
+
+    def test_relative_and_empty_path_entries_resolve_against_project_root(
+        self, tmp_path, monkeypatch
+    ):
+        """Relative and empty PATH entries resolve against project_root, not Specify cwd."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        proj = tmp_path / "project"
+        other_cwd = tmp_path / "other_cwd"
+        (proj / "relbin").mkdir(parents=True)
+        (other_cwd / "relbin").mkdir(parents=True)
+
+        # Put a working python3 only inside other_cwd/relbin first -> project_root must NOT match it.
+        _write_exec_shim(
+            other_cwd / "relbin" / "python3",
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+        )
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.chdir(other_cwd)
+        monkeypatch.setenv("PATH", "relbin")
+
+        assert (
+            check_hook_interpreter("python3", proj, allow_probe_untrusted=True).available
+            is False
+        )
+        assert (
+            check_integration_hook_interpreter(
+                CopilotIntegration(),
+                proj,
+                inspect_installed=False,
+                allow_probe_untrusted=True,
+            ).available
+            is False
+        )
+        assert Path.cwd() == other_cwd
+
+        # Now place working python3 and py inside project_root/relbin and verify all paths resolve it.
+        proj_py3 = _write_exec_shim(
+            proj / "relbin" / "python3",
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+        )
+        proj_py_launcher = _write_exec_shim(
+            proj / "relbin" / "py",
+            f'#!/bin/sh\nif [ "$1" = "-3" ]; then shift; exec {shlex.quote(sys.executable)} "$@"; fi\nexit 1\n',
+        )
+
+        fixed = check_hook_interpreter("python3", proj, allow_probe_untrusted=True)
+        assert fixed.available is True
+        assert fixed.verified is True
+        assert fixed.resolved_path == str(proj_py3)
+
+        launcher = check_hook_interpreter("py -3", proj, allow_probe_untrusted=True)
+        assert launcher.available is True
+        assert launcher.verified is True
+        assert launcher.resolved_path == str(proj_py_launcher)
+
+        chain = check_integration_hook_interpreter(
+            CopilotIntegration(),
+            proj,
+            inspect_installed=False,
+            allow_probe_untrusted=True,
+        )
+        assert chain.available is True
+        assert chain.verified is True
+        assert chain.resolved_path == str(proj_py3)
+
+        # Empty PATH entry (":/nonexistent") resolves to project_root itself, not other_cwd.
+        proj_root_py = _write_exec_shim(
+            proj / "python3",
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+        )
+        monkeypatch.setenv("PATH", f":{tmp_path / 'missing_dir'}")
+        empty_entry = check_hook_interpreter("python3", proj, allow_probe_untrusted=True)
+        assert empty_entry.available is True
+        assert empty_entry.verified is True
+        assert empty_entry.resolved_path == str(proj_root_py)
+        assert Path.cwd() == other_cwd
+
+    def test_portable_opencode_staged_selection_mirrors_plugin_order(
+        self, tmp_path, monkeypatch
+    ):
+        """Authorized probing mirrors OpenCode's venv(specify_cli) -> PATH -> venv(runnable) order."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        proj = tmp_path / "portable_oc"
+        proj.mkdir()
+        ext_bin = tmp_path / "ext_bin"
+        ext_bin.mkdir()
+
+        manifest = IntegrationManifest("opencode", proj)
+        install_integration_events(
+            OpencodeIntegration(),
+            proj,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        # Runnable project venv that does NOT have specify_cli installed.
+        venv_py = _write_exec_shim(
+            proj / ".venv" / "bin" / "python",
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+        )
+        path_py3 = _write_exec_shim(
+            ext_bin / "python3",
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+        )
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setenv("PATH", str(ext_bin))
+
+        # 1. Static diagnostics never probe untrusted venv and stay explicitly unverified.
+        monkeypatch.setattr(
+            "specify_cli.events._interpreter_can_import_specify_cli",
+            lambda path, **_kw: (_ for _ in ()).throw(
+                AssertionError("must not probe statically")
+            ),
+        )
+        static = check_integration_hook_interpreter(
+            OpencodeIntegration(), proj, inspect_installed=True
+        )
+        assert static.available is True
+        assert static.verified is False
+
+        # 2. Authorized probing: unrelated venv (cannot import specify_cli) -> prefers PATH python3!
+        monkeypatch.setattr(
+            "specify_cli.events._interpreter_can_import_specify_cli",
+            lambda path, **_kw: False,
+        )
+        staged_path = check_integration_hook_interpreter(
+            OpencodeIntegration(),
+            proj,
+            inspect_installed=True,
+            allow_probe_untrusted=True,
+        )
+        assert staged_path.available is True
+        assert staged_path.verified is True
+        assert staged_path.interpreter == "python3"
+        assert staged_path.resolved_path == str(path_py3)
+        assert staged_path.resolution_kind == "path"
+
+        # 3. With no PATH Python available, Stage 3 falls back to the runnable project venv.
+        monkeypatch.setenv("PATH", str(tmp_path / "empty_bin"))
+        staged_venv_fallback = check_integration_hook_interpreter(
+            OpencodeIntegration(),
+            proj,
+            inspect_installed=True,
+            allow_probe_untrusted=True,
+        )
+        assert staged_venv_fallback.available is True
+        assert staged_venv_fallback.verified is True
+        assert staged_venv_fallback.interpreter == ".venv/bin/python"
+        assert staged_venv_fallback.resolved_path == str(venv_py)
+        assert staged_venv_fallback.resolution_kind == "venv"
+
+        # 4. When the project venv CAN import specify_cli, Stage 1 prefers it over PATH python3.
+        monkeypatch.setenv("PATH", str(ext_bin))
+        monkeypatch.setattr(
+            "specify_cli.events._interpreter_can_import_specify_cli",
+            lambda path, **_kw: Path(path) == venv_py,
+        )
+        staged_venv_primary = check_integration_hook_interpreter(
+            OpencodeIntegration(),
+            proj,
+            inspect_installed=True,
+            allow_probe_untrusted=True,
+        )
+        assert staged_venv_primary.available is True
+        assert staged_venv_primary.verified is True
+        assert staged_venv_primary.interpreter == ".venv/bin/python"
+        assert staged_venv_primary.resolved_path == str(venv_py)
+        assert staged_venv_primary.resolution_kind == "venv"
