@@ -120,8 +120,12 @@ def test_setup_plan_does_not_create_plan_when_staged_template_read_fails(
     staging.mkdir()
     bash_env = tmp_path / "bash-env"
     bash_env.write_text(
-        """cat() {
-    if [[ ${1:-} == "$TMPDIR/"* ]]; then
+        """# An explicit template keeps mktemp in the fixture directory on macOS.
+mktemp() {
+    command mktemp "$PLAN_STAGING_DIR/plan.XXXXXXXXXX"
+}
+cat() {
+    if [[ ${1:-} == "$PLAN_STAGING_DIR/plan."* ]]; then
         printf 'partial template'
         printf 'staged template read failed\\n' >&2
         return 5
@@ -133,7 +137,7 @@ def test_setup_plan_does_not_create_plan_when_staged_template_read_fails(
         newline="\n",
     )
     env = _clean_env()
-    env.update(BASH_ENV=bash_env.as_posix(), TMPDIR=staging.as_posix())
+    env.update(BASH_ENV=bash_env.as_posix(), PLAN_STAGING_DIR=staging.as_posix())
     script = plan_repo / ".specify" / "scripts" / "bash" / "setup-plan.sh"
 
     result = subprocess.run(
