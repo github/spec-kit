@@ -146,6 +146,42 @@ _MIGRATIONS: tuple[str, ...] = (
         published_at TEXT
     );
     """,
+    # 3: agent and skill registry, execution monitoring (Phase 3)
+    """
+    CREATE TABLE skill (
+        key TEXT PRIMARY KEY,
+        version TEXT NOT NULL,
+        description TEXT NOT NULL,
+        requires_tools_json TEXT NOT NULL,
+        validators_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE agent (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        integration TEXT,
+        command TEXT,
+        capacity INTEGER NOT NULL,
+        environments_json TEXT NOT NULL,
+        requires_tools_json TEXT NOT NULL,
+        source TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        registered INTEGER NOT NULL DEFAULT 1,
+        health TEXT NOT NULL DEFAULT 'unknown',
+        health_reason TEXT,
+        checked_at TEXT,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE agent_skill (
+        agent_id TEXT NOT NULL REFERENCES agent(id),
+        skill_key TEXT NOT NULL,
+        version_constraint TEXT,
+        PRIMARY KEY (agent_id, skill_key)
+    );
+    ALTER TABLE execution ADD COLUMN skill_version TEXT;
+    ALTER TABLE execution ADD COLUMN log_path TEXT;
+    CREATE INDEX execution_executor ON execution(executor, started_at);
+    """,
 )
 
 
@@ -169,7 +205,8 @@ class Store:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
-        self.db = sqlite3.connect(str(path), isolation_level=None)
+        self.db = sqlite3.connect(str(path), isolation_level=None, timeout=30)
+        self.db.execute("PRAGMA busy_timeout = 30000")
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self._migrate()

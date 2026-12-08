@@ -18,7 +18,7 @@ Because of this boundary, upstream Spec Kit changes merge into the fork without
 touching this directory. Supporting another specification framework means
 writing another `SpecProvider` adapter.
 
-## Status: Phases 1 and 2 of 7
+## Status: Phases 1–3 of 7
 
 Phase 1 covers the Spec Kit adapter and artifact management:
 
@@ -109,6 +109,61 @@ sdlc status                                       # progress from engine state o
 sdlc decide T018 --decision approve --actor ana
 sdlc events --after 120
 sdlc audit-verify
+```
+
+## Phase 3: agents, skills and execution monitoring
+
+- **Registry** (`registry.py`). Agents come from two sources:
+  - **Discovery:** every integration Spec Kit lists in
+    `.specify/integration.json` becomes a `speckit` agent.
+  - **Manifest:** an optional `.specify/orchestrator/registry.toml` declares
+    skills (version, required tools, validators) and agents. An agent is
+    `speckit`, `command` or `human`, and declares its skills with version
+    constraints such as `implement.python@>=1.2,<2`, plus capacity, allowed
+    environments and required tools.
+
+  Health is `healthy` when every declared tool is on PATH, `unhealthy` when one
+  is missing, and `unknown` when none are declared. No model is named anywhere.
+- **Assignment** (`assignment.py`). An agent is eligible for a task when all of
+  these hold:
+  - it is registered, enabled and not unhealthy;
+  - it is allowed in the task stage's environment (dev, test, staging or prod);
+  - it offers the task's skill at a compatible version. A task with no skill
+    needs a `speckit` agent.
+
+  Among eligible agents with free capacity, the one with the higher success
+  rate for the skill wins, then the one with fewer running executions. Success
+  rates come from recorded executions over the last 30 days only. A task no
+  agent could ever run becomes `blocked`, with a `task.unassignable` event. A
+  busy agent only makes a task wait. `human` agents keep their tasks from being
+  blocked but are never dispatched automatically.
+- **Dispatcher** (`worker.py`). It runs up to `--parallel` assignments at once.
+  Each run renews its lease from a heartbeat thread with its own SQLite
+  connection, so long runs keep their lease. A task cancelled mid-run has its
+  late result discarded without crashing the worker. `command` agents capture
+  output to `.specify/orchestrator/logs/<execution>.log`; `speckit` agents
+  point at Spec Kit's run log. Each skill's validators run automatically after
+  a clean exit.
+- **Monitoring.**
+  - `sdlc agents` shows each agent's status (executing, queued,
+    waiting_for_human, idle, disabled or unhealthy), its current tasks,
+    succeeded, failed and lost counts, success rate per skill, and average
+    duration.
+  - `sdlc skills` shows versions, compatible agents, and how many tasks are
+    executing, waiting or done.
+  - `sdlc logs TASK` shows every attempt with its validation results and the
+    latest log tail.
+
+Tasks running in parallel share the working tree, so use `--parallel` above 1
+only for tasks that touch different files. Per-task git worktrees are planned
+for Phase 6.
+
+```sh
+sdlc registry-sync --actor ana     # discover + registry.toml, health checks
+sdlc agents
+sdlc work --parallel 2 --max-tasks 10
+sdlc logs T012
+sdlc agent disable copilot --actor ana
 ```
 
 ## Use

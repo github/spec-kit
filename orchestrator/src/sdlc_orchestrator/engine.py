@@ -415,11 +415,15 @@ class Orchestrator:
                     target = TaskState.BLOCKED
                     reason = f"dependency {blocker['external_ref']} is {blocker['state']}"
                 elif all(TaskState(d["state"]) in DONE for d in dep_rows):
-                    target, reason = TaskState.READY, None
+                    reason = self._agent_block(task)
+                    target = TaskState.BLOCKED if reason else TaskState.READY
                 else:
                     target, reason = TaskState.PENDING, None
                 if target is not state:
                     self._transition(at, task, target, "system", reason=reason)
+                    if target is TaskState.BLOCKED and reason and reason.startswith("no eligible agent"):
+                        self._record(at, project_id, "system", "task.unassignable", f"task:{task['id']}",
+                                     {"ref": task["external_ref"], "skill": task["skill"], "reason": reason})
                     changed = True
                 elif target is TaskState.BLOCKED and task["reason"] != reason:
                     self.db.execute("UPDATE task SET reason = ?, version = version + 1 WHERE id = ?",
@@ -428,12 +432,31 @@ class Orchestrator:
                 return
         raise RuntimeError("readiness did not converge")
 
+    def _agent_block(self, task: Mapping[str, Any]) -> str | None:
+        """Why no registered agent could ever run this task, or None.
+
+        With no agents registered (Phase 2 mode) nothing is blocked. Capacity
+        is not checked here: a busy agent is a wait, not a block.
+        """
+        from .assignment import eligible_agents
+        if self._one("SELECT 1 AS x FROM agent WHERE registered = 1") is None:
+            return None
+        if eligible_agents(self, task, include_human=True):
+            return None
+        return f"no eligible agent for skill {task['skill']}" if task["skill"] else \
+            "no eligible agent (needs an enabled, healthy speckit agent)"
+
     # ------------------------------------------------------------------
     # execution
 
     def claim(self, project_id: str, executor: str, *, lease_seconds: float = 900,
-              skills: Iterable[str] | None = None) -> Claim | None:
-        """Lease the next ready task, or return None when nothing can run."""
+              skills: Iterable[str] | None = None, task_ref: str | None = None,
+              skill_version: str | None = None) -> Claim | None:
+        """Lease the next ready task, or return None when nothing can run.
+
+        ``task_ref`` claims one specific task (the assigner chose it);
+        ``skill_version`` is recorded on the execution for metrics.
+        """
         self._require_actor(executor)
         if lease_seconds <= 0:
             raise OrchestratorError("invalid_lease", "lease_seconds must be positive.")
@@ -445,7 +468,8 @@ class Orchestrator:
                 "SELECT * FROM task WHERE project_id = ? AND state = ?"
                 " AND (not_before IS NULL OR not_before <= ?)",
                 (project_id, TaskState.READY.value, at))
-                if allowed is None or t["skill"] is None or t["skill"] in allowed]
+                if (allowed is None or t["skill"] is None or t["skill"] in allowed)
+                and (task_ref is None or task_ref in (t["id"], t["external_ref"]))]
             if not candidates:
                 return None
             candidates.sort(key=lambda t: (
@@ -458,9 +482,9 @@ class Orchestrator:
             execution_id = _new_id("exe")
             self._transition(at, task, TaskState.IN_PROGRESS, executor, attempt=attempt, not_before=None)
             self.db.execute(
-                "INSERT INTO execution(id, task_id, attempt, executor, status, lease_until, started_at)"
-                " VALUES (?, ?, ?, ?, 'running', ?, ?)",
-                (execution_id, task["id"], attempt, executor, lease_until, at))
+                "INSERT INTO execution(id, task_id, attempt, executor, status, lease_until, started_at,"
+                " skill_version) VALUES (?, ?, ?, ?, 'running', ?, ?, ?)",
+                (execution_id, task["id"], attempt, executor, lease_until, at, skill_version))
             self._record(at, project_id, executor, "execution.started", f"execution:{execution_id}",
                          {"ref": task["external_ref"], "task_id": task["id"], "attempt": attempt,
                           "executor": executor, "lease_until": lease_until})
@@ -485,10 +509,14 @@ class Orchestrator:
             self.db.execute("UPDATE execution SET lease_until = ? WHERE id = ?", (lease_until, execution_id))
             return lease_until
 
-    def attach_run(self, execution_id: str, executor: str, run_id: str) -> None:
+    def attach_run(self, execution_id: str, executor: str, run_id: str | None = None, *,
+                   log_path: str | None = None) -> None:
+        """Link an execution to the provider run and the log that records it."""
         with self._tx():
             self._running(execution_id, executor)
-            self.db.execute("UPDATE execution SET run_id = ? WHERE id = ?", (run_id, execution_id))
+            self.db.execute("UPDATE execution SET run_id = COALESCE(?, run_id),"
+                            " log_path = COALESCE(?, log_path) WHERE id = ?",
+                            (run_id, log_path, execution_id))
 
     def finish(self, execution_id: str, executor: str, *, exit_code: int | None,
                validations: Sequence[ValidationResult], evidence: Mapping[str, Any] | None = None,

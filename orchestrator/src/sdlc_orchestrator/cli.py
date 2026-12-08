@@ -9,6 +9,7 @@
 
 Phase 2 (engine): init, load-tasks, release, status, tasks, work, decide,
 skip, cancel, retry, flag-approval, project, recover, events, audit-verify.
+Phase 3 (agents): registry-sync, agents, skills, agent, logs.
 Run ``sdlc <command> --help`` for each.
 
 Exit status: 0 on success, 2 on an expected adapter error (JSON ``error``
@@ -26,6 +27,7 @@ from typing import Any, Sequence
 
 from .domain import STAGES, Decision, OrchestratorError, ProjectState, TaskState
 from .engine import Orchestrator
+from .registry import RegistryError
 from .ports import AdapterError
 from .speckit import SpecKitAdapter
 from .speckit.bridge import install_bridge, read_inbox
@@ -131,20 +133,72 @@ def _cmd_tasks(args, adapter):
 
 
 def _cmd_work(args, adapter):
-    from .worker import CommandValidator, SpecKitWorker
+    from .worker import CommandValidator, Dispatcher, SpecKitWorker
     validators = [CommandValidator.parse(v) for v in args.validate]
 
     def go(e: Orchestrator, root: Path):
-        worker = SpecKitWorker(e, adapter, project_root=root, project_id=_pid(e, root),
-                               executor=args.executor, validators=validators,
-                               integration=args.integration)
+        pid = _pid(e, root)
+        if e._one("SELECT 1 AS x FROM agent WHERE registered = 1") is not None:
+            dispatcher = Dispatcher(e.store.path, root, pid, adapter_factory=SpecKitAdapter,
+                                    extra_validators=validators, parallel=args.parallel,
+                                    lease_seconds=args.lease)
+            return {"mode": "registry", "ran": [asdict(r) for r in dispatcher.run(args.max_tasks)]}
+        worker = SpecKitWorker(e, adapter, project_root=root, project_id=pid, executor=args.executor,
+                               validators=validators, integration=args.integration,
+                               lease_seconds=args.lease)
         results = []
         while len(results) < args.max_tasks:
             result = worker.run_once()
             if result is None:
                 break
             results.append(asdict(result))
-        return {"ran": results}
+        return {"mode": "single", "ran": results}
+    return _engine(args, adapter, go)
+
+
+def _cmd_registry_sync(args, adapter):
+    from . import registry
+    from .assignment import sync_registry
+    loaded = registry.load(args.project)
+    return _engine(args, adapter, lambda e, root: sync_registry(e, loaded, args.actor))
+
+
+def _cmd_agents(args, adapter):
+    from .assignment import agent_report
+    return _engine(args, adapter, lambda e, root: agent_report(e, _pid(e, root)))
+
+
+def _cmd_skills(args, adapter):
+    from .assignment import skill_report
+    return _engine(args, adapter, lambda e, root: skill_report(e, _pid(e, root)))
+
+
+def _cmd_agent(args, adapter):
+    from .assignment import set_agent_enabled
+    enabled = args.action == "enable"
+    return _engine(args, adapter, lambda e, root: set_agent_enabled(e, args.agent, enabled, args.actor)
+                   or {"agent": args.agent, "enabled": enabled})
+
+
+def _cmd_logs(args, adapter):
+    def go(e: Orchestrator, root: Path):
+        task = e._task(_pid(e, root), args.task)
+        rows = e._all("SELECT id, attempt, executor, status, run_id, log_path, error, started_at, finished_at"
+                      " FROM execution WHERE task_id = ? ORDER BY started_at", (task["id"],))
+        validations = {}
+        for row in rows:
+            validations[row["id"]] = e._all("SELECT name, passed, details FROM validation"
+                                            " WHERE execution_id = ? ORDER BY id", (row["id"],))
+        latest_log = None
+        if rows and rows[-1]["log_path"]:
+            path = (root / rows[-1]["log_path"]).resolve()
+            if path.is_relative_to(root) and path.is_file():
+                with open(path, "rb") as fh:
+                    fh.seek(max(0, path.stat().st_size - args.tail_bytes))
+                    latest_log = fh.read().decode("utf-8", errors="replace")
+        return {"task": task["external_ref"], "state": task["state"], "reason": task["reason"],
+                "executions": [{**r, "validations": validations[r["id"]]} for r in rows],
+                "latest_log_tail": latest_log}
     return _engine(args, adapter, go)
 
 
@@ -226,6 +280,9 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Validator command run after a clean agent exit (repeatable)")
     work.add_argument("--integration", default="auto")
     work.add_argument("--max-tasks", type=int, default=1)
+    work.add_argument("--parallel", type=int, default=1,
+                      help="Concurrent executions (registry mode); they share the working tree")
+    work.add_argument("--lease", type=float, default=600, help="Lease seconds, renewed by heartbeat")
     dec = add("decide", _cmd_decide, "Decide a task waiting for approval.", actor=True)
     dec.add_argument("task")
     dec.add_argument("--decision", required=True, choices=[d.value for d in Decision])
@@ -246,6 +303,16 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--after", type=int, default=0)
     ev.add_argument("--limit", type=int, default=100)
     add("audit-verify", _cmd_audit, "Check the audit log's hash chain.")
+    add("registry-sync", _cmd_registry_sync,
+        "Load agents (Spec Kit integrations + registry.toml) and skills, check health.", actor=True)
+    add("agents", _cmd_agents, "What every agent is doing, with success rates from recorded runs.")
+    add("skills", _cmd_skills, "Registered skills, versions, compatible agents and task counts.")
+    ag = add("agent", _cmd_agent, "Enable or disable an agent.", actor=True)
+    ag.add_argument("action", choices=["enable", "disable"])
+    ag.add_argument("agent")
+    lg = add("logs", _cmd_logs, "Executions, validation results and the latest log tail for a task.")
+    lg.add_argument("task")
+    lg.add_argument("--tail-bytes", type=int, default=8000)
 
     add("features", _cmd_features, "List features under specs/.")
     add("import-tasks", _cmd_import, "Parse a feature's tasks.md into tasks and dependencies.") \
@@ -267,6 +334,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except AdapterError as exc:
         _emit({"error": {"code": exc.code, "message": str(exc),
                          "retryable": exc.retryable, "details": exc.details}})
+        return 2
+    except RegistryError as exc:
+        _emit({"error": {"code": "invalid_registry", "message": str(exc), "retryable": False,
+                         "details": {"problems": exc.problems}}})
         return 2
     except OrchestratorError as exc:
         _emit({"error": {"code": exc.code, "message": str(exc), "retryable": False, "details": {}}})
