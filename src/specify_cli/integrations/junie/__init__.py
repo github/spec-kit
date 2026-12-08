@@ -50,7 +50,6 @@ def format_junie_command_name(cmd_name: str) -> str:
 
 
 # Dotted ``speckit.*`` references in extension and preset command content.
-_SPECKIT_DOTTED_REF = re.compile(r"\bspeckit\.[A-Za-z0-9-_]+(?:\.[A-Za-z0-9-_]+)*\b")
 _SPECKIT_REWRITE_REF = re.compile(
     r"(?<![A-Za-z0-9_])(_{0,3})(speckit\.[A-Za-z0-9-_]+(?:\.[A-Za-z0-9-_]+)*)\b"
 )
@@ -62,65 +61,10 @@ def _is_path_char(ch: str) -> bool:
 
 
 _SEGMENT_CHARS = frozenset("._-~+@$%#&")
-_QUOTE_OPEN_BOUNDARY = frozenset(' \t\r\n"\'`([<{:=-')
 _SEP_LEADING_BOUNDARY = frozenset(' \t\r\n"\'`([<{')
-_WRAP_PUNCT = "\"'`.,;:!?()[]{}\u2018\u2019\u201c\u201d"
-_PROSE_CONNECTORS = frozenset(
-    {
-        "then",
-        "and",
-        "or",
-        "before",
-        "after",
-        "run",
-        "running",
-        "read",
-        "edit",
-        "use",
-        "using",
-        "via",
-        "open",
-        "see",
-        "check",
-        "invoke",
-        "invoking",
-        "execute",
-        "executing",
-        "call",
-        "calling",
-    }
-)
-_CORE_SPECKIT_COMMANDS = frozenset(
-    {
-        "speckit.analyze",
-        "speckit.checklist",
-        "speckit.clarify",
-        "speckit.constitution",
-        "speckit.converge",
-        "speckit.implement",
-        "speckit.plan",
-        "speckit.specify",
-        "speckit.tasks",
-        "speckit.taskstoissues",
-    }
-)
-_INVOCATION_VERBS = frozenset({"run", "use", "invoke", "execute", "call"})
-_INVOCATION_FM_KEYS = frozenset(
-    {
-        "cmd",
-        "command",
-        "commands",
-        "handoff",
-        "handoffs",
-        "prompt",
-        "summary",
-        "description",
-        "usage",
-        "example",
-        "examples",
-        "instructions",
-    }
-)
+# Top-level YAML frontmatter sections that hold command/script file invocations
+# rather than user-facing prose or command descriptions.
+_PRESERVED_FRONTMATTER_KEYS = frozenset({"scripts", "agent_scripts"})
 
 
 def _is_segment_char(ch: str) -> bool:
@@ -174,85 +118,6 @@ def _find_inline_bracket_end(line: str, open_idx: int) -> int:
             return -1
         idx += 1
     return -1
-
-
-def _is_contraction_apostrophe(line: str, idx: int) -> bool:
-    """Whether ``line[idx]`` is an in-word apostrophe (e.g. ``don't``)."""
-    return 0 < idx < len(line) - 1 and line[idx - 1].isalnum() and line[idx + 1].isalpha()
-
-
-def _has_punct_wrapped_speckit(word: str) -> bool:
-    """Whether *word* is a punctuation-wrapped ``speckit.*`` prose reference."""
-    return (
-        bool(word)
-        and (word[0] in _WRAP_PUNCT or word[-1] in _WRAP_PUNCT)
-        and _SPECKIT_DOTTED_REF.search(word) is not None
-    )
-
-
-def _is_valid_dir_component(comp: str, is_first: bool) -> bool:
-    """Validate one directory component inside a standalone path string."""
-    if not comp:
-        return False
-    if is_first and len(comp) == 2 and comp[0].isascii() and comp[0].isalpha() and comp[1] == ":":
-        return True
-    if comp.endswith(":"):
-        return False
-    if ";" in comp and "speckit." in comp.split(";", 1)[1]:
-        return False
-    if comp.endswith("%"):
-        return _is_valid_env_var_end(comp, 0, len(comp))
-    if is_first and comp[0] in "([":
-        closer = ")" if comp[0] == "(" else "]"
-        if comp.endswith(closer) and any(c.isspace() for c in comp[1:-1]):
-            return False
-    if " " in comp:
-        words = comp.split()
-        has_connector = len(words) >= 3 and any(
-            w.lower() in _PROSE_CONNECTORS for w in words
-        )
-        for idx, word in enumerate(words):
-            if _has_punct_wrapped_speckit(word):
-                return False
-            if idx < len(words) - 1 and word.endswith(("!", ";")):
-                nxt = words[idx + 1]
-                stem = word[:-1]
-                is_dotted_file = "." in stem and stem.rsplit(".", 1)[-1].isalpha()
-                if nxt[0].isupper() or nxt.lower() in _PROSE_CONNECTORS or stem.lower() in _PROSE_CONNECTORS or is_dotted_file:
-                    return False
-                if word.endswith(";") and (
-                    _SPECKIT_DOTTED_REF.fullmatch(nxt.lstrip("/")) is not None
-                    or words[0].lower()
-                    in {
-                        "cd",
-                        "cat",
-                        "sh",
-                        "bash",
-                        "zsh",
-                        "python",
-                        "python3",
-                        "pwsh",
-                        "powershell",
-                        "echo",
-                        "ls",
-                        "cp",
-                        "mv",
-                        "rm",
-                        "mkdir",
-                    }
-                ):
-                    return False
-            stripped = word.lstrip("/")
-            if _SPECKIT_DOTTED_REF.fullmatch(stripped) is not None:
-                if 0 < idx < len(words) - 1:
-                    return False
-                if has_connector:
-                    return False
-    return (
-        _is_path_char(comp[-1])
-        or comp[-1] in ")]"
-        or (comp[-1] == "!" and len(comp) >= 2 and comp[-2].isalnum())
-    )
 
 
 def _has_matching_emphasis_close(line: str, anchor_idx: int, run_len: int) -> bool:
@@ -316,196 +181,6 @@ def _is_emphasis_underline_before_slash(line: str, slash_idx: int) -> bool:
     return _has_matching_emphasis_close(line, slash_idx, run_len)
 
 
-def _preceding_word_is_invocation(line: str, quote_idx: int) -> bool:
-    """Whether the word right before *quote_idx* is a command invocation verb."""
-    j = quote_idx - 1
-    while j >= 0 and line[j] == " ":
-        j -= 1
-    if j < 0 or not line[j].isalpha():
-        return False
-    end = j + 1
-    while j >= 0 and line[j].isalpha():
-        j -= 1
-    return line[j + 1 : end].lower() in _INVOCATION_VERBS
-
-
-def _is_standalone_path(
-    text: str, start: int, end: int, *, context: str | None = None
-) -> bool:
-    """Whether ``text[start:end]`` is a standalone single-line directory path."""
-    inner = text[start:end]
-    if (
-        not inner
-        or inner[0].isspace()
-        or inner[-1].isspace()
-        or "\n" in inner
-        or "\r" in inner
-        or "\t" in inner
-        or "`" in inner
-        or '"' in inner
-        or ". " in inner
-        or ": " in inner
-        or "?" in inner
-        or "<" in inner
-        or ">" in inner
-        or " /" in inner
-        or " \\" in inner
-    ):
-        return False
-
-    if inner.startswith("/speckit."):
-        first_ws = inner.find(" ")
-        if first_ws > 1:
-            first_tok = inner[1:first_ws]
-            if (
-                "/" not in first_tok
-                and "\\" not in first_tok
-                and _SPECKIT_DOTTED_REF.fullmatch(first_tok) is not None
-            ):
-                return False
-
-    if inner.startswith("_"):
-        run_len = len(inner) - len(inner.lstrip("_"))
-        if 1 <= run_len <= 3:
-            if inner.startswith("/speckit.", run_len) and _has_matching_emphasis_close(
-                inner, run_len, run_len
-            ):
-                return False
-            if inner.startswith("speckit.", run_len):
-                first_ws = inner.find(" ", run_len)
-                if (
-                    first_ws > run_len
-                    and "/" not in inner[run_len:first_ws]
-                    and "\\" not in inner[run_len:first_ws]
-                    and _has_matching_emphasis_close(inner, run_len - 1, run_len)
-                ):
-                    return False
-
-    last_sep = max(inner.rfind("/"), inner.rfind("\\"))
-    if last_sep <= 0:
-        return False
-
-    dir_part = inner[:last_sep].replace("\\", "/")
-    is_unc = False
-    if dir_part.startswith("//"):
-        if dir_part.startswith("///"):
-            return False
-        is_unc = True
-        dir_part = dir_part[2:]
-    elif dir_part.startswith("/"):
-        dir_part = dir_part[1:]
-    if not dir_part:
-        return False
-    dir_comps = dir_part.split("/")
-    if is_unc and (
-        len(dir_comps) < 2
-        or any(c.isspace() for c in dir_comps[0])
-        or ":" in dir_comps[0]
-    ):
-        return False
-    for idx, comp in enumerate(dir_comps):
-        if not _is_valid_dir_component(comp, idx == 0 and not is_unc):
-            return False
-
-    if inner.startswith("speckit."):
-        first_ws = inner.find(" ")
-        if first_ws > 0:
-            first_tok = inner[:first_ws]
-            if (
-                "/" not in first_tok
-                and "\\" not in first_tok
-                and _SPECKIT_DOTTED_REF.fullmatch(first_tok) is not None
-            ):
-                first_comp_words = dir_comps[0].split()
-                if (
-                    context == "invocation"
-                    or first_tok.lower() in _CORE_SPECKIT_COMMANDS
-                    or len(first_comp_words) >= 3
-                    or (len(first_comp_words) >= 2 and first_comp_words[1][0] in ".~-")
-                    or len(dir_comps) == 1
-                ):
-                    return False
-
-    base = inner[last_sep + 1 :]
-    if not base:
-        return False
-    for sep in ("\u2014", "\u2013", "\u2192"):
-        if sep in base and "speckit." in base.split(sep, 1)[1]:
-            return False
-    if ";" in base or "!" in base:
-        for w in base.split():
-            if ";" in w and "speckit." in w.split(";", 1)[1]:
-                return False
-            if "!" in w:
-                head, tail = w.split("!", 1)
-                if "speckit." in tail and "." in head and head.rsplit(".", 1)[-1].isalpha():
-                    return False
-    if " " not in base:
-        return True
-
-    words = base.split()
-    if any(_has_punct_wrapped_speckit(w) for w in words):
-        return False
-    if any(
-        w.endswith((",", "!", ";")) and "." in w[:-1] and w[:-1].rsplit(".", 1)[-1].isalpha()
-        for w in words[:-1]
-    ):
-        return False
-    for idx, w in enumerate(words[:-1]):
-        if w.endswith("!"):
-            nxt = words[idx + 1]
-            if (
-                nxt[0].isupper()
-                or nxt.lower() in _PROSE_CONNECTORS
-                or nxt.lower() in _CORE_SPECKIT_COMMANDS
-                or (
-                    context == "invocation"
-                    and _SPECKIT_DOTTED_REF.fullmatch(nxt.lstrip("/")) is not None
-                )
-            ):
-                return False
-        elif w.endswith(";"):
-            nxt = words[idx + 1]
-            if (
-                nxt.lower() in _PROSE_CONNECTORS
-                or nxt.lower() in _CORE_SPECKIT_COMMANDS
-                or context == "invocation"
-                or " " in dir_comps[0]
-                or nxt.startswith("/")
-            ):
-                return False
-    last_speckit_word = -1
-    for idx in range(len(words) - 1, -1, -1):
-        if "speckit." in words[idx]:
-            last_speckit_word = idx
-            break
-    if len(words) >= 3 and last_speckit_word >= 2:
-        for idx in range(1, min(len(words) - 1, last_speckit_word)):
-            w = words[idx]
-            if w == "--" or (
-                w == "-"
-                and "." in words[idx - 1]
-                and words[idx - 1].rsplit(".", 1)[-1].isalpha()
-            ):
-                return False
-    if len(words) >= 3 and any(
-        w.rstrip(",").lower() in _PROSE_CONNECTORS for w in words[1:-1]
-    ):
-        return False
-    if "." in words[0] and words[0].rsplit(".", 1)[-1].isalpha():
-        first_dir_words = dir_comps[0].split()
-        if (
-            len(first_dir_words) >= 2
-            and first_dir_words[0].lower() in _PROSE_CONNECTORS
-        ):
-            return False
-        if context == "invocation" and any(
-            w.lower() in _CORE_SPECKIT_COMMANDS for w in words[1:]
-        ):
-            return False
-    return True
-
-
 def _rewrite_segment(
     segment: str, line: str | None = None, seg_start: int = 0
 ) -> str:
@@ -557,7 +232,6 @@ def _hyphenate_line(line: str) -> str:
     last_closed_bracket_has_space = False
     last_closed_bracket_has_prefix = False
     last_env_var_end = -1
-    no_more_quote = {"'": False, '"': False, "`": False}
 
     def emit_replacement(start: int, end: int, replacement: str) -> None:
         nonlocal out, last_emitted
@@ -570,44 +244,6 @@ def _hyphenate_line(line: str) -> str:
 
     while i < n:
         ch = line[i]
-
-        if ch in ('"', "'", "`"):
-            if (
-                not no_more_quote[ch]
-                and not (ch == "'" and _is_contraction_apostrophe(line, i))
-                and (i == 0 or line[i - 1] in _QUOTE_OPEN_BOUNDARY)
-            ):
-                close_idx = line.find(ch, i + 1)
-                while (
-                    close_idx >= 0
-                    and ch == "'"
-                    and _is_contraction_apostrophe(line, close_idx)
-                ):
-                    close_idx = line.find(ch, close_idx + 1)
-                if close_idx < 0:
-                    no_more_quote[ch] = True
-                elif _is_standalone_path(
-                    line,
-                    i + 1,
-                    close_idx,
-                    context="invocation"
-                    if _preceding_word_is_invocation(line, i)
-                    else None,
-                ):
-                    since_sep_valid = False
-                    last_closed_bracket_end = -1
-                    last_env_var_end = -1
-                    i = close_idx + 1
-                    continue
-            since_sep_valid = False
-            last_closed_bracket_end = -1
-            last_env_var_end = -1
-            if last_sep >= 0:
-                if since_sep_len == 0:
-                    between_starts_speckit = line.startswith("speckit.", last_sep + 1)
-                since_sep_len += 1
-            i += 1
-            continue
 
         if ch in "/\\":
             is_dir = False
@@ -738,11 +374,11 @@ def _hyphenate_line(line: str) -> str:
 def hyphenate_command_refs(text: str) -> str:
     """Hyphenate dotted ``speckit.*`` command references in *text*.
 
-    Streams line-by-line with O(1) extra state per line to preserve
-    directory-qualified file names, script paths, dotted ancestor directories,
-    bracketed path components, and same-line quoted paths containing spaces,
-    while hyphenating bare, slash-prefixed, and punctuation-wrapped command
-    references.
+    Streams line-by-line with O(1) extra state per line. Explicit path syntax
+    (tokens directly adjacent to ``/`` or ``\\``, including Windows drive
+    roots, ``%VAR%`` directories, dotted ancestor directories, and bracketed
+    directory components) keeps its dots, while bare, slash-prefixed, quoted,
+    and underscore-emphasized command references are hyphenated.
     """
     if "speckit." not in text:
         return text
@@ -776,42 +412,51 @@ def hyphenate_command_refs(text: str) -> str:
 
 def _hyphenate_frontmatter_refs(
     val: Any,
-    _memo: dict[tuple[int, str | None], Any] | None = None,
+    _memo: dict[tuple[int, bool], Any] | None = None,
     *,
-    _context: str | None = None,
+    _preserve: bool = False,
+    _depth: int = 0,
 ) -> Any:
-    """Recursively hyphenate dotted ``speckit.*`` references in frontmatter values."""
+    """Recursively hyphenate dotted ``speckit.*`` references in frontmatter values.
+
+    Values under top-level ``scripts`` and ``agent_scripts`` keys are kept
+    verbatim by field context so quoted or spaced script paths passed to
+    ``{SCRIPT}`` keep their dots; all other string values use explicit path
+    syntax via :func:`hyphenate_command_refs`.
+    """
     if isinstance(val, dict):
         if _memo is None:
             _memo = {}
-        key = (id(val), _context)
+        key = (id(val), _preserve)
         if key in _memo:
             return _memo[key]
         out_dict: dict[Any, Any] = {}
         _memo[key] = out_dict
         for k, v in val.items():
-            child_ctx = (
-                "invocation"
-                if isinstance(k, str) and k.lower() in _INVOCATION_FM_KEYS
-                else None
+            child_preserve = _preserve or (
+                _depth == 0 and isinstance(k, str) and k in _PRESERVED_FRONTMATTER_KEYS
             )
-            out_dict[k] = _hyphenate_frontmatter_refs(v, _memo, _context=child_ctx)
+            out_dict[k] = _hyphenate_frontmatter_refs(
+                v, _memo, _preserve=child_preserve, _depth=_depth + 1
+            )
         return out_dict
     if isinstance(val, list):
         if _memo is None:
             _memo = {}
-        key = (id(val), _context)
+        key = (id(val), _preserve)
         if key in _memo:
             return _memo[key]
         out_list: list[Any] = []
         _memo[key] = out_list
         for item in val:
-            out_list.append(_hyphenate_frontmatter_refs(item, _memo, _context=_context))
+            out_list.append(
+                _hyphenate_frontmatter_refs(
+                    item, _memo, _preserve=_preserve, _depth=_depth + 1
+                )
+            )
         return out_list
     if isinstance(val, str):
-        if "speckit." not in val:
-            return val
-        if _is_standalone_path(val, 0, len(val), context=_context):
+        if _preserve or "speckit." not in val:
             return val
         return hyphenate_command_refs(val)
     return val
@@ -909,11 +554,12 @@ class JunieIntegration(MarkdownIntegration):
 
         Junie only registers hyphenated slash commands, so references such as
         ``/speckit.git.commit`` in extension and preset command content are
-        rewritten to ``/speckit-git-commit``.  Path components (``speckit.*.md``
-        file names, script paths, and dotted ancestor directories) keep their
-        dots.  Core commands (``source_id ==
-        "core"``) are left unchanged; their references are rendered through
-        ``invoke_separator`` instead.
+        rewritten to ``/speckit-git-commit``.  Explicit path-qualified segments
+        (adjacent to ``/`` or ``\\``, such as ``commands/speckit.git.commit.md``
+        or ``speckit.demo/commands/speckit.git.commit.md``) and frontmatter
+        ``scripts`` / ``agent_scripts`` entries keep their dots.  Core commands
+        (``source_id == "core"``) are left unchanged; their references are
+        rendered through ``invoke_separator`` instead.
         """
         if source_id == "core":
             return frontmatter, body

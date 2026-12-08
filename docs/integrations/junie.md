@@ -26,22 +26,22 @@ Invoke them in Junie's chat as `/speckit-specify` or
 
 Handoff references and extension/preset command content are also normalized
 to hyphenated command names, so `/speckit.git.commit` in an extension command
-becomes `/speckit-git-commit`. Path-qualified names, quoted paths, and
-bracketed or dotted directory segments—such as
+becomes `/speckit-git-commit`. Explicit path-qualified segments adjacent to `/`
+or `\`, bracketed or dotted directory segments, and frontmatter `scripts` /
+`agent_scripts` entries—such as
 `.specify/extensions/git/commands/speckit.git.commit.md`,
 `scripts/speckit.git.commit.sh`, `scripts/run-speckit.git.commit.sh`,
-`scripts/C++/speckit.git.commit.sh`, `"scripts/my speckit.git.commit.sh"`,
-`"my scripts/my speckit.git.commit.sh"`, `"migrations/my speckit.schema.sql"`,
-`commands/[old]speckit.git.commit.md`,
+`scripts/C++/speckit.git.commit.sh`, `commands/[old]speckit.git.commit.md`,
 `speckit.demo[old]/commands/speckit.git.commit.md`,
 `/tmp/speckit.demo/commands/speckit.git.commit.md`, `C:\speckit.foo.md`,
 `C:\C#\speckit.git.commit.md`, `C:\Program Files (x86)\speckit.foo.md`,
-`C:\Program Files (old versions)\speckit.foo.md`, `%TEMP%\speckit.foo.md`,
-`./commands[old]/speckit.foo.md`, and
-`./commands[old files]/speckit.foo.md`—keep their dots.
-A bare or slash-prefixed token such as `/speckit.foo.md` is treated as a
-command reference and hyphenated. Core command content is not rewritten this
-way.
+`C:\Program Files (old versions)\speckit.git.commit.md`, `%TEMP%\speckit.foo.md`,
+`./commands[old]/speckit.foo.md`, `./commands[old files]/speckit.foo.md`, and
+quoted spaced script commands in `scripts:` (for `{SCRIPT}` substitution)—keep
+their dots.
+A bare, slash-prefixed, or quoted command reference (such as `/speckit.foo.md`
+or in `description` frontmatter) is treated as a command reference and
+hyphenated. Core command content is not rewritten this way.
 
 ## Workflow Dispatch
 
