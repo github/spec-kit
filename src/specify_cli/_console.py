@@ -46,10 +46,10 @@ def show_powershell_support_notice() -> None:
     err_console.print()
     err_console.print(
         Panel(
-            "Spec Kit's Windows PowerShell 5.1 support is deprecated and "
-            "will be removed in the next point release. Windows PowerShell 5.1 "
-            "remains supported in this release. Migrate to PowerShell 7 or later.\n\n"
-            "Migration guidance: https://github.github.io/spec-kit/installation.html",
+            "Windows PowerShell 5.1 remains supported but is deprecated. "
+            "Starting with the next minor release, PowerShell 7 or later will be "
+            "required to run Spec Kit's PowerShell scripts.\n\n"
+            "Installation guidance: https://github.github.io/spec-kit/installation.html",
             title="[yellow]PowerShell Support Notice[/yellow]",
             border_style="yellow",
             padding=(1, 2),

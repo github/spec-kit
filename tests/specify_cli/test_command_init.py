@@ -127,12 +127,13 @@ def test_powershell_deprecation_notice_for_powershell_scaffold(tmp_path: Path):
     ps_scripts = tmp_path / "powershell-project" / ".specify" / "scripts" / "powershell"
     assert (ps_scripts / "common.ps1").is_file()
     notice = " ".join(_strip(ps_result.stderr).replace("│", " ").replace("|", " ").split())
+    assert "Windows PowerShell 5.1 remains supported but is deprecated" in notice
     assert (
-        "Windows PowerShell 5.1 support is deprecated and will be removed in the next point release"
+        "Starting with the next minor release, PowerShell 7 or later will be "
+        "required to run Spec Kit's PowerShell scripts"
         in notice
     )
-    assert "Windows PowerShell 5.1 remains supported in this release" in notice
-    assert "Migrate to PowerShell 7 or later" in notice
+    assert "https://github.github.io/spec-kit/installation.html" in notice
     assert ps_result.stderr.count("PowerShell Support Notice") == 1
     assert "PowerShell Support Notice" not in ps_result.stdout
 
