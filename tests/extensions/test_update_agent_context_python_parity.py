@@ -373,6 +373,10 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             '---\n{\n  description: "foo: | #baz"\n}\n---\n\n# Rules\n',
             '---\n{alwaysApply: true,\n  description: "foo: | #baz"\n}\n---\n',
         ),
+        (
+            "---\nalwaysApply: !!str true\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\n---\n",
+        ),
     ],
     ids=[
         "indented-true-only",
@@ -393,6 +397,7 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "flow-mapping-quoted-header-false",
         "flow-mapping-multiline-quoted-false",
         "flow-mapping-missing",
+        "string-tagged-true",
     ],
 )
 def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
@@ -422,8 +427,20 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "---\ndescription: [Rules\nalwaysApply: false\n---\n",
         "---\nRules for Cursor\n---\n",
         "---\n- alwaysApply: false\n---\n",
+        "---\n{description: Rules, alwaysApply}\n---\n",
+        "---\n{alwaysApply, description: Rules}\n---\n",
+        "---\ndescription: Rules\n? alwaysApply\n---\n",
+        "---\nalwaysApply:\tfalse\n---\n",
     ],
-    ids=["invalid-yaml", "scalar-root", "sequence-root"],
+    ids=[
+        "invalid-yaml",
+        "scalar-root",
+        "sequence-root",
+        "flow-key-without-colon",
+        "flow-key-without-colon-before-key",
+        "explicit-key-without-value",
+        "tab-after-colon",
+    ],
 )
 def test_python_mdc_frontmatter_leaves_unrepairable_matching_bash(
     tmp_path: Path, frontmatter: str
