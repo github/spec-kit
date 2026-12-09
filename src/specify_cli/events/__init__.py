@@ -1248,15 +1248,18 @@ def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
     up on ``PATH`` (on Windows, a found name must also pass the Store
     stub probe, matching ``resolve_python_interpreter``); a
     project-relative path is resolved against *project_root*; an absolute
-    path must exist. An empty string is unavailable.
+    path must exist. A path that names a file with no execute bit does
+    not count on POSIX: the hook could not run it. An empty string is
+    unavailable.
     """
     if not interpreter:
         return False
     candidate = Path(interpreter)
     if candidate.is_absolute():
-        return _path_is_file(candidate)
+        return _path_is_file(candidate) and _path_is_executable(candidate)
     if "/" in interpreter or "\\" in interpreter:
-        return _path_is_file(project_root / interpreter)
+        resolved = project_root / interpreter
+        return _path_is_file(resolved) and _path_is_executable(resolved)
     found = shutil.which(interpreter)
     if found is None:
         return False
@@ -1343,8 +1346,9 @@ def _venv_has_editable_specify_cli(site_packages: Path) -> bool:
 
     Static filename check only: a setuptools editable install leaves
     ``__editable__.specify_cli-<ver>.pth`` and a matching finder module,
-    so the install is recognised without executing the venv (the ``-S``
-    probe below skips the .pth finder that makes it importable).
+    so the install is recognised without executing the venv (no probe
+    runs at all: the static check below never launches the interpreter,
+    so the .pth finder that makes it importable is never exercised).
     A missing or unreadable directory simply counts as no marker.
     """
     from ..file_helper import FileHelper, FileHelperError
@@ -1361,8 +1365,28 @@ def _venv_has_editable_specify_cli(site_packages: Path) -> bool:
     return len(entries) > 0
 
 
+def _venv_site_packages_have_specify_cli(site_packages: Path) -> bool:
+    """Return True when site-packages statically hold a specify_cli package.
+
+    Static filename check only: a regular install leaves a
+    ``specify_cli`` package directory (or single-file module) in
+    site-packages, so importability is verifiable without executing the
+    venv interpreter. A missing or unreadable directory counts as no
+    package.
+    """
+    from ..file_helper import FileHelper, FileHelperError
+
+    try:
+        with FileHelper(site_packages, allow_symlinks=True) as files:
+            return files.file_exists(
+                "specify_cli/__init__.py"
+            ) or files.file_exists("specify_cli.py")
+    except (OSError, FileHelperError):
+        return False
+
+
 def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
-    """Return True when the project venv interpreter can import specify_cli.
+    """Return True when the project venv verifiably imports specify_cli.
 
     Mirrors the OpenCode TS plugin's load-time selection
     (``canImportSpecifyCli``): a venv interpreter is only selected when it
@@ -1372,20 +1396,18 @@ def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
     interpreter that cannot run or import Spec Kit must not hide a
     working second candidate.
 
-    The probe never executes the venv's startup code (Copilot review 5
-    on #5714): it runs the candidate with ``-I -S`` — no site module, so
-    no sitecustomize / .pth processing, the same isolation
-    ``IntegrationBase._interpreter_runs`` uses — and imports specify_cli
-    from the venv's site-packages path passed explicitly on argv, so a
-    repository-local ``specify_cli.py`` still cannot shadow the installed
-    tool. A setuptools editable install is recognised statically from its
-    ``__editable__`` marker files, but only when the candidate is an
-    existing executable file: a venv whose interpreter cannot run must
-    still warn, even when its markers are present (Copilot review 7 on
-    #5714). A venv that only exposes specify_cli through a plain path
-    ``.pth`` entry is not counted: the ``-S`` probe cannot see it, and
-    resolving path entries would reintroduce the startup-code surface
-    this probe removes.
+    This check never executes the venv interpreter (maintainer review
+    on #5714): even an isolated ``-I -S`` import runs package code,
+    which is the trust surface the advisory check must not cross. A
+    venv counts only on static evidence — a setuptools editable
+    install recognised from its ``__editable__`` marker files, or a
+    specify_cli package present in the venv's site-packages — and only
+    when the candidate is an existing executable file: a venv whose
+    interpreter cannot run must still warn, even when its markers are
+    present (Copilot review 7 on #5714). Anything else is unverified
+    and does not count. A venv that only exposes specify_cli through a
+    plain path ``.pth`` entry is not counted: resolving path entries
+    would reintroduce the startup-code surface this check avoids.
     """
     for candidate in (
         project_root / ".venv" / "bin" / "python",
@@ -1394,38 +1416,14 @@ def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
         site_packages = _venv_site_packages(candidate)
         # A missing or unrunnable candidate is skipped without executing
         # anything: its markers must not count, and there is no
-        # interpreter to probe. The probes do not execute the candidate.
+        # interpreter to verify.
         if not _path_is_file(candidate) or not _path_is_executable(candidate):
             continue
         if any(_venv_has_editable_specify_cli(path) for path in site_packages):
             return True
-        if not site_packages:
-            continue
-        try:
-            result = subprocess.run(
-                [
-                    str(candidate),
-                    "-I",
-                    "-S",
-                    "-c",
-                    (
-                        "import sys; sys.path[:0] = sys.argv[1:]; "
-                        "import specify_cli"
-                    ),
-                    *[str(path) for path in site_packages],
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=15,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            # Unrunnable or timed-out candidate: try the next one
-            # instead of giving up (missing candidates are skipped
-            # above, before any marker or probe decision).
-            continue
-        if result.returncode == 0:
+        if any(
+            _venv_site_packages_have_specify_cli(path) for path in site_packages
+        ):
             return True
     return False
 
@@ -1454,8 +1452,7 @@ def _warn_if_format_interpreter_missing(
                 f"⚠️  Copilot's {variant} hook embeds {name!r}, which could not "
                 f"be resolved on this machine, so the event hooks installed "
                 f"for copilot may fail silently. Put a Python interpreter on "
-                f"PATH, or create a project .venv and rerun "
-                f"`specify integration upgrade copilot`.",
+                f"PATH and rerun `specify integration upgrade copilot`.",
                 file=sys.stderr,
             )
     elif fmt == "ts-plugin":

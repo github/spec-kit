@@ -3781,6 +3781,9 @@ class TestHookInterpreterAvailable:
         venv_python = tmp_path / ".venv" / "bin" / "python"
         venv_python.parent.mkdir(parents=True)
         venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+        # A venv interpreter is an executable file; the fixture must say
+        # so, or the executability gate treats it as unrunnable.
+        os.chmod(venv_python, 0o755)
         assert hook_interpreter_available(".venv/bin/python", tmp_path) is True
         assert hook_interpreter_available(".venv/bin/python", tmp_path.parent) is False
 
@@ -3789,10 +3792,31 @@ class TestHookInterpreterAvailable:
 
         existing = tmp_path / "python"
         existing.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(existing, 0o755)
         assert hook_interpreter_available(str(existing), tmp_path) is True
         assert (
             hook_interpreter_available(str(tmp_path / "no-such-python"), tmp_path)
             is False
+        )
+
+    def test_project_venv_path_not_executable_is_unavailable(
+        self, tmp_path
+    ):
+        # A venv interpreter file that exists but has no execute bit
+        # cannot run a hook on POSIX, so it must not count as available
+        # (maintainer review on #5714). On Windows an existing file
+        # counts as executable, so there is nothing to assert there.
+        from specify_cli.events import hook_interpreter_available
+
+        if platform.system() == "Windows":
+            pytest.skip("POSIX execute-bit semantics")
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(venv_python, 0o644)
+        assert hook_interpreter_available(".venv/bin/python", tmp_path) is False
+        assert (
+            hook_interpreter_available(str(venv_python), tmp_path) is False
         )
 
     def test_empty_interpreter_is_unavailable(self, tmp_path):
@@ -3880,6 +3904,7 @@ class TestInstallWarnsOnMissingHookInterpreter:
         venv_python = tmp_path / ".venv" / "bin" / "python"
         venv_python.parent.mkdir(parents=True)
         venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(venv_python, 0o755)
         monkeypatch.setattr(_shutil, "which", lambda name: None)
         self._install(tmp_path)
         err = capsys.readouterr().err
@@ -3915,7 +3940,10 @@ class TestInstallWarnsOnFormatHookInterpreter:
         venv_python = tmp_path / ".venv" / "bin" / "python"
         venv_python.parent.mkdir(parents=True)
         venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
-        # The probe reads pyvenv.cfg to locate the venv's site-packages
+        # A venv interpreter is an executable file; the fixture must say
+        # so, or the executability gate treats it as unrunnable.
+        os.chmod(venv_python, 0o755)
+        # The static check reads pyvenv.cfg to locate the venv's site-packages
         # without executing the interpreter (Copilot review 5 on #5714),
         # so the fixture carries a config and the site-packages dir.
         version = _sys.version_info
@@ -3936,11 +3964,9 @@ class TestInstallWarnsOnFormatHookInterpreter:
     def _make_venv_with_specify_cli(self, tmp_path):
         """Fake venv whose site-packages really hold a specify_cli package.
 
-        The probe runs the candidate with -S and an explicit
-        site-packages path, so a shell wrapper around the test
-        interpreter only imports specify_cli when the package is in the
-        fake venv's own site-packages (not via the test interpreter's
-        editable install, which -S hides).
+        The static check only counts specify_cli in the fake venv's
+        own site-packages (not via the test interpreter's editable
+        install), so the package must live there.
         """
         import sys as _sys
 
@@ -3982,6 +4008,11 @@ class TestInstallWarnsOnFormatHookInterpreter:
         assert "Copilot" in err
         assert "bash" in err
         assert "'python3'" in err
+        # A project .venv cannot change the bare name the bash hook
+        # embeds, so the warning must not suggest creating one
+        # (maintainer review on #5714).
+        assert ".venv" not in err
+        assert "PATH" in err
         # The gap is real in the artifact: the bash hook embeds bare python3.
         data = json.loads((tmp_path / ".github/hooks/speckit.json").read_text())
         assert data["hooks"]["sessionStart"][0]["bash"].startswith("python3 ")
@@ -4041,14 +4072,16 @@ class TestInstallWarnsOnFormatHookInterpreter:
         assert "Copilot" in err
         assert "powershell" in err
         assert "'python'" in err
+        assert ".venv" not in err
 
     def test_opencode_warns_when_venv_cannot_import_specify_cli(
         self, tmp_path, monkeypatch, capsys
     ):
         import shutil as _shutil
 
-        # The venv interpreter is a shell stub, so the plugin's import probe
-        # fails and it falls back to PATH python3, which is missing here.
+        # The venv interpreter is a shell stub with no static evidence of
+        # specify_cli, so the check does not count it and the plugin
+        # falls back to PATH python3, which is missing here.
         self._make_venv_python(tmp_path)
         monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
         monkeypatch.setattr(_shutil, "which", lambda name: None)
@@ -4061,27 +4094,30 @@ class TestInstallWarnsOnFormatHookInterpreter:
         self, tmp_path, monkeypatch, capsys
     ):
         import shutil as _shutil
-        import subprocess as _subprocess
+        import sys as _sys
 
-        # The import probe is faked (platform-neutral): native Windows
-        # cannot execute the POSIX shell wrapper the real-interpreter
-        # variant below uses, so the success path is covered here with a
-        # mocked probe and there with the real wrapper.
-        venv_python = self._make_venv_python(tmp_path)
-        # The stub must be runnable for the mocked probe to be reached:
-        # the executability gate (Copilot review 7 on #5714) skips a
-        # candidate with no execute bit before probing.
-        os.chmod(venv_python, 0o755)
-        real_run = _subprocess.run
+        # Static evidence, platform-neutral: the fake venv's
+        # site-packages hold a specify_cli package, so the check counts
+        # the venv without executing its interpreter.
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
 
-        def fake_run(cmd, **kwargs):
-            if any("import specify_cli" in arg for arg in cmd):
-                return _subprocess.CompletedProcess(cmd, 0)
-            return real_run(cmd, **kwargs)
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
 
         monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
         monkeypatch.setattr(_shutil, "which", lambda name: None)
-        monkeypatch.setattr("specify_cli.events.subprocess.run", fake_run)
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         self._install(OpencodeIntegration(), tmp_path)
         err = capsys.readouterr().err
         assert "interpreter" not in err.lower()
@@ -4097,11 +4133,14 @@ class TestInstallWarnsOnFormatHookInterpreter:
 
         # The venv interpreter is a wrapper around the test interpreter,
         # and the fake venv's site-packages really hold specify_cli, so
-        # the -S probe (explicit site-packages path, no editable install
-        # visible) imports it exactly like a project venv with Spec Kit
-        # installed. A symlink would resolve to the base interpreter,
-        # which does not see the editable install.
+        # the static check counts it exactly like a project venv with
+        # Spec Kit installed — without running the wrapper.
         self._make_venv_with_specify_cli(tmp_path)
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
         monkeypatch.setattr(_shutil, "which", lambda name: None)
         self._install(OpencodeIntegration(), tmp_path)
@@ -4134,151 +4173,135 @@ class TestInstallWarnsOnFormatHookInterpreter:
         assert "'python'" in err
 
     def test_venv_interpreter_imports_specify_cli(self, tmp_path, monkeypatch):
-        import subprocess as _subprocess
+        import sys as _sys
 
         from specify_cli.events import _venv_interpreter_imports_specify_cli
 
         assert _venv_interpreter_imports_specify_cli(tmp_path) is False
-        venv_python = self._make_venv_python(tmp_path)
+        self._make_venv_python(tmp_path)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is False
-        # The success case is covered with a mocked probe (platform-
-        # neutral): native Windows cannot execute the POSIX shell wrapper
-        # the real-interpreter variant below uses. The stub must be
-        # runnable for the mocked probe to be reached (Copilot review 7
-        # on #5714 gates the probe on executability).
-        os.chmod(venv_python, 0o755)
-        real_run = _subprocess.run
+        # Static evidence only: a specify_cli package in the venv's
+        # site-packages counts without executing the interpreter
+        # (maintainer review on #5714: the advisory check must not
+        # launch the project-controlled interpreter).
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
 
-        def fake_run(cmd, **kwargs):
-            if any("import specify_cli" in arg for arg in cmd):
-                return _subprocess.CompletedProcess(cmd, 0)
-            return real_run(cmd, **kwargs)
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
 
-        monkeypatch.setattr("specify_cli.events.subprocess.run", fake_run)
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is True
 
     @pytest.mark.skipif(
         platform.system() == "Windows",
         reason="POSIX shell wrapper cannot run on native Windows",
     )
-    def test_venv_interpreter_imports_specify_cli_real_wrapper(self, tmp_path):
+    def test_venv_interpreter_imports_specify_cli_real_wrapper(
+        self, tmp_path, monkeypatch
+    ):
         from specify_cli.events import _venv_interpreter_imports_specify_cli
 
         # A wrapper around the test interpreter imports specify_cli from
         # the fake venv's own site-packages, like a project venv with
-        # Spec Kit installed (see the test above).
+        # Spec Kit installed (see the test above). The check must reach
+        # the same answer statically, without running the wrapper.
         self._make_venv_with_specify_cli(tmp_path)
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is True
 
     def test_venv_interpreter_tries_both_candidates(self, tmp_path, monkeypatch):
-        import subprocess as _subprocess
+        import sys as _sys
 
         from specify_cli.events import _venv_interpreter_imports_specify_cli
 
-        # Both candidates exist: the POSIX one cannot import Spec Kit
-        # (probe fails) while the Windows one can. The OpenCode plugin
-        # tries both, so the helper must too instead of stopping after
-        # the first failure.
-        venv_python = self._make_venv_python(tmp_path)
+        # Both candidates exist: the POSIX one has no static evidence
+        # of specify_cli, while the Windows one does (its site-packages
+        # live under Lib/). The check must try both candidates instead
+        # of stopping after the first, and must not execute either.
+        self._make_venv_python(tmp_path)
         scripts_python = tmp_path / ".venv" / "Scripts" / "python.exe"
         scripts_python.parent.mkdir(parents=True, exist_ok=True)
         scripts_python.write_text("", encoding="utf-8")
-        # Both candidates must be runnable for the mocked probes to be
-        # reached (Copilot review 7 on #5714 gates each candidate on
-        # executability before probing).
-        os.chmod(venv_python, 0o755)
         os.chmod(scripts_python, 0o755)
-        real_run = _subprocess.run
+        version = _sys.version_info
+        site_packages = tmp_path / ".venv" / "Lib" / "site-packages"
+        site_packages.mkdir(parents=True)
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
 
-        def fake_run(cmd, **kwargs):
-            if any("import specify_cli" in arg for arg in cmd):
-                code = 0 if "Scripts" in cmd[0] else 1
-                return _subprocess.CompletedProcess(cmd, code)
-            return real_run(cmd, **kwargs)
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
 
-        monkeypatch.setattr("specify_cli.events.subprocess.run", fake_run)
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is True
 
     def test_venv_interpreter_false_when_no_candidate_imports(
         self, tmp_path, monkeypatch
     ):
-        import subprocess as _subprocess
-
         from specify_cli.events import _venv_interpreter_imports_specify_cli
 
         # Negative case for the fallback: both candidates exist but
-        # neither can import Spec Kit, so the helper stays False.
-        venv_python = self._make_venv_python(tmp_path)
+        # neither carries static evidence of specify_cli, so the
+        # helper stays False and no interpreter is executed.
+        self._make_venv_python(tmp_path)
         scripts_python = tmp_path / ".venv" / "Scripts" / "python.exe"
         scripts_python.parent.mkdir(parents=True, exist_ok=True)
         scripts_python.write_text("", encoding="utf-8")
-        # Both candidates must be runnable so the mocked probe failures,
-        # not the executability gate (Copilot review 7 on #5714), decide
-        # the result.
-        os.chmod(venv_python, 0o755)
         os.chmod(scripts_python, 0o755)
-        real_run = _subprocess.run
 
-        def fake_run(cmd, **kwargs):
-            if any("import specify_cli" in arg for arg in cmd):
-                return _subprocess.CompletedProcess(cmd, 1)
-            return real_run(cmd, **kwargs)
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
 
-        monkeypatch.setattr("specify_cli.events.subprocess.run", fake_run)
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is False
 
-    def test_venv_probe_runs_isolated(self, tmp_path, monkeypatch):
-        import subprocess as _subprocess
-
+    def test_venv_check_never_executes_interpreter(self, tmp_path, monkeypatch):
         from specify_cli.events import _venv_interpreter_imports_specify_cli
 
-        # The probe must run with -I -S so a repository-local
-        # specify_cli.py cannot shadow the installed tool through the
-        # working directory or PYTHONPATH, and the venv's startup code
-        # (sitecustomize / .pth) never runs (Copilot review 5 on #5714).
-        # The import works only because the venv's site-packages path is
-        # passed explicitly on argv.
-        venv_python = self._make_venv_python(tmp_path)
-        # The stub must be runnable for the probe to run at all
-        # (Copilot review 7 on #5714 gates the probe on executability).
-        os.chmod(venv_python, 0o755)
-        seen: list[list[str]] = []
-        real_run = _subprocess.run
+        # Maintainer review on #5714: the advisory check must not
+        # launch the project-controlled interpreter at all, even with
+        # -I -S isolation, because importing package code is the
+        # trust surface. A venv whose site-packages statically hold
+        # specify_cli counts; anything else is unverified. Any
+        # subprocess launch here is a failure.
+        self._make_venv_with_specify_cli(tmp_path)
 
-        def fake_run(cmd, **kwargs):
-            seen.append(list(cmd))
-            if any("import specify_cli" in arg for arg in cmd):
-                return _subprocess.CompletedProcess(cmd, 0)
-            return real_run(cmd, **kwargs)
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
 
-        monkeypatch.setattr("specify_cli.events.subprocess.run", fake_run)
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is True
-        assert seen, "probe was never run"
-        probe = seen[0]
-        assert "-I" in probe, f"probe is not isolated: {probe}"
-        assert "-S" in probe, f"probe runs site startup code: {probe}"
-        code = probe[probe.index("-c") + 1]
-        assert "import specify_cli" in code
-        assert "sys.path" in code
-        assert any("site-packages" in arg for arg in probe)
 
     @pytest.mark.skipif(
         platform.system() == "Windows",
         reason="POSIX shell wrapper cannot run on native Windows",
     )
-    def test_venv_probe_does_not_execute_startup_code(self, tmp_path):
+    def test_venv_probe_does_not_execute_startup_code(self, tmp_path, monkeypatch):
         import sys as _sys
 
         from specify_cli.events import _venv_interpreter_imports_specify_cli
 
-        # Regression test for Copilot review 5 on #5714: a .pth import
-        # line in the venv's site-packages is project-controlled startup
-        # code. The venv python is a symlink to the test interpreter, so
-        # invoking it through the .venv path activates the fake venv and
-        # its site-packages land on sys.path — the old -I probe ran the
-        # .pth line (marker appears, test fails), while the -S probe
-        # imports specify_cli from the explicit site-packages path
-        # WITHOUT running it.
+        # Regression test for Copilot review 5 on #5714, kept under the
+        # maintainer's non-executing rule: a .pth import line in the
+        # venv's site-packages is project-controlled startup code, and
+        # the check must never launch the interpreter to find out
+        # whether specify_cli imports. Static package evidence counts;
+        # the .pth line must never run (marker absent, no subprocess).
         version = _sys.version_info
         venv_python = tmp_path / ".venv" / "bin" / "python"
         venv_python.parent.mkdir(parents=True)
@@ -4304,8 +4327,13 @@ class TestInstallWarnsOnFormatHookInterpreter:
         pkg = site_packages / "specify_cli"
         pkg.mkdir()
         (pkg / "__init__.py").write_text("", encoding="utf-8")
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is True
-        assert not marker.exists(), "probe executed the venv startup code"
+        assert not marker.exists(), "check executed the venv startup code"
 
     def test_venv_probe_editable_marker_counts(self, tmp_path, monkeypatch):
         import sys as _sys
@@ -4313,13 +4341,13 @@ class TestInstallWarnsOnFormatHookInterpreter:
         from specify_cli.events import _venv_interpreter_imports_specify_cli
 
         # A setuptools editable install is recognised statically from its
-        # __editable__ marker files: the -S probe skips the .pth finder
-        # that makes it importable, so without this check an editable
-        # install would warn spuriously. The interpreter must not be
-        # executed at all for this case.
+        # __editable__ marker files: the check never runs the interpreter,
+        # so the .pth finder that makes it importable is never exercised.
+        # Without this check an editable install would warn spuriously.
+        # The interpreter must not be executed at all for this case.
         venv_python = self._make_venv_python(tmp_path)
         # The stub must be runnable for its markers to count (Copilot
-        # review 7 on #5714); the probe itself is still never run here.
+        # review 7 on #5714); the check itself still never runs here.
         os.chmod(venv_python, 0o755)
         version = _sys.version_info
         site_packages = (
@@ -4337,7 +4365,7 @@ class TestInstallWarnsOnFormatHookInterpreter:
         )
 
         def fail_run(cmd, **kwargs):
-            raise AssertionError(f"probe executed the interpreter: {cmd}")
+            raise AssertionError(f"check executed the interpreter: {cmd}")
 
         monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is True
@@ -4414,7 +4442,7 @@ class TestInstallWarnsOnFormatHookInterpreter:
         )
 
         def fail_run(cmd, **kwargs):
-            raise AssertionError(f"probe executed the interpreter: {cmd}")
+            raise AssertionError(f"check executed the interpreter: {cmd}")
 
         monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is False
@@ -4463,21 +4491,26 @@ class TestInstallWarnsOnFormatHookInterpreter:
         )
 
         def fail_run(cmd, **kwargs):
-            raise AssertionError(f"probe executed the interpreter: {cmd}")
+            raise AssertionError(f"check executed the interpreter: {cmd}")
 
         monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is False
 
-    def test_venv_probe_pth_only_path_is_not_importable(self, tmp_path):
+    def test_venv_probe_pth_only_path_is_not_importable(self, tmp_path, monkeypatch):
         import sys as _sys
 
         from specify_cli.events import _venv_interpreter_imports_specify_cli
 
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+
         # Boundary, pinned deliberately: specify_cli exposed only through
-        # a plain path .pth entry is NOT counted, because the -S probe
-        # never processes .pth files and resolving path entries would
-        # reintroduce the startup-code surface review 5 removes. Only
-        # the setuptools editable layout is recognised statically.
+        # a plain path .pth entry is NOT counted, because the static
+        # check never processes .pth files and resolving path entries
+        # would reintroduce the startup-code surface review 5 removes.
+        # Only the setuptools editable layout is recognised statically.
         venv_python = tmp_path / ".venv" / "bin" / "python"
         venv_python.parent.mkdir(parents=True)
         venv_python.write_text(
