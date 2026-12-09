@@ -104,6 +104,11 @@ at the unfinished occurrence. This lets a run continue with information that
 only became available after it paused, or with a corrected value after a
 failure.
 
+Callers are responsible for coordinating workflow resumes. Only one
+`specify workflow resume` invocation should be active for a given run ID.
+Wait for the active invocation to exit before retrying. Overlapping resume
+invocations can repeat workflow steps or overwrite checkpoints.
+
 Supplied `--input` values are merged over the run's stored root inputs and
 re-validated against the workflow's input types. Unknown root input names are
 ignored. Updated values affect only unfinished work; completed steps and calls
