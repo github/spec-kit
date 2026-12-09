@@ -1884,3 +1884,49 @@ def test_round8_anchored_exhaustion(tmp_path, monkeypatch, method, number, wrapp
             assert caught.value is error
         assert getattr(SourceDir, method) is original
         assert WorkflowResolver(tmp_path, _source=reader).resolve("demo").id == "demo"
+
+
+@pytest.mark.parametrize("parts", [("",), (".",), ("./helpers.py",), ("assets/",),
+                                  ("assets//./value",), ("", "assets/", ".", "value")])
+def test_redesign_resource_join_matches_normal_package(tmp_path, parts):
+    from specify_cli.workflows import _import_package, _drop_modules
+
+    (tmp_path / "__init__.py").write_text("")
+    (tmp_path / "helpers.py").write_text("VALUE = 1\n")
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets/value").write_bytes(b"selected")
+    names = {"_redesign_normal", "_redesign_owned"}
+    try:
+        normal = _import_package("_redesign_normal", tmp_path)
+        with selected(tmp_path) as source:
+            owned = _import_package("_redesign_owned", tmp_path, _source=source)
+            actual = resources.files(owned).joinpath(*parts)
+            expected = resources.files(normal).joinpath(*parts)
+            assert actual.is_dir() == expected.is_dir()
+            assert actual.is_file() == expected.is_file()
+            if expected.is_file():
+                with actual.open("rb", buffering=0) as stream:
+                    assert stream.read(4) == expected.read_bytes()[:4]
+            else:
+                assert sorted(p.name for p in actual.iterdir()) == sorted(p.name for p in expected.iterdir())
+    finally:
+        _drop_modules(names)
+
+
+@pytest.mark.parametrize("expression", ["/asset", "//asset", "../asset", "assets/../asset", "a\x00b"])
+def test_redesign_resource_join_rejects_unsafe(streaming_resource, expression):
+    asset, _, _ = streaming_resource
+    with pytest.raises(ValueError):
+        asset.joinpath(expression)
+
+
+@pytest.mark.parametrize("expression", [r"C:asset", r"C:\asset", r"\asset", r"\\host\share\asset", r"\\?\C:\asset", r"assets\..\asset"])
+def test_redesign_windows_resource_join_model(streaming_resource, monkeypatch, expression):
+    from specify_cli.workflows import _source_import
+
+    asset, _, _ = streaming_resource
+    # Grammar model only; native Windows traversal is separate acceptance.
+    with monkeypatch.context() as patch:
+        patch.setattr(_source_import.os, "name", "nt")
+        with pytest.raises(ValueError):
+            asset.joinpath(expression)

@@ -311,7 +311,7 @@ class TestLoadFailures:
 
     @pytest.fixture(params=["functions", "steps"])
     def failing_loader(self, request, monkeypatch, resumable_run_id):
-        def boom(root):
+        def boom(root, *, _source=None):
             raise OSError("permission denied")
 
         if request.param == "functions":

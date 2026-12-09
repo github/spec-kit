@@ -3535,7 +3535,7 @@ def test_lifecycle_b1_cli_preparation_snapshot_and_owner_lifetime(
     load = RunState.load
     load_definition = RunState.load_definition
     prepare = WorkflowEngine._prepare_resume
-    resume = WorkflowEngine._resume_prepared
+    resume = WorkflowEngine._continue_resume
     execute = WorkflowEngine._execute_steps
     save = RunState.save
     append_log = RunState.append_log
@@ -3629,7 +3629,7 @@ def test_lifecycle_b1_cli_preparation_snapshot_and_owner_lifetime(
     monkeypatch.setattr(RunState, "load", capture_load)
     monkeypatch.setattr(RunState, "load_definition", capture_definition)
     monkeypatch.setattr(WorkflowEngine, "_prepare_resume", capture_prepare)
-    monkeypatch.setattr(WorkflowEngine, "_resume_prepared", capture_resume)
+    monkeypatch.setattr(WorkflowEngine, "_continue_resume", capture_resume)
     monkeypatch.setattr(WorkflowEngine, "_execute_steps", capture_execute)
     monkeypatch.setattr(RunState, "save", capture_save)
     monkeypatch.setattr(RunState, "append_log", capture_log)
@@ -4837,3 +4837,492 @@ def test_round8_empty_fanout_loop_future_iteration(
         resumed = RunState.load(state.run_id, source)
     assert resumed.status == RunStatus.COMPLETED
     assert calls == ["batch"] * (2 if future else 1)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX artifact exchange; Windows handles pin roots")
+@pytest.mark.parametrize("boundary", ["unchanged", "artifacts", "plugins", "integrations"])
+def test_redesign_unbound_cli_read_authority(projects, monkeypatch, boundary):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli._file_handles import RunArtifacts
+    from specify_cli.workflows import _commands as cli
+    import yaml
+
+    source, target = projects
+    install(source, definition("leaf", [{"id": "effect", "type": "boundary-probe", "effect": "selected"}]))
+    install(source, definition("child", [isolated(target, "leaf")]))
+    parent = definition("parent", [call("child")])
+    state = RunState(run_id="unbound-redesign", workflow_id="parent", project_root=source)
+    state.status = RunStatus.PAUSED
+    state.save()
+    state.definition_path.write_text(yaml.safe_dump(parent.data), encoding="utf-8")
+    before = run_artifacts(state)
+    moved = source.with_name("selected-original")
+    imported = source.parent / "replacement-imported"
+    selected_import = source.parent / "selected-imported"
+    package = source / ".specify/workflows/steps/probe/__init__.py"
+    package.write_text(f"from pathlib import Path\nPath({str(selected_import)!r}).touch()\n" + package.read_text())
+
+    def exchange():
+        source.rename(moved)
+        shutil.copytree(moved, source)
+        package.write_text(f"from pathlib import Path\nPath({str(imported)!r}).touch()\n" + package.read_text())
+        install(source, definition("child", [{"id": "bad", "type": "boundary-probe", "effect": "replacement"}]))
+
+    acquire = RunArtifacts.__init__
+    plugins = cli._load_project_workflow_plugins_or_exit
+    integrations = WorkflowEngine._load_integrations
+
+    def captured(owner, *args, **kwargs):
+        acquire(owner, *args, **kwargs)
+        if boundary == "artifacts" and not moved.exists():
+            exchange()
+
+    def loading(*args, **kwargs):
+        if boundary == "plugins":
+            exchange()
+        return plugins(*args, **kwargs)
+
+    def integrating(engine):
+        if boundary == "integrations":
+            exchange()
+        return integrations(engine)
+
+    monkeypatch.setattr(RunArtifacts, "__init__", captured)
+    monkeypatch.setattr(cli, "_load_project_workflow_plugins_or_exit", loading)
+    monkeypatch.setattr(WorkflowEngine, "_load_integrations", integrating)
+    monkeypatch.setattr(cli, "_require_specify_project", lambda **kw: source)
+    result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+    assert not imported.exists() and not (source / "replacement").exists(), result.output
+    if boundary == "unchanged":
+        assert result.exit_code == 0, result.output
+        assert selected_import.exists()
+        assert (target / "selected").read_bytes() == b"effect\n"
+    else:
+        assert result.exit_code == 1, result.output
+        assert not (target / "selected").exists()
+        original_run = moved / ".specify/workflows/runs" / state.run_id
+        assert {p.name: p.read_bytes() for p in original_run.iterdir()} == before
+        assert run_artifacts(state) == before
+
+
+@pytest.mark.parametrize("entry", ["domain", "cli"])
+@pytest.mark.parametrize("saved_tree", [False, True])
+@pytest.mark.parametrize("replacement", ["shorter", "changed", "unchanged"])
+def test_redesign_final_fallback_definition_consumed_once(projects, monkeypatch, entry, saved_tree, replacement):
+    from specify_cli.workflows._execution import new_execution
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows import _commands as cli
+    import yaml
+
+    source, target = projects
+    install(source, definition("child", [{"id": "effect", "type": "boundary-probe", "effect": "final-selected"}]))
+    parent = definition("parent", [isolated(target)])
+    directory = install(source, parent)
+    state = RunState(run_id="final-fallback", workflow_id="parent", project_root=source)
+    state.status = RunStatus.PAUSED
+    if saved_tree:
+        state.execution = new_execution(parent.steps, 0, {})
+    state.save()
+    load = WorkflowEngine.load_workflow
+    loaded = []
+
+    def changing(engine, *args, **kwargs):
+        final = load(engine, *args, **kwargs)
+        loaded.append(final.steps)
+        changed = definition("parent", [] if replacement == "shorter" else [{"id": "different", "type": "shell", "run": "echo changed"}])
+        if replacement != "unchanged":
+            (directory / "workflow.yml").write_text(yaml.safe_dump(changed.data), encoding="utf-8")
+        return final
+
+    monkeypatch.setattr(WorkflowEngine, "load_workflow", changing)
+    if entry == "domain":
+        resumed = WorkflowEngine(source).resume(state.run_id)
+        assert resumed.status == RunStatus.COMPLETED
+    else:
+        monkeypatch.setattr(cli, "_require_specify_project", lambda **kw: source)
+        result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+        assert result.exit_code == 0, result.output
+    assert (target / "final-selected").read_bytes() == b"effect\n"
+    assert len(loaded) == 1
+
+
+@pytest.mark.parametrize("shape", ["if", "else", "switch", "default", "while", "nested", "dynamic", "do-while", "fan-out"])
+@pytest.mark.parametrize("selected_gate", [False, True])
+def test_redesign_selected_gate_occurrences(projects, shape, selected_gate):
+    source, target = projects
+    gate = {"id": "unsupported", "type": "gate", "message": "Must not prompt"}
+    if shape == "if":
+        control = {"id": "branch", "type": "if", "condition": selected_gate, "then": [gate]}
+    elif shape == "else":
+        control = {"id": "branch", "type": "if", "condition": not selected_gate, "then": [], "else": [gate]}
+    elif shape in {"switch", "default"}:
+        control = {"id": "branch", "type": "switch", "expression": "gate" if selected_gate else "safe",
+                   "cases": {"gate": [gate], "safe": []}}
+        if shape == "default":
+            control.update(cases={"safe": []}, default=[gate])
+    elif shape in {"while", "do-while"}:
+        control = {"id": "loop", "type": shape, "condition": selected_gate, "max_iterations": 1, "steps": [gate]}
+    elif shape == "nested":
+        install(source, definition("nested", [{"id": "branch", "type": "if", "condition": selected_gate, "then": [gate]}]))
+        control = call("nested")
+    elif shape == "fan-out":
+        control = {"id": "batch", "type": "fan-out", "items": [1] if selected_gate else [], "step": gate}
+    else:
+        control = {"id": "expand", "type": "boundary-probe", "next_steps": [gate] if selected_gate else []}
+    install(source, definition("child", [
+        {"id": "before", "type": "boundary-probe", "effect": "earlier"}, control,
+        {"id": "after", "type": "boundary-probe", "effect": "downstream"},
+    ]))
+    state = WorkflowEngine(source).execute(definition("parent", [isolated(target)]))
+    rejects = selected_gate or shape == "do-while"
+    assert state.status == (RunStatus.FAILED if rejects else RunStatus.COMPLETED), state.error
+    assert (target / "earlier").read_bytes() == b"effect\n"
+    if rejects:
+        assert "Unsupported isolated gate" in state.error
+        assert not (target / "downstream").exists()
+        assert "Must not prompt" not in (state.runs_dir / "log.jsonl").read_text(encoding="utf-8")
+    else:
+        assert (target / "downstream").read_bytes() == b"effect\n"
+
+
+def test_redesign_resource_joins_in_real_worker(projects):
+    source, target = projects
+    package = source / ".specify/workflows/steps/probe"
+    (package / "assets").mkdir()
+    (package / "assets/value").write_bytes(b"worker-resource")
+    with (package / "__init__.py").open("a", encoding="utf-8") as stream:
+        stream.write('''
+from importlib.resources import files
+_resource = files(__package__)
+assert _resource.joinpath("").is_dir()
+assert _resource.joinpath(".").is_dir()
+assert _resource.joinpath("./helpers.py").is_file()
+assert _resource.joinpath("assets/").is_dir()
+assert _resource.joinpath("assets//./value").read_bytes() == b"worker-resource"
+assert _resource.joinpath("", "assets/", ".", "value").read_bytes() == b"worker-resource"
+assert _resource.joinpath("assets/").joinpath("./value").read_bytes() == b"worker-resource"
+for _unsafe in ("/value", "../value", "assets/../value", "a\\x00b"):
+    try:
+        _resource.joinpath(_unsafe)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unsafe resource join accepted")
+''')
+    install(source, definition("child", [{"id": "effect", "type": "boundary-probe", "effect": "resource-worker"}]))
+    state = WorkflowEngine(source).execute(definition("parent", [isolated(target)]))
+    assert state.status == RunStatus.COMPLETED
+    assert (target / "resource-worker").read_bytes() == b"effect\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX artifact exchange; Windows handles pin roots")
+@pytest.mark.parametrize("entry", ["execute", "resume"])
+def test_redesign_unbound_domain_reads_selected_child(projects, monkeypatch, entry):
+    from specify_cli._file_handles import RunArtifacts
+    import yaml
+
+    source, target = projects
+    install(source, definition("leaf", [{"id": "effect", "type": "boundary-probe", "effect": "forbidden"}]))
+    install(source, definition("child", [isolated(target, "leaf")]))
+    parent = definition("parent", [call("child")])
+    if entry == "resume":
+        paused = RunState(run_id="domain-unbound", workflow_id="parent", project_root=source)
+        paused.status = RunStatus.PAUSED
+        paused.save()
+        paused.definition_path.write_text(yaml.safe_dump(parent.data), encoding="utf-8")
+        before = run_artifacts(paused)
+    original = RunArtifacts.__init__
+    moved = source.with_name("domain-selected")
+
+    def acquire(owner, *args, **kwargs):
+        original(owner, *args, **kwargs)
+        if not moved.exists():
+            source.rename(moved)
+            shutil.copytree(moved, source)
+            install(source, definition("child", [{"id": "replacement", "type": "boundary-probe", "effect": "replacement"}]))
+
+    monkeypatch.setattr(RunArtifacts, "__init__", acquire)
+    engine = WorkflowEngine(source)
+    if entry == "resume":
+        with pytest.raises(ValueError, match="identity|root|changed"):
+            engine.resume(paused.run_id)
+        run = moved / ".specify/workflows/runs" / paused.run_id
+        assert {p.name: p.read_bytes() for p in run.iterdir()} == before
+        assert run_artifacts(paused) == before
+    else:
+        state = engine.execute(parent)
+        assert state.status == RunStatus.FAILED
+    assert not (source / "replacement").exists()
+    assert not (target / "forbidden").exists()
+
+
+def test_redesign_ordinary_alias_uses_captured_integration_project(projects, monkeypatch):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows import _commands as cli
+    import yaml
+
+    from specify_cli.integrations import installer
+    from specify_cli._file_handles import _OwnedDirectory
+
+    source, _ = projects
+    alias = source.with_name("trusted-alias")
+    replacement = source.with_name("alias-replacement")
+    replacement.mkdir()
+    symlink_or_skip(alias, source, directory=True)
+    parent = definition("parent", [{"id": "effect", "type": "boundary-probe", "effect": str(source / "ordinary-alias")}])
+    state = RunState(run_id="alias-reader", workflow_id="parent", project_root=source)
+    state.status = RunStatus.PAUSED
+    state.save()
+    state.definition_path.write_text(yaml.safe_dump(parent.data), encoding="utf-8")
+    # An unanchored integration load through the changed alias would fail on
+    # actual malformed metadata, rather than merely hitting a mock assertion.
+    metadata = replacement / ".specify/integrations/packages.json"
+    metadata.parent.mkdir(parents=True)
+    metadata.write_text("{broken")
+    with _OwnedDirectory(source) as owner:
+        expected_identity = owner.identity
+    read_records = installer.read_records
+    selected = []
+
+    def records(root, **kwargs):
+        reader = kwargs.get("_reader")
+        assert reader is not None
+        selected.append((root, reader.path, reader.identity))
+        return read_records(root, **kwargs)
+
+    monkeypatch.setattr(installer, "read_records", records)
+    plugins = cli._load_project_workflow_plugins_or_exit
+
+    def retarget(*args, **kwargs):
+        alias.rename(alias.with_name("previous-alias"))
+        symlink_or_skip(alias, replacement, directory=True)
+        return plugins(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_require_specify_project", lambda **kw: alias)
+    monkeypatch.setattr(cli, "_load_project_workflow_plugins_or_exit", retarget)
+    result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+    assert result.exit_code == 0, result.output
+    assert (source / "ordinary-alias").read_bytes() == b"effect\n"
+    assert not (replacement / "ordinary-alias").exists()
+    assert selected and all(
+        root == path == source and identity == expected_identity
+        for root, path, identity in selected
+    )
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX project exchange; Windows pins handles"
+)
+@pytest.mark.parametrize("entry", ["domain", "cli"])
+def test_attempt41_integration_records_after_outer_check(
+    projects, tmp_path, monkeypatch, entry
+):
+    from specify_cli.integrations import installer, INTEGRATION_REGISTRY
+    from tests.specify_cli.integrations.test_installed_adapters import (
+        descriptor,
+        implementation,
+        KEY,
+    )
+    from typer.testing import CliRunner
+    from specify_cli import app
+    import yaml
+
+    source, _ = projects
+    home = tmp_path / "trust-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    package = source / installer._PACKAGES / KEY
+    package.mkdir(parents=True)
+    (package / "integration.yml").write_text(
+        yaml.safe_dump(descriptor()), encoding="utf-8"
+    )
+    (package / "__init__.py").write_text(implementation(), encoding="utf-8")
+    hashes = installer.package_hashes(package)
+    record = {
+        **descriptor()["integration"],
+        "requires": descriptor()["requires"],
+        "catalog": "fixture",
+        "download_url": "https://example.com/adapter.zip",
+        "files": hashes,
+    }
+    installer.write_records(source, {KEY: record})
+    installer._grant_trust(source, KEY, record)
+    state = RunState(run_id="after-check", workflow_id="parent", project_root=source)
+    state.status = RunStatus.PAUSED
+    state.installed_origin_tracked = True
+    state.save()
+    parent = definition(
+        "parent",
+        [lifecycle_gate()],
+        inputs={"verdict": {"type": "string", "default": "approve"}},
+    )
+    state.definition_path.write_text(yaml.safe_dump(parent.data), encoding="utf-8")
+    moved = source.with_name("records-original")
+    original = installer.read_records
+    selected = []
+
+    def exchange(root, **kwargs):
+        if not moved.exists():
+            source.rename(moved)
+            shutil.copytree(moved, source)
+            (source / installer._RECORD).write_text(
+                "{replacement corrupt", encoding="utf-8"
+            )
+        records = original(root, **kwargs)
+        selected.append(records)
+        return records
+
+    monkeypatch.setattr(installer, "read_records", exchange)
+    try:
+        if entry == "domain":
+            # Continuation's pathname handoff may refuse this observed exchange;
+            # pure retained integration reads must nevertheless select original metadata.
+            try:
+                WorkflowEngine(source).resume(state.run_id)
+            except ValueError:
+                pass
+        else:
+            monkeypatch.setenv("SPECIFY_INIT_DIR", str(source))
+            CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+        assert selected and selected[0] == {KEY: record}
+        assert KEY in INTEGRATION_REGISTRY
+        assert INTEGRATION_REGISTRY[KEY].config["name"] == "Sample Agent"
+    finally:
+        installer.unload_installed_integrations()
+
+
+@pytest.mark.parametrize(
+    "route,exchange",
+    [
+        ("initial", False),
+        ("initial", True),
+        ("nested", False),
+        ("dynamic", False),
+        ("loop", False),
+        ("fan-out", False),
+        ("resume", False),
+    ],
+)
+def test_attempt41_real_worker_execution_integration_authority(
+    projects, tmp_path, monkeypatch, route, exchange
+):
+    from tests.specify_cli.integrations.test_installed_adapters import (
+        _attempt41_trusted_adapter,
+        KEY,
+    )
+    from specify_cli.integrations import installer
+
+    if exchange and os.name == "nt":
+        pytest.skip("POSIX startup exchange; Windows pins selected project")
+    source, target = projects
+    home = tmp_path / "trust-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    _attempt41_trusted_adapter(source, marker="source", native_command=True)
+    _attempt41_trusted_adapter(target, marker="execution", native_command=True)
+    for root, key in ((source, "claude"), (target, KEY)):
+        (root / ".specify/integration.json").write_text(
+            json.dumps({"integration": key}), encoding="utf-8"
+        )
+    moved = tmp_path / "execution-original"
+    if exchange:
+        # Real source-package import runs after bootstrap checked the handed-off
+        # project and cwd, before worker integration records/hash/import I/O.
+        probe = source / ".specify/workflows/steps/probe/__init__.py"
+        injected = f"""from pathlib import Path
+import shutil
+project = Path({str(target)!r})
+moved = Path({str(moved)!r})
+if not moved.exists():
+    project.rename(moved)
+    shutil.copytree(moved, project)
+    (project / ".specify/integrations/packages.json").write_text("{{replacement corrupt", encoding="utf-8")
+"""
+        probe.write_text(injected + probe.read_text(encoding="utf-8"), encoding="utf-8")
+    prompt = {
+        "id": "ask",
+        "type": "prompt",
+        "prompt": "Probe",
+        "integration": KEY,
+        "capture": True,
+    }
+    steps = [prompt]
+    if route == "dynamic":
+        steps = [{"id": "choose", "type": "if", "condition": True, "then": [prompt]}]
+    elif route == "loop":
+        steps = [
+            {
+                "id": "repeat",
+                "type": "while",
+                "condition": True,
+                "max_iterations": 1,
+                "steps": [prompt],
+            }
+        ]
+    elif route == "fan-out":
+        steps = [
+            {
+                "id": "batch",
+                "type": "fan-out",
+                "items": [1, 2],
+                "max_concurrency": 2,
+                "step": prompt,
+            }
+        ]
+    elif route == "resume":
+        steps = [lifecycle_gate(), prompt]
+    child = definition(
+        "child",
+        steps,
+        inputs={
+            "integration": {"type": "string", "default": "auto"},
+            "verdict": {"type": "string", "default": ""},
+        },
+        outputs={"integration-key": {"value": "{{ inputs.integration }}"}},
+    )
+    install(source, child)
+    caller = isolated(
+        target,
+        **({"input": {"verdict": "{{ inputs.verdict }}"}} if route == "resume" else {}),
+    )
+    if route == "nested":
+        install(source, definition("middle", [caller]))
+        caller = call("middle")
+    parent = definition(
+        "parent", [caller], inputs={"verdict": {"type": "string", "default": ""}}
+    )
+    try:
+        engine = WorkflowEngine(source)
+        state = engine.execute(parent)
+        if route == "resume":
+            assert state.status == RunStatus.PAUSED
+            state = engine.resume(state.run_id, inputs={"verdict": "approve"})
+        assert state.status == RunStatus.COMPLETED, state.error
+        if route != "nested":
+            assert state.step_results["call"]["output"]["integration-key"] == KEY
+        run = moved if exchange else target
+        assert not (run / ".specify/workflows/runs").exists()
+        # Inspect acknowledged prompt outputs in the real persisted execution tree.
+        outputs = []
+
+        def visit(value):
+            if isinstance(value, dict):
+                output = value.get("output", {})
+                if isinstance(output, dict) and output.get("dispatched") is True:
+                    outputs.append(output["stdout"])
+                for child_value in value.values():
+                    visit(child_value)
+            elif isinstance(value, list):
+                for child_value in value:
+                    visit(child_value)
+
+        visit(state.execution)
+        assert outputs and all(value == "execution:execution\n" for value in outputs)
+        assert not installer._pinned_names
+    finally:
+        installer.unload_installed_integrations()

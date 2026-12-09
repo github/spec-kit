@@ -3090,12 +3090,12 @@ def test_round2_workflow_reload_oserror_uses_single_json_envelope(tmp_path, serv
     original = installer.package_hashes
     calls = 0
 
-    def fail_second_load(package):
+    def fail_second_load(package, **kwargs):
         nonlocal calls
         calls += 1
         if calls >= (1 if operation == "resume" else 2):
             raise PermissionError("sample package read denied")
-        return original(package)
+        return original(package, **kwargs)
 
     monkeypatch.setattr(installer, "package_hashes", fail_second_load)
     result = run(project, [
@@ -3547,12 +3547,12 @@ def test_round3_resume_adapter_file_disappearance_is_not_a_missing_run(tmp_path,
     original = installer.package_hashes
     calls = 0
 
-    def disappear_on_resume(package):
+    def disappear_on_resume(package, **kwargs):
         nonlocal calls
         calls += 1
         if calls == 1:
             raise FileNotFoundError("sample adapter source disappeared")
-        return original(package)
+        return original(package, **kwargs)
 
     monkeypatch.setattr(installer, "package_hashes", disappear_on_resume)
     result = run(project, ["workflow", "resume", "sample-run", "--json"])
@@ -5337,3 +5337,261 @@ def test_installed_adapter_receives_no_dispatch_settings_when_unset(tmp_path, se
     assert dispatch_outputs(project, report["run_id"]) == {
         "plan": (None, None), "review": (None, None),
     }
+
+
+def _attempt41_trusted_adapter(
+    project, *, marker="original", import_body="", native_command=False
+):
+    """Real installed source and project-bound consent, without a network service."""
+    from specify_cli.integrations import installer
+
+    package = project / installer._PACKAGES / KEY
+    (package / "lazy").mkdir(parents=True)
+    (package / "data").mkdir()
+    (package / "integration.yml").write_text(
+        yaml.safe_dump(descriptor()), encoding="utf-8"
+    )
+    body = """
+    def build_exec_args(self, prompt, **kwargs):
+        from .lazy.helper import MARKER
+        from importlib.resources import files
+        return ["sample-agent-process", MARKER, files(__package__).joinpath("data/./value").read_text(encoding="utf-8")]
+"""
+    if native_command:
+        body = """
+    def build_exec_args(self, prompt, **kwargs):
+        import sys
+        from .lazy.helper import MARKER
+        from importlib.resources import files
+        value = files(__package__).joinpath("data/./value").read_text(encoding="utf-8")
+        return [sys.executable, "-B", "-c", "print(" + repr(MARKER + ":" + value) + ")"]
+"""
+    (package / "__init__.py").write_text(
+        import_body + implementation(body=body), encoding="utf-8"
+    )
+    (package / "lazy/helper.py").write_text(f"MARKER = {marker!r}\n", encoding="utf-8")
+    (package / "lazy/asset").write_text(marker, encoding="utf-8")
+    (package / "data/value").write_text(marker, encoding="utf-8")
+    record = {
+        **descriptor()["integration"],
+        "requires": descriptor()["requires"],
+        "catalog": "fixture",
+        "download_url": "https://example.com/adapter.zip",
+        "files": installer.package_hashes(package),
+    }
+    installer.write_records(project, {KEY: record})
+    installer._grant_trust(project, KEY, record)
+    return record
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX exchange; Windows pins selected handles"
+)
+@pytest.mark.parametrize(
+    "seam", ["records", "enumeration", "hash", "descriptor", "python", "resource"]
+)
+def test_attempt41_retained_integration_io_and_pinned_lazy_lifetime(
+    tmp_path, monkeypatch, seam
+):
+    from importlib import import_module
+    from importlib.resources import files
+    from specify_cli.integrations import get_integration, installer
+    from specify_cli._file_handles import _OwnedDirectory
+    from specify_cli.workflows._source_read import SourceDir
+    from specify_cli.workflows._source_import import Resource
+
+    project = tmp_path / "project"
+    project.mkdir()
+    _attempt41_trusted_adapter(project)
+    moved = tmp_path / "original"
+    exchanged = []
+
+    def exchange():
+        if exchanged:
+            return
+        exchanged.append(seam)
+        project.rename(moved)
+        shutil.copytree(moved, project)
+        (project / installer._RECORD).write_text(
+            "{replacement corrupt", encoding="utf-8"
+        )
+        replacement = project / installer._PACKAGES / KEY
+        (replacement / "integration.yml").write_text("replacement: [", encoding="utf-8")
+        (replacement / "__init__.py").write_text(
+            "raise AssertionError('replacement imported')", encoding="utf-8"
+        )
+        (replacement / "lazy/helper.py").write_text(
+            "raise AssertionError('replacement lazy imported')", encoding="utf-8"
+        )
+        (replacement / "data/value").write_text("replacement", encoding="utf-8")
+
+    if seam in {"records", "hash", "descriptor"}:
+        name = {
+            "records": "read_records",
+            "hash": "package_hashes",
+            "descriptor": "_descriptor",
+        }[seam]
+        original = getattr(installer, name)
+
+        def at_io(*args, **kwargs):
+            exchange()
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(installer, name, at_io)
+    elif seam == "enumeration":
+        original = SourceDir.entries
+
+        def at_entries(reader):
+            if reader.path.name == "packages":
+                exchange()
+            return original(reader)
+
+        monkeypatch.setattr(SourceDir, "entries", at_entries)
+    elif seam == "python":
+        original = installer._VerifiedSourceLoader.get_data
+
+        def at_source(loader, path):
+            exchange()
+            return original(loader, path)
+
+        monkeypatch.setattr(installer._VerifiedSourceLoader, "get_data", at_source)
+    else:
+        original = Resource.open
+
+        def at_resource(resource, *args, **kwargs):
+            exchange()
+            return original(resource, *args, **kwargs)
+
+        monkeypatch.setattr(Resource, "open", at_resource)
+
+    with (
+        _OwnedDirectory(project) as root,
+        SourceDir.from_handle(root.handle, root.path) as reader,
+    ):
+        with installer.project_integrations(project, _reader=reader):
+            integration = get_integration(KEY)
+            module = type(integration).__module__
+            namespace = installer._source_packages[module][2]
+            # Evict the global project while its dispatch snapshot stays pinned.
+            installer.unload_installed_integrations()
+            assert get_integration(KEY) is integration
+            assert integration.build_exec_args("probe")[1:] == ["original", "original"]
+            lazy = import_module(module + ".lazy")
+            assert (
+                files(lazy).joinpath("asset").read_text(encoding="utf-8") == "original"
+            )
+            stream = files(module).joinpath("data/value").open("rb")
+            assert exchanged == [seam]
+        assert namespace.closed and not namespace.dirs
+        assert module not in sys.modules
+        assert not installer._pinned_names
+    try:
+        assert stream.read() == b"original"
+    finally:
+        stream.close()
+    assert not installer._source_packages
+
+
+@pytest.mark.parametrize(
+    "damage", ["bytes-after-hash", "unrecorded-import", "import-error", "revoked"]
+)
+def test_attempt41_owned_verified_loader_refusals_release_owners(
+    tmp_path, monkeypatch, damage
+):
+    from importlib import import_module
+    from specify_cli.integrations import installer
+    from specify_cli._file_handles import _OwnedDirectory
+    from specify_cli.workflows._source_read import SourceDir
+    from specify_cli.workflows._source_import import _Namespace
+
+    project = tmp_path / "project"
+    project.mkdir()
+    record = _attempt41_trusted_adapter(
+        project,
+        import_body="raise RuntimeError('trusted import failed')\n"
+        if damage == "import-error"
+        else "",
+    )
+    package = project / installer._PACKAGES / KEY
+    closed = []
+    original_close = _Namespace.close
+
+    def close(namespace):
+        original_close(namespace)
+        closed.append(namespace)
+
+    monkeypatch.setattr(_Namespace, "close", close)
+    if damage == "bytes-after-hash":
+        original = installer._VerifiedSourceLoader.get_code
+
+        def mutate(loader, fullname):
+            (package / "__init__.py").write_text(
+                "raise AssertionError('unverified ran')", encoding="utf-8"
+            )
+            return original(loader, fullname)
+
+        monkeypatch.setattr(installer._VerifiedSourceLoader, "get_code", mutate)
+    with (
+        _OwnedDirectory(project) as root,
+        SourceDir.from_handle(root.handle, root.path) as reader,
+    ):
+        if damage in {"bytes-after-hash", "import-error"}:
+            with pytest.raises(
+                IntegrationInstallError, match="modified|trusted import failed"
+            ):
+                installer.load_installed_integrations(project, _reader=reader)
+            assert closed and all(n.closed and not n.dirs for n in closed)
+        else:
+            installer.load_installed_integrations(project, _reader=reader)
+            module = type(INTEGRATION_REGISTRY[KEY]).__module__
+            if damage == "unrecorded-import":
+                (package / "rogue.py").write_text(
+                    "raise AssertionError('unrecorded ran')", encoding="utf-8"
+                )
+                with pytest.raises(ModuleNotFoundError, match="recorded Python"):
+                    import_module(module + ".rogue")
+            else:
+                path = installer._trust_store(project)
+                data = installer._read_trust_state(path)
+                data["grants"].remove(
+                    installer._trust_identity(project, KEY, record["files"])
+                )
+                installer._write_trust_state(path, data)
+                with pytest.raises(IntegrationInstallError, match="no local trust"):
+                    installer.load_installed_integrations(project, _reader=reader)
+            installer.unload_installed_integrations()
+            assert closed and all(n.closed and not n.dirs for n in closed)
+    assert not installer._source_packages and not installer._pinned_names
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX simultaneous same-path retained projects"
+)
+def test_attempt41_same_path_distinct_reader_cache_identity(tmp_path):
+    from specify_cli.integrations import installer
+    from specify_cli._file_handles import _OwnedDirectory
+    from specify_cli.workflows._source_read import SourceDir
+
+    project = tmp_path / "project"
+    project.mkdir()
+    _attempt41_trusted_adapter(project)
+    with (
+        _OwnedDirectory(project) as root,
+        SourceDir.from_handle(root.handle, root.path) as first,
+    ):
+        with installer.project_integrations(project, _reader=first):
+            first_type = type(INTEGRATION_REGISTRY[KEY])
+            project.rename(tmp_path / "original")
+            shutil.copytree(tmp_path / "original", project)
+            with (
+                _OwnedDirectory(project) as other,
+                SourceDir.from_handle(other.handle, other.path) as second,
+            ):
+                installer.load_installed_integrations(project, _reader=second)
+                assert type(INTEGRATION_REGISTRY[KEY]) is not first_type
+                assert first_type().build_exec_args("first")[1:] == [
+                    "original",
+                    "original",
+                ]
+            installer.unload_installed_integrations()
+        assert not installer._source_packages

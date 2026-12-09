@@ -21,7 +21,6 @@ def workflow_resume(
 ):
     """Resume a paused or failed workflow run."""
     from ..integrations.installer import IntegrationInstallError
-    from ._execution import CheckpointError
     from .engine import WorkflowEngine
     from ._command_resume_state import _prepare_registry_owner
 
@@ -66,14 +65,14 @@ def workflow_resume(
             err.print(f"[red]Resume failed:[/red] {cli._escape_markup(str(exc))}")
             raise cli.typer.Exit(1)
 
-        cli._load_project_workflow_plugins_or_exit(
-            project_root, json_output=json_output, run_id=run_id,
-            **({"_source": prepared.source} if prepared.source is not None else {})
-        )
         try:
+            cli._load_project_workflow_plugins_or_exit(
+                prepared.read_source.path, json_output=json_output, run_id=run_id,
+                _source=prepared.read_source,
+            )
             with cli._stdout_to_stderr_when(json_output):
                 engine._load_integrations()
-        except (IntegrationInstallError, OSError) as exc:
+        except (IntegrationInstallError, OSError, ValueError) as exc:
             cli._fail_integration_load(exc, json_output=json_output, run_id=run_id)
         if not json_output:
             # Escape the literal bracket (\[) so Rich renders `[<step id>]` instead
@@ -95,17 +94,18 @@ def workflow_resume(
                 _source=prepared.registry_source,
             )
         elif not pre_state.installed_origin_tracked:
-            if cli._require_enabled_workflow(
-                prepared.registry_root, pre_state.workflow_id, err,
+            registered = cli._require_enabled_workflow(
+                prepared.registry_root,
+                pre_state.workflow_id,
+                err,
                 _source=prepared.registry_source,
-            ):
-                pre_state.installed_workflow_id = pre_state.workflow_id
-            pre_state.installed_origin_tracked = True
-            try:
-                pre_state.save()
-            except (OSError, CheckpointError) as exc:
-                err.print(f"[red]Resume failed:[/red] {cli._escape_markup(str(exc))}")
-                raise cli.typer.Exit(1)
+            )
+            # Authorization is a retained read. The real domain handoff applies
+            # this decision only after validating execution authority.
+            prepared._pending_origin = (
+                pre_state.workflow_id if registered else None,
+                True,
+            )
 
         try:
             with cli._stdout_to_stderr_when(json_output):

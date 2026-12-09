@@ -194,7 +194,7 @@ def test_owned_json_seam_controls_actual_writes(tmp_path, monkeypatch, leaf, act
             assert writes == expected_writes
             for name in ("state.json", "inputs.json"):
                 if name in expected_writes:
-                    assert json.loads((state.runs_dir / name).read_text())["inputs"] == state.inputs
+                    assert json.loads((state.runs_dir / name).read_text(encoding="utf-8"))["inputs"] == state.inputs
                 else:
                     assert (state.runs_dir / name).read_bytes() == before[name]
             assert (state.runs_dir / "log.jsonl").read_bytes() == before["log.jsonl"]
@@ -617,7 +617,7 @@ def test_invocation_artifacts_survive_source_exchange(tmp_path, monkeypatch, bar
     assert {p.name for p in run.iterdir()} == {
         "workflow.yml", "state.json", "inputs.json", "log.jsonl"
     }
-    saved = json.loads((run / "state.json").read_text())
+    saved = json.loads((run / "state.json").read_text(encoding="utf-8"))
     assert saved["status"] == state.status.value
     assert not list(source.rglob("*"))
     # A returned invocation capability cannot reopen the replaced pathname.

@@ -7,7 +7,7 @@ in an expression context; tree positions distinguish repeated executions.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
 import threading
@@ -782,6 +782,10 @@ class Execution:
         from .composition import RootLeases
 
         self.source_reader = source_reader or getattr(state, "_source_reader", None)
+        # Worker handoff is source authority independently of its execution cwd.
+        # Controller reads do not themselves enroll strict isolation.
+        self.read_source = source_reader or getattr(state, "_read_source", None)
+        self.integration_reader = engine._execution_project_reader()
         self.root_stack = getattr(state, "_root_stack", None) or ExitStack()
         self.owners = getattr(state, "_root_owners", None) or RootLeases()
         if not hasattr(state, "_root_owners"):
@@ -976,7 +980,10 @@ class Execution:
                     self.state.current_step_index = index + self.state.execution.get(
                         "offset", 0
                     )
-            with execution_scope(self):
+            from ..integrations.installer import _execution_project
+
+            # fan-out threads establish their own execution authority explicitly.
+            with execution_scope(self), _execution_project(self.integration_reader):
                 outcome = self.step(
                     config,
                     node,
@@ -1207,6 +1214,20 @@ class Execution:
         )
         return outcome
 
+    @contextmanager
+    def _input_engine(self, node, metadata):
+        if metadata is None:
+            yield self.engine
+            return
+        from .engine import WorkflowEngine
+        from ._source_read import SourceDir
+
+        # integration:auto belongs to execution, independently of child source.
+        with SourceDir.from_lease(self.owners.calls[id(node)]["project"]) as reader:
+            engine = WorkflowEngine(reader.path)
+            engine._integration_reader = reader
+            yield engine
+
     def workflow(self, occurrence):
         from .engine import WorkflowDefinition, workflow_dir_for
 
@@ -1225,30 +1246,34 @@ class Execution:
                     self.source_reader = self.engine._retain_source(self.state)
                 metadata = self.owners.select(node, config, context, self.source_root, self.source_reader)
                 with ExitStack() as reads:
-                    reader = self.source_reader
+                    reader = self.read_source or self.source_reader
                     if metadata is not None:
                         from ._source_read import SourceDir
 
                         reader = reads.enter_context(SourceDir.from_lease(self.owners.calls[id(node)]["source"]))
                     definition = resolve_target(self.source_root, target, ancestry, **({"_source": reader} if reader is not None else {}))
-                    if reader is None and contains_isolation(definition.steps):
-                        # Ordinary lookup can reveal the first future isolation.
-                        # Verify the original selector and reread before freezing.
-                        reader = self.source_reader = self.engine._retain_source(self.state)
-                        definition = resolve_target(self.source_root, target, ancestry, _source=reader)
-                input_engine = self.engine
-                if metadata is not None:
-                    from .engine import WorkflowEngine
-                    from pathlib import Path
-
-                    input_engine = WorkflowEngine(Path(metadata["project_root"]))
-                binding = {
-                    "workflow": target,
-                    "definition": yaml.safe_dump(definition.data, sort_keys=False),
-                    "inputs": bind_inputs(input_engine, definition, config, context),
-                    "workflow_dir": (str(definition.source_path.parent) if reader is not None and definition.source_path is not None else workflow_dir_for(definition)),
-                    **({"execution": metadata} if metadata is not None else {}),
-                }
+                    if self.source_reader is None and contains_isolation(definition.steps):
+                        # The selected owned definition can reveal isolation.
+                        # Enroll the original strict selector before freezing it;
+                        # the read authority already selected this exact object.
+                        self.source_reader = self.engine._retain_source(self.state)
+                with self._input_engine(node, metadata) as input_engine:
+                    binding = {
+                        "workflow": target,
+                        "definition": yaml.safe_dump(definition.data, sort_keys=False),
+                        "inputs": bind_inputs(
+                            input_engine, definition, config, context
+                        ),
+                        "workflow_dir": (
+                            str(definition.source_path.parent)
+                            if (
+                                (self.source_reader is not None or metadata is not None)
+                                and definition.source_path is not None
+                            )
+                            else workflow_dir_for(definition)
+                        ),
+                        **({"execution": metadata} if metadata is not None else {}),
+                    }
                 self.transition(
                     "bind", occurrence,
                     {
@@ -1269,15 +1294,10 @@ class Execution:
             if metadata is not None:
                 self.owners.bind(node, metadata)
             if self.rebind:
-                input_engine = self.engine
-                if metadata is not None:
-                    from .engine import WorkflowEngine
-                    from pathlib import Path
-
-                    input_engine = WorkflowEngine(Path(metadata["project_root"]))
-                inputs = bind_inputs(
-                    input_engine, definition, config, context, binding["inputs"]
-                )
+                with self._input_engine(node, metadata) as input_engine:
+                    inputs = bind_inputs(
+                        input_engine, definition, config, context, binding["inputs"]
+                    )
                 binding = {**binding, "inputs": inputs}
                 self.transition("rebind", occurrence, {"binding": binding})
         from .composition import mapped_decision_inputs, check_isolated_gates

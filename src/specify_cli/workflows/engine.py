@@ -1137,8 +1137,11 @@ class _PreparedResume:
     active: bool = True
     consumed: bool = False
     source: Any = None
+    read_source: Any = None
     registry_source: Any = None
     registry_root: Path | None = None
+    _pending_origin: tuple[str | None, bool] | None = None
+    _continuation_ready: bool = False
 
 
 def _capture_source_selector(project_root):
@@ -1176,14 +1179,42 @@ class WorkflowEngine:
             "workflow_execution_state", default=None
         )
 
+    def _execution_project_reader(self):
+        reader = getattr(self, "_integration_reader", None)
+        if reader is not None:
+            return reader
+        state = self._execution_state.get()
+        return getattr(state, "_read_source", None) if state is not None else None
+
     def _load_integrations(self) -> None:
         from ..integrations import load_installed_integrations
-        from ..integrations.installer import IntegrationInstallError
+        from ..integrations.installer import (
+            IntegrationInstallError,
+            unload_installed_integrations,
+        )
+        from specify_cli._file_handles import _OwnedDirectory
+        from ._source_read import SourceDir
 
         try:
-            load_installed_integrations(self.project_root)
+            with ExitStack() as reads:
+                reader = self._execution_project_reader()
+                if reader is None:
+                    # Initial execution has no artifact owner yet. Preserve its
+                    # trusted selector aliases and acquire read authority only.
+                    try:
+                        canonical = self.project_root.resolve(strict=True)
+                    except FileNotFoundError:
+                        unload_installed_integrations()
+                        return
+                    owner = reads.enter_context(_OwnedDirectory(canonical))
+                    reader = reads.enter_context(
+                        SourceDir.from_handle(owner.handle, owner.path)
+                    )
+                load_installed_integrations(reader.path, _reader=reader)
         except OSError as exc:
-            raise IntegrationInstallError(f"Cannot load installed integrations: {exc}") from exc
+            raise IntegrationInstallError(
+                f"Cannot load installed integrations: {exc}"
+            ) from exc
 
     def load_workflow(self, source: str | Path, *, _source=None) -> WorkflowDefinition:
         """Load a workflow from an installed ID or a local YAML path.
@@ -1247,7 +1278,7 @@ class WorkflowEngine:
         """Tie strict source selection to this invocation's artifact object."""
         from specify_cli._file_handles import _directory_identity
         from ._source_read import SourceDir
-        from .composition import CallError
+        from .composition import CallError, _own_root
 
         with state._lock:
             if state._source_selector_error is not None:
@@ -1255,16 +1286,33 @@ class WorkflowEngine:
             reader = getattr(state, "_source_reader", None)
             if reader is None:
                 artifacts = state._artifacts
-                lease = state._root_owners.acquire(
+                # A cached reservation is not proof of the current selector.
+                # Keep the freshly checked object rather than reopening its path.
+                owner = state._root_stack.enter_context(_own_root(
                     str(state._source_selector),
                     expected=_directory_identity(artifacts.project_handle),
-                )
-                try:
-                    reader = state._root_stack.enter_context(SourceDir.from_lease(lease))
-                finally:
-                    lease.close()
+                ))
+                reader = state._root_stack.enter_context(SourceDir.from_handle(
+                    owner.handle, owner.path,
+                ))
                 state._source_reader = reader
             return reader
+
+    def _check_execution_handoff(self, state):
+        """Reject observed replacement before handing off logical execution paths.
+
+        Retained framework reads do not require this pathname consistency check.
+        It does not protect later I/O; owned readers provide that authority.
+        """
+        from specify_cli._file_handles import _directory_identity
+        from .composition import _own_root
+
+        artifacts = state._artifacts
+        with _own_root(
+            str(artifacts.project_path),
+            expected=_directory_identity(artifacts.project_handle),
+        ):
+            pass
 
     def execute(
         self,
@@ -1330,6 +1378,7 @@ class WorkflowEngine:
 
         from ._execution import contains_isolation, new_execution
         from .composition import RootLeases
+        from ._source_read import SourceDir
 
         has_isolation = contains_isolation(definition.steps)
         with ExitStack() as roots:
@@ -1339,6 +1388,9 @@ class WorkflowEngine:
             ))
             state._root_stack = roots
             state._root_owners = roots.enter_context(RootLeases())
+            state._read_source = roots.enter_context(SourceDir.from_handle(
+                state._artifacts.project_handle, state._artifacts.project_path,
+            ))
             if has_isolation:
                 self._retain_source(state)
             # Persist the definition the run was started with. Storage contract
@@ -1455,22 +1507,18 @@ class WorkflowEngine:
                             reads.callback(lease.borrow().close)
                 state._root_owners = owners
                 state._root_stack = reads
+                state._read_source = reads.enter_context(SourceDir.from_handle(
+                    artifacts.project_handle, artifacts.project_path,
+                ))
                 if state.execution is not None and continuing_source_required(state.execution):
                     self._retain_source(state)
 
-                fallback = False
                 try:
                     definition = state.load_definition()
                 except FileNotFoundError:
-                    fallback = True
                     # Ordinary fallback preserves trusted root aliases, but every
                     # project read still refers to the selected artifact project.
-                    source = getattr(state, "_source_reader", None)
-                    if source is None:
-                        source = reads.enter_context(SourceDir.from_handle(
-                            artifacts.project_handle, artifacts.project_path,
-                        ))
-                    definition = self.load_workflow(state.workflow_id, _source=source)
+                    definition = self.load_workflow(state.workflow_id, _source=state._read_source)
 
                 if state.current_step_index >= len(definition.steps):
                     msg = (
@@ -1491,15 +1539,15 @@ class WorkflowEngine:
                     else contains_isolation(definition.steps[state.current_step_index:])
                 )
                 if required:
-                    source = self._retain_source(state)
-                    if fallback:
-                        definition = self.load_workflow(state.workflow_id, _source=source)
+                    self._retain_source(state)
                 prepared = _PreparedResume(
                     self, state, definition, source=getattr(state, "_source_reader", None),
+                    read_source=state._read_source,
                 )
                 try:
                     yield prepared
                 finally:
+                    prepared._continuation_ready = False
                     prepared.active = False
 
     def _resume_prepared(
@@ -1511,6 +1559,38 @@ class WorkflowEngine:
                 "Resume preparation is closed, consumed or belongs to another engine"
             )
         prepared.consumed = True
+        try:
+            self._check_execution_handoff(prepared.state)
+            if prepared._pending_origin is not None:
+                state = prepared.state
+                state.installed_workflow_id, state.installed_origin_tracked = (
+                    prepared._pending_origin
+                )
+                try:
+                    state.save()
+                except OSError as exc:
+                    from ._execution import CheckpointError
+
+                    raise CheckpointError(str(exc)) from exc
+            prepared._continuation_ready = True
+            return self._continue_resume(prepared, inputs)
+        finally:
+            prepared._continuation_ready = False
+
+    def _continue_resume(
+        self, prepared: _PreparedResume, inputs: dict[str, Any] | None = None
+    ) -> RunState:
+        """Consume authority granted by this invocation's real resume handoff."""
+        if (
+            prepared.engine is not self
+            or not prepared.active
+            or not prepared.consumed
+            or not prepared._continuation_ready
+        ):
+            raise ValueError(
+                "Resume continuation is closed, consumed, unready or belongs to another engine"
+            )
+        prepared._continuation_ready = False
         state, definition = prepared.state, prepared.definition
         dispatch_default_errors = _dispatch_default_errors(definition)
         if dispatch_default_errors:
@@ -1713,7 +1793,11 @@ class WorkflowEngine:
         path. Returns ``None`` when the file is missing, malformed, or
         written by a newer CLI; callers fall back to the literal default.
         """
-        state, error = try_read_integration_json(self.project_root)
+        reader = self._execution_project_reader()
+        state, error = try_read_integration_json(
+            reader.path if reader is not None else self.project_root,
+            **({"_reader": reader} if reader is not None else {}),
+        )
         if state is None or error is not None:
             return None
         return default_integration_key(state)

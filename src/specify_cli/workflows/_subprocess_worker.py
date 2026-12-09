@@ -102,6 +102,9 @@ def run(incoming, outgoing, verify_packages, *, handoff=None):
         load_custom_steps(source, **({"_source": source_reader} if source_reader is not None else {}))
         load_workflow_functions(source, **({"_source": source_reader} if source_reader is not None else {}))
         engine = WorkflowEngine(root)
+        engine._integration_reader = root_owners.enter_context(
+            SourceDir.from_handle(handoff["project"], root)
+        )
         engine._load_integrations()
         errors = validate_workflow(
             definition, _allow_missing_steps=payload["continuing"]

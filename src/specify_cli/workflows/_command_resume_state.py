@@ -17,9 +17,7 @@ def _prepare_registry_owner(prepared, scope, resolve_owner):
     root = resolve_owner(state.installed_registry_root, prepared.engine.project_root)
     artifacts = state._artifacts
     if root in (prepared.engine.project_root, artifacts.project_path):
-        source = prepared.source or scope.enter_context(SourceDir.from_handle(
-            artifacts.project_handle, artifacts.project_path,
-        ))
+        source = prepared.read_source
     else:
         lease = state._root_owners.acquire(str(root.absolute()))
         try:

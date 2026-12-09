@@ -121,7 +121,7 @@ def test_called_workflow_dir_resolves_definition_symlink(tmp_path, monkeypatch, 
         outputs={"workflow-dir": {"value": "{{ steps.path.output.value }}"}},
     )
     child.source_path = symlink_dir / "workflow.yml"
-    monkeypatch.setattr(execution, "resolve_target", lambda *_: child)
+    monkeypatch.setattr(execution, "resolve_target", lambda *_, _source=None: child)
 
     state = WorkflowEngine(tmp_path).execute(definition("parent", [call()]))
 
@@ -644,7 +644,7 @@ def test_bound_call_without_source_path_resumes_with_null_workflow_dir(
         [{"id": "wait", "type": "probe", "await": True}],
         inputs={"approve": {"type": "boolean", "default": False}},
     )
-    monkeypatch.setattr(execution, "resolve_target", lambda *_: child)
+    monkeypatch.setattr(execution, "resolve_target", lambda *_, _source=None: child)
     state = WorkflowEngine(tmp_path).execute(
         definition(
             "parent",
@@ -3710,3 +3710,135 @@ def test_fan_out_worker_exception_stops_dispatch_before_earlier_items_finish(
         )
 
     assert started == {0, 1, 2}
+
+
+@pytest.mark.parametrize("mode", ["ordinary", "initial-strict", "discovered-strict"])
+def test_workflow_dir_general_read_vs_strict_source_after_exchange(
+    tmp_path, monkeypatch, probe, mode
+):
+    import os
+    import specify_cli.workflows.engine as engine_module
+    from specify_cli.workflows.overlay import WorkflowResolver
+    from specify_cli.workflows import _subprocess
+
+    if os.name == "nt":
+        pytest.skip("POSIX source exchange; native Windows pins selected owners")
+    source = tmp_path / "source"
+    replacement = tmp_path / "replacement"
+    retained = tmp_path / "retained-source"
+    execution_root = tmp_path / "execution"
+    source.mkdir()
+    replacement.mkdir()
+    execution_root.mkdir()
+    tail = call(
+        "never",
+        id="unexecuted-isolation",
+        execution={
+            "mode": "subprocess",
+            "project_root": str(execution_root),
+        },
+    )
+    child_steps = [
+        {
+            "id": "original",
+            "type": "probe",
+            "await": True,
+            "value": "{{ context.workflow_dir }}",
+        }
+    ]
+    if mode == "discovered-strict":
+        child_steps.append(tail)
+    install(source, definition("child", child_steps))
+    install(
+        replacement,
+        definition(
+            "child",
+            [
+                {
+                    "id": "replacement",
+                    "type": "probe",
+                    "await": True,
+                    "value": "{{ context.workflow_dir }}",
+                }
+            ],
+        ),
+    )
+    parent_steps = [call()]
+    if mode == "initial-strict":
+        parent_steps.append(tail)
+    events, normalizations, launches = [], [], []
+    resolve = WorkflowResolver.resolve
+    retain = WorkflowEngine._retain_source
+    normalize = engine_module.workflow_dir_for
+    launch = _subprocess.Supervisor.launch
+
+    def exchange():
+        assert not retained.exists()
+        source.rename(retained)
+        source.symlink_to(replacement, target_is_directory=True)
+        events.append("exchange")
+
+    def resolved(resolver, workflow_id, *args, **kwargs):
+        value = resolve(resolver, workflow_id, *args, **kwargs)
+        if workflow_id == "child":
+            events.append("resolve-child")
+            if mode == "ordinary":
+                exchange()
+        return value
+
+    def enrolled(engine, state):
+        events.append("retain-start")
+        reader = retain(engine, state)
+        events.append("retain-success")
+        exchange()
+        return reader
+
+    def normalized(value):
+        if value.id == "child":
+            normalizations.append(value.source_path)
+            events.append("normalize-child")
+        return normalize(value)
+
+    def launched(*args, **kwargs):
+        launches.append(True)
+        return launch(*args, **kwargs)
+
+    monkeypatch.setattr(WorkflowResolver, "resolve", resolved)
+    monkeypatch.setattr(WorkflowEngine, "_retain_source", enrolled)
+    monkeypatch.setattr(engine_module, "workflow_dir_for", normalized)
+    monkeypatch.setattr(_subprocess.Supervisor, "launch", launched)
+    state = WorkflowEngine(source).execute(definition("parent", parent_steps))
+    durable = RunState.load(state.run_id, retained)
+    node = durable.execution["sequence"]["nodes"][0]
+    binding = node["binding"]
+    actual_probe_dir = node["children"][0]["nodes"][0]["result"]["output"]["value"]
+    expected = str(
+        (replacement if mode == "ordinary" else source) / ".specify/workflows/child"
+    )
+    assert state.status == durable.status == RunStatus.PAUSED
+    assert probe["original"] == 1 and probe["replacement"] == 0
+    assert yaml.safe_load(binding["definition"])["steps"][0]["id"] == "original"
+    assert launches == []
+    assert not (replacement / ".specify/workflows/runs").exists()
+    assert binding["workflow_dir"] == actual_probe_dir == expected
+    if mode == "ordinary":
+        assert normalizations == [source / ".specify/workflows/child/workflow.yml"]
+        assert events == ["resolve-child", "exchange", "normalize-child"]
+    else:
+        assert normalizations == []
+        assert events.count("retain-success") == 1
+        assert events.index("retain-success") < events.index("exchange")
+        if mode == "initial-strict":
+            assert events == [
+                "retain-start",
+                "retain-success",
+                "exchange",
+                "resolve-child",
+            ]
+        else:
+            assert events == [
+                "resolve-child",
+                "retain-start",
+                "retain-success",
+                "exchange",
+            ]

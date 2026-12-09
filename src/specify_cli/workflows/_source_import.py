@@ -91,7 +91,19 @@ class Resource(importlib.resources.abc.Traversable):
     def joinpath(self, *descendants):
         parts = self.parts
         for descendant in descendants:
-            parts += filesystem_components(str(descendant).split("/"))
+            expression = str(descendant)
+            if os.name == "nt":
+                # Traversable accepts both native Windows separators. Reject
+                # rooted/drive/device expressions before dropping empty parts.
+                expression = expression.replace("\\", "/")
+                if ":" in expression:
+                    raise ValueError(f"Invalid resource join: {descendant!r}")
+            if expression.startswith("/") or "\x00" in expression:
+                raise ValueError(f"Invalid resource join: {descendant!r}")
+            segments = expression.split("/")
+            if ".." in segments:
+                raise ValueError(f"Invalid resource join: {descendant!r}")
+            parts += filesystem_components(p for p in segments if p not in {"", "."})
         return Resource(self.namespace, parts)
 
     def open(self, mode="r", *args, **kwargs):

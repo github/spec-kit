@@ -327,7 +327,7 @@ def isolated_gate_error(config, declared, reachable, values, inside_fan_out):
 def check_isolated_gates(
     steps, declared, reachable, values, inside_fan_out=False, nodes=None
 ):
-    """Check authored decision paths before launch; runtime checks cover expansions."""
+    """Check direct pending gates; descendants require occurrence selection."""
     for index, config in enumerate(steps):
         node = nodes[index] if nodes is not None else {}
         if node.get("phase") == "done":
@@ -338,26 +338,6 @@ def check_isolated_gates(
             )
             if error:
                 raise CallError(error)
-        if node.get("children"):
-            # Saved branches are frozen. Runtime traversal checks their gates,
-            # rather than rejecting unselected or already completed branches.
-            continue
-        for key in ("then", "else", "steps", "default"):
-            if isinstance(config.get(key), list):
-                check_isolated_gates(
-                    config[key], declared, reachable, values, inside_fan_out
-                )
-        for branch in (
-            config.get("cases", {}).values()
-            if isinstance(config.get("cases"), dict)
-            else ()
-        ):
-            if isinstance(branch, list):
-                check_isolated_gates(
-                    branch, declared, reachable, values, inside_fan_out
-                )
-        if isinstance(config.get("step"), dict):
-            check_isolated_gates([config["step"]], declared, reachable, values, True)
 
 
 class _RootLease:

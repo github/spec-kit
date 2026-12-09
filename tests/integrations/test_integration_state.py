@@ -1,6 +1,7 @@
 """Tests for integration state normalization helpers."""
 
 import json
+import os
 
 import pytest
 
@@ -398,3 +399,106 @@ def test_read_integration_json_bom_preserves_shape_and_schema_errors(tmp_path, r
     *states, error = reader(tmp_path)
     assert all(state is None for state in states)
     assert error is not None and error.kind == "schema_too_new" and error.schema == 99
+
+
+@pytest.mark.parametrize(
+    "content,kind",
+    [
+        ('\ufeff{"integration":"claude"}', None),
+        ("{broken", "decode"),
+        ("[]", "not_object"),
+        ('{"integration_state_schema":999}', "schema_too_new"),
+        (None, None),
+    ],
+)
+def test_attempt41_retained_state_feeds_existing_parser(tmp_path, content, kind):
+    from specify_cli._file_handles import _OwnedDirectory
+    from specify_cli.workflows._source_read import SourceDir
+
+    (tmp_path / ".specify").mkdir()
+    if content is not None:
+        (tmp_path / INTEGRATION_JSON).write_text(content, encoding="utf-8")
+    with (
+        _OwnedDirectory(tmp_path) as root,
+        SourceDir.from_handle(root.handle, root.path) as reader,
+    ):
+        expected, expected_error = try_read_integration_json(tmp_path)
+        actual, error = try_read_integration_json(tmp_path, _reader=reader)
+    assert actual == expected
+    assert error == expected_error
+    assert (error.kind if error else None) == kind
+
+
+def test_attempt41_retained_state_present_unreadable_is_not_absent(
+    tmp_path, monkeypatch
+):
+    from specify_cli import _file_handles as native
+    from specify_cli._file_handles import _OwnedDirectory
+    from specify_cli.workflows._source_read import SourceDir
+
+    (tmp_path / ".specify").mkdir()
+    (tmp_path / INTEGRATION_JSON).write_text(
+        '{"integration":"claude"}', encoding="utf-8"
+    )
+    original = native.source_bytes
+
+    def denied(parent, name):
+        if name == "integration.json":
+            raise PermissionError("selected metadata denied")
+        return original(parent, name)
+
+    with (
+        _OwnedDirectory(tmp_path) as root,
+        SourceDir.from_handle(root.handle, root.path) as reader,
+    ):
+        monkeypatch.setattr(native, "source_bytes", denied)
+        state, error = try_read_integration_json(tmp_path, _reader=reader)
+    assert state is None and error.kind == "os"
+    assert "selected metadata denied" in error.detail
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX project exchange; Windows pins roots"
+)
+def test_attempt41_retained_state_survives_root_exchange(tmp_path):
+    from specify_cli._file_handles import _OwnedDirectory
+    from specify_cli.workflows._source_read import SourceDir
+
+    project = tmp_path / "project"
+    (project / ".specify").mkdir(parents=True)
+    (project / INTEGRATION_JSON).write_text(
+        '{"integration":"claude"}', encoding="utf-8"
+    )
+    with (
+        _OwnedDirectory(project) as root,
+        SourceDir.from_handle(root.handle, root.path) as reader,
+    ):
+        project.rename(tmp_path / "original")
+        (project / ".specify").mkdir(parents=True)
+        (project / INTEGRATION_JSON).write_text(
+            '{"integration":"copilot"}', encoding="utf-8"
+        )
+        state, error = try_read_integration_json(project, _reader=reader)
+        assert error is None and default_integration_key(state) == "claude"
+        replacement, error = try_read_integration_json(project)
+        assert error is None and default_integration_key(replacement) == "copilot"
+
+
+def test_attempt41_retained_state_keeps_deny_mode_diagnostic(tmp_path):
+    from specify_cli._file_handles import _OwnedDirectory
+    from specify_cli.workflows._source_read import SourceDir
+
+    (tmp_path / ".specify").mkdir()
+    destination = tmp_path / "state-target"
+    destination.write_text('{"integration":"claude"}', encoding="utf-8")
+    try:
+        (tmp_path / INTEGRATION_JSON).symlink_to(destination)
+    except OSError as exc:
+        pytest.skip(f"Host cannot create symlinks: {exc}")
+    with (
+        _OwnedDirectory(tmp_path) as root,
+        SourceDir.from_handle(root.handle, root.path) as reader,
+    ):
+        state, error = try_read_integration_json(tmp_path, _reader=reader)
+    assert state is None and error.kind == "os"
+    assert error.detail == integration_state._SYMLINK_STATE_ERROR
