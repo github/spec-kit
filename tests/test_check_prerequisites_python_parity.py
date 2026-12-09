@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from specify_cli.integrations.base import IntegrationBase
 from tests.conftest import requires_bash
 from tests.parity_helpers import (
     clean_env,
@@ -123,6 +125,60 @@ def _run(
 
 def _json_stdout(result: subprocess.CompletedProcess[str]) -> object:
     return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        pytest.param("sh", marks=requires_bash),
+        pytest.param(
+            "ps",
+            marks=pytest.mark.skipif(
+                not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available"
+            ),
+        ),
+        "py",
+    ],
+)
+@pytest.mark.parametrize(
+    ("files", "missing"),
+    [
+        pytest.param(("plan.md",), "spec.md", id="missing-spec"),
+        pytest.param(("spec.md",), "plan.md", id="missing-plan"),
+        pytest.param(("spec.md", "plan.md"), None, id="complete"),
+    ],
+)
+def test_checklist_requires_spec_and_plan(
+    prereq_repo: Path, variant: str, files: tuple[str, ...], missing: str | None
+) -> None:
+    _write_feature_json(prereq_repo)
+    feature = prereq_repo / "specs" / "001-my-feature"
+    feature.mkdir(parents=True)
+    for filename in files:
+        (feature / filename).write_text(f"# {filename}\n", encoding="utf-8")
+    checklist_template = prereq_repo / ".specify" / "templates" / "checklist-template.md"
+    checklist_template.parent.mkdir()
+    checklist_template.write_bytes(b"# Checklist\n")
+
+    template = PROJECT_ROOT / "templates" / "commands" / "checklist.md"
+    rendered = IntegrationBase.process_template(
+        template.read_text(encoding="utf-8"), "codex", variant
+    )
+    setup = next(
+        line for line in rendered.splitlines() if line.startswith("1. **Setup**: Run ")
+    )
+    command = shlex.split(setup.split("`", 2)[1])
+    json_flag = "-Json" if variant == "ps" else "--json"
+    args = command[command.index(json_flag) :]
+    command_for_variant = {"sh": _bash_cmd, "ps": _ps_cmd, "py": _py_cmd}[variant]
+    result = _run(command_for_variant(prereq_repo, *args), prereq_repo)
+
+    if missing is not None:
+        assert result.returncode == 1, result.stdout
+        assert f"{missing} not found" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert _json_stdout(result)["TEMPLATE_CONTENT"] == "# Checklist\n"
 
 
 def test_python_json_preserves_non_ascii_feature_on_legacy_stdout(
