@@ -227,8 +227,9 @@ def ensure_mdc_frontmatter(content: str) -> str:
     Cursor only auto-loads ``.mdc`` rule files that carry frontmatter with
     ``alwaysApply: true``. Prepend it when missing. Otherwise parse the
     frontmatter with PyYAML and set the root ``alwaysApply`` key in place, so
-    the rest of the frontmatter keeps its bytes. A frontmatter that is not a
-    YAML mapping stays unchanged, with a warning on stderr.
+    the rest of the frontmatter keeps its bytes. A frontmatter that PyYAML
+    cannot load as a mapping, or whose repair it cannot confirm, stays
+    unchanged, with a warning on stderr.
     """
     import yaml
 
@@ -257,7 +258,7 @@ def ensure_mdc_frontmatter(content: str) -> str:
 
     try:
         root = yaml.compose(fm_text, Loader=yaml.SafeLoader)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):
         print(warning, file=sys.stderr)
         return content
 
@@ -324,14 +325,15 @@ def ensure_mdc_frontmatter(content: str) -> str:
     try:
         before = yaml.safe_load(fm_text + newline) or {}
         after = yaml.safe_load(new_text + newline)
-    except yaml.YAMLError:
-        before = after = None
-    if (
-        not isinstance(after, dict)
-        or after.get("alwaysApply") is not True
-        or {k: v for k, v in after.items() if k != "alwaysApply"}
-        != {k: v for k, v in before.items() if k != "alwaysApply"}
-    ):
+        repaired = (
+            isinstance(after, dict)
+            and after.get("alwaysApply") is True
+            and {k: v for k, v in after.items() if k != "alwaysApply"}
+            == {k: v for k, v in before.items() if k != "alwaysApply"}
+        )
+    except Exception:
+        repaired = False
+    if not repaired:
         print(warning, file=sys.stderr)
         return content
 

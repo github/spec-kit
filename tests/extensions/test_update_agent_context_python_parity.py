@@ -447,6 +447,13 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "---\ndescription: Rules\n? alwaysApply\n---\n",
         "---\nalwaysApply:\tfalse\n---\n",
         "---\nf: &f false\n&k alwaysApply: *f\n*k : *f\nalwaysApply: false\n---\n",
+        "---\na: &a [*a]\nalwaysApply: false\n---\n",
+        "---\na: !!int abc\nalwaysApply: false\n---\n",
+        "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: false\n---\n",
+        "---\na: !!bool maybe\nalwaysApply: false\n---\n",
+        "---\na: !!timestamp abc\nalwaysApply: false\n---\n",
+        "---\na: !!float ''\nalwaysApply: false\n---\n",
+        "---\na: " + ":".join(["1"] * 200) + ".5\nalwaysApply: false\n---\n",
     ],
     ids=[
         "invalid-yaml",
@@ -457,6 +464,13 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "explicit-key-without-value",
         "tab-after-colon",
         "alias-key",
+        "recursive-alias",
+        "invalid-int-tag",
+        "deep-nesting",
+        "invalid-bool-tag",
+        "invalid-timestamp-tag",
+        "empty-float-tag",
+        "float-overflow",
     ],
 )
 def test_python_mdc_frontmatter_leaves_unrepairable_matching_bash(
