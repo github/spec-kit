@@ -21,6 +21,7 @@ param(
 )
 
 function Find-YamlPython {
+    $ErrorActionPreference = 'Continue'
     $pythonCandidates = @()
     if ($env:SPECKIT_PYTHON) {
         $pythonCandidates += $env:SPECKIT_PYTHON
@@ -73,6 +74,7 @@ if new_content != content:
     with open(sys.argv[2], "wb") as fh:
         fh.write(new_content.encode("utf-8"))
 '@
+        $ErrorActionPreference = 'Continue'
         & $Python -B $pyScript $port $Path
         if ($LASTEXITCODE -ne 0) {
             [Console]::Error.WriteLine('agent-context: unable to set alwaysApply: true in the .mdc frontmatter; leaving it unchanged.')

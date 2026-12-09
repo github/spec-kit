@@ -841,6 +841,11 @@ _MDC_ROOT_KEY_CASES = [
         '---\n{alwaysApply: true,\n  description: "foo: | #baz"\n}\n---\n',
         id="flow-mapping-missing",
     ),
+    pytest.param(
+        "---\nalwaysApply: !!str true\n---\n\nUser notes\n",
+        "---\nalwaysApply: true\n---\n",
+        id="string-tagged-true",
+    ),
 ]
 
 _MDC_UNREPAIRABLE_WARNING = "agent-context: unable to set alwaysApply: true"
@@ -851,6 +856,18 @@ _MDC_UNREPAIRABLE_CASES = [
     ),
     pytest.param("---\nRules for Cursor\n---\n", id="scalar-root"),
     pytest.param("---\n- alwaysApply: false\n---\n", id="sequence-root"),
+    pytest.param(
+        "---\n{description: Rules, alwaysApply}\n---\n", id="flow-key-without-colon"
+    ),
+    pytest.param(
+        "---\n{alwaysApply, description: Rules}\n---\n",
+        id="flow-key-without-colon-before-key",
+    ),
+    pytest.param(
+        "---\ndescription: Rules\n? alwaysApply\n---\n",
+        id="explicit-key-without-value",
+    ),
+    pytest.param("---\nalwaysApply:\tfalse\n---\n", id="tab-after-colon"),
 ]
 
 
@@ -1105,10 +1122,14 @@ class TestMdcFrontmatter:
         shim_dir.mkdir()
         for name in ("python", "python3"):
             shim = shim_dir / name
-            shim.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            shim.write_text(
+                "#!/bin/sh\necho 'Python was not found' >&2\nexit 1\n",
+                encoding="utf-8",
+            )
             shim.chmod(0o755)
             (shim_dir / f"{name}.cmd").write_text(
-                "@exit /b 1\r\n", encoding="utf-8"
+                "@echo Python was not found 1>&2\r\n@exit /b 9009\r\n",
+                encoding="utf-8",
             )
         frontmatter = "---\ndescription: My rules\nalwaysApply: false\n---\n"
         target = project / _MDC_CONTEXT_FILE

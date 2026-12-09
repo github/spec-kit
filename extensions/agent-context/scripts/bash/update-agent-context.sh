@@ -437,13 +437,17 @@ def ensure_mdc_frontmatter(content):
         for key, value in keys:
             if (
                 isinstance(value, yaml.ScalarNode)
+                and value.tag == "tag:yaml.org,2002:bool"
                 and value.style is None
                 and value.value == "true"
             ):
                 continue
             if value.start_mark.index == value.end_mark.index:
-                colon = fm_text.index(":", key.end_mark.index) + 1
-                edits.append((colon, colon, " true"))
+                colon = fm_text.find(":", key.end_mark.index, value.start_mark.index)
+                if colon == -1:
+                    print(warning, file=sys.stderr)
+                    return content
+                edits.append((colon + 1, colon + 1, " true"))
             else:
                 edits.append((value.start_mark.index, value.end_mark.index, "true"))
         if keys and not edits:
