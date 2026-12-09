@@ -2543,6 +2543,40 @@
       "created_at": "2026-10-09T00:00:00Z",
       "updated_at": "2026-10-09T00:00:00Z"
     },
+    "epic-framework": {
+      "name": "EPIC Framework Spec Quality",
+      "id": "epic-framework",
+      "description": "Check Spec Kit artifacts against the EPIC framework, report violations, and optionally revise spec.md to address them",
+      "author": "VCU SE Center",
+      "version": "1.1.1",
+      "download_url": "https://github.com/vcu-swim-lab/speckit-epic/archive/refs/tags/v1.1.1.zip",
+      "sha256": "af77e17513f1ed5e41e3b0bf94a78a4b78bac466f3f87656a226f655327e8ee8",
+      "repository": "https://github.com/vcu-swim-lab/speckit-epic",
+      "homepage": "https://epicframework.netlify.app/",
+      "documentation": "https://github.com/vcu-swim-lab/speckit-epic/blob/v1.1.1/README.md",
+      "changelog": "https://github.com/vcu-swim-lab/speckit-epic/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.4.0"
+      },
+      "provides": {
+        "commands": 1,
+        "hooks": 0
+      },
+      "tags": [
+        "epic",
+        "quality",
+        "review",
+        "spec"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-09T00:00:00Z",
+      "updated_at": "2026-12-09T00:00:00Z"
+    },
     "evaluator": {
       "name": "Evaluator Contract",
       "id": "evaluator",
