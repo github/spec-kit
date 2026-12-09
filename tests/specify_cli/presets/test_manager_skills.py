@@ -3387,7 +3387,14 @@ def test_preset_composes_extension_copy_mode_command(
         from specify_cli.integrations import get_integration
         integration = get_integration(agent)
         transform = integration.process_registered_command
+        from specify_cli.agents import CommandRegistrar
+        config = CommandRegistrar.AGENT_CONFIGS[agent]
+        monkeypatch.setitem(config, "inject_name", True)
+        monkeypatch.setitem(config, "strip_frontmatter_keys", ["description"])
+
         def mark(frontmatter, body, **kwargs):
+            assert "description" not in frontmatter
+            assert frontmatter.get("name")
             fm, result = transform(frontmatter, body, **kwargs)
             return fm, result.replace("Overlay text.", "Overlay text. Transformed.")
         monkeypatch.setattr(integration, "process_registered_command", mark)
@@ -3425,6 +3432,8 @@ def test_preset_composes_extension_copy_mode_command(
 
     manager.remove("overlay")
     assert "Overlay text." not in output.read_text()
+    if agent == "codex":
+        assert "Overlay text." not in (alias / "SKILL.md").read_text()
 
 
 def test_preset_remove_restores_extension_copy_mode_resources(project_dir, temp_dir):

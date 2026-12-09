@@ -723,6 +723,11 @@ class _PresetSkillMethods:
                 if legacy_skill_name != modern_skill_name:
                     restore_index.setdefault(legacy_skill_name, restore_info)
 
+                for alias in cmd_info.get("aliases", []):
+                    if isinstance(alias, str):
+                        alias_name, _ = self._skill_names_for_command(alias)
+                        restore_index.setdefault(alias_name, {**restore_info, "command_name": alias})
+
         return restore_index
 
     @project_registration
@@ -936,8 +941,11 @@ class _PresetSkillMethods:
                             frontmatter[key] = core_frontmatter[key]
 
                 if agent_config.get("extension") == "/SKILL.md" and integration is not None:
+                    frontmatter = registrar.prepare_registered_frontmatter(
+                        frontmatter, agent_config, cmd_name, copy_mode=copy_target
+                    )
                     frontmatter, body = integration.process_registered_command(
-                        dict(frontmatter), body, source_id=manifest.id
+                        frontmatter, body, source_id=manifest.id
                     )
                 original_desc = frontmatter.get("description", "")
                 enhanced_desc = original_desc or SKILL_DESCRIPTIONS.get(
