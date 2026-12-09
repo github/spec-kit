@@ -3,15 +3,21 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 import json
+import os
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, Union
 
 
 INIT_OPTIONS_FILE = ".specify/init-options.json"
-_SCOPED_ACTIVE_OPTIONS: ContextVar[tuple[Path, str, bool, str | None] | None] = ContextVar(
+_SCOPED_ACTIVE_OPTIONS: ContextVar[tuple[str, str, bool, str | None] | None] = ContextVar(
     "scoped_active_integration_options", default=None
 )
+
+
+def _project_key(project_path: Path) -> str:
+    """Return a lexical, filesystem-free key used to match scoped overrides."""
+    return os.path.normcase(os.path.abspath(os.fspath(project_path)))
 
 
 @contextmanager
@@ -24,7 +30,7 @@ def scoped_active_integration_options(
 ) -> Iterator[None]:
     """Temporarily scope in-memory init options to *agent_key* without touching disk."""
     token = _SCOPED_ACTIVE_OPTIONS.set(
-        (project_path.resolve(), agent_key, ai_skills, script_type)
+        (_project_key(project_path), agent_key, ai_skills, script_type)
     )
     try:
         yield
@@ -34,7 +40,7 @@ def scoped_active_integration_options(
 
 def _apply_scoped_options(project_path: Path, payload: dict[str, Any]) -> dict[str, Any]:
     override = _SCOPED_ACTIVE_OPTIONS.get()
-    if override is None or override[0] != project_path.resolve():
+    if override is None or override[0] != _project_key(project_path):
         return payload
     _, agent_key, ai_skills, script_type = override
     scoped = dict(payload)
@@ -107,7 +113,7 @@ def resolve_active_agent_for_registration(
     - Returns the active agent key (a non-empty string) otherwise.
     """
     override = _SCOPED_ACTIVE_OPTIONS.get()
-    if override is not None and override[0] == project_path.resolve():
+    if override is not None and override[0] == _project_key(project_path):
         return override[1]
 
     path = project_path / INIT_OPTIONS_FILE
