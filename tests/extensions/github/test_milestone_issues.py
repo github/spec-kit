@@ -530,3 +530,45 @@ def test_reused_issue_preview_flags_obsolete_mapping(tracking_module, project, g
     assert len(issues[0]["missing_tracking_links"]) == 3
     assert len(issues[1]["missing_tracking_links"]) == 1
     assert not issues[2]["missing_tracking_links"]
+
+
+def test_open_descriptor_edits_remain_in_reported_map(tracking_module, project, github):
+    root, feature = project
+    path = feature / "tracking.md"
+    preview = tracking_module._execute(root, feature, None)
+    with path.open("r+") as editor:
+        published = tracking_module._execute(root, feature, preview["confirmation"])
+        editor.seek(0)
+        editor.write("late editor save")
+        editor.truncate()
+    assert Path(published["previous_tracking_map"]).read_text() == "late editor save"
+    assert ISSUES_URL in path.read_text()
+
+
+def test_startup_recovers_interrupted_claim(tracking_module, project, github):
+    root, feature = project
+    path = feature / "tracking.md"
+    folder = feature / ".tracking-recovery-test"
+    folder.mkdir()
+    (folder / "staged").write_text("pending")
+    path.rename(folder / path.name)
+    preview = tracking_module._execute(root, feature, None)
+    assert preview["issues"]
+    assert path.read_text() == TRACKING
+
+
+def test_interrupted_publish_restores_canonical_map(tracking_module, project, github, monkeypatch):
+    root, feature = project
+    path = feature / "tracking.md"
+    preview = tracking_module._execute(root, feature, None)
+    link = tracking_module.os.link
+
+    def interrupt(source, destination, **kwargs):
+        if source.name == "staged" and destination == path:
+            raise KeyboardInterrupt
+        return link(source, destination, **kwargs)
+
+    monkeypatch.setattr(tracking_module.os, "link", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        tracking_module._execute(root, feature, preview["confirmation"])
+    assert path.read_text() == TRACKING

@@ -404,7 +404,25 @@ def _plan(
     return {"epic": new_issue("epic", title, body), **planned}
 
 
-def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, Issue]) -> dict[str, str]:
+def _restore_interrupted_map(path: Path) -> None:
+    """Restore a claimed map without overwriting a subsequent editor save."""
+    if path.exists() or path.is_symlink():
+        return
+    candidates = [
+        folder / path.name for folder in path.parent.glob(".tracking-recovery-*")
+        if not folder.is_symlink() and (folder / "staged").is_file()
+        and not (folder / path.name).is_symlink() and (folder / path.name).is_file()
+    ]
+    if len(candidates) > 1:
+        raise TrackingError(f"Multiple interrupted tracking maps require reconciliation: {candidates}")
+    if candidates:
+        try:
+            os.link(candidates[0], path)
+        except FileExistsError:
+            pass
+
+
+def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, Issue]) -> tuple[dict[str, str], Path | None]:
     _, milestones = _read_map(tracking)
     lines = tracking.splitlines()
     results = {}
@@ -427,6 +445,9 @@ def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, I
         lines[milestone.issue_line] = f"- Issue: {results[f'milestone-{milestone.id}']}"
     if path.read_text(encoding="utf-8") != tracking:
         raise TrackingError("tracking.md changed during publishing. Preview again to recover issue URLs.")
+    rendered = "\n".join(lines) + "\n"
+    if tracking == rendered:
+        return results, None
     # Write atomically. If a call failed earlier, the next preview recovers
     # every issue that was created by its feature-qualified marker.
     with tempfile.NamedTemporaryFile(
@@ -434,7 +455,7 @@ def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, I
     ) as stream:
         temporary = Path(stream.name)
         try:
-            stream.write("\n".join(lines) + "\n")
+            stream.write(rendered)
             stream.close()
             temporary.chmod(stat.S_IMODE(path.stat().st_mode))
             # Claim the current directory entry before comparing its contents.
@@ -447,12 +468,14 @@ def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, I
                 # Check that this filesystem supports exclusive hard-link
                 # creation while the original is still at its normal path.
                 os.link(temporary, staged)
-                path.rename(original)
                 try:
+                    path.rename(original)
                     if original.is_symlink() or original.read_text(encoding="utf-8") != tracking:
                         raise TrackingError("tracking.md changed during publishing.")
                     os.link(staged, path)
-                except (OSError, ValueError) as exc:
+                except BaseException as exc:
+                    if not original.exists() and not original.is_symlink():
+                        raise
                     try:
                         os.link(original, path, follow_symlinks=False)
                     except FileExistsError:
@@ -463,14 +486,15 @@ def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, I
                         ) from exc
                     original.unlink()
                     raise
-                original.unlink()
+                # An editor may still hold the old inode open after publication.
             finally:
-                staged.unlink(missing_ok=True)
+                if path.exists() or path.is_symlink():
+                    staged.unlink(missing_ok=True)
                 if not original.exists() and not original.is_symlink():
                     recovery.rmdir()
         finally:
             temporary.unlink(missing_ok=True)
-    return results
+    return results, original
 
 
 def _execute(root: Path, feature: Path, apply: str | None) -> dict:
@@ -481,6 +505,7 @@ def _execute(root: Path, feature: Path, apply: str | None) -> dict:
     repo_root = _repository_root(root)
     feature_path = feature.relative_to(repo_root).as_posix()
     path = feature / "tracking.md"
+    _restore_interrupted_map(path)
     if path.is_symlink() or not path.is_file():
         raise TrackingError("Create a regular tracking.md file for the active feature first.")
     tracking = path.read_text(encoding="utf-8")
@@ -533,7 +558,8 @@ def _execute(root: Path, feature: Path, apply: str | None) -> dict:
         return {**preview, "confirmation": confirmation}
     if apply != confirmation:
         raise TrackingError("The issue plan changed. Preview it again before publishing.")
-    return {"repository": repo, "issues": _publish(root, repo, path, tracking, plan)}
+    issues, previous = _publish(root, repo, path, tracking, plan)
+    return {"repository": repo, "issues": issues, "previous_tracking_map": str(previous) if previous else None}
 
 
 def main() -> int:

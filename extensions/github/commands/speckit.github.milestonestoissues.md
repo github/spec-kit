@@ -61,6 +61,9 @@ starts a preview and does not authorize GitHub writes.
 5. After confirmation, run `{SCRIPT} --apply <confirmation>` using exactly the
    confirmation value returned by the preview. If the plan changed or publish
    stopped partway, run a new preview and request confirmation again. Report
+   the returned `previous_tracking_map` path when present: editors that had
+   the old map open may save edits there. Keep it until those edits have been
+   reconciled. Report
    the actual GitHub URLs written back to `tracking.md`. Explain that the
    updated map must be committed and pushed to appear in the epic link.
 
