@@ -95,6 +95,17 @@ def test_powershell_section_legacy_native_argument_passing(tmp_path):
         ),
         ("---\ndescription: |\n  ## Target\n---\n## Target\nold", "target", "new", "---\ndescription: |\n  ## Target\n---\n## Target\nnew", None),
         pytest.param(
+            "--- \ndescription: |\n  ## Target\n---\n# Visible\nbody",
+            "target", "new\n", None, "SECTION_NOT_FOUND",
+            id="frontmatter-opening-trailing-space",
+        ),
+        pytest.param(
+            "--- \ndescription: |\n  ## Target\n---\n# Visible\n## Target\nold\n",
+            "target", "new\n",
+            "--- \ndescription: |\n  ## Target\n---\n# Visible\n## Target\nnew\n", None,
+            id="frontmatter-opening-trailing-space-visible-heading",
+        ),
+        pytest.param(
             "\ufeff---\ndescription: |\n  ## Target\n---\n# Visible\nbody",
             "target", "new", None, "SECTION_NOT_FOUND", id="bom-before-frontmatter",
         ),
