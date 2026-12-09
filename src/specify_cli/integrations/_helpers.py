@@ -248,6 +248,7 @@ def _preflight_setup_or_exit(
     action: str,
     *,
     force: bool = False,
+    check_events: bool = True,
 ) -> dict[str, list[dict[str, Any]]]:
     """Run adapter and shared event preflight before any write."""
     from ..events import preflight_integration_events
@@ -255,6 +256,8 @@ def _preflight_setup_or_exit(
         integration.preflight_setup(
             project_root, parsed_options, script_type=script_type
         )
+        if not check_events:
+            return {}
         return preflight_integration_events(
             integration, project_root, parsed_options, force=force
         )

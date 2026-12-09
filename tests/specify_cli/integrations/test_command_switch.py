@@ -1543,10 +1543,19 @@ def test_switch_early_branch_same_default_with_force_runs_preflight_before_write
     data = json.loads(integration_json.read_text(encoding="utf-8"))
     data.setdefault("integration_settings", {}).setdefault("claude", {})["script"] = "ps"
     integration_json.write_text(json.dumps(data), encoding="utf-8")
-    seen_scripts = []
+    seen_calls = []
 
-    def fail_preflight(_integration, _project_root, _options, selected_script, _action):
-        seen_scripts.append(selected_script)
+    def fail_preflight(
+        _integration,
+        _project_root,
+        _options,
+        selected_script,
+        _action,
+        *,
+        force=False,
+        check_events=True,
+    ):
+        seen_calls.append((selected_script, force, check_events))
         raise typer.Exit(1)
 
     def forbid_set_default(*_args, **_kwargs):
@@ -1559,7 +1568,7 @@ def test_switch_early_branch_same_default_with_force_runs_preflight_before_write
         project, ["integration", "switch", "claude", "--force", "--script", "sh"]
     )
     assert result.exit_code == 1
-    assert seen_scripts == ["ps"]
+    assert seen_calls == [("ps", True, False)]
 
 
 def test_switch_early_branch_installed_target_runs_preflight_before_writes(
@@ -1571,10 +1580,19 @@ def test_switch_early_branch_installed_target_runs_preflight_before_writes(
     project = _init_project(tmp_path, "claude")
     install_result = _run_in_project(project, ["integration", "install", "codex", "--script", "ps"])
     assert install_result.exit_code == 0, install_result.output
-    seen_scripts = []
+    seen_calls = []
 
-    def fail_preflight(_integration, _project_root, _options, selected_script, _action):
-        seen_scripts.append(selected_script)
+    def fail_preflight(
+        _integration,
+        _project_root,
+        _options,
+        selected_script,
+        _action,
+        *,
+        force=False,
+        check_events=True,
+    ):
+        seen_calls.append((selected_script, force, check_events))
         raise typer.Exit(1)
 
     def forbid_set_default(*_args, **_kwargs):
@@ -1585,4 +1603,98 @@ def test_switch_early_branch_installed_target_runs_preflight_before_writes(
 
     result = _run_in_project(project, ["integration", "switch", "codex", "--script", "sh"])
     assert result.exit_code == 1
-    assert seen_scripts == ["ps"]
+    assert seen_calls == [("ps", False, False)]
+
+
+@pytest.mark.parametrize(
+    ("target_state", "flags"),
+    [
+        ("installed", []),
+        ("installed", ["--force"]),
+        ("default", ["--force"]),
+        ("default", ["--refresh-shared-infra"]),
+    ],
+    ids=["installed-no-force", "installed-force", "default-force", "default-refresh"],
+)
+def test_switch_already_installed_custom_events_skips_event_overwrite_preflight(
+    tmp_path, monkeypatch, target_state, flags
+):
+    """Switching to an already-installed custom-events target does not run event install preflight."""
+    from specify_cli.integrations import INTEGRATION_REGISTRY
+    from specify_cli.integrations.base import MarkdownIntegration
+
+    class _ModifiedCustomEventsIntegration(MarkdownIntegration):
+        key = "custom-switch-agent"
+        config = {
+            "name": "Custom Switch Agent",
+            "folder": ".custom-switch/",
+            "commands_subdir": "commands",
+            "install_url": None,
+            "requires_cli": False,
+            "events": {
+                "session_start": {"command": "speckit.custom.boot"},
+            },
+        }
+        registrar_config = {
+            "dir": ".custom-switch/commands",
+            "format": "markdown",
+            "args": "$ARGUMENTS",
+            "extension": ".md",
+        }
+        multi_install_safe = True
+        CANONICAL_TO_NATIVE = {"session_start": "native_session_start"}
+        events_config_file = ".custom-switch/events.ext"
+        events_format = "custom"
+
+        def __init__(self) -> None:
+            self.setup_preflight_calls = 0
+            self.event_preflight_calls = 0
+
+        def preflight_setup(self, project_root, parsed_options=None, *, script_type=None) -> None:
+            self.setup_preflight_calls += 1
+
+        def preflight_custom_events(self, project_root, filtered, *, force=False) -> None:
+            self.event_preflight_calls += 1
+            target = project_root / self.events_config_file
+            if target.exists() and not force:
+                raise ValueError(f"{self.events_config_file} was modified locally")
+
+        def install_custom_events(self, project_root, manifest, filtered, *, force=False):
+            target = project_root / self.events_config_file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("// generated\n", encoding="utf-8")
+            manifest.record_existing(self.events_config_file)
+            return [target]
+
+        def remove_custom_events(self, project_root, manifest, *, force=False, check_only=False):
+            return False
+
+    custom = _ModifiedCustomEventsIntegration()
+    monkeypatch.setitem(INTEGRATION_REGISTRY, custom.key, custom)
+
+    project = _init_project(tmp_path, "claude")
+    install_result = _run_in_project(
+        project, ["integration", "install", custom.key, "--script", "sh"]
+    )
+    assert install_result.exit_code == 0, install_result.output
+
+    if target_state == "default":
+        use_result = _run_in_project(project, ["integration", "use", custom.key])
+        assert use_result.exit_code == 0, use_result.output
+
+    # Locally modify the custom event file
+    event_file = project / custom.events_config_file
+    modified_content = "// locally modified custom event handler\n"
+    event_file.write_text(modified_content, encoding="utf-8")
+
+    custom.setup_preflight_calls = 0
+    custom.event_preflight_calls = 0
+
+    result = _run_in_project(project, ["integration", "switch", custom.key, *flags])
+
+    assert result.exit_code == 0, result.output
+    assert custom.setup_preflight_calls == 1
+    assert custom.event_preflight_calls == 0
+    assert event_file.read_text(encoding="utf-8") == modified_content
+    state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+    assert state["default_integration"] == custom.key

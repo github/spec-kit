@@ -79,6 +79,8 @@ def integration_switch(
                 parsed_options,
                 selected_script,
                 "switch to",
+                force=force,
+                check_events=False,
             )
             _set_default_integration_or_exit(
                 project_root,
@@ -119,6 +121,8 @@ def integration_switch(
             parsed_options,
             selected_script,
             "switch to",
+            force=force,
+            check_events=False,
         )
         _set_default_integration_or_exit(
             project_root,
