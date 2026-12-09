@@ -168,12 +168,21 @@ def _run_pwsh(
     cwd: Path,
     *args: str,
     env_extra: dict | None = None,
+    legacy_args: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run an extension script with pwsh."""
     script = cwd / ".specify" / "extensions" / "git" / "scripts" / "powershell" / script_name
     env = {**os.environ, **_GIT_ENV, **(env_extra or {})}
+    if legacy_args:
+        argv = [
+            "-Command",
+            "$PSNativeCommandArgumentPassing = 'Legacy'; "
+            f"{script_invocation(script, *args)}; exit $LASTEXITCODE",
+        ]
+    else:
+        argv = ["-File", str(script), *args]
     return subprocess.run(
-        [PWSH, "-NoProfile", "-File", str(script), *args],
+        [PWSH, "-NoProfile", *argv],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -2274,6 +2283,7 @@ class TestPowerShellUtf8Inputs:
 
 
 @pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+@pytest.mark.parametrize("legacy_args", [False, True], ids=["default-args", "legacy-args"])
 class TestPowerShellQuotedCommitMessages:
     """Commit messages with embedded quotes must reach Git unchanged."""
 
@@ -2285,9 +2295,9 @@ class TestPowerShellQuotedCommitMessages:
         return out.stdout.decode("utf-8").strip()
 
     @staticmethod
-    def _temp_env(pwsh_git_root: Path) -> tuple[Path, dict]:
+    def _temp_env(tmp_path: Path) -> tuple[Path, dict]:
         """Point the script's temp directory at an empty folder we can inspect."""
-        temp_dir = pwsh_git_root / "temp"
+        temp_dir = tmp_path / "temp"
         temp_dir.mkdir()
         return temp_dir, {"TEMP": str(temp_dir), "TMP": str(temp_dir), "TMPDIR": str(temp_dir)}
 
@@ -2297,9 +2307,9 @@ class TestPowerShellQuotedCommitMessages:
         ids=["quoted-words", "quotes-without-spaces"],
     )
     def test_auto_commit_message_file_keeps_double_quotes(
-        self, pwsh_git_root: Path, message: str
+        self, tmp_path: Path, message: str, legacy_args: bool
     ):
-        project = _setup_project(pwsh_git_root / "project")
+        project = _setup_project(tmp_path / "project")
         _write_config(project, (
             "commit_style: conventional\n"
             "auto_commit:\n"
@@ -2310,19 +2320,19 @@ class TestPowerShellQuotedCommitMessages:
         (project / "new-file.txt").write_text("content")
         msg_file = project / "commit-msg.txt"
         msg_file.write_text(f"{message}\n", encoding="utf-8")
-        temp_dir, temp_env = self._temp_env(pwsh_git_root)
+        temp_dir, temp_env = self._temp_env(tmp_path)
 
         result = _run_pwsh(
             "auto-commit.ps1", project, "after_specify", "-MessageFile", str(msg_file),
-            env_extra=temp_env,
+            env_extra=temp_env, legacy_args=legacy_args,
         )
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert self._subject(project) == message
         assert list(temp_dir.iterdir()) == []
 
-    def test_auto_commit_configured_message_keeps_double_quotes(self, pwsh_git_root: Path):
-        project = _setup_project(pwsh_git_root)
+    def test_auto_commit_configured_message_keeps_double_quotes(self, tmp_path: Path, legacy_args: bool):
+        project = _setup_project(tmp_path)
         _write_config(project, (
             "auto_commit:\n"
             "  default: false\n"
@@ -2332,27 +2342,27 @@ class TestPowerShellQuotedCommitMessages:
         ))
         (project / "new-file.txt").write_text("content")
 
-        result = _run_pwsh("auto-commit.ps1", project, "after_specify")
+        result = _run_pwsh("auto-commit.ps1", project, "after_specify", legacy_args=legacy_args)
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert self._subject(project) == 'Add "remember me" spec'
 
     def test_initialize_repo_init_commit_message_keeps_double_quotes(
-        self, pwsh_git_root: Path
+        self, tmp_path: Path, legacy_args: bool
     ):
-        project = _setup_project(pwsh_git_root, git=False)
+        project = _setup_project(tmp_path, git=False)
         _write_config(project, """init_commit_message: 'Initial "Spec Kit" setup'\n""")
 
-        result = _run_pwsh("initialize-repo.ps1", project)
+        result = _run_pwsh("initialize-repo.ps1", project, legacy_args=legacy_args)
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert self._subject(project) == 'Initial "Spec Kit" setup'
 
     def test_auto_commit_rejected_commit_fails_without_leaving_temp_files(
-        self, pwsh_git_root: Path
+        self, tmp_path: Path, legacy_args: bool
     ):
         """A commit that git refuses still fails the script and cleans up."""
-        project = _setup_project(pwsh_git_root / "project")
+        project = _setup_project(tmp_path / "project")
         _write_config(project, (
             "auto_commit:\n"
             "  default: false\n"
@@ -2363,10 +2373,10 @@ class TestPowerShellQuotedCommitMessages:
         hook.write_text("#!/bin/sh\necho 'rejected by hook' >&2\nexit 1\n", encoding="utf-8", newline="\n")
         hook.chmod(0o755)
         (project / "new-file.txt").write_text("content")
-        temp_dir, temp_env = self._temp_env(pwsh_git_root)
+        temp_dir, temp_env = self._temp_env(tmp_path)
 
         result = _run_pwsh(
-            "auto-commit.ps1", project, "after_specify", env_extra=temp_env
+            "auto-commit.ps1", project, "after_specify", env_extra=temp_env, legacy_args=legacy_args
         )
 
         assert result.returncode == 1, result.stdout + result.stderr
