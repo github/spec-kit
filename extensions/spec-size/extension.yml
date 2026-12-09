@@ -1,0 +1,37 @@
+schema_version: "1.0"
+
+extension:
+  id: "spec-size"
+  name: "Spec Size"
+  version: "1.0.0"
+  description: "Suggest reviewable specification slices and ask for a decision before the core specify workflow."
+  category: "process"
+  effect: "read-write"
+  author: "Microsoft Digital"
+  repository: "https://github.com/github/spec-kit"
+  documentation: "https://github.com/github/spec-kit/blob/main/extensions/spec-size/README.md"
+  changelog: "https://github.com/github/spec-kit/blob/main/extensions/spec-size/docs/CHANGELOG.md"
+  license: "MIT"
+
+requires:
+  speckit_version: ">=1.0.1"
+  commands:
+    - "speckit.specify"
+
+provides:
+  commands:
+    - name: "speckit.spec-size.assess"
+      file: "commands/assess.md"
+      description: "Assess spec size and publish the sizing report (stories, architectural boundaries, split recommendation, verdict) in main chat."
+
+hooks:
+  before_specify:
+    command: "speckit.spec-size.assess"
+    optional: false
+    priority: 1
+    description: "Run inline in the main chat, never as a subagent. Publish the report, then ask only when splitting; Save stops, fitting scope, Accept, or Continue resumes core specify."
+
+tags:
+  - "process"
+  - "sizing"
+  - "reviewability"
