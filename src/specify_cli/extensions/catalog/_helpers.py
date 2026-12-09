@@ -1,12 +1,24 @@
 """Shared helpers for extension catalog commands."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import typer
 from rich.markup import escape as _escape_markup
 
 from .. import _commands
+
+_COLLECTION_TYPES = (dict, list, tuple, set, frozenset)
+
+
+@dataclass(frozen=True)
+class CatalogEntryName:
+    """Normalized catalog entry name metadata without stringifying collections."""
+
+    display_name: str
+    is_listed: bool
+    collection_name_error: ValueError | None = None
 
 
 def load_catalog_command_config(project_root: Path, config_path: Path) -> dict:
@@ -44,12 +56,65 @@ def _scalar_catalog_field(
     value = entry.get(field, default)
     if value is None and default is None:
         return ""
-    if isinstance(value, (dict, list, tuple, set, frozenset)):
+    if isinstance(value, _COLLECTION_TYPES):
         raise ValueError(
             f"Invalid catalog entry at index {index}: '{field}' must be a scalar "
             f"value, got {type(value).__name__}"
         )
     return str(value).strip()
+
+
+def inspect_catalog_entries(catalogs: list) -> list[CatalogEntryName]:
+    """Inspect catalog entries to compute display names and listing status.
+
+    Mirrors ``CatalogStackBase._load_catalog_config`` so ``catalog add`` and
+    ``catalog remove`` distinguish listed entries (non-blank URL, including
+    explicit ``url: null``) from hidden blank-URL entries without ever
+    stringifying collection-valued ``name`` or ``url`` fields.
+    """
+    valid_count = 0
+    inspected: list[CatalogEntryName] = []
+    for index, entry in enumerate(catalogs):
+        if not isinstance(entry, dict):
+            inspected.append(CatalogEntryName(display_name="", is_listed=False))
+            continue
+        url = _scalar_catalog_field(entry, "url", index, default="")
+        raw_name = entry.get("name")
+        is_collection_name = isinstance(raw_name, _COLLECTION_TYPES)
+        if not url:
+            display_name = (
+                ""
+                if is_collection_name or raw_name is None
+                else str(raw_name).strip()
+            )
+            inspected.append(
+                CatalogEntryName(display_name=display_name, is_listed=False)
+            )
+            continue
+
+        valid_count += 1
+        if is_collection_name:
+            err = ValueError(
+                f"Invalid catalog entry at index {index}: 'name' must be a "
+                f"scalar value, got {type(raw_name).__name__}"
+            )
+            inspected.append(
+                CatalogEntryName(
+                    display_name="",
+                    is_listed=True,
+                    collection_name_error=err,
+                )
+            )
+            continue
+
+        stripped = str(raw_name).strip() if raw_name is not None else ""
+        inspected.append(
+            CatalogEntryName(
+                display_name=stripped or f"catalog-{valid_count}",
+                is_listed=True,
+            )
+        )
+    return inspected
 
 
 def displayed_catalog_names(catalogs: list, *, usable_only: bool = False) -> list[str]:
@@ -66,26 +131,12 @@ def displayed_catalog_names(catalogs: list, *, usable_only: bool = False) -> lis
     yield ``""`` so ``catalog add`` does not treat an unlisted entry as an
     existing duplicate.
     """
-    valid_count = 0
     names: list[str] = []
-    for index, entry in enumerate(catalogs):
-        if not isinstance(entry, dict):
-            names.append("")
+    for info in inspect_catalog_entries(catalogs):
+        if not info.is_listed:
+            names.append("" if usable_only else info.display_name)
             continue
-        url = _scalar_catalog_field(entry, "url", index, default="")
-        if not url:
-            if usable_only:
-                names.append("")
-            else:
-                # Ignored blank-URL entries may carry collection-valued names;
-                # skip those while retaining scalar names for cleanup.
-                raw_name = entry.get("name")
-                if isinstance(raw_name, (dict, list, tuple, set, frozenset)):
-                    names.append("")
-                else:
-                    names.append(str(raw_name).strip() if raw_name is not None else "")
-            continue
-        stripped = _scalar_catalog_field(entry, "name", index)
-        valid_count += 1
-        names.append(stripped or f"catalog-{valid_count}")
+        if info.collection_name_error is not None:
+            raise info.collection_name_error
+        names.append(info.display_name)
     return names

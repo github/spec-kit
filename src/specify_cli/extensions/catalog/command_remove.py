@@ -12,7 +12,7 @@ from rich.markup import escape as _escape_markup
 
 from .. import _commands
 from . import catalog_app
-from ._helpers import displayed_catalog_names, load_catalog_command_config
+from ._helpers import inspect_catalog_entries, load_catalog_command_config
 
 
 @catalog_app.command("remove")
@@ -46,33 +46,48 @@ def catalog_remove(
             )
             raise typer.Exit(1)
     try:
-        display_names = displayed_catalog_names(catalogs)
+        inspected = inspect_catalog_entries(catalogs)
     except ValueError as error:
         _commands.console.print(f"[red]Error:[/red] {_escape_markup(str(error))}")
         raise typer.Exit(1)
 
     target = name.strip()
-    exact_indices = [
-        index for index, catalog in enumerate(catalogs) if catalog.get("name") == name
-    ]
-    safe_name = _escape_markup(name if exact_indices else (target or name))
-    if exact_indices:
-        remove_indices = set(exact_indices)
-    else:
+
+    def _match_indices(indices: list[int]) -> tuple[set[int], str]:
+        exact_indices = [
+            index for index in indices if catalogs[index].get("name") == name
+        ]
+        if exact_indices:
+            return set(exact_indices), _escape_markup(name)
         display_indices = [
             index
-            for index, display_name in enumerate(display_names)
-            if target and display_name == target
+            for index in indices
+            if target and inspected[index].display_name == target
         ]
+        safe_label = _escape_markup(target or name)
         if len(display_indices) > 1:
             _commands.console.print(
-                f"[red]Error:[/red] Multiple catalog entries match '{safe_name}'. "
+                f"[red]Error:[/red] Multiple catalog entries match '{safe_label}'. "
                 "Specify the exact stored name or edit .specify/extension-catalogs.yml."
             )
             raise typer.Exit(1)
-        remove_indices = set(display_indices)
+        return set(display_indices), safe_label
+
+    listed_indices = [index for index, info in enumerate(inspected) if info.is_listed]
+    hidden_indices = [index for index, info in enumerate(inspected) if not info.is_listed]
+
+    # Listed (non-blank URL) entries take precedence over hidden blank-URL rows.
+    remove_indices, safe_name = _match_indices(listed_indices)
+    if not remove_indices:
+        remove_indices, safe_name = _match_indices(hidden_indices)
 
     if not remove_indices:
+        for info in inspected:
+            if info.collection_name_error is not None:
+                _commands.console.print(
+                    f"[red]Error:[/red] {_escape_markup(str(info.collection_name_error))}"
+                )
+                raise typer.Exit(1)
         _commands.console.print(f"[red]Error:[/red] Catalog '{safe_name}' not found.")
         raise typer.Exit(1)
 
@@ -80,8 +95,7 @@ def catalog_remove(
         catalog for index, catalog in enumerate(catalogs) if index not in remove_indices
     ]
 
-    has_usable = any(displayed_catalog_names(catalogs, usable_only=True))
-    if has_usable:
+    if catalogs:
         config["catalogs"] = catalogs
         config_path.write_text(
             _commands.yaml.safe_dump(
@@ -93,8 +107,8 @@ def catalog_remove(
             encoding="utf-8",
         )
     else:
-        # The catalog loader rejects an existing config with no usable entries,
-        # so delete the file instead of writing an unusable config.
+        # The catalog loader rejects an existing config with no entries, so
+        # delete the file instead of writing ``catalogs: []``.
         try:
             config_path.unlink(missing_ok=True)
         except OSError as error:
@@ -108,7 +122,7 @@ def catalog_remove(
             raise typer.Exit(1)
 
     _commands.console.print(f"[green]✓[/green] Removed catalog '{safe_name}'")
-    if not has_usable:
+    if not catalogs:
         if os.environ.get("SPECKIT_CATALOG_URL"):
             fallback = "the SPECKIT_CATALOG_URL environment variable still takes precedence"
         else:
