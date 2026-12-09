@@ -107,8 +107,9 @@ specify init <project_name> --script py
 
 #### Preparing for PowerShell 7
 
-Windows PowerShell 5.1 remains supported for now. Its support will be deprecated
-in the next point release; PowerShell 7 is not required yet. To prepare, install
+Spec Kit's support for Windows PowerShell 5.1 is deprecated and will be removed
+in the next point release. Windows PowerShell 5.1 remains supported in this
+release. To migrate, install
 [PowerShell 7 or later](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows)
 if `pwsh` is not available. On Windows, one option is:
 

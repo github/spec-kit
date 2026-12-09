@@ -43,10 +43,11 @@ specify init my-project --integration copilot
 > (`powershell.exe`), which is included with Windows. PowerShell 7 (`pwsh`) is
 > not required for offline scaffolding. Pass `--script ps` to select the
 > PowerShell scripts explicitly; non-interactive initialization on Windows
-> selects them by default. Windows PowerShell 5.1 remains supported for now,
-> but its support will be deprecated in the next point release.
+> selects them by default. Spec Kit's support for Windows PowerShell 5.1 is
+> deprecated and will be removed in the next point release. Windows PowerShell
+> 5.1 remains supported in this release.
 >
-> To prepare offline, download a PowerShell 7 installer or ZIP on a connected
+> To migrate offline, download a PowerShell 7 installer or ZIP on a connected
 > machine using [Microsoft's installation guide](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows),
 > then transfer it to the target. Install it or extract the ZIP and add its
 > directory to `PATH`. See the [migration guidance](../installation.md#preparing-for-powershell-7).
