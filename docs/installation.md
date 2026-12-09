@@ -105,11 +105,11 @@ specify init <project_name> --script ps
 specify init <project_name> --script py
 ```
 
-#### Preparing for PowerShell 7
+#### Installing PowerShell 7 or later
 
-Spec Kit's support for Windows PowerShell 5.1 is deprecated and will be removed
-in the next point release. Windows PowerShell 5.1 remains supported in this
-release. To migrate, install
+Spec Kit supports Windows PowerShell 5.1 (`powershell.exe`), but that support
+is deprecated. Spec Kit also supports PowerShell 7 or later (`pwsh`). If you
+prefer to use `pwsh`, install
 [PowerShell 7 or later](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows)
 if `pwsh` is not available. On Windows, one option is:
 
@@ -117,10 +117,10 @@ if `pwsh` is not available. On Windows, one option is:
 winget install --id Microsoft.PowerShell --source winget
 ```
 
-Open a new shell and run `pwsh --version` to confirm the installation. Use
-`pwsh` to run Spec Kit's PowerShell scripts, and update project or CI commands
-that invoke them with `powershell.exe`. PowerShell 7 installs alongside Windows
-PowerShell 5.1.
+Open a new shell and run `pwsh --version` to confirm the installation.
+PowerShell 7 installs alongside Windows PowerShell 5.1. To run Spec Kit's
+PowerShell scripts in PowerShell 7 or later, use `pwsh` instead of
+`powershell.exe`. No changes to your Spec Kit project are needed.
 
 ### CI and AI Agent Harnesses
 
