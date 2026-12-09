@@ -264,6 +264,27 @@ def ensure_mdc_frontmatter(content: str) -> str:
     return f"{leading}{opening}{fm_text}{closing}{sep}{rest}"
 
 
+def _find_marker_line(content: str, marker: str, start: int = 0) -> tuple[int, int]:
+    """Return ``(line_start, line_end)`` for a standalone marker line.
+
+    A marker only counts when it is the entire line (ignoring surrounding
+    whitespace). Marker strings quoted in prose must not be treated as the
+    managed block boundaries.
+    """
+    if not marker.strip():
+        return -1, -1
+    pattern = re.compile(
+        r"(?m)^[ \t]*" + re.escape(marker.strip()) + r"[ \t]*\r?$"
+    )
+    match = pattern.search(content, start)
+    if not match:
+        return -1, -1
+    line_end = match.end()
+    if line_end < len(content) and content[line_end] == "\n":
+        line_end += 1
+    return match.start(), line_end
+
+
 def _upsert_section(
     ctx_path: str, marker_start: str, marker_end: str, section: str
 ) -> None:
@@ -271,24 +292,16 @@ def _upsert_section(
     if os.path.exists(ctx_path):
         with open(ctx_path, "r", encoding="utf-8-sig") as fh:
             content = fh.read()
-        s = content.find(marker_start)
-        e = content.find(marker_end, s if s != -1 else 0)
+        s, start_end = _find_marker_line(content, marker_start)
+        e, end_end = _find_marker_line(
+            content, marker_end, start_end if s != -1 else 0
+        )
         if s != -1 and e != -1 and e > s:
-            end_of_marker = e + len(marker_end)
-            if end_of_marker < len(content) and content[end_of_marker] == "\r":
-                end_of_marker += 1
-            if end_of_marker < len(content) and content[end_of_marker] == "\n":
-                end_of_marker += 1
-            new_content = content[:s] + section + content[end_of_marker:]
+            new_content = content[:s] + section + content[end_end:]
         elif s != -1:
             new_content = content[:s] + section
         elif e != -1:
-            end_of_marker = e + len(marker_end)
-            if end_of_marker < len(content) and content[end_of_marker] == "\r":
-                end_of_marker += 1
-            if end_of_marker < len(content) and content[end_of_marker] == "\n":
-                end_of_marker += 1
-            new_content = section + content[end_of_marker:]
+            new_content = section + content[end_end:]
         else:
             if content and not content.endswith("\n"):
                 content += "\n"
