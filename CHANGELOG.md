@@ -2,6 +2,31 @@
 
 <!-- insert new changelog below this comment -->
 
+## [1.5.0] - 2026-12-09
+
+### Changed
+
+- Clarify PowerShell support in installation guides (#5789)
+- feat: deprecate Windows PowerShell 5.1 support (#5788)
+- docs: clarify workflow resume coordination (#5787)
+- Add CodeNeter to the community integrations catalog (#5786)
+- Treat trailing-whitespace YAML opening delimiters as front matter in rep (#5779)
+- fix: require the feature spec before generating a checklist (#5785)
+- Update DocGuard — CDD Enforcement to v0.52.0 (#5784)
+- Update Checkwright extension to v0.77.0 (#5783)
+- Add EPIC Framework Spec Quality extension to community catalog (#5777)
+- Update Quality Gates (Enforcement Layer) extension to v0.7.1 (#5775)
+- Update Checkwright extension to v0.76.0 (#5774)
+- Update Checkwright extension to v0.75.0 (#5768)
+- docs: refresh In the news entries (#5767)
+- chore: clarify code review scope (#5766)
+- [preset] Update Cross-Platform Governance preset to v0.2.6 (#5761)
+- fix: abort plan setup when the staged template cannot be read (#5710)
+- Update Checkwright extension to v0.74.0 (#5760)
+- docs: clarify the project scope and exit status of specify check (#5739)
+- perf(scripts): skip the per-byte loop in bash json_escape when there is nothing to escape (#5430)
+- chore: release 1.4.9, begin 1.4.10.dev0 development (#5762)
+
 ## [1.4.9] - 2026-12-08
 
 ### Changed
