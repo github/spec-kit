@@ -147,6 +147,49 @@ class TestCopilotPromptTraversal:
 
         _assert_no_stray_files(tmp_path, Path(bad_name).name.replace("/", ""))
 
+    @staticmethod
+    def _symlink_or_skip(link: Path, target: Path, *, directory: bool = False) -> None:
+        try:
+            link.symlink_to(target, target_is_directory=directory)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+
+    def test_refuses_symlinked_prompt_file_outside_project(self, tmp_path):
+        project = tmp_path / "project"
+        prompts_dir = project / ".github" / "prompts"
+        prompts_dir.mkdir(parents=True)
+        outside = tmp_path / "outside.txt"
+        outside.write_text("keep me\n", encoding="utf-8")
+        self._symlink_or_skip(prompts_dir / "speckit.demo.run.prompt.md", outside)
+
+        with pytest.raises(ValueError, match="[Ss]ymlink"):
+            CommandRegistrar.write_copilot_prompt(project, "speckit.demo.run")
+
+        assert outside.read_text(encoding="utf-8") == "keep me\n"
+
+    def test_refuses_symlinked_prompts_directory_outside_project(self, tmp_path):
+        project = tmp_path / "project"
+        (project / ".github").mkdir(parents=True)
+        outside_dir = tmp_path / "outside-prompts"
+        outside_dir.mkdir()
+        self._symlink_or_skip(
+            project / ".github" / "prompts", outside_dir, directory=True
+        )
+
+        with pytest.raises(ValueError, match="[Ss]ymlink"):
+            CommandRegistrar.write_copilot_prompt(project, "speckit.demo.run")
+
+        assert list(outside_dir.iterdir()) == []
+
+    def test_writes_prompt_when_no_symlinks(self, tmp_path):
+        project = tmp_path / "project"
+        project.mkdir()
+
+        CommandRegistrar.write_copilot_prompt(project, "speckit.demo.run")
+
+        prompt = project / ".github" / "prompts" / "speckit.demo.run.prompt.md"
+        assert prompt.read_text(encoding="utf-8") == "---\nagent: speckit.demo.run\n---\n"
+
 
 ABS_OUTSIDE = "__ABS_OUTSIDE__"
 

@@ -1135,16 +1135,20 @@ class CommandRegistrar:
             raise ValueError(
                 f"Invalid Copilot prompt name {cmd_name!r}: {name_reason}"
             )
-        prompts_dir = project_root / ".github" / "prompts"
-        prompts_dir.mkdir(parents=True, exist_ok=True)
-        prompt_file = prompts_dir / f"{cmd_name}.prompt.md"
-        CommandRegistrar._ensure_inside(prompt_file, prompts_dir)
-        prompt_file.parent.mkdir(parents=True, exist_ok=True)
-        from .integrations._file_changes import after_file_change, before_file_change
+        prompts_rel = Path(".github") / "prompts"
+        prompt_rel = prompts_rel / f"{cmd_name}.prompt.md"
+        CommandRegistrar._ensure_inside(project_root / prompt_rel, project_root / prompts_rel)
+        prompt_file = project_root / prompt_rel
+        from ._file_policy import project_files
+        from .integrations._file_changes import changing_file
 
-        before_file_change(prompt_file)
-        prompt_file.write_text(f"---\nagent: {cmd_name}\n---\n", encoding="utf-8")
-        after_file_change(prompt_file)
+        # Route through the project's policy-aware FileHelper so symlinked
+        # prompt directories or destinations cannot redirect writes outside
+        # the project (links are refused unless the project opts in, and even
+        # then must stay contained).
+        with project_files(project_root) as files, changing_file(prompt_file):
+            files.mkdir(prompt_rel.parent, parents=True, exist_ok=True)
+            files.write_text(prompt_rel, f"---\nagent: {cmd_name}\n---\n")
 
     @staticmethod
     def _resolve_agent_dir(
