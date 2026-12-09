@@ -139,9 +139,19 @@ def _write_integration_state(project_root: Path, key: str) -> None:
     )
 
 
-def test_preflight_integration_events_forwards_filtered_and_force(tmp_path, monkeypatch):
+@pytest.fixture
+def isolated_registry():
+    """Restore derived agent caches after removing test-only integrations."""
+    from specify_cli.integrations.installer import _refresh_configs
+
+    with pytest.MonkeyPatch.context() as registry:
+        yield registry
+    _refresh_configs()
+
+
+def test_preflight_integration_events_forwards_filtered_and_force(tmp_path, isolated_registry):
     integration = _CustomEventsIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, integration.key, integration)
 
     resolved = preflight_integration_events(integration, tmp_path, None, force=True)
 
@@ -154,26 +164,30 @@ def test_preflight_integration_events_forwards_filtered_and_force(tmp_path, monk
     assert force is True
 
 
-def test_preflight_integration_events_rejects_when_custom_preflight_raises(tmp_path, monkeypatch):
+def test_preflight_integration_events_rejects_when_custom_preflight_raises(
+    tmp_path, isolated_registry
+):
     integration = _CustomEventsIntegration()
     integration.preflight_error = ValueError("custom event file was modified")
-    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, integration.key, integration)
 
     with pytest.raises(ValueError, match="custom event file was modified"):
         preflight_integration_events(integration, tmp_path, None, force=False)
 
 
-def test_preflight_integration_events_allows_optional_preflight_hook(tmp_path, monkeypatch):
+def test_preflight_integration_events_allows_optional_preflight_hook(tmp_path, isolated_registry):
     integration = _BareCustomEventsIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, integration.key, integration)
 
     resolved = preflight_integration_events(integration, tmp_path, None)
     assert "session_start" in resolved
 
 
-def test_preflight_integration_events_empty_forwards_force_to_cleanup(tmp_path, monkeypatch):
+def test_preflight_integration_events_empty_forwards_force_to_cleanup(
+    tmp_path, isolated_registry
+):
     integration = _CustomEventsIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, integration.key, integration)
     _write_integration_state(tmp_path, integration.key)
 
     resolved = preflight_integration_events(
@@ -257,10 +271,10 @@ def test_missing_custom_install_and_remove_hooks_raise_type_error(tmp_path):
 
 
 def test_context_delivery_error_distinguishes_unreadable_custom_config_from_unimplemented(
-    tmp_path, monkeypatch
+    tmp_path, isolated_registry
 ):
     custom = _CustomEventsIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, custom.key, custom)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, custom.key, custom)
     _write_integration_state(tmp_path, custom.key)
     manifest = IntegrationManifest(custom.key, tmp_path, version="test")
     install_integration_events(
@@ -285,16 +299,16 @@ def test_context_delivery_error_distinguishes_unreadable_custom_config_from_unim
 
     # Custom integration without installed_event_handlers override -> cannot report
     bare = _BareCustomEventsIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, bare.key, bare)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, bare.key, bare)
     _write_integration_state(tmp_path, bare.key)
     bare_err = context_delivery_error(bare, tmp_path)
     assert bare_err is not None
     assert "the integration cannot report installed handlers" in bare_err
 
 
-def test_helper_preflight_wrappers_forward_force(tmp_path, monkeypatch):
+def test_helper_preflight_wrappers_forward_force(tmp_path, isolated_registry):
     integration = _CustomEventsIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, integration.key, integration)
     _write_integration_state(tmp_path, integration.key)
     manifest = IntegrationManifest(integration.key, tmp_path, version="test")
 
@@ -331,10 +345,10 @@ def test_install_integration_events_runs_custom_preflight_before_writing_dispatc
 
 
 def test_refresh_integration_events_does_not_overwrite_dispatcher_when_custom_preflight_fails(
-    tmp_path, monkeypatch
+    tmp_path, isolated_registry
 ):
     integration = _CustomEventsIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, integration.key, integration)
     _write_integration_state(tmp_path, integration.key)
     manifest = IntegrationManifest(integration.key, tmp_path, version="test")
     install_integration_events(
@@ -362,10 +376,10 @@ def test_refresh_integration_events_does_not_overwrite_dispatcher_when_custom_pr
 
 
 def test_teardown_preserves_dispatcher_when_custom_remove_preserves_hook_file(
-    tmp_path, monkeypatch
+    tmp_path, isolated_registry
 ):
     integration = _CustomEventsIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, integration.key, integration)
     _write_integration_state(tmp_path, integration.key)
     manifest = IntegrationManifest(integration.key, tmp_path, version="test")
     install_integration_events(
@@ -391,10 +405,10 @@ def test_teardown_preserves_dispatcher_when_custom_remove_preserves_hook_file(
 
 
 def test_empty_install_preserves_dispatcher_when_custom_remove_preserves_hook_file(
-    tmp_path, monkeypatch
+    tmp_path, isolated_registry
 ):
     integration = _CustomEventsIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, integration.key, integration)
     _write_integration_state(tmp_path, integration.key)
     manifest = IntegrationManifest(integration.key, tmp_path, version="test")
     install_integration_events(
