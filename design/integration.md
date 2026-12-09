@@ -183,10 +183,15 @@ its event arrays contain command handlers directly, while other named
 entries remain user-owned. Integrations whose native hooks run from the config
 file's directory declare `events_cwd_is_config_dir`; dispatcher and
 project-relative interpreter paths are rendered relative to that directory.
-The `ts-extension` event format owns its configured TypeScript file outright;
-it lazily runs session-start handlers and caches their output per session for
-system-prompt projection. The `ts-plugin` format instead owns a separate plugin
-file and merges its reference into the native configuration.
+
+Integrations whose native hook artifact does not fit the shared config formats
+declare `events_format = "custom"` and own their native event lifecycle through
+`preflight_custom_events`, `install_custom_events`, and `remove_custom_events`.
+`remove_custom_events` returns `True` when a modified or unowned native event
+file is preserved on disk so the shared `.specify/events.py` dispatcher is
+released from the manifest without being deleted. Custom-events integrations
+that declare `context_delivery_events` must also override
+`installed_event_handlers()` to report observable installed handlers.
 
 ## Output flavors
 
