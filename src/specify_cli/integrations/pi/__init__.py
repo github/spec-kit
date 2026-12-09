@@ -95,7 +95,7 @@ class PiIntegration(MarkdownIntegration):
         additional_context: str | None = None,
     ) -> dict[str, Any]:
         if additional_context:
-            ensure_pi_context_python(project_root)
+            ensure_pi_context_python(project_root if project_root is not None else Path.cwd())
         return super().dispatch_command(
             command_name,
             args,

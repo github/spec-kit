@@ -47,8 +47,11 @@ Use saved project trust, `defaultProjectTrust`, or Pi's `--approve` for a run.
 Untrusted non-interactive runs (including `--no-approve`) silently skip project
 extensions and prompts and can exit 0 without delivering context. Extension
 errors are reported on stderr, but a run can still exit 0 without the context.
-Spec Kit does not add `--approve`; authentication and model availability are
-also prerequisites. Pi event delivery on Windows has not been verified. See
+Dispatching with `additional_context` also requires a runnable Python
+interpreter in the project `.venv` or on `PATH` to run `.specify/events.py`,
+and fails before Pi starts when neither is available. Spec Kit does not add
+`--approve`; authentication and model availability are also prerequisites. Pi
+event delivery on Windows has not been verified. See
 [additional context](../workflow-steps/types.md#additional-context-for-command-steps).
 
 Spec Kit does not write its extension through a symlinked `.pi/extensions`

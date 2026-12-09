@@ -241,3 +241,73 @@ class TestPiIntegration(MarkdownIntegrationTests):
         assert result["exit_code"] == 0
         mock_run.assert_called_once()
         assert "SPECKIT_ADDITIONAL_CONTEXT" not in mock_run.call_args.kwargs["env"]
+
+    def test_dispatch_command_omitted_project_root_uses_cwd_venv_python(
+        self, tmp_path, monkeypatch
+    ):
+        integration = get_integration(self.KEY)
+        monkeypatch.chdir(tmp_path)
+        venv_py = (
+            tmp_path / ".venv" / "Scripts" / "python.exe"
+            if sys.platform == "win32"
+            else tmp_path / ".venv" / "bin" / "python"
+        )
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text("", encoding="utf-8")
+
+        monkeypatch.setattr(
+            "specify_cli.integrations.pi._events.dispatch_which",
+            lambda _name: None,
+        )
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: Path(path) == venv_py),
+        )
+        monkeypatch.setattr(
+            "specify_cli.integrations.base.resolve_dispatch_executable",
+            lambda cmd, **_kwargs: f"/usr/bin/{cmd}",
+        )
+
+        completed = subprocess.CompletedProcess(
+            args=["/usr/bin/pi"], returncode=0, stdout="ok", stderr=""
+        )
+        with patch("subprocess.run", return_value=completed) as mock_run:
+            result = integration.dispatch_command(
+                "speckit.specify",
+                "build a login page",
+                stream=False,
+                additional_context="extra context",
+            )
+
+        assert result["exit_code"] == 0
+        mock_run.assert_called_once()
+        assert mock_run.call_args.kwargs["env"]["SPECKIT_ADDITIONAL_CONTEXT"] == "extra context"
+
+    def test_dispatch_command_omitted_project_root_fails_closed_without_runnable_python(
+        self, tmp_path, monkeypatch
+    ):
+        integration = get_integration(self.KEY)
+        monkeypatch.chdir(tmp_path)
+        venv_py = (
+            tmp_path / ".venv" / "Scripts" / "python.exe"
+            if sys.platform == "win32"
+            else tmp_path / ".venv" / "bin" / "python"
+        )
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+
+        monkeypatch.setattr(
+            "specify_cli.integrations.pi._events.dispatch_which",
+            lambda _name: None,
+        )
+        monkeypatch.setattr(IntegrationBase, "_interpreter_runs", staticmethod(lambda _p: False))
+
+        with patch("subprocess.run") as mock_run:
+            with pytest.raises(ValueError, match=r"\.specify/events\.py"):
+                integration.dispatch_command(
+                    "speckit.specify",
+                    "build a login page",
+                    additional_context="extra context",
+                )
+            mock_run.assert_not_called()
