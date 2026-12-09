@@ -77,3 +77,10 @@ def test_backup_is_consistent_private_and_never_overwrites(env, tmp_path, capsys
     restored.store.close()
     assert cli.main(["backup", "--to", str(target), "--project", str(project)]) == 2
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "file_exists"
+
+
+def test_doctor_runs_before_the_project_is_registered(project, capsys):
+    assert cli.main(["doctor", "--project", str(project)]) in (0, 3)   # 3 only if specify is off PATH here
+    checks = _by_name(json.loads(capsys.readouterr().out))
+    assert checks["project"]["status"] == "warn" and checks["project"]["fix"].startswith("sdlc init")
+    assert checks["database"]["status"] == "ok"

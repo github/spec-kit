@@ -33,10 +33,14 @@ def _guard(name: str, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         return _check(name, "error", f"could not check: {type(exc).__name__}: {exc}")
 
 
-def doctor(engine: Orchestrator, root: Path, project_id: str, *, specify_bin: str | None = None) -> dict[str, Any]:
+def doctor(engine: Orchestrator, root: Path, project_id: str | None, *,
+           specify_bin: str | None = None) -> dict[str, Any]:
     root = Path(root)
     checks: list[dict[str, Any]] = []
     add = checks.append
+    if project_id is None:
+        add(_check("project", "warn", "this project is not registered with the orchestrator",
+                   "sdlc init --name NAME --actor YOU"))
 
     def database():
         version = engine.db.execute("PRAGMA user_version").fetchone()[0]

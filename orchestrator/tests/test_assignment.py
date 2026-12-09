@@ -172,3 +172,32 @@ def test_history_outside_the_window_is_ignored(env):
     _finish(engine, pid, "alpha", ok=False)
     engine.clock.now += timedelta(days=31)
     assert agent_report(engine, pid)[0]["success_rate"] is None
+
+
+def test_unregistered_workers_and_unskilled_work_are_visible(project):
+    """Single-mode `sdlc work` (no registry) must still show who is running what."""
+    from sdlc_orchestrator import intake
+    from sdlc_orchestrator.speckit import SpecKitAdapter
+    store = Store.for_project(project)
+    engine = Orchestrator(store)
+    pid = engine.ensure_project(project)
+    intake._open(engine, SpecKitAdapter(), project, pid, "001-portal", None, "ana")   # checkpoints, no tasks.md
+    engine.release_stage(pid, "implementation", "ana", exception_reason="test")
+    engine.add_task(pid, "T001", "build it", stage="implementation")
+    done = engine.claim(pid, "speckit-worker", task_ref="REQ-001")
+    engine.finish(done.execution_id, "speckit-worker", exit_code=0, validations=[ValidationResult("ok", True)])
+    running = engine.claim(pid, "speckit-worker", task_ref="T001")
+
+    (agent,) = agent_report(engine, pid)
+    assert agent["id"] == "speckit-worker" and agent["registered"] is False
+    assert agent["status"] == "executing" and [c["external_ref"] for c in agent["current"]] == ["T001"]
+    assert agent["executions"] == 2 and agent["succeeded"] == 1
+
+    skills = {s["key"]: s for s in skill_report(engine, pid)}
+    assert skills["speckit.implement"]["executing_tasks"][0]["ref"] == "T001"
+    assert skills["speckit.implement"]["agents"] == [{"id": "speckit-worker", "compatible": True}]
+    review = skills["document-review"]
+    assert review["awaiting_approval"] == 1 and review["waiting"] == 4 and review["executing"] == 0
+    engine.finish(running.execution_id, "speckit-worker", exit_code=0, validations=[ValidationResult("ok", True)])
+    assert agent_report(engine, pid)[0]["status"] == "idle"
+    store.close()

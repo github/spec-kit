@@ -81,6 +81,8 @@ def _feature(project, **files):
 @pytest.mark.parametrize("kind,files,failing", [
     ("requirements", {"spec.md": "# Spec\nno numbered requirements\n"}, "functional requirements listed"),
     ("requirements", {"spec.md": SPEC + "- **FR-002**: [NEEDS CLARIFICATION: who?]\n"}, "no open clarifications"),
+    ("specification", {"spec.md": SPEC, "checklists__nfr.md": "- [x] No [NEEDS CLARIFICATION] markers remain\n- [ ] x\n"},
+     "quality checklist complete"),                                           # the mention is not a marker
     ("specification", {"spec.md": SPEC}, "quality checklist complete"),          # nfr.md has "- [ ] fast"
     ("ux", {"spec.md": "# Spec\n- **FR-001**: x\n"}, "user scenarios described"),
     ("planning", {}, "documents present"),                                       # no tasks.md
@@ -91,6 +93,25 @@ def test_each_checkpoint_refuses_documents_that_are_not_ready(project, kind, fil
     _feature(project, **files)
     results = docs.validate(project, "001-portal", docs.KIND_BY_NAME[kind])
     assert [r.name for r in results if not r.passed] == [failing]
+
+
+@pytest.mark.parametrize("text,open_questions", [
+    # Found by a real Claude Code run: Spec Kit's own checklist text mentions the marker.
+    ("- [x] No [NEEDS CLARIFICATION] markers remain\n- No [NEEDS CLARIFICATION] markers were needed.\n", 0),
+    ("- **FR-002**: Users sign in via [NEEDS CLARIFICATION: which method?]\n", 1),
+    ("- **FR-002**: [needs clarification : retention?]\n", 1),
+    ("**Testing**: NEEDS CLARIFICATION\n**Storage**: SQLite\n", 1),
+    ("**Language/Version**: [e.g., Python 3.11, Swift 5.9 or NEEDS CLARIFICATION]\n", 1),
+    ("Phase 0 resolves all NEEDS CLARIFICATION items in the Technical Context.\n", 0),
+])
+def test_only_real_open_questions_count_as_clarification_markers(text, open_questions):
+    assert len(docs._MARKER.findall(text)) == open_questions
+
+
+def test_architecture_with_an_unanswered_plan_field_is_not_ready(project):
+    _feature(project, **{"plan.md": "# Plan\n\n**Testing**: NEEDS CLARIFICATION\n"})
+    results = docs.validate(project, "001-portal", docs.KIND_BY_NAME["architecture"])
+    assert [r.name for r in results if not r.passed] == ["no open clarifications"]
 
 
 def test_ready_documents_pass_and_cover_optional_files(project):

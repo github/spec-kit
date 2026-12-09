@@ -201,7 +201,15 @@ def _cmd_notify(args, adapter):
 
 def _cmd_doctor(args, adapter):
     from . import ops
-    return _engine(args, adapter, lambda e, root: ops.doctor(e, root, _pid(e, root)))
+    def go(e: Orchestrator, root: Path):
+        try:
+            pid = _pid(e, root)
+        except OrchestratorError as exc:          # still check everything else on a fresh install
+            if exc.code != "project_not_found":
+                raise
+            pid = None
+        return ops.doctor(e, root, pid)
+    return _engine(args, adapter, go)
 
 
 def _cmd_backup(args, adapter):

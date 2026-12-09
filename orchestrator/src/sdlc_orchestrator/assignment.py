@@ -209,32 +209,50 @@ def choose(engine: Orchestrator, project_id: str) -> tuple[dict[str, Any], dict[
 # ---------------------------------------------------------------------------
 # monitoring
 
+def _activity(engine: Orchestrator, project_id: str, executor: str, since: str) -> dict[str, Any]:
+    """Current work and 30-day execution statistics for one executor in one project."""
+    current = engine._all(
+        "SELECT t.external_ref, t.title, t.skill, e.id AS execution_id, e.started_at, e.lease_until, e.log_path"
+        " FROM execution e JOIN task t ON t.id = e.task_id"
+        " WHERE e.executor = ? AND e.status = 'running' AND t.project_id = ? ORDER BY e.started_at",
+        (executor, project_id))
+    runs = engine._all(
+        "SELECT e.status, e.started_at, e.finished_at FROM execution e JOIN task t ON t.id = e.task_id"
+        " WHERE e.executor = ? AND t.project_id = ? AND e.started_at >= ?", (executor, project_id, since))
+    finished = [r for r in runs if r["status"] in ("succeeded", "failed", "lost")]
+    durations = [_seconds(r["started_at"], r["finished_at"]) for r in finished if r["finished_at"]]
+    return {
+        "current": current, "window_days": WINDOW_DAYS, "executions": len(runs),
+        "succeeded": sum(r["status"] == "succeeded" for r in runs),
+        "failed": sum(r["status"] == "failed" for r in runs),
+        "lost": sum(r["status"] == "lost" for r in runs),
+        "success_rate": success_rate(engine, executor)[0],
+        "avg_duration_seconds": round(sum(durations) / len(durations), 1) if durations else None,
+        "last_started_at": max((r["started_at"] for r in runs), default=None),
+    }
+
+
 def agent_report(engine: Orchestrator, project_id: str) -> list[dict[str, Any]]:
+    """Registered agents, then any other executor that has worked on this project recently.
+
+    Without a registry (``sdlc work`` in single mode) the worker that runs tasks
+    is not a registered agent, but what it is doing must still be visible.
+    """
     since = _ts(engine.clock() - timedelta(days=WINDOW_DAYS))
     ready = engine._all("SELECT * FROM task WHERE project_id = ? AND state = ?",
                         (project_id, TaskState.READY.value))
     report = []
-    for agent in engine._all("SELECT * FROM agent WHERE registered = 1 ORDER BY id"):
+    registered = engine._all("SELECT * FROM agent WHERE registered = 1 ORDER BY id")
+    for agent in registered:
         offers = engine._all("SELECT skill_key, version_constraint FROM agent_skill WHERE agent_id = ?"
                              " ORDER BY skill_key", (agent["id"],))
-        current = engine._all(
-            "SELECT t.external_ref, t.title, e.id AS execution_id, e.started_at, e.lease_until, e.log_path"
-            " FROM execution e JOIN task t ON t.id = e.task_id"
-            " WHERE e.executor = ? AND e.status = 'running' AND t.project_id = ? ORDER BY e.started_at",
-            (agent["id"], project_id))
-        runs = engine._all(
-            "SELECT e.status, e.started_at, e.finished_at FROM execution e JOIN task t ON t.id = e.task_id"
-            " WHERE e.executor = ? AND t.project_id = ? AND e.started_at >= ?",
-            (agent["id"], project_id, since))
-        finished = [r for r in runs if r["status"] in ("succeeded", "failed", "lost")]
-        durations = [_seconds(r["started_at"], r["finished_at"]) for r in finished if r["finished_at"]]
-        rate, _ = success_rate(engine, agent["id"])
+        activity = _activity(engine, project_id, agent["id"], since)
         waiting = [t["external_ref"] for t in ready if any(a["id"] == agent["id"] for a in eligible_agents(engine, t, include_human=True))]
         if not agent["enabled"]:
             status = "disabled"
         elif agent["health"] == "unhealthy":
             status = "unhealthy"
-        elif current:
+        elif activity["current"]:
             status = "executing"
         elif waiting:
             status = "waiting_for_human" if agent["kind"] == "human" else "queued"
@@ -249,40 +267,76 @@ def agent_report(engine: Orchestrator, project_id: str) -> list[dict[str, Any]]:
                            "success_rate": success_rate(engine, agent["id"], o["skill_key"])[0]})
         report.append({
             "id": agent["id"], "kind": agent["kind"], "integration": agent["integration"],
-            "source": agent["source"], "enabled": bool(agent["enabled"]), "health": agent["health"],
-            "health_reason": agent["health_reason"], "status": status, "capacity": agent["capacity"],
-            "environments": json.loads(agent["environments_json"]), "skills": skills,
-            "current": current, "ready_for_it": waiting,
-            "window_days": WINDOW_DAYS, "executions": len(runs),
-            "succeeded": sum(r["status"] == "succeeded" for r in runs),
-            "failed": sum(r["status"] == "failed" for r in runs),
-            "lost": sum(r["status"] == "lost" for r in runs),
-            "success_rate": rate,
-            "avg_duration_seconds": round(sum(durations) / len(durations), 1) if durations else None,
-            "last_started_at": max((r["started_at"] for r in runs), default=None),
+            "source": agent["source"], "registered": True, "enabled": bool(agent["enabled"]),
+            "health": agent["health"], "health_reason": agent["health_reason"], "status": status,
+            "capacity": agent["capacity"], "environments": json.loads(agent["environments_json"]),
+            "skills": skills, "ready_for_it": waiting, **activity,
+        })
+    known = {a["id"] for a in registered}
+    others = engine._all(
+        "SELECT DISTINCT e.executor FROM execution e JOIN task t ON t.id = e.task_id WHERE t.project_id = ?"
+        " AND (e.status = 'running' OR e.started_at >= ?) ORDER BY e.executor", (project_id, since))
+    for row in others:
+        if row["executor"] in known:
+            continue
+        activity = _activity(engine, project_id, row["executor"], since)
+        report.append({
+            "id": row["executor"], "kind": "worker", "integration": None, "source": "unregistered",
+            "registered": False, "enabled": True, "health": "unknown", "health_reason": None,
+            "status": "executing" if activity["current"] else "idle", "capacity": None, "environments": [],
+            "skills": [], "ready_for_it": [], **activity,
         })
     return report
+
+
+# Tasks without a declared skill still do a kind of work; the skills view counts them under it.
+BUILTIN_SKILLS = (
+    ("document-review", "Approval checkpoints: documents checked, then held for a person's decision",
+     "t.id IN (SELECT task_id FROM checkpoint)"),
+    ("speckit.implement", "Tasks without a declared skill, implemented through Spec Kit (orchestrated-task)",
+     "t.id NOT IN (SELECT task_id FROM checkpoint)"),
+)
+
+
+def _skill_counts(engine: Orchestrator, project_id: str, where: str, params: tuple) -> dict[str, Any]:
+    counts = {r["state"]: r["n"] for r in engine._all(
+        f"SELECT t.state, COUNT(*) AS n FROM task t WHERE t.project_id = ? AND {where} GROUP BY t.state",
+        (project_id, *params))}
+    running = engine._all(
+        f"SELECT t.external_ref AS ref, t.title, e.executor, e.started_at FROM task t"
+        f" JOIN execution e ON e.task_id = t.id AND e.status = 'running'"
+        f" WHERE t.project_id = ? AND {where} ORDER BY e.started_at", (project_id, *params))
+    return {
+        "executing": counts.get("in_progress", 0), "executing_tasks": running,
+        "waiting": sum(counts.get(s, 0) for s in ("not_started", "pending", "ready", "blocked")),
+        "completed": counts.get("completed", 0), "failed": counts.get("failed", 0),
+        "awaiting_approval": counts.get("awaiting_approval", 0),
+    }
 
 
 def skill_report(engine: Orchestrator, project_id: str) -> list[dict[str, Any]]:
     report = []
     for skill in engine._all("SELECT * FROM skill ORDER BY key"):
-        counts = {r["state"]: r["n"] for r in engine._all(
-            "SELECT state, COUNT(*) AS n FROM task WHERE project_id = ? AND skill = ? GROUP BY state",
-            (project_id, skill["key"]))}
         offered = engine._all("SELECT a.id, s.version_constraint FROM agent_skill s JOIN agent a ON a.id = s.agent_id"
                               " WHERE s.skill_key = ? AND a.registered = 1 ORDER BY a.id", (skill["key"],))
         report.append({
             "key": skill["key"], "version": skill["version"], "description": skill["description"],
-            "requires_tools": json.loads(skill["requires_tools_json"]),
+            "builtin": False, "requires_tools": json.loads(skill["requires_tools_json"]),
             "validators": json.loads(skill["validators_json"]),
             "agents": [{"id": o["id"], "compatible": satisfies(skill["version"], o["version_constraint"])}
                        for o in offered],
-            "executing": counts.get("in_progress", 0),
-            "waiting": sum(counts.get(s, 0) for s in ("not_started", "pending", "ready", "blocked")),
-            "completed": counts.get("completed", 0), "failed": counts.get("failed", 0),
-            "awaiting_approval": counts.get("awaiting_approval", 0),
+            **_skill_counts(engine, project_id, "t.skill = ?", (skill["key"],)),
         })
+    for key, description, where in BUILTIN_SKILLS:
+        counts = _skill_counts(engine, project_id, f"t.skill IS NULL AND {where}", ())
+        if not any(counts[k] for k in ("executing", "waiting", "completed", "failed", "awaiting_approval")):
+            continue
+        executors = engine._all(
+            f"SELECT DISTINCT e.executor FROM execution e JOIN task t ON t.id = e.task_id"
+            f" WHERE t.project_id = ? AND t.skill IS NULL AND {where} ORDER BY e.executor", (project_id,))
+        report.append({"key": key, "version": "built-in", "description": description, "builtin": True,
+                       "requires_tools": [], "validators": [],
+                       "agents": [{"id": r["executor"], "compatible": True} for r in executors], **counts})
     return report
 
 

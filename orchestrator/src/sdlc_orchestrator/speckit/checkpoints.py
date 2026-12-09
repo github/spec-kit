@@ -47,7 +47,15 @@ KINDS: tuple[CheckpointKind, ...] = (
 )
 KIND_BY_NAME = {k.kind: k for k in KINDS}
 
-_MARKER = re.compile(r"\[NEEDS CLARIFICATION", re.IGNORECASE)
+# An open question, in the two forms Spec Kit's templates use: a spec marker
+# "[NEEDS CLARIFICATION: question]", and a plan field left unanswered,
+# "**Testing**: NEEDS CLARIFICATION" (or the template's "... or NEEDS CLARIFICATION]"
+# placeholder left unfilled). A bare "[NEEDS CLARIFICATION]" is only ever text
+# *about* markers, as in the quality checklist ("No [NEEDS CLARIFICATION] markers
+# remain"), so it is not an open question.
+_MARKER = re.compile(r"\[NEEDS CLARIFICATION\s*:"
+                     r"|^\s*[-*]?\s*\*\*[^*\n]+\*\*:\s*NEEDS CLARIFICATION\b"
+                     r"|\bor NEEDS CLARIFICATION\]", re.IGNORECASE | re.MULTILINE)
 _UNCHECKED = re.compile(r"^\s*[-*]\s+\[ \]\s+(.*)$", re.MULTILINE)
 _FR = re.compile(r"\bFR-\d{3}\b")
 _SCENARIOS = re.compile(r"^#{2,3}\s+.*\b(user scenarios?|user stor(?:y|ies))\b", re.IGNORECASE | re.MULTILINE)
