@@ -40,6 +40,16 @@ def switch_copilot_commands_template(tmp_path_factory):
     )
 
 
+@pytest.fixture
+def isolated_registry():
+    """Restore derived agent caches after removing test-only integrations."""
+    from specify_cli.integrations.installer import _refresh_configs
+
+    with pytest.MonkeyPatch.context() as registry:
+        yield registry
+    _refresh_configs()
+
+
 def _init_codex_switch_project(tmp_path, target_state, script="sh"):
     project = _init_project(tmp_path, "claude")
     if target_state != "new":
@@ -1617,7 +1627,7 @@ def test_switch_early_branch_installed_target_runs_preflight_before_writes(
     ids=["installed-no-force", "installed-force", "default-force", "default-refresh"],
 )
 def test_switch_already_installed_custom_events_skips_event_overwrite_preflight(
-    tmp_path, monkeypatch, target_state, flags
+    tmp_path, isolated_registry, target_state, flags
 ):
     """Switching to an already-installed custom-events target does not run event install preflight."""
     from specify_cli.integrations import INTEGRATION_REGISTRY
@@ -1670,7 +1680,7 @@ def test_switch_already_installed_custom_events_skips_event_overwrite_preflight(
             return False
 
     custom = _ModifiedCustomEventsIntegration()
-    monkeypatch.setitem(INTEGRATION_REGISTRY, custom.key, custom)
+    isolated_registry.setitem(INTEGRATION_REGISTRY, custom.key, custom)
 
     project = _init_project(tmp_path, "claude")
     install_result = _run_in_project(
