@@ -4540,3 +4540,26 @@ def test_remove_supplemental_skill_resources(project_dir, temp_dir):
     (skill / "references/r.md").write_text("modified")
     assert manager.remove("test-ext")
     assert not skill.exists()
+
+
+def test_failed_dev_install_preserves_concurrent_cache_edit(project_dir, temp_dir, monkeypatch):
+    from specify_cli.extensions import HookExecutor
+
+    _create_init_options(project_dir, ai="claude", ai_skills=False)
+    _create_skills_dir(project_dir)
+    ext = _create_extension_dir(temp_dir)
+    manager = ExtensionManager(project_dir)
+    installed = project_dir / ".specify/extensions/test-ext"
+    edited = []
+
+    def fail_after_edit(self, manifest):
+        cache = next((installed / ".specify-dev").rglob("SKILL.md"))
+        cache.write_text("concurrent edit")
+        edited.append(cache)
+        raise RuntimeError("hook failure")
+
+    monkeypatch.setattr(HookExecutor, "register_hooks", fail_after_edit)
+    with pytest.raises(RuntimeError, match="hook failure"):
+        manager.install_from_directory(ext, "0.1.0", link_commands=True)
+    assert edited[0].read_text() == "concurrent edit"
+    assert not (installed / "extension.yml").exists()

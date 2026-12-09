@@ -441,6 +441,7 @@ def _transaction(
 def _journalled(
     root: Path, paths: list[Path], home_scopes: list[Path], outcome: dict[str, bool],
     initial: dict[Path, tuple[int, ...]] | None = None,
+    recovery_conflicts: list[Path] | None = None,
 ):
     """Restore every observed write if the body raises.
 
@@ -468,6 +469,8 @@ def _journalled(
                 directory_creation_observer.reset(directory_token)
                 directory_token = None
                 conflicts = _restore_snapshots(root, journal)
+                if recovery_conflicts is not None:
+                    recovery_conflicts.extend(conflicts)
                 outcome["retained"] = bool(conflicts)
                 if conflicts:
                     console.print(
@@ -522,7 +525,7 @@ def _journalled(
 
 
 @contextmanager
-def extension_registration_journal(root: Path, home_scopes: list[Path]):
+def extension_registration_journal(root: Path, home_scopes: list[Path], *, outcome=None, conflicts=None):
     """Roll back the writes made while publishing an extension's outputs."""
     from ..extensions import ExtensionError
     from ..file_helper import FileHelper
@@ -559,7 +562,10 @@ def extension_registration_journal(root: Path, home_scopes: list[Path]):
             return home_path(absolute)
 
         scopes = [home_path(scope) for scope in home_scopes]
-        transaction = _journalled(canonical, [], scopes, {"retained": False}, initial={})
+        transaction = _journalled(
+            canonical, [], scopes, outcome if outcome is not None else {"retained": False},
+            initial={}, recovery_conflicts=conflicts,
+        )
 
     with transaction as journal:
         observe = file_change_observer.get()

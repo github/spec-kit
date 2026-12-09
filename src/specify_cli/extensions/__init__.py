@@ -3186,10 +3186,11 @@ class ExtensionManager:
 
             discard_failed_package()
 
-        def discard_failed_package() -> None:
+        def discard_failed_package(recovery_paths=()) -> None:
+            from ..file_helper import FileHelper
+
             preserved = set(stranded_configs)
             if stranded_configs and not generic_active:
-                from ..file_helper import FileHelper
 
                 with FileHelper(dest_dir) as files:
                     preserved.update(
@@ -3208,6 +3209,8 @@ class ExtensionManager:
                         ):
                             shutil.copy2(config_file, dest_dir / config_file.name)
                             preserved.add(config_file.name)
+            keep_configs = bool(preserved)
+            preserved.update(recovery_paths)
             if preserved:
                 for child in dest_dir.iterdir():
                     if child.name in preserved:
@@ -3216,7 +3219,9 @@ class ExtensionManager:
                         shutil.rmtree(child)
                     else:
                         child.unlink()
-                (dest_dir / ".keep-config").write_text("", encoding="utf-8")
+                if keep_configs and ".keep-config" not in recovery_paths:
+                    with FileHelper(dest_dir) as files:
+                        files.write_text(".keep-config", "")
             else:
                 shutil.rmtree(dest_dir)
 
@@ -3226,6 +3231,8 @@ class ExtensionManager:
 
         from ..integrations._lifecycle import extension_registration_journal
 
+        recovery = {"retained": False}
+        conflicts: list[Path] = []
         output_journal = contextlib.nullcontext()
         if not generic_active:
             project = self.project_root.absolute()
@@ -3233,7 +3240,9 @@ class ExtensionManager:
                 directory for directory, root in self._extension_skill_candidate_dirs().items()
                 if root != project
             ]
-            output_journal = extension_registration_journal(self.project_root, home_scopes)
+            output_journal = extension_registration_journal(
+                self.project_root, home_scopes, outcome=recovery, conflicts=conflicts
+            )
         resource_hashes = {} if did_remove else copy.deepcopy(previous_resource_hashes)
         hook_executor = HookExecutor(self.project_root)
 
@@ -3339,8 +3348,18 @@ class ExtensionManager:
                 yield
             except Exception:
                 if not generic_active:
+                    keep = set()
+                    if recovery["retained"]:
+                        from ..file_helper import FileHelper
+
+                        with FileHelper(self.project_root) as files:
+                            package = files.canonical_root / dest_dir.relative_to(self.project_root)
+                        if not conflicts or any(p == package or p in package.parents for p in conflicts):
+                            # Recovery was incomplete or the package itself changed.
+                            raise
+                        keep.update(p.relative_to(package).parts[0] for p in conflicts if package in p.parents)
                     with changing_file(dest_dir, removal=True):
-                        discard_failed_package()
+                        discard_failed_package(keep)
                 raise
 
         with cleanup_native_package_on_failure(), output_journal, track_skill_resource_writes() as attempt_resource_writes:
