@@ -863,15 +863,19 @@ class Execution:
             outcome = "aborted" if result.output.get("aborted") else "failed"
             if not missing and outcome == "failed" and config.get("continue_on_error") is True:
                 outcome = "completed"
-        self.transition(
-            "finish", occurrence,
-            {
-                "result": self.record(config, result, context),
-                "outcome": outcome,
-                "error": result.error,
-            },
-            publish=not missing,
-        )
+        changes = {
+            "result": self.record(config, result, context),
+            "outcome": outcome,
+            "error": result.error,
+        }
+        if config.get("type") == "gate":
+            # The receipt tracks the still-cleared binding: neither a later
+            # prompt nor a pause renews the caller's value. Record false when
+            # nothing was consumed so legacy inference ignores prompt rejection.
+            changes["verdict_consumed"] = (
+                result._consumed_verdict or previously_consumed_verdict(config, occurrence.node)
+            )
+        self.transition("finish", occurrence, changes, publish=not missing)
         return outcome
 
     def workflow(self, occurrence):

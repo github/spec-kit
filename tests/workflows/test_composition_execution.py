@@ -3781,7 +3781,25 @@ def test_resume_does_not_rebind_consumed_child_verdict_from_unrelated_input(
     assert probe["work"] == 3
 
 
-def test_resume_still_rebinds_an_unconsumed_empty_child_verdict(tmp_path):
+def _child_gate_node(execution):
+    return execution["sequence"]["nodes"][0]["children"][0]["nodes"][0]
+
+
+def _reject_at_child_prompt(project_root, run_id, monkeypatch):
+    from types import SimpleNamespace
+
+    from specify_cli.workflows.step import gate
+
+    with monkeypatch.context() as tty:
+        tty.setattr(gate, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: True)))
+        tty.setattr("builtins.input", lambda _: "2")
+        return WorkflowEngine(project_root).resume(run_id)
+
+
+@pytest.mark.parametrize("prompt_rejection", [False, True])
+def test_resume_still_rebinds_an_unconsumed_empty_child_verdict(
+    tmp_path, monkeypatch, prompt_rejection,
+):
     from specify_cli.workflows.expressions.filters import (
         register_custom_filter,
         unregister_custom_filter,
@@ -3793,7 +3811,8 @@ def test_resume_still_rebinds_an_unconsumed_empty_child_verdict(tmp_path):
             "child",
             [{
                 "id": "review", "type": "gate", "message": "Review?",
-                "on_reject": "skip", "verdict_input": "decision",
+                "on_reject": "retry" if prompt_rejection else "skip",
+                "verdict_input": "decision",
             }],
             inputs={"decision": {"type": "string", "default": "", "enum": ["", "approve", "reject"]}},
             outputs={"choice": {"value": "{{ steps.review.output.choice }}"}},
@@ -3814,10 +3833,86 @@ def test_resume_still_rebinds_an_unconsumed_empty_child_verdict(tmp_path):
     try:
         state = WorkflowEngine(tmp_path).execute(root)
         assert state.status == RunStatus.PAUSED
+        if prompt_rejection:
+            state = _reject_at_child_prompt(tmp_path, state.run_id, monkeypatch)
+            assert state.status == RunStatus.PAUSED
+
+        saved = _child_gate_node(RunState.load(state.run_id, tmp_path).execution)
+        assert saved["result"]["output"]["choice"] == ("reject" if prompt_rejection else None)
 
         file.write_text("approve", encoding="utf-8")
         state = WorkflowEngine(tmp_path).resume(state.run_id, {"note": "updated"})
         assert state.status == RunStatus.COMPLETED
         assert state.step_results["call"]["output"]["choice"] == "approve"
+        assert saved["verdict_consumed"] is False
+        assert "verdict_consumed" not in saved["result"]
     finally:
         unregister_custom_filter("mapped_choice")
+
+
+
+@pytest.mark.parametrize("legacy_checkpoint", [False, True])
+def test_retry_keeps_child_receipt_across_unrelated_resumes(
+    tmp_path, monkeypatch, legacy_checkpoint,
+):
+    install(
+        tmp_path,
+        definition(
+            "child",
+            [{
+                "id": "review", "type": "gate", "message": "Review?",
+                "on_reject": "retry", "verdict_input": "decision",
+            }],
+            inputs={"decision": {"type": "string", "enum": ["", "approve", "reject"]}},
+        ),
+    )
+    root = definition(
+        "parent",
+        [call(input={"decision": "{{ inputs.vote }}"})],
+        inputs={"vote": {"type": "string", "default": "reject"}, "note": {"type": "string"}},
+    )
+    state = WorkflowEngine(tmp_path).execute(root)
+    assert state.status == RunStatus.PAUSED
+    saved = _child_gate_node(RunState.load(state.run_id, tmp_path).execution)
+    assert saved["result"]["output"]["choice"] == "reject"
+
+    if legacy_checkpoint:
+        checkpoint = state.runs_dir / "state.json"
+        body = json.loads(checkpoint.read_text(encoding="utf-8"))
+        _child_gate_node(body["execution"]).pop("verdict_consumed", None)
+        checkpoint.write_text(json.dumps(body), encoding="utf-8")
+
+    paused_nodes = []
+    for note in ("first update", "second update"):
+        state = WorkflowEngine(tmp_path).resume(state.run_id, {"note": note})
+        assert state.status == RunStatus.PAUSED
+        paused = _child_gate_node(RunState.load(state.run_id, tmp_path).execution)
+        assert paused["result"]["output"]["choice"] is None
+        paused_nodes.append(paused)
+
+    assert saved["verdict_consumed"] is True
+    assert all(node["verdict_consumed"] is True for node in paused_nodes)
+
+    # An interactive rejection applies to this gate, but it does not
+    # resupply the parent's stale bound value.
+    state = _reject_at_child_prompt(tmp_path, state.run_id, monkeypatch)
+    assert state.status == RunStatus.PAUSED
+    prompted = _child_gate_node(RunState.load(state.run_id, tmp_path).execution)
+    assert prompted["result"]["output"]["choice"] == "reject"
+    assert prompted["verdict_consumed"] is True
+
+    state = WorkflowEngine(tmp_path).resume(state.run_id, {"note": "after prompt"})
+    assert state.status == RunStatus.PAUSED
+    paused = _child_gate_node(RunState.load(state.run_id, tmp_path).execution)
+    assert paused["result"]["output"]["choice"] is None
+
+    # The same rejection may be deliberately submitted again, and an
+    # explicitly mapped approval still completes the gate.
+    state = WorkflowEngine(tmp_path).resume(state.run_id, {"vote": "reject"})
+    assert state.status == RunStatus.PAUSED
+    fresh = _child_gate_node(RunState.load(state.run_id, tmp_path).execution)
+    assert fresh["result"]["output"]["choice"] == "reject"
+    assert fresh["verdict_consumed"] is True
+
+    state = WorkflowEngine(tmp_path).resume(state.run_id, {"vote": "approve"})
+    assert state.status == RunStatus.COMPLETED
