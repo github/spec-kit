@@ -887,6 +887,30 @@ _MDC_UNREPAIRABLE_CASES = [
         "---\nf: &f false\n&k alwaysApply: *f\n*k : *f\nalwaysApply: false\n---\n",
         id="alias-key",
     ),
+    pytest.param(
+        "---\na: &a [*a]\nalwaysApply: false\n---\n", id="recursive-alias"
+    ),
+    pytest.param("---\na: !!int abc\nalwaysApply: false\n---\n", id="invalid-int-tag"),
+    pytest.param(
+        "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: false\n---\n",
+        id="deep-nesting",
+    ),
+    pytest.param(
+        "---\na: !!bool maybe\nalwaysApply: false\n---\n",
+        id="invalid-bool-tag",
+    ),
+    pytest.param(
+        "---\na: !!timestamp abc\nalwaysApply: false\n---\n",
+        id="invalid-timestamp-tag",
+    ),
+    pytest.param(
+        "---\na: !!float ''\nalwaysApply: false\n---\n",
+        id="empty-float-tag",
+    ),
+    pytest.param(
+        "---\na: " + ":".join(["1"] * 200) + ".5\nalwaysApply: false\n---\n",
+        id="float-overflow",
+    ),
 ]
 
 
