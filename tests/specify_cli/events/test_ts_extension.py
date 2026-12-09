@@ -48,9 +48,10 @@ def test_pi_extension_generation_and_context_declaration(tmp_path, capsys):
     assert 'if (cached)' in content
     assert 'event.systemPrompt + "\\n\\n" + cached' in content
     assert "path.join(directory, '.specify', 'events.py')" in content
-    assert 'execFileSync(INTERPRETER, [DISPATCHER, command, eventName, String(timeoutSec)]' in content
+    assert "process.env.SPECKIT_PI_PYTHON" in content
+    assert "execFileSync(INTERPRETER, ['-I', '-X', 'utf8', DISPATCHER, command, eventName, String(timeoutSec)]" in content
     assert 'cwd: ctx.cwd' in content
-    assert "env: { ...process.env, PYTHONIOENCODING: 'utf-8' }" in content
+    assert "PYTHONIOENCODING" not in content
     assert 'timeout: (timeoutSec + 5) * 1000' in content
     assert 'JSON.stringify(' in content
     assert json.dumps('first";$(no)') in content
@@ -302,7 +303,7 @@ def test_pi_extension_runtime_caches_each_session_and_continues_after_failure(tm
     dispatcher.parent.mkdir()
     dispatcher.write_text('''import json, os, sys
 with open("calls.jsonl", "a", encoding="utf-8") as f:
-    f.write(json.dumps({"args": sys.argv[1:], "input": json.load(sys.stdin), "cwd": os.getcwd(), "encoding": os.environ.get("PYTHONIOENCODING")}) + "\\n")
+    f.write(json.dumps({"args": sys.argv[1:], "input": json.load(sys.stdin), "cwd": os.getcwd(), "encoding": sys.stdout.encoding, "isolated": sys.flags.isolated, "utf8_mode": sys.flags.utf8_mode}) + "\\n")
 if sys.argv[1] == "fails":
     sys.exit(7)
 if not os.environ.get("EMPTY"):
@@ -347,7 +348,8 @@ assert.equal(run().systemPrompt, expected);
         {'input': {'session_id': session_id, 'cwd': str(tmp_path), 'hook_event_name': 'session_start'}, 'output': {}}
         for session_id in ('a', 'b', 'b', 'b') for _ in range(3)
     ]
-    assert all(entry['encoding'] == 'utf-8' for entry in calls)
+    assert all(entry['encoding'].lower() == 'utf-8' for entry in calls)
+    assert all(entry['isolated'] == 1 and entry['utf8_mode'] == 1 for entry in calls)
     assert 'failed' in result.stderr.lower()
 
 
@@ -1277,3 +1279,116 @@ assert.equal(res.systemPrompt, 'base\\n\\n' + {json.dumps(expected_prefix)});
     assert result.returncode == 0, result.stderr
     assert not cwd_sentinel.exists()
     assert not pythonpath_sentinel.exists()
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='node not available')
+def test_pi_extension_uses_speckit_pi_python_without_venv_or_path_python(tmp_path):
+    node_bin = shutil.which('node')
+    project = _init_project(tmp_path, 'pi')
+    extension = project / '.pi/extensions/speckit-events.ts'
+    (project / 'extension.mjs').write_bytes(extension.read_bytes())
+    (project / 'harness.mjs').write_text('''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+const handlers = {};
+install({ on: (name, fn) => { handlers[name] = fn; } });
+const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 's1' } };
+const res = handlers.before_agent_start({ systemPrompt: 'base' }, ctx);
+assert.equal(res.systemPrompt, 'base\\n\\nfrom-env-python-α');
+''', encoding='utf-8')
+    empty_path = tmp_path / 'empty-path'
+    empty_path.mkdir()
+    result = subprocess.run(
+        [node_bin, 'harness.mjs'],
+        cwd=project,
+        env={
+            **os.environ,
+            'PATH': str(empty_path),
+            'SPECKIT_PI_PYTHON': sys.executable,
+            'SPECKIT_ADDITIONAL_CONTEXT': 'from-env-python-α',
+        },
+        text=True,
+        encoding='utf-8',
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(
+    shutil.which('node') is None or sys.platform == 'win32',
+    reason='requires node on POSIX for executable shell shims',
+)
+@pytest.mark.parametrize('bad_kind', ['nonexistent', 'non-runnable'])
+def test_pi_extension_ignores_invalid_speckit_pi_python_and_falls_back(tmp_path, bad_kind):
+    from specify_cli.integrations.pi._events import build_pi_ts_extension
+
+    node_bin = shutil.which('node')
+    (tmp_path / 'extension.mjs').write_text(
+        build_pi_ts_extension({'session_start': [{'command': 'boot', 'timeout': 5}]}),
+        encoding='utf-8',
+    )
+    if bad_kind == 'nonexistent':
+        bad_env_py = tmp_path / 'does-not-exist-python'
+    else:
+        bad_env_py = tmp_path / 'broken-env-python'
+        bad_env_py.write_text('#!/bin/sh\nexit 1\n', encoding='utf-8')
+        bad_env_py.chmod(bad_env_py.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    path_dir = tmp_path / 'fake-path'
+    _write_posix_python_shim(path_dir / 'python3', importable=False, marker='fallback-path')
+    (tmp_path / 'harness.mjs').write_text('''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+const handlers = {};
+install({ on: (name, fn) => { handlers[name] = fn; } });
+const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 's1' } };
+assert.equal(handlers.before_agent_start({ systemPrompt: 'base' }, ctx).systemPrompt, 'base\\n\\nfallback-path');
+''', encoding='utf-8')
+    result = subprocess.run(
+        [node_bin, 'harness.mjs'],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            'PATH': str(path_dir),
+            'SPECKIT_PI_PYTHON': str(bad_env_py),
+        },
+        text=True,
+        encoding='utf-8',
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='node not available')
+def test_pi_extension_isolated_dispatcher_ignores_bad_pythonhome_and_delivers_utf8(tmp_path):
+    node_bin = shutil.which('node')
+    project = _init_project(tmp_path, 'pi')
+    extension = project / '.pi/extensions/speckit-events.ts'
+    ext_text = extension.read_text(encoding='utf-8')
+    assert "execFileSync(INTERPRETER, ['-I', '-X', 'utf8', DISPATCHER, command, eventName, String(timeoutSec)]" in ext_text
+
+    (project / 'extension.mjs').write_text(ext_text, encoding='utf-8')
+    (project / 'harness.mjs').write_text('''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+const handlers = {};
+install({ on: (name, fn) => { handlers[name] = fn; } });
+const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 's1' } };
+const res = handlers.before_agent_start({ systemPrompt: 'base' }, ctx);
+assert.equal(res.systemPrompt, 'base\\n\\nutf8-context-α-✓');
+''', encoding='utf-8')
+    result = subprocess.run(
+        [node_bin, 'harness.mjs'],
+        cwd=project,
+        env={
+            **os.environ,
+            'PYTHONHOME': str(tmp_path / 'nonexistent-pythonhome'),
+            'PYTHONIOENCODING': 'ascii',
+            'SPECKIT_PI_PYTHON': sys.executable,
+            'SPECKIT_ADDITIONAL_CONTEXT': 'utf8-context-α-✓',
+        },
+        text=True,
+        encoding='utf-8',
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr

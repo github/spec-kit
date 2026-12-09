@@ -4,12 +4,24 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+import sys
 from typing import TYPE_CHECKING, Any
 
-from .._context import scoped_dispatch
-from ..base import MarkdownIntegration
+from .._capture import run_captured
+from .._context import (
+    dispatch_which,
+    env_key_matches,
+    integration_environment,
+    resolve_dispatch_executable,
+    scoped_dispatch,
+)
+from ..base import (
+    MarkdownIntegration,
+    check_dispatch_settings,
+    requested_dispatch_settings,
+)
 from ._events import (
-    ensure_pi_context_python,
+    PI_PYTHON_ENV,
     install_pi_events,
     preflight_pi_events,
     read_pi_installed_event_handlers,
@@ -94,23 +106,94 @@ class PiIntegration(MarkdownIntegration):
         context_size: str | None = None,
         additional_context: str | None = None,
     ) -> dict[str, Any]:
-        if additional_context:
-            ensure_pi_context_python(project_root if project_root is not None else Path.cwd())
-        return super().dispatch_command(
-            command_name,
-            args,
-            project_root=project_root,
+        import subprocess
+
+        if stream and capture_max_bytes is not None:
+            raise ValueError("capture_max_bytes requires stream=False.")
+
+        self.validate_runtime_config(integration_args, integration_options)
+        dispatch_settings = requested_dispatch_settings(
+            reasoning_effort=reasoning_effort, context_size=context_size
+        )
+        if dispatch_settings:
+            check_dispatch_settings(self, dispatch_settings, via="build_exec_args")
+        prompt = self._build_dispatch_prompt(command_name, args, project_root)
+        if output_json is None:
+            output_json = not stream
+        exec_args = self.build_exec_args(
+            prompt,
             model=model,
-            timeout=timeout,
-            stream=stream,
+            output_json=output_json,
             integration_args=integration_args,
             integration_options=integration_options,
-            output_json=output_json,
-            capture_max_bytes=capture_max_bytes,
-            reasoning_effort=reasoning_effort,
-            context_size=context_size,
-            additional_context=additional_context,
+            project_root=project_root,
+            **dispatch_settings,
         )
+
+        if exec_args is None:
+            msg = (
+                f"Integration {self.key!r} does not support CLI dispatch. "
+                f"Override build_exec_args() to enable it."
+            )
+            raise NotImplementedError(msg)
+
+        resolved = resolve_dispatch_executable(exec_args[0], which=dispatch_which)
+        if resolved is None:
+            raise FileNotFoundError(f"Integration executable not found: {exec_args[0]}")
+        exec_args = [resolved, *exec_args[1:]]
+
+        cwd = str(project_root) if project_root else None
+        env = integration_environment(additional_context)
+        for key in list(env):
+            if env_key_matches(key, PI_PYTHON_ENV):
+                del env[key]
+        if sys.executable:
+            env[PI_PYTHON_ENV] = sys.executable
+
+        if stream:
+            try:
+                result = subprocess.run(
+                    exec_args,
+                    text=True,
+                    cwd=cwd,
+                    env=env,
+                )
+            except KeyboardInterrupt:
+                return {
+                    "exit_code": 130,
+                    "stdout": "",
+                    "stderr": "Interrupted by user",
+                }
+            return {
+                "exit_code": result.returncode,
+                "stdout": "",
+                "stderr": "",
+            }
+
+        if capture_max_bytes is not None:
+            return run_captured(
+                exec_args,
+                cwd=cwd,
+                timeout=timeout,
+                max_bytes=capture_max_bytes,
+                env=env,
+            ).as_dispatch_result()
+
+        result = subprocess.run(
+            exec_args,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=cwd,
+            timeout=timeout,
+            env=env,
+        )
+        return {
+            "exit_code": result.returncode,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+        }
 
     def build_exec_args(
         self,

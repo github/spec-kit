@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import sys
 from pathlib import Path
 
 from ...events import (
@@ -15,12 +14,13 @@ from ...events import (
     _ensure_safe_destination,
 )
 from ...file_helper import FileHelper, FileHelperError
-from .._context import dispatch_which
 from .._file_changes import unlink as _unlink_file, write_text as _write_text
 from ..base import IntegrationBase
 from ..manifest import IntegrationManifest, _prune_empty_parents
 
 logger = logging.getLogger(__name__)
+
+PI_PYTHON_ENV = "SPECKIT_PI_PYTHON"
 
 
 def build_pi_ts_extension(filtered_events: ResolvedEvents) -> str:
@@ -77,11 +77,15 @@ function selectInterpreter(directory) {
   const venvCandidates = (
     process.platform === 'win32' ? [venvWin, venvPy] : [venvPy, venvWin]
   ).filter((py) => fs.existsSync(py));
+  const envPy = process.env.SPECKIT_PI_PYTHON;
+  const envCandidates = envPy && fs.existsSync(envPy) ? [envPy] : [];
   const pathCandidates = process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'];
   const selected = (
     venvCandidates.find((py) => canRun(py, 'import specify_cli')) ||
+    envCandidates.find((py) => canRun(py, 'import specify_cli')) ||
     pathCandidates.find((py) => canRun(py, 'import specify_cli')) ||
     venvCandidates.find((py) => canRun(py, '')) ||
+    envCandidates.find((py) => canRun(py, '')) ||
     pathCandidates.find((py) => canRun(py, '')) ||
     pathCandidates[0]
   );
@@ -93,11 +97,10 @@ function runEvent(command, eventName, event, ctx, timeoutSec) {
   const directory = ctx.cwd;
   const DISPATCHER = path.join(directory, '.specify', 'events.py');
   const INTERPRETER = selectInterpreter(directory);
-  return execFileSync(INTERPRETER, [DISPATCHER, command, eventName, String(timeoutSec)], {
+  return execFileSync(INTERPRETER, ['-I', '-X', 'utf8', DISPATCHER, command, eventName, String(timeoutSec)], {
     cwd: ctx.cwd,
     input: JSON.stringify({ input: event, output: {} }),
     stdio: ['pipe', 'pipe', 'inherit'],
-    env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
     encoding: 'utf-8',
     timeout: (timeoutSec + BUFFER) * 1000,
   });
@@ -220,32 +223,6 @@ def install_pi_events(
     _write_text(config_path, content, encoding="utf-8")
     manifest.record_file(rel, config_path.read_bytes(), ownership="whole")
     return [config_path]
-
-
-def ensure_pi_context_python(project_root: Path | None) -> None:
-    """Fail closed when no runnable Python is available for Pi's event dispatcher."""
-    candidates: list[str] = []
-    if project_root is not None:
-        venv_py = project_root / ".venv" / "bin" / "python"
-        venv_win = project_root / ".venv" / "Scripts" / "python.exe"
-        venv_paths = (venv_win, venv_py) if sys.platform == "win32" else (venv_py, venv_win)
-        for venv_path in venv_paths:
-            if venv_path.is_file():
-                candidates.append(str(venv_path))
-    path_names = ("python", "python3") if sys.platform == "win32" else ("python3", "python")
-    for name in path_names:
-        found = dispatch_which(name)
-        if found:
-            candidates.append(found)
-    for candidate in candidates:
-        if IntegrationBase._interpreter_runs(candidate):
-            return
-    raise ValueError(
-        "Pi cannot run .specify/events.py to deliver additional_context because no "
-        "runnable Python interpreter was found in the project's .venv or on PATH. "
-        "Create a project .venv (for example, `uv venv`) or make `python`/`python3` "
-        "available on PATH."
-    )
 
 
 def remove_pi_events(
