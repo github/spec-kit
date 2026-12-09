@@ -1049,3 +1049,83 @@ def test_remove_pi_events_returns_preserved_status(tmp_path, monkeypatch):
     manifest2.save()
     assert remove_pi_events(integration, tmp_path, manifest2) is False
     assert not ext_path.exists()
+
+
+@pytest.mark.parametrize('reason', ['modified-extension', 'restrictive-matcher'])
+def test_pi_refresh_preserves_edited_dispatcher_on_preflight_failure(tmp_path, reason):
+    project = _init_project(tmp_path, 'pi')
+    extension = project / '.pi/extensions/speckit-events.ts'
+    dispatcher = project / '.specify/events.py'
+
+    edited_dispatcher = dispatcher.read_text(encoding='utf-8') + '\n# local dispatcher edit\n'
+    dispatcher.write_text(edited_dispatcher, encoding='utf-8')
+
+    if reason == 'modified-extension':
+        expected_extension = extension.read_text(encoding='utf-8') + '// local edit\n'
+        extension.write_text(expected_extension, encoding='utf-8')
+    else:
+        expected_extension = extension.read_text(encoding='utf-8')
+        (project / '.specify/integration-events.yml').write_text(
+            'integrations:\n  pi:\n    events:\n      session_start:\n        - command: speckit.boot\n          matcher: resume\n',
+            encoding='utf-8',
+        )
+
+    with pytest.raises(EventRefreshError) as exc_info:
+        refresh_integration_events(project)
+
+    assert any(key == 'pi' for key, _ in exc_info.value.failures)
+    assert dispatcher.read_text(encoding='utf-8') == edited_dispatcher
+    assert extension.read_text(encoding='utf-8') == expected_extension
+
+
+@pytest.mark.parametrize('start_from', ['pi-default', 'claude-default'])
+@pytest.mark.parametrize('force', [False, True])
+def test_pi_switch_to_already_installed_pi_preserves_edited_extension(tmp_path, start_from, force):
+    if start_from == 'pi-default':
+        project = _init_project(tmp_path, 'pi')
+    else:
+        project = _init_project(tmp_path, 'claude')
+        install_res = _run_in_project(project, ['integration', 'install', 'pi'])
+        assert install_res.exit_code == 0, install_res.output
+
+    extension = project / '.pi/extensions/speckit-events.ts'
+    edited = extension.read_text(encoding='utf-8') + '// local edit\n'
+    extension.write_text(edited, encoding='utf-8')
+
+    args = ['integration', 'switch', 'pi']
+    if force:
+        args.append('--force')
+    result = _run_in_project(project, args)
+    assert result.exit_code == 0, result.output
+    assert extension.read_text(encoding='utf-8') == edited
+
+    state = json.loads((project / '.specify/integration.json').read_text(encoding='utf-8'))
+    assert state['integration'] == 'pi'
+
+
+@pytest.mark.parametrize('operation', ['uninstall', 'switch', 'disable-upgrade'])
+def test_pi_edited_extension_preserves_dispatcher_on_teardown_and_disable(tmp_path, operation):
+    project = _init_project(tmp_path, 'pi')
+    extension = project / '.pi/extensions/speckit-events.ts'
+    dispatcher = project / '.specify/events.py'
+
+    edited = extension.read_text(encoding='utf-8') + '// local edit\n'
+    extension.write_text(edited, encoding='utf-8')
+    dispatcher_content = dispatcher.read_text(encoding='utf-8')
+
+    if operation == 'uninstall':
+        args = ['integration', 'uninstall', 'pi']
+    elif operation == 'switch':
+        args = ['integration', 'switch', 'claude', '--script', 'sh', '--integration-options=--events false']
+    else:
+        args = ['integration', 'upgrade', 'pi', '--integration-options=--events false']
+
+    result = _run_in_project(project, args)
+    if operation == 'disable-upgrade':
+        assert result.exit_code != 0, result.output
+    else:
+        assert result.exit_code == 0, result.output
+
+    assert extension.read_text(encoding='utf-8') == edited
+    assert dispatcher.is_file()
+    assert dispatcher.read_text(encoding='utf-8') == dispatcher_content
