@@ -747,13 +747,13 @@ assert.equal(second.systemPrompt, 'base\\n\\nafter-ok');
 
 def _write_posix_python_shim(path, *, importable: bool, marker: str, probe_log=None):
     path.parent.mkdir(parents=True, exist_ok=True)
-    log_line = f'printf "%s\\n" "$2" >> "{probe_log}"\n' if probe_log else ''
+    log_line = f'printf "%s\\n" "$3" >> "{probe_log}"\n' if probe_log else ''
     import_rc = 0 if importable else 1
     path.write_text(
         '#!/bin/sh\n'
-        'if [ "$1" = "-c" ]; then\n'
+        'if [ "$1" = "-I" ] && [ "$2" = "-c" ]; then\n'
         f'  {log_line}'
-        '  if [ "$2" = "import specify_cli" ]; then\n'
+        '  if [ "$3" = "import specify_cli" ]; then\n'
         f'    exit {import_rc}\n'
         '  fi\n'
         '  exit 0\n'
@@ -1003,13 +1003,15 @@ def test_remove_pi_events_returns_preserved_status(tmp_path, monkeypatch):
     # Absent extension returns False.
     assert remove_pi_events(integration, tmp_path, IntegrationManifest('pi', tmp_path)) is False
 
-    # Unowned extension returns False and is left untouched.
+    # Unowned extension: check_only returns False, normal call returns True while present and False when absent.
     unowned = tmp_path / rel
     unowned.parent.mkdir(parents=True)
     unowned.write_text('// unowned\n', encoding='utf-8')
-    assert remove_pi_events(integration, tmp_path, IntegrationManifest('pi', tmp_path)) is False
+    assert remove_pi_events(integration, tmp_path, IntegrationManifest('pi', tmp_path), check_only=True) is False
+    assert remove_pi_events(integration, tmp_path, IntegrationManifest('pi', tmp_path)) is True
     assert unowned.read_text(encoding='utf-8') == '// unowned\n'
     unowned.unlink()
+    assert remove_pi_events(integration, tmp_path, IntegrationManifest('pi', tmp_path)) is False
 
     # Install an owned extension.
     manifest = IntegrationManifest('pi', tmp_path)
@@ -1129,3 +1131,149 @@ def test_pi_edited_extension_preserves_dispatcher_on_teardown_and_disable(tmp_pa
     assert extension.read_text(encoding='utf-8') == edited
     assert dispatcher.is_file()
     assert dispatcher.read_text(encoding='utf-8') == dispatcher_content
+
+
+@pytest.mark.parametrize('ownership', ['recovered', 'partial'])
+def test_pi_teardown_preserves_recovered_and_partial_extension_and_dispatcher(tmp_path, ownership):
+    project = _init_project(tmp_path, 'pi')
+    rel = '.pi/extensions/speckit-events.ts'
+    extension = project / rel
+    dispatcher = project / '.specify/events.py'
+    extension_content = extension.read_text(encoding='utf-8')
+    dispatcher_content = dispatcher.read_text(encoding='utf-8')
+
+    manifest = IntegrationManifest.load('pi', project)
+    if ownership == 'recovered':
+        manifest.record_existing(rel, recovered=True)
+    else:
+        manifest.record_existing(rel, ownership='partial')
+    manifest.save()
+
+    PiIntegration().uninstall(project, manifest)
+
+    assert extension.is_file()
+    assert extension.read_text(encoding='utf-8') == extension_content
+    assert dispatcher.is_file()
+    assert dispatcher.read_text(encoding='utf-8') == dispatcher_content
+    assert rel not in manifest.files
+
+
+def test_pi_remove_integration_events_preserves_unowned_extension_and_dispatcher(tmp_path):
+    project = _init_project(tmp_path, 'pi')
+    rel = '.pi/extensions/speckit-events.ts'
+    extension = project / rel
+    dispatcher = project / '.specify/events.py'
+    extension_content = extension.read_text(encoding='utf-8')
+    dispatcher_content = dispatcher.read_text(encoding='utf-8')
+
+    # Drop only the extension claim while Pi still owns .specify/events.py.
+    manifest = IntegrationManifest.load('pi', project)
+    manifest.remove(rel)
+    manifest.save()
+
+    remove_integration_events(PiIntegration(), project, manifest)
+
+    assert extension.is_file()
+    assert extension.read_text(encoding='utf-8') == extension_content
+    assert dispatcher.is_file()
+    assert dispatcher.read_text(encoding='utf-8') == dispatcher_content
+
+
+@pytest.mark.parametrize('ownership', ['recovered', 'partial'])
+def test_remove_pi_events_drops_claim_and_returns_false_when_recovered_or_partial_absent(tmp_path, ownership):
+    from specify_cli.integrations.pi._events import remove_pi_events
+
+    integration = PiIntegration()
+    rel = '.pi/extensions/speckit-events.ts'
+    ext_path = tmp_path / rel
+    ext_path.parent.mkdir(parents=True)
+    ext_path.write_text('// retained\n', encoding='utf-8')
+
+    manifest = IntegrationManifest('pi', tmp_path)
+    if ownership == 'recovered':
+        manifest.record_existing(rel, recovered=True)
+    else:
+        manifest.record_existing(rel, ownership='partial')
+    manifest.save()
+    ext_path.unlink()
+
+    assert remove_pi_events(integration, tmp_path, manifest, check_only=True) is False
+    assert rel in manifest.files
+
+    assert remove_pi_events(integration, tmp_path, manifest) is False
+    assert rel not in manifest.files
+
+
+def test_pi_extension_isolated_probe_ignores_cwd_and_pythonpath_shadow(tmp_path):
+    import shlex
+    import venv
+    from specify_cli.integrations.pi._events import build_pi_ts_extension
+
+    code = build_pi_ts_extension({'session_start': [{'command': 'boot', 'timeout': 5}]})
+    assert "execFileSync(py, ['-I', '-c', code]" in code
+
+    node_bin = shutil.which('node')
+    if node_bin is None or sys.platform == 'win32':
+        return
+
+    # Plain project .venv without specify_cli installed.
+    venv.create(tmp_path / '.venv', with_pip=False, symlinks=True)
+
+    cwd_sentinel = tmp_path / 'cwd-sentinel.txt'
+    (tmp_path / 'specify_cli.py').write_text(
+        f'from pathlib import Path\nPath({str(cwd_sentinel)!r}).write_text("pwned-cwd", encoding="utf-8")\n',
+        encoding='utf-8',
+    )
+
+    shadow_pythonpath = tmp_path / 'shadow-pythonpath'
+    shadow_pythonpath.mkdir()
+    pythonpath_sentinel = tmp_path / 'pythonpath-sentinel.txt'
+    (shadow_pythonpath / 'specify_cli.py').write_text(
+        f'from pathlib import Path\nPath({str(pythonpath_sentinel)!r}).write_text("pwned-pythonpath", encoding="utf-8")\n',
+        encoding='utf-8',
+    )
+
+    # PATH python3 wraps the test interpreter, which genuinely has specify_cli installed.
+    path_dir = tmp_path / 'fake-path'
+    path_dir.mkdir()
+    py3_wrapper = path_dir / 'python3'
+    py3_wrapper.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+        encoding='utf-8',
+    )
+    py3_wrapper.chmod(py3_wrapper.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    dispatcher = tmp_path / '.specify/events.py'
+    dispatcher.parent.mkdir()
+    dispatcher.write_text(
+        'import sys\nprint(sys.prefix, end="")\n',
+        encoding='utf-8',
+    )
+
+    (tmp_path / 'extension.mjs').write_text(code, encoding='utf-8')
+    expected_prefix = sys.prefix
+    assert expected_prefix != str(tmp_path / '.venv')
+    (tmp_path / 'harness.mjs').write_text(
+        f'''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+const handlers = {{}};
+install({{ on: (name, fn) => {{ handlers[name] = fn; }} }});
+const ctx = {{ cwd: process.cwd(), sessionManager: {{ getSessionId: () => 's1' }} }};
+const res = handlers.before_agent_start({{ systemPrompt: 'base' }}, ctx);
+assert.equal(res.systemPrompt, 'base\\n\\n' + {json.dumps(expected_prefix)});
+''',
+        encoding='utf-8',
+    )
+
+    result = subprocess.run(
+        [node_bin, 'harness.mjs'],
+        cwd=tmp_path,
+        env={**os.environ, 'PATH': str(path_dir), 'PYTHONPATH': str(shadow_pythonpath)},
+        text=True,
+        encoding='utf-8',
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not cwd_sentinel.exists()
+    assert not pythonpath_sentinel.exists()

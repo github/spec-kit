@@ -58,7 +58,7 @@ const interpreterCache = new Map();
 
 function canRun(py, code) {
   try {
-    execFileSync(py, ['-c', code], {
+    execFileSync(py, ['-I', '-c', code], {
       stdio: ['ignore', 'ignore', 'ignore'],
       timeout: 10000,
     });
@@ -258,13 +258,14 @@ def remove_pi_events(
 ) -> bool:
     """Validate or remove an owned Pi event extension, preserving modified or unowned files.
 
-    Returns ``True`` when an existing owned extension is preserved because it is
-    unreadable or modified on disk (and neither ``check_only`` nor ``force`` is set).
+    Returns ``True`` when an existing extension is preserved on disk (unowned,
+    recovered, partial, unreadable, or modified, outside ``check_only``).
     """
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
         return False
     rel = Path(config_file).as_posix()
+    event_path = project_root / rel
 
     if manifest is not None and rel in manifest.files:
         owner: IntegrationManifest | None = manifest
@@ -272,7 +273,7 @@ def remove_pi_events(
         try:
             owner = IntegrationManifest.load(integration.key, project_root)
         except FileNotFoundError:
-            return False
+            owner = None
         except (OSError, ValueError) as exc:
             if not check_only:
                 logger.warning(
@@ -280,7 +281,7 @@ def remove_pi_events(
                     integration.key,
                     exc,
                 )
-            return False
+            return not check_only and event_path.exists()
 
     if (
         owner is None
@@ -288,9 +289,10 @@ def remove_pi_events(
         or owner.is_recovered(rel)
         or owner.ownership_modes.get(rel) == "partial"
     ):
-        return False
+        if not check_only and manifest is not None and rel in manifest.files:
+            manifest.remove(rel)
+        return not check_only and event_path.exists()
 
-    event_path = project_root / rel
     if event_path.exists():
         _ensure_safe_destination(event_path, project_root)
         if check_only:
