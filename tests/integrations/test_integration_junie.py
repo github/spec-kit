@@ -1261,6 +1261,47 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         assert time.monotonic() - t0 < 2.0
 
     @pytest.mark.parametrize(
+        "destination",
+        ["<scripts/my speckit.git.commit.sh>", "scripts/speckit.git.commit.sh"],
+    )
+    @pytest.mark.parametrize(
+        "link",
+        [
+            "[Run](\n{}\n)",
+            "[Run](\n  {}\n)",
+            "[Run]({}\n)",
+            "[Run](\n{})",
+            '[Run](\n{}\n "title")',
+            "> - [Run](\n>   {}\n>   )",
+            "[run]:\n  {}",
+            "> [run]:\n>   {}",
+            "1. [run]:\n   {}",
+        ],
+    )
+    def test_multiline_markdown_link_destinations(self, destination, link):
+        link = link.format(destination)
+        assert hyphenate_command_refs(f"{link}\nRun speckit.plan\n") == (
+            f"{link}\nRun speckit-plan\n"
+        )
+
+    @pytest.mark.parametrize(
+        "prefix",
+        ["[run]:\n\n", "[run]:\nRun ", "[Run](\n"],
+    )
+    def test_multiline_markdown_link_context_does_not_leak(self, prefix):
+        assert hyphenate_command_refs(
+            f"{prefix}<scripts/my speckit.git.commit.sh>\nRun speckit.plan"
+        ) == (
+            f"{prefix}<scripts/my speckit-git-commit-sh>\nRun speckit-plan"
+        )
+
+    def test_multiline_markdown_links_still_rewrite_prose(self):
+        assert hyphenate_command_refs("[run]:\n  speckit.plan") == "[run]:\n  speckit-plan"
+        assert hyphenate_command_refs(
+            '[Run speckit.plan](\n <scripts/my speckit.git.commit.sh> "Use speckit.plan"\n)'
+        ) == '[Run speckit-plan](\n <scripts/my speckit.git.commit.sh> "Use speckit-plan"\n)'
+
+    @pytest.mark.parametrize(
         ("source_id", "extension_id", "expected_script_dir"),
         [
             ("git", "git", ".specify/extensions/git/scripts"),

@@ -254,17 +254,25 @@ def _has_ref_link_prefix(line: str) -> bool:
 
 
 def _find_markdown_angle_link_dest_end(
-    line: str, lt_idx: int, last_rparen: int, has_ref_prefix: bool
+    line: str,
+    lt_idx: int,
+    last_rparen: int,
+    has_ref_prefix: bool,
+    *,
+    continuation: str = "",
+    closes_next_line: bool = False,
 ) -> int:
     """Return closing ``>`` index for a Markdown ``<...>`` directory path destination, else ``-1``."""
     n = len(line)
-    if lt_idx <= 0 or line[lt_idx] != "<":
+    if lt_idx < 0 or line[lt_idx] != "<":
         return -1
 
     k = lt_idx - 1
     while k >= 0 and line[k] in " \t":
         k -= 1
-    if k >= 1 and line[k] == "(" and line[k - 1] == "]" and not _is_escaped(line, k - 1):
+    if continuation:
+        is_inline = continuation == "("
+    elif k >= 1 and line[k] == "(" and line[k - 1] == "]" and not _is_escaped(line, k - 1):
         is_inline = True
     elif (
         k >= 2
@@ -300,14 +308,19 @@ def _find_markdown_angle_link_dest_end(
     if is_inline:
         if tail < n and (line[tail] == ")" or (line[tail] in "\"'(" and tail < last_rparen)):
             return j
+        if closes_next_line and (tail == n or line[tail] in "\r\n\"'("):
+            return j
         return -1
     if tail == n or line[tail] in "\r\n\"'(":
         return j
     return -1
 
 
-def _hyphenate_line(line: str) -> str:
-    """Stream-normalize dotted ``speckit.*`` refs on one line with O(1) extra memory."""
+_MARKDOWN_CONTINUATION_PREFIX = re.compile(r"[ \t]*(?:>[ \t]*)*")
+
+
+def _hyphenate_line(line: str, previous_line: str = "", next_line: str = "") -> str:
+    """Normalize dotted refs on one line using adjacent Markdown destination context."""
     if "speckit." not in line:
         return line
 
@@ -329,6 +342,26 @@ def _hyphenate_line(line: str) -> str:
     last_closed_escaped_space_end = -1
     last_rparen = -2
     ref_link_prefix: bool | None = None
+    continued_angle = -1
+    continuation = ""
+    closes_next_line = False
+    if "<" in line:
+        # List continuations use indentation, while blockquotes may repeat `>`.
+        start = _MARKDOWN_CONTINUATION_PREFIX.match(line).end()
+        if line.startswith("<", start):
+            previous = previous_line.rstrip(" \t\r\n")
+            if (
+                previous.endswith(("](", "]:"))
+                and not _is_escaped(previous, len(previous) - 2)
+                and (previous.endswith("](") or _has_ref_link_prefix(previous))
+            ):
+                continued_angle = start
+                continuation = previous[-1]
+        next_start = _MARKDOWN_CONTINUATION_PREFIX.match(next_line).end()
+        closes_next_line = next_line.startswith(")", next_start) or (
+            next_line.startswith(('"', "'", "("), next_start)
+            and next_line.rfind(")") > next_start
+        )
 
     def emit_replacement(start: int, end: int, replacement: str) -> None:
         nonlocal out, last_emitted
@@ -348,7 +381,12 @@ def _hyphenate_line(line: str) -> str:
             if ref_link_prefix is None:
                 ref_link_prefix = _has_ref_link_prefix(line)
             angle_end = _find_markdown_angle_link_dest_end(
-                line, i, last_rparen, ref_link_prefix
+                line,
+                i,
+                last_rparen,
+                ref_link_prefix,
+                continuation=continuation if i == continued_angle else "",
+                closes_next_line=closes_next_line,
             )
             if angle_end >= 0:
                 last_sep = -1
@@ -521,8 +559,8 @@ def _hyphenate_line(line: str) -> str:
 def hyphenate_command_refs(text: str) -> str:
     """Hyphenate dotted ``speckit.*`` command references in *text*.
 
-    Streams line-by-line with O(1) extra state per line. Explicit path syntax
-    (tokens directly adjacent to ``/`` or ``\\``, including Windows drive
+    Streams line-by-line with bounded adjacent-line context for Markdown links.
+    Explicit path syntax (tokens directly adjacent to ``/`` or ``\\``, including Windows drive
     roots, ``%VAR%`` directories, dotted ancestor directories, bracketed
     directory components, shell paths with ``\\ `` escaped spaces, and
     angle-bracket Markdown link path destinations) keeps its dots, while bare,
@@ -536,13 +574,18 @@ def hyphenate_command_refs(text: str) -> str:
     pos = 0
     out: list[str] | None = None
     last_emitted = 0
+    previous_line = ""
 
     while pos < n:
         nl = text.find("\n", pos)
         line_end = n if nl < 0 else nl + 1
         line = text[pos:line_end]
         if "speckit." in line:
-            normalized = _hyphenate_line(line)
+            next_line = ""
+            if "<" in line:
+                next_nl = text.find("\n", line_end)
+                next_line = text[line_end:n if next_nl < 0 else next_nl + 1]
+            normalized = _hyphenate_line(line, previous_line, next_line)
             if normalized != line:
                 if out is None:
                     out = []
@@ -550,6 +593,7 @@ def hyphenate_command_refs(text: str) -> str:
                     out.append(text[last_emitted:pos])
                 out.append(normalized)
                 last_emitted = line_end
+        previous_line = line
         pos = line_end
 
     if out is None:
