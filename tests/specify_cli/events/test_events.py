@@ -4172,6 +4172,104 @@ class TestInstallWarnsOnFormatHookInterpreter:
         assert "OpenCode" in err
         assert "'python'" in err
 
+    def test_opencode_warning_names_installing_spec_kit_in_venv(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # Copilot review 9 on #5714: a fresh venv cannot fix OpenCode —
+        # the plugin only selects a venv that can import specify_cli —
+        # so the remedy must name installing Spec Kit into the venv,
+        # not just creating one.
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "OpenCode" in err
+        assert "create a project .venv with Spec Kit installed" in err
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX execute-bit semantics do not apply on native Windows",
+    )
+    def test_copilot_no_warning_when_venv_unrunnable_but_python3_on_path(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # Copilot review 9 on #5714: the host check fired its generic
+        # warning for Copilot when the venv interpreter could not run,
+        # even though the bash hook embeds bare python3, which is on
+        # PATH here. Copilot's own check is the one that decides.
+        venv_python = self._make_venv_python(tmp_path)
+        os.chmod(venv_python, 0o644)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            _shutil,
+            "which",
+            lambda name: "/usr/bin/python3" if name == "python3" else None,
+        )
+        self._install(CopilotIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX execute-bit semantics do not apply on native Windows",
+    )
+    def test_opencode_no_warning_when_venv_unrunnable_but_python3_on_path(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # Copilot review 9 on #5714: same false warning for OpenCode —
+        # the plugin falls back to the PATH name when the venv cannot
+        # import specify_cli, so working PATH python3 means no warning.
+        venv_python = self._make_venv_python(tmp_path)
+        os.chmod(venv_python, 0o644)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            _shutil,
+            "which",
+            lambda name: "/usr/bin/python3" if name == "python3" else None,
+        )
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    def test_copilot_warns_copilot_not_host_when_no_python_on_path(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # Copilot review 9 on #5714: with no venv and no PATH Python,
+        # the host check used to print its generic warning, whose
+        # .venv remedy cannot fix Copilot's bare-name hooks. The
+        # Copilot warning is the one that must fire.
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(CopilotIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "Copilot" in err
+        assert "'python3'" in err
+        assert ".venv" not in err
+
+    def test_opencode_warns_opencode_not_host_when_no_python_on_path(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # Copilot review 9 on #5714: same routing for OpenCode — its
+        # own warning names the interpreter and the remedy that
+        # actually fixes it, instead of the host check's generic text.
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "OpenCode" in err
+        assert "'python3'" in err
+
     def test_venv_interpreter_imports_specify_cli(self, tmp_path, monkeypatch):
         import sys as _sys
 
@@ -4224,8 +4322,6 @@ class TestInstallWarnsOnFormatHookInterpreter:
         assert _venv_interpreter_imports_specify_cli(tmp_path) is True
 
     def test_venv_interpreter_tries_both_candidates(self, tmp_path, monkeypatch):
-        import sys as _sys
-
         from specify_cli.events import _venv_interpreter_imports_specify_cli
 
         # Both candidates exist: the POSIX one has no static evidence
@@ -4237,7 +4333,6 @@ class TestInstallWarnsOnFormatHookInterpreter:
         scripts_python.parent.mkdir(parents=True, exist_ok=True)
         scripts_python.write_text("", encoding="utf-8")
         os.chmod(scripts_python, 0o755)
-        version = _sys.version_info
         site_packages = tmp_path / ".venv" / "Lib" / "site-packages"
         site_packages.mkdir(parents=True)
         pkg = site_packages / "specify_cli"

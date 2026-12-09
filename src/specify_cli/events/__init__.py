@@ -1467,8 +1467,8 @@ def _warn_if_format_interpreter_missing(
                 f"and falls back to {name!r}, which could not be resolved on "
                 f"this machine, so the event hooks installed for opencode "
                 f"may fail silently. Put a Python interpreter on PATH, or "
-                f"create a project .venv and rerun "
-                f"`specify integration upgrade opencode`.",
+                f"create a project .venv with Spec Kit installed in it and "
+                f"rerun `specify integration upgrade opencode`.",
                 file=sys.stderr,
             )
 
@@ -1483,8 +1483,19 @@ def _warn_if_hook_interpreter_missing(
     Windows). It names the interpreter and the remedy so the failure
     does not stay silent until the agent's hook runner drops it. Formats
     whose hooks embed a different interpreter than the host-resolved one
-    (Copilot, OpenCode) get their own check below (#5714).
+    (Copilot, OpenCode) never reach this check: they are routed to their
+    own check first, whose warning names the remedy that actually fixes
+    them (#5714).
     """
+    # Copilot and OpenCode hooks do not use the host-resolved interpreter
+    # (Copilot embeds a bare per-target name; OpenCode resolves its
+    # interpreter at plugin load), so the host warning is a false warning
+    # for them — including its .venv remedy, which cannot fix either
+    # format's hooks — whenever the host interpreter is unusable or only
+    # an ephemeral absolute fallback exists (Copilot review 9 on #5714).
+    if getattr(integration, "events_format", None) in ("copilot-json", "ts-plugin"):
+        _warn_if_format_interpreter_missing(integration, project_root)
+        return
     interpreter = _resolve_interpreter(project_root)
     if hook_interpreter_available(interpreter, project_root):
         # ``resolve_python_interpreter`` falls back to the running
@@ -1501,11 +1512,6 @@ def _warn_if_hook_interpreter_missing(
             and not hook_interpreter_available("python3", project_root)
             and not hook_interpreter_available("python", project_root)
         ):
-            # The host-resolved interpreter is genuinely available, but
-            # Copilot and OpenCode hooks use a different interpreter than
-            # the host-resolved one; check the one that format actually
-            # runs before staying silent.
-            _warn_if_format_interpreter_missing(integration, project_root)
             return
     print(
         f"⚠️  Hook interpreter {interpreter!r} could not be resolved on "
