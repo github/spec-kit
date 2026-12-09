@@ -11,11 +11,13 @@ import pytest
 from specify_cli.events import (
     ADDITIONAL_CONTEXT_HANDLER,
     EVENTS_DISPATCHER_REL,
+    EventRefreshError,
     InstalledEventHandler,
     context_delivery_error,
     install_integration_events,
     preflight_event_cleanup,
     preflight_integration_events,
+    refresh_integration_events,
     remove_integration_events,
     resolve_events,
 )
@@ -54,6 +56,7 @@ class _CustomEventsIntegration(IntegrationBase):
         self.install_calls: list[tuple[Path, IntegrationManifest, dict[str, Any], bool]] = []
         self.remove_calls: list[tuple[Path, IntegrationManifest | None, bool, bool]] = []
         self.preflight_error: Exception | None = None
+        self.preserve_on_remove: bool = False
         self.installed_handlers_result: dict[str, list[InstalledEventHandler]] | None = None
 
     def preflight_custom_events(
@@ -89,14 +92,19 @@ class _CustomEventsIntegration(IntegrationBase):
         *,
         force: bool = False,
         check_only: bool = False,
-    ) -> None:
+    ) -> bool:
         self.remove_calls.append((project_root, manifest, force, check_only))
+        if self.preserve_on_remove and not force:
+            if not check_only and manifest is not None:
+                manifest.remove(self.events_config_file)
+            return True
         if check_only:
-            return
+            return False
         target = project_root / self.events_config_file
         target.unlink(missing_ok=True)
         if manifest is not None:
             manifest.remove(self.events_config_file)
+        return False
 
     def installed_event_handlers(
         self, project_root: Path
@@ -296,3 +304,120 @@ def test_helper_preflight_wrappers_forward_force(tmp_path, monkeypatch):
 
     _preflight_cleanup_or_exit(integration, tmp_path, manifest, "uninstall", force=True)
     assert integration.remove_calls == [(tmp_path, manifest, True, True)]
+
+
+def test_install_integration_events_runs_custom_preflight_before_writing_dispatcher(tmp_path):
+    integration = _CustomEventsIntegration()
+    integration.preflight_error = ValueError("custom event file was modified")
+    manifest = IntegrationManifest(integration.key, tmp_path, version="test")
+
+    dispatcher = tmp_path / EVENTS_DISPATCHER_REL
+    dispatcher.parent.mkdir(parents=True, exist_ok=True)
+    sentinel = "# pre-existing dispatcher sentinel\n"
+    dispatcher.write_text(sentinel, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="custom event file was modified"):
+        install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.custom.boot"}]},
+            force=False,
+        )
+
+    assert dispatcher.read_text(encoding="utf-8") == sentinel
+    assert integration.install_calls == []
+    assert EVENTS_DISPATCHER_REL not in manifest.files
+
+
+def test_refresh_integration_events_does_not_overwrite_dispatcher_when_custom_preflight_fails(
+    tmp_path, monkeypatch
+):
+    integration = _CustomEventsIntegration()
+    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    _write_integration_state(tmp_path, integration.key)
+    manifest = IntegrationManifest(integration.key, tmp_path, version="test")
+    install_integration_events(
+        integration,
+        tmp_path,
+        manifest,
+        {"session_start": [{"command": "speckit.custom.boot"}]},
+    )
+    manifest.save()
+
+    dispatcher = tmp_path / EVENTS_DISPATCHER_REL
+    sentinel = "# modified dispatcher sentinel\n"
+    dispatcher.write_text(sentinel, encoding="utf-8")
+
+    integration.install_calls.clear()
+    integration.preflight_calls.clear()
+    integration.preflight_error = ValueError("custom event file was modified")
+
+    with pytest.raises(EventRefreshError, match="custom event file was modified"):
+        refresh_integration_events(tmp_path)
+
+    assert dispatcher.read_text(encoding="utf-8") == sentinel
+    assert len(integration.preflight_calls) == 1
+    assert integration.install_calls == []
+
+
+def test_teardown_preserves_dispatcher_when_custom_remove_preserves_hook_file(
+    tmp_path, monkeypatch
+):
+    integration = _CustomEventsIntegration()
+    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    _write_integration_state(tmp_path, integration.key)
+    manifest = IntegrationManifest(integration.key, tmp_path, version="test")
+    install_integration_events(
+        integration,
+        tmp_path,
+        manifest,
+        {"session_start": [{"command": "speckit.custom.boot"}]},
+    )
+    manifest.save()
+
+    dispatcher = tmp_path / EVENTS_DISPATCHER_REL
+    custom_file = tmp_path / integration.events_config_file
+    assert dispatcher.is_file()
+    assert custom_file.is_file()
+    assert EVENTS_DISPATCHER_REL in manifest.files
+
+    integration.preserve_on_remove = True
+    integration.teardown(tmp_path, manifest, force=False)
+
+    assert EVENTS_DISPATCHER_REL not in manifest.files
+    assert dispatcher.is_file()
+    assert custom_file.is_file()
+
+
+def test_empty_install_preserves_dispatcher_when_custom_remove_preserves_hook_file(
+    tmp_path, monkeypatch
+):
+    integration = _CustomEventsIntegration()
+    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    _write_integration_state(tmp_path, integration.key)
+    manifest = IntegrationManifest(integration.key, tmp_path, version="test")
+    install_integration_events(
+        integration,
+        tmp_path,
+        manifest,
+        {"session_start": [{"command": "speckit.custom.boot"}]},
+    )
+    manifest.save()
+
+    dispatcher = tmp_path / EVENTS_DISPATCHER_REL
+    custom_file = tmp_path / integration.events_config_file
+    assert dispatcher.is_file()
+    assert custom_file.is_file()
+    assert EVENTS_DISPATCHER_REL in manifest.files
+
+    integration.preserve_on_remove = True
+    created = install_integration_events(integration, tmp_path, manifest, {}, force=False)
+    assert created == []
+    assert EVENTS_DISPATCHER_REL not in manifest.files
+    assert dispatcher.is_file()
+
+    # Subsequent manifest.uninstall must not delete the preserved dispatcher either.
+    manifest.uninstall(tmp_path, force=False)
+    assert dispatcher.is_file()
+    assert custom_file.is_file()

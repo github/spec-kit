@@ -1641,6 +1641,27 @@ def _filter_supported_events(
     return filtered
 
 
+def _preflight_filtered_events(
+    integration: IntegrationBase,
+    project_root: Path,
+    filtered: ResolvedEvents,
+    *,
+    force: bool = False,
+) -> None:
+    """Validate event install destinations and custom preflight hooks."""
+    _ensure_safe_destination(project_root / EVENTS_DISPATCHER_REL, project_root)
+    config_file = getattr(integration, "events_config_file", None)
+    if config_file:
+        _ensure_safe_destination(project_root / config_file, project_root)
+    fmt = getattr(integration, "events_format", None)
+    if fmt == "ts-plugin":
+        _ensure_safe_destination(project_root / ".opencode/plugin/speckit-events.ts", project_root)
+    elif fmt == "custom":
+        preflight_custom = getattr(integration, "preflight_custom_events", None)
+        if callable(preflight_custom):
+            preflight_custom(project_root, filtered, force=force)
+
+
 def preflight_integration_events(
     integration: IntegrationBase,
     project_root: Path,
@@ -1655,17 +1676,7 @@ def preflight_integration_events(
     filtered = _filter_supported_events(integration, events)
     _validate_unique_context_handler(filtered)
     if filtered:
-        _ensure_safe_destination(project_root / EVENTS_DISPATCHER_REL, project_root)
-        config_file = getattr(integration, "events_config_file", None)
-        if config_file:
-            _ensure_safe_destination(project_root / config_file, project_root)
-        fmt = getattr(integration, "events_format", None)
-        if fmt == "ts-plugin":
-            _ensure_safe_destination(project_root / ".opencode/plugin/speckit-events.ts", project_root)
-        elif fmt == "custom":
-            preflight_custom = getattr(integration, "preflight_custom_events", None)
-            if callable(preflight_custom):
-                preflight_custom(project_root, filtered, force=force)
+        _preflight_filtered_events(integration, project_root, filtered, force=force)
     else:
         preflight_event_cleanup(integration, project_root, force=force)
     return events
@@ -1714,8 +1725,17 @@ def preflight_event_cleanup(
     force: bool = False,
 ) -> None:
     """Validate event cleanup destinations before mutating any files."""
-    _remove_native_event_hooks(integration, project_root, manifest, force=force, check_only=True)
-    _cleanup_shared_dispatcher(integration, project_root, manifest, force=force, check_only=True)
+    preserved = _remove_native_event_hooks(
+        integration, project_root, manifest, force=force, check_only=True
+    )
+    _cleanup_shared_dispatcher(
+        integration,
+        project_root,
+        manifest,
+        force=force,
+        check_only=True,
+        preserve_dispatcher=preserved,
+    )
     if include_plugin:
         _cleanup_opencode_plugin(integration, project_root, manifest, check_only=True)
 
@@ -1749,9 +1769,13 @@ def install_integration_events(
     # new manifest no longer claims it and stale cleanup excludes it).
     if not filtered:
         preflight_event_cleanup(integration, project_root, manifest, force=force)
-        _remove_native_event_hooks(integration, project_root, manifest, force=force)
-        _cleanup_shared_dispatcher(integration, project_root, manifest, force=force)
+        preserved = _remove_native_event_hooks(integration, project_root, manifest, force=force)
+        _cleanup_shared_dispatcher(
+            integration, project_root, manifest, force=force, preserve_dispatcher=preserved
+        )
         return []
+
+    _preflight_filtered_events(integration, project_root, filtered, force=force)
 
     created: list[Path] = []
 
@@ -2027,29 +2051,31 @@ def _remove_native_event_hooks(
     *,
     force: bool = False,
     check_only: bool = False,
-) -> None:
+) -> bool:
     """Remove Specify-authored hooks from *this* integration's native config.
 
     Used both by full teardown and by the empty-resolved-map install path (#3).
     Does NOT touch the shared dispatcher (another integration may still
     reference it — #10).
+
+    Returns ``True`` when a native/custom event hook file was preserved on
+    disk so callers keep the shared dispatcher alive.
     """
     fmt = getattr(integration, "events_format", None)
     if fmt == "custom":
         remove_custom = getattr(integration, "remove_custom_events", None)
         if not callable(remove_custom):
             raise TypeError("custom events integrations must implement remove_custom_events")
-        remove_custom(project_root, manifest, force=force, check_only=check_only)
-        return
+        return bool(remove_custom(project_root, manifest, force=force, check_only=check_only))
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
-        return
+        return False
     config_path = project_root / config_file
     if not config_path.exists():
-        return
+        return False
     _ensure_safe_destination(config_path, project_root)
     if check_only:
-        return
+        return False
     removed = False
     if fmt in ("copilot-json", "json-nested", "json-flat"):
         removed = _remove_json_entries(config_path, project_root=project_root)
@@ -2080,6 +2106,7 @@ def _remove_native_event_hooks(
     # is either gone or contains only user content, so this integration must
     # no longer claim it for teardown purposes.
     manifest.remove(config_file)
+    return False
 
 
 def _other_event_integrations_reference_dispatcher(
@@ -2122,6 +2149,7 @@ def _cleanup_shared_dispatcher(
     *,
     force: bool = False,
     check_only: bool = False,
+    preserve_dispatcher: bool = False,
 ) -> None:
     """Release this integration's claim; delete only its last managed copy."""
     from ..integrations.manifest import IntegrationManifest
@@ -2152,7 +2180,7 @@ def _cleanup_shared_dispatcher(
     # user-owned copy or a dispatcher still used by another integration.
     if not check_only and manifest is not None and dispatcher_rel in manifest.files:
         manifest.remove(dispatcher_rel)
-    if not expected_hash or recovered or partial:
+    if preserve_dispatcher or not expected_hash or recovered or partial:
         return
     if _other_event_integrations_reference_dispatcher(project_root, integration.key):
         return
@@ -2188,8 +2216,10 @@ def remove_integration_events(
     unowned or recovered copies are always retained.
     """
     preflight_event_cleanup(integration, project_root, manifest, include_plugin=True, force=force)
-    _remove_native_event_hooks(integration, project_root, manifest, force=force)
-    _cleanup_shared_dispatcher(integration, project_root, manifest, force=force)
+    preserved = _remove_native_event_hooks(integration, project_root, manifest, force=force)
+    _cleanup_shared_dispatcher(
+        integration, project_root, manifest, force=force, preserve_dispatcher=preserved
+    )
     _cleanup_opencode_plugin(integration, project_root, manifest)
 
 
