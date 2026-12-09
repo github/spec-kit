@@ -420,17 +420,33 @@ class TestPortableFallbackCommands:
         )
         assert _resolve_interpreter(tmp_path) == ".venv/Scripts/python.exe"
 
-    def test_host_never_hardcodes_ephemeral_sys_executable_when_path_empty(
+    def test_host_preserves_sys_executable_fallback_while_copilot_stays_portable(
         self, tmp_path, monkeypatch
     ):
-        """Under uvx with no system Python on PATH, emit portable default instead of uvx path."""
+        """Single-command integrations fall back to sys.executable on POSIX while Copilot stays portable."""
         monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
         monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
         monkeypatch.setattr(
             "specify_cli.events.sys.executable",
             "/tmp/uv-ephemeral/archive-v0/abc/bin/python",
         )
-        assert _resolve_interpreter(tmp_path) == "python3"
+        assert _resolve_interpreter(tmp_path) == "/tmp/uv-ephemeral/archive-v0/abc/bin/python"
+        claude_cmd = _dispatcher_command(
+            ClaudeIntegration(), tmp_path, "speckit.boot", "session_start", target_os="host"
+        )
+        assert claude_cmd.startswith("/tmp/uv-ephemeral/archive-v0/abc/bin/python ")
+
+        copilot_posix = _dispatcher_command(
+            CopilotIntegration(), tmp_path, "speckit.boot", "session_start", target_os="posix"
+        )
+        assert "/tmp/uv-ephemeral" not in copilot_posix
+        assert "python3" in copilot_posix
+
+        copilot_win = _dispatcher_command(
+            CopilotIntegration(), tmp_path, "speckit.boot", "session_start", target_os="windows"
+        )
+        assert "/tmp/uv-ephemeral" not in copilot_win
+        assert "Get-Command 'python'" in copilot_win
 
     def test_opencode_ts_plugin_includes_py_launcher_and_posix_fallbacks(
         self, tmp_path
@@ -660,6 +676,7 @@ class TestInstallAndRefreshInterpreterWarnings:
     ):
         monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
         monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+        monkeypatch.setattr("specify_cli.events.sys.executable", "")
 
         integration = integration_cls()
         manifest = IntegrationManifest(integration.key, tmp_path)
@@ -1331,6 +1348,31 @@ class TestSecurityAndCrossPlatformEdgeCases:
         assert fallback_ok.verified is True
         assert fallback_ok.interpreter == "python3"
         assert fallback_ok.resolution_kind == "path"
+
+    def test_collect_vibe_hooks_ignores_non_string_hook_type_without_typeerror(
+        self, tmp_path, monkeypatch
+    ):
+        """Non-string Vibe hook `type` values do not raise TypeError during inspection."""
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: "/usr/bin/python3" if name == "python3" else None,
+        )
+        (tmp_path / ".specify").mkdir(parents=True)
+        (tmp_path / ".specify" / "events.py").write_text("", encoding="utf-8")
+        vibe_cfg = tmp_path / ".vibe" / "hooks.toml"
+        vibe_cfg.parent.mkdir(parents=True)
+        vibe_cfg.write_text(
+            "[[hooks]]\n"
+            'type = ["PreToolUse"]\n'
+            'command = "python3 .specify/events.py speckit.guard pre_tool_use 60"\n'
+            "speckit_marker = true\n",
+            encoding="utf-8",
+        )
+
+        assert has_installed_integration_events(VibeIntegration(), tmp_path) is False
+        status = check_integration_hook_interpreter(VibeIntegration(), tmp_path)
+        assert status.available is True
 
     def test_windows_portable_chain_enumerates_all_path_entries_after_store_alias(
         self, tmp_path, monkeypatch

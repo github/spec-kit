@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,7 @@ def event_check(
     """Verify that generated event hooks can resolve a runnable Python interpreter."""
     from .._project import (
         ProjectResolutionError,
-        _resolve_init_dir_override,
+        _resolve_init_dir_override_unrendered,
         preflight_project_policy,
         render_project_error,
     )
@@ -40,11 +41,25 @@ def event_check(
     )
 
     try:
-        project_root = _resolve_init_dir_override()
+        project_root = _resolve_init_dir_override_unrendered()
         if project_root is None:
             project_root = Path.cwd()
             preflight_project_policy(project_root)
     except ProjectResolutionError as exc:
+        if json_output:
+            raw_init_dir = os.environ.get("SPECIFY_INIT_DIR", "")
+            typer.echo(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "project_root": raw_init_dir or str(Path.cwd()),
+                        "error": str(exc),
+                        "integrations": [],
+                    },
+                    indent=2,
+                )
+            )
+            raise typer.Exit(code=1) from None
         render_project_error(exc)
 
     try:

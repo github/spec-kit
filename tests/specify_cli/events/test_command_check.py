@@ -331,3 +331,23 @@ def test_event_check_skips_non_list_toml_hooks_value(tmp_path, monkeypatch):
     payload = json.loads(res.output)
     assert payload["ok"] is True
     assert payload["integrations"][0]["hooks_installed"] is False
+
+
+def test_event_check_json_handles_invalid_specify_init_dir(tmp_path, monkeypatch):
+    """Invalid SPECIFY_INIT_DIR emits structured JSON on stdout with --json and stderr otherwise."""
+    monkeypatch.chdir(tmp_path)
+    missing_dir = tmp_path / "does-not-exist"
+    monkeypatch.setenv("SPECIFY_INIT_DIR", str(missing_dir))
+
+    json_res = CliRunner().invoke(app, ["event", "check", "--json"])
+    assert json_res.exit_code == 1
+    assert json_res.stderr == ""
+    payload = json.loads(json_res.stdout)
+    assert payload["ok"] is False
+    assert payload["project_root"] == str(missing_dir)
+    assert payload["integrations"] == []
+    assert "SPECIFY_INIT_DIR" in payload["error"]
+
+    human_res = CliRunner().invoke(app, ["event", "check"])
+    assert human_res.exit_code == 1
+    assert "SPECIFY_INIT_DIR" in human_res.stderr

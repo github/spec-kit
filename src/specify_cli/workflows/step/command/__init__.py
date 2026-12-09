@@ -30,8 +30,8 @@ from specify_cli.workflows.step._dispatch_settings import (
     resolve_dispatch_settings,
 )
 from specify_cli.workflows.step._hook_preflight import (
-    check_step_hook_interpreter,
     hook_preflight_failure,
+    run_step_hook_preflight,
 )
 
 _DEFAULT_CAPTURE_TIMEOUT = 600
@@ -390,7 +390,7 @@ class CommandStep(StepBase):
                     f"'capture: true'."
                 )
 
-        check_step_hook_interpreter(step_config, impl, project_root)
+        run_step_hook_preflight("Command", step_config, impl, project_root)
 
         try:
             return impl.dispatch_command(

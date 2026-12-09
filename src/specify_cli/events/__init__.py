@@ -1746,6 +1746,19 @@ def format_missing_hook_interpreter_message(
     )
 
 
+def format_unverified_hook_interpreter_message(
+    status: HookInterpreterStatus,
+    integration_key: str,
+) -> str:
+    """Build an actionable message for an unverified project-local hook interpreter."""
+    return (
+        f"Hook interpreter '{status.interpreter}' for '{integration_key}' "
+        "is unverified (project-local binaries are not executed without explicit consent); "
+        "install Python 3 on PATH or verify the project .venv with "
+        f"'specify event check --integration {integration_key}'."
+    )
+
+
 def _check_chain_candidate(
     candidate: str,
     project_root: Path | None,
@@ -2267,14 +2280,21 @@ def _collect_installed_hook_commands(
         hooks_list = data.get("hooks", [])
         if not isinstance(hooks_list, list):
             return []
-        return [
-            item["command"]
-            for item in hooks_list
-            if isinstance(item, dict)
-            and item.get("speckit_marker") is True
-            and isinstance(item.get("command"), str)
-            and (recognized_events is None or item.get("type") in recognized_events)
-        ]
+        commands = []
+        for item in hooks_list:
+            if (
+                not isinstance(item, dict)
+                or item.get("speckit_marker") is not True
+                or not isinstance(item.get("command"), str)
+            ):
+                continue
+            hook_type = item.get("type")
+            if recognized_events is not None and (
+                not isinstance(hook_type, str) or hook_type not in recognized_events
+            ):
+                continue
+            commands.append(item["command"])
+        return commands
 
     return []
 
@@ -2504,12 +2524,16 @@ def preflight_hook_interpreter(
     When *required* is ``False`` (the default), runs only if *integration* has
     active Specify event hooks installed in *project_root*. When *required* is
     ``True`` (for workflow steps that explicitly depend on hook-delivered
-    behavior such as ``additional_context``), always validates the hook
-    interpreter for an event-capable integration.
+    behavior such as ``additional_context``), validates and verifies the hook
+    interpreter for an event-capable integration without executing untrusted
+    project binaries unless *allow_probe_untrusted* is explicitly True.
 
     Raises :class:`HookInterpreterError` with an actionable message if the
-    interpreter cannot be resolved.
+    interpreter cannot be resolved or (when *required* is ``True``) cannot be
+    verified.
     """
+    from ..integrations.base import IntegrationBase
+
     if not integration.supports_events():
         return None
     if not required and not has_installed_integration_events(integration, project_root):
@@ -2519,12 +2543,62 @@ def preflight_hook_interpreter(
         project_root,
         allow_probe_untrusted=allow_probe_untrusted,
     )
+    if (
+        required
+        and status.available
+        and not status.verified
+        and status.resolved_path is not None
+        and status.resolution_kind != "venv"
+        and not _is_path_inside_project(status.resolved_path, project_root)
+    ):
+        probe_target = _anchor_probe_executable(status.resolved_path, project_root)
+        probe_fn = (
+            _py_launcher_runs
+            if status.interpreter == _PY_LAUNCHER_SENTINEL
+            else IntegrationBase._interpreter_runs
+        )
+        ok = _invoke_interpreter_probe(probe_fn, probe_target, project_root)
+        if ok:
+            status = HookInterpreterStatus(
+                available=True,
+                interpreter=status.interpreter,
+                resolved_path=status.resolved_path,
+                resolution_kind=status.resolution_kind,
+                tried=status.tried,
+                verified=True,
+            )
+        else:
+            missing_status = HookInterpreterStatus(
+                available=False,
+                interpreter=status.interpreter,
+                resolved_path=None,
+                resolution_kind="missing",
+                tried=status.tried,
+                verified=False,
+            )
+            status = HookInterpreterStatus(
+                available=False,
+                interpreter=missing_status.interpreter,
+                resolved_path=None,
+                resolution_kind="missing",
+                tried=missing_status.tried,
+                message=format_missing_hook_interpreter_message(
+                    missing_status, integration.key
+                ),
+                verified=False,
+            )
     if not status.available:
         message = status.message or format_missing_hook_interpreter_message(
             status, integration.key
         )
         raise HookInterpreterError(
             message, status=status, integration_key=integration.key
+        )
+    if required and not status.verified:
+        raise HookInterpreterError(
+            format_unverified_hook_interpreter_message(status, integration.key),
+            status=status,
+            integration_key=integration.key,
         )
     return status
 
@@ -2629,14 +2703,16 @@ def check_project_event_interpreters(
 
 
 def _resolve_interpreter(project_root: Path) -> str:
-    """Resolve a portable Python interpreter for native hook commands (#16).
+    """Resolve a Python interpreter for single-command native hook configs (#16).
 
     Prefers a project-local ``.venv`` interpreter (relative to *project_root*),
     then a runnable ``python3`` or ``python`` on ``PATH``. On Windows, falls
     back to ``py -3`` when ``python3`` and ``python`` are absent or are
-    Microsoft Store stubs. Avoids embedding a host-specific ``sys.executable``
-    path into generated hook configs so ephemeral environments (such as
-    ``uvx``) surface a diagnostic instead of baking in a transient path.
+    Microsoft Store stubs. When no project venv or ``PATH`` Python is
+    available, preserves ``sys.executable`` (the Python running Specify)
+    before falling back to ``"python"`` / ``"python3"``. Copilot's shared
+    Bash and PowerShell hooks use :func:`_resolve_interpreter_for_target` and
+    portable runtime wrappers instead.
     """
     from ..integrations.base import IntegrationBase
 
@@ -2666,8 +2742,9 @@ def _resolve_interpreter(project_root: Path) -> str:
                 _py_launcher_runs, py_launcher, project_root
             ):
                 return _PY_LAUNCHER_SENTINEL
-        return "python"
-    return "python3"
+    if sys.executable:
+        return sys.executable
+    return "python" if _is_windows() else "python3"
 
 
 def _resolve_interpreter_for_target(target_os: str) -> str:

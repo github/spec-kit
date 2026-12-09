@@ -30,8 +30,8 @@ from specify_cli.workflows.step._dispatch_settings import (
     resolve_dispatch_settings,
 )
 from specify_cli.workflows.step._hook_preflight import (
-    check_step_hook_interpreter,
     hook_preflight_failure,
+    run_step_hook_preflight,
 )
 
 
@@ -334,7 +334,7 @@ class PromptStep(StepBase):
         if fallback_cli_path:
             exec_args = [fallback_cli_path, *exec_args[1:]]
 
-        check_step_hook_interpreter(step_config, impl, project_root)
+        run_step_hook_preflight("Prompt", step_config, impl, project_root)
 
         import subprocess
 
