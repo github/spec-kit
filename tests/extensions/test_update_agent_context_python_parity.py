@@ -377,6 +377,18 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             "---\nalwaysApply: !!str true\n---\n\n# Rules\n",
             "---\nalwaysApply: true\n---\n",
         ),
+        (
+            "---\nenabled: &flag false\nalwaysApply: *flag\n---\n\n# Rules\n",
+            "---\nenabled: &flag false\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n{enabled: &flag false, alwaysApply: *flag}\n---\n\n# Rules\n",
+            "---\n{enabled: &flag false, alwaysApply: true}\n---\n",
+        ),
+        (
+            "---\nenabled: &flag false\nalwaysApply: *flag\nother: *flag\n---\n\n# Rules\n",
+            "---\nenabled: &flag false\nalwaysApply: true\nother: *flag\n---\n",
+        ),
     ],
     ids=[
         "indented-true-only",
@@ -398,6 +410,9 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "flow-mapping-multiline-quoted-false",
         "flow-mapping-missing",
         "string-tagged-true",
+        "alias-value-false",
+        "flow-alias-value-false",
+        "alias-shared-false",
     ],
 )
 def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
@@ -431,6 +446,7 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "---\n{alwaysApply, description: Rules}\n---\n",
         "---\ndescription: Rules\n? alwaysApply\n---\n",
         "---\nalwaysApply:\tfalse\n---\n",
+        "---\nf: &f false\n&k alwaysApply: *f\n*k : *f\nalwaysApply: false\n---\n",
     ],
     ids=[
         "invalid-yaml",
@@ -440,6 +456,7 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "flow-key-without-colon-before-key",
         "explicit-key-without-value",
         "tab-after-colon",
+        "alias-key",
     ],
 )
 def test_python_mdc_frontmatter_leaves_unrepairable_matching_bash(
