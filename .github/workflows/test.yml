@@ -14,6 +14,9 @@ on:
 jobs:
   pytest:
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: pwsh
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
@@ -39,4 +42,6 @@ jobs:
       # because it cannot handle native Windows paths in test fixtures.
       # See tests/conftest.py::_has_working_bash() for details.
       - name: Run tests
+        env:
+          SPECKIT_TEST_REQUIRE_PWSH: "1"
         run: uv run pytest -n auto

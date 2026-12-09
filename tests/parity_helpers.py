@@ -12,20 +12,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+from tests.powershell_helpers import PWSH, script_invocation
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 BASH_DIR = PROJECT_ROOT / "scripts" / "bash"
 PS_DIR = PROJECT_ROOT / "scripts" / "powershell"
 PY_DIR = PROJECT_ROOT / "scripts" / "python"
-
-HAS_PWSH = shutil.which("pwsh") is not None
-WINDOWS_POWERSHELL = (
-    (shutil.which("powershell.exe") or shutil.which("powershell"))
-    if os.name == "nt"
-    else None
-)
-POWERSHELL_EXE = "pwsh" if HAS_PWSH else WINDOWS_POWERSHELL
-HAS_POWERSHELL = POWERSHELL_EXE is not None
-
 
 def make_repo(tmp_path: Path, name: str = "proj") -> Path:
     repo = tmp_path / name
@@ -111,9 +103,9 @@ def py_cmd(repo: Path, script: str, *args: str) -> list[str]:
 
 
 def ps_cmd(repo: Path, script: str, *args: str) -> list[str]:
-    assert POWERSHELL_EXE, "no PowerShell available; guard the test with HAS_POWERSHELL"
+    assert PWSH, "pwsh not available; guard the test with HAS_PWSH"
     return [
-        POWERSHELL_EXE,
+        PWSH,
         "-NoProfile",
         "-File",
         str(repo / ".specify" / "scripts" / "powershell" / f"{script}.ps1"),
@@ -123,22 +115,15 @@ def ps_cmd(repo: Path, script: str, *args: str) -> list[str]:
 
 def ps_legacy_stdout_cmd(repo: Path, script: str, *args: str) -> list[str]:
     """ps_cmd with stdout encoded as ISO-8859-1, standing in for a captured Windows console code page."""
-    assert POWERSHELL_EXE, "no PowerShell available; guard the test with HAS_POWERSHELL"
-
-    def quote(word: str) -> str:
-        return "'" + word.replace("'", "''") + "'"
-
+    assert PWSH, "pwsh not available; guard the test with HAS_PWSH"
     path = repo / ".specify" / "scripts" / "powershell" / f"{script}.ps1"
-    words = [quote(str(path))] + [
-        arg if re.fullmatch(r"-[A-Za-z]+", arg) else quote(arg) for arg in args
-    ]
     return [
-        POWERSHELL_EXE,
+        PWSH,
         "-NoProfile",
         "-Command",
         "$previous = [Console]::OutputEncoding; "
         "[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding('iso-8859-1'); "
-        f"try {{ & {' '.join(words)} }} finally {{ [Console]::OutputEncoding = $previous }}; "
+        f"try {{ {script_invocation(path, *args)} }} finally {{ [Console]::OutputEncoding = $previous }}; "
         "exit $LASTEXITCODE",
     ]
 
