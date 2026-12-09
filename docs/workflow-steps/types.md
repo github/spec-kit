@@ -528,8 +528,9 @@ pauses; with `skip` the gate completes and later steps (for example a
 fresh verdict. A later resume therefore prompts or pauses again until another
 verdict is supplied. Approve and abort outcomes leave the input unchanged.
 
-Because of that reset, a verdict input used with `on_reject: retry` or
-`on_reject: skip` must accept `""`. If it declares an `enum`, include the empty
+Because of that reset, a verdict input used with `on_reject: retry` or with
+`on_reject: skip` and a `reject` or `abort` option must accept `""`. If it
+declares an `enum`, include the empty
 string — otherwise the reset value violates the input's own `enum` and the run
 can no longer be resumed with any input. `specify workflow add` reports this as
 a validation error.

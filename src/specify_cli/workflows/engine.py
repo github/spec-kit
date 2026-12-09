@@ -576,8 +576,13 @@ def _validate_steps(
                         else None
                     )
                     on_reject = step_config.get("on_reject")
+                    options = step_config.get("options", ["approve", "reject"])
+                    can_reject = isinstance(options, list) and any(
+                        isinstance(option, str) and option.lower() in ("reject", "abort")
+                        for option in options
+                    )
                     if (
-                        on_reject in ("retry", "skip")
+                        (on_reject == "retry" or (on_reject == "skip" and can_reject))
                         and isinstance(enum_values, list)
                         and "" not in enum_values
                     ):

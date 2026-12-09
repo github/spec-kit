@@ -6945,6 +6945,26 @@ steps:
             for e in errors
         ), errors
 
+    def test_skip_verdict_enum_without_sentinel_passes_without_rejection(self):
+        errors = self._errors("""
+workflow:
+  id: wf
+  name: wf
+  version: "1.0.0"
+inputs:
+  spec_verdict:
+    type: string
+    enum: [approve, defer]
+steps:
+  - id: review
+    type: gate
+    message: "Review?"
+    options: [approve, defer]
+    on_reject: skip
+    verdict_input: spec_verdict
+""")
+        assert not errors, errors
+
     def test_retry_verdict_without_enum_passes(self):
         # No enum means _coerce_input accepts "" — the documented shape.
         errors = self._errors("""
