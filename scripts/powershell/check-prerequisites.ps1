@@ -79,12 +79,34 @@ if ($PathsOnly) {
     # create-the-directory behavior, and an explicit SPECIFY_FEATURE_DIRECTORY may
     # still name a directory that does not exist yet. Fail before printing any
     # path so callers never see FEATURE_DIR under a missing directory.
-    # [System.IO.Directory]::Exists is false for a dangling directory symlink,
-    # where Test-Path -PathType Container returns true (#5667 Windows CI).
+    # Existence probes that look at the path itself cannot decide this:
+    # on Windows [System.IO.Directory]::Exists returns true for a dangling
+    # directory symlink because it sees the link's directory attribute without
+    # following it to the target, and Get-Item likewise hands back the link
+    # itself. So require a container-shaped item first, then probe through it:
+    # enumerating the directory follows the link and throws for a dangling one,
+    # while an existing directory (even an empty one) enumerates fine.
+    # ItemNotFound / DirectoryNotFound mean the target is gone; any other
+    # failure (e.g. access denied) still counts as present and is left for the
+    # full check to report (#5667).
+    $featureDirItem = Get-Item -LiteralPath $paths.FEATURE_DIR -Force -ErrorAction SilentlyContinue
+    $featureDirReachable = $false
+    if ($featureDirItem -and $featureDirItem.PSIsContainer) {
+        try {
+            $null = Get-ChildItem -LiteralPath $paths.FEATURE_DIR -Force -ErrorAction Stop
+            $featureDirReachable = $true
+        } catch [System.Management.Automation.ItemNotFoundException] {
+            $featureDirReachable = $false
+        } catch [System.IO.DirectoryNotFoundException] {
+            $featureDirReachable = $false
+        } catch {
+            $featureDirReachable = $true
+        }
+    }
     $featureJson = Join-Path $paths.REPO_ROOT '.specify/feature.json'
     if (-not $env:SPECIFY_FEATURE_DIRECTORY -and
         (Test-Path -LiteralPath $featureJson -PathType Leaf) -and
-        -not [System.IO.Directory]::Exists($paths.FEATURE_DIR)) {
+        -not $featureDirReachable) {
         [Console]::Error.WriteLine("ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or run the specify command to create .specify/feature.json.")
         exit 1
     }
