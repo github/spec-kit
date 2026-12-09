@@ -36,6 +36,12 @@ compaction the cached context is projected again rather than rerunning the handl
 failures are reported on stderr and do not prevent other handlers from running.
 Later Pi extensions can replace the resulting system prompt.
 
+Pi only supports unfiltered or wildcard `session_start` matchers (absent, `""`,
+or `"*"`). Restrictive matchers—including those on extension-provided
+handlers—are rejected during setup (`init`, `integration install`,
+`integration upgrade`, `integration switch`) and during event refresh
+(extension add, remove, enable, or disable).
+
 Project trust is required to load both `.pi/extensions` and `.pi/prompts`.
 Use saved project trust, `defaultProjectTrust`, or Pi's `--approve` for a run.
 Untrusted non-interactive runs (including `--no-approve`) silently skip project

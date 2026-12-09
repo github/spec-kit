@@ -6,8 +6,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .._context import scoped_dispatch
 from ..base import MarkdownIntegration
 from ._events import (
+    ensure_pi_context_python,
     install_pi_events,
     preflight_pi_events,
     read_pi_installed_event_handlers,
@@ -66,13 +68,49 @@ class PiIntegration(MarkdownIntegration):
         *,
         force: bool = False,
         check_only: bool = False,
-    ) -> None:
-        remove_pi_events(self, project_root, manifest, force=force, check_only=check_only)
+    ) -> bool:
+        return remove_pi_events(self, project_root, manifest, force=force, check_only=check_only)
 
     def installed_event_handlers(
         self, project_root: Path
     ) -> dict[str, list[InstalledEventHandler]] | None:
         return read_pi_installed_event_handlers(self, project_root)
+
+    @scoped_dispatch
+    def dispatch_command(
+        self,
+        command_name: str,
+        args: str = "",
+        *,
+        project_root: Path | None = None,
+        model: str | None = None,
+        timeout: int = 600,
+        stream: bool = True,
+        integration_args: Sequence[str] | None = None,
+        integration_options: Mapping[str, Any] | None = None,
+        output_json: bool | None = None,
+        capture_max_bytes: int | None = None,
+        reasoning_effort: str | None = None,
+        context_size: str | None = None,
+        additional_context: str | None = None,
+    ) -> dict[str, Any]:
+        if additional_context is not None:
+            ensure_pi_context_python(project_root)
+        return super().dispatch_command(
+            command_name,
+            args,
+            project_root=project_root,
+            model=model,
+            timeout=timeout,
+            stream=stream,
+            integration_args=integration_args,
+            integration_options=integration_options,
+            output_json=output_json,
+            capture_max_bytes=capture_max_bytes,
+            reasoning_effort=reasoning_effort,
+            context_size=context_size,
+            additional_context=additional_context,
+        )
 
     def build_exec_args(
         self,

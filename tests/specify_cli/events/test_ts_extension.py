@@ -949,4 +949,103 @@ assert.equal(handlers.before_agent_start({ systemPrompt: 'base' }, ctx).systemPr
         text=True, encoding='utf-8', capture_output=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    assert probe_log.read_text(encoding='utf-8').splitlines() == ['import specify_cli']
+    # Each session runs 3 handlers but probes only once; session_start clears
+    # the interpreter cache so the second session re-probes once.
+    assert probe_log.read_text(encoding='utf-8').splitlines() == [
+        'import specify_cli',
+        'import specify_cli',
+    ]
+
+
+@pytest.mark.skipif(
+    shutil.which('node') is None or sys.platform == 'win32',
+    reason='requires node on POSIX for executable shell shims',
+)
+def test_pi_extension_reprobes_after_venv_removed_between_sessions(tmp_path):
+    from specify_cli.integrations.pi._events import build_pi_ts_extension
+
+    node_bin = shutil.which('node')
+    (tmp_path / 'extension.mjs').write_text(
+        build_pi_ts_extension({'session_start': [{'command': 'boot', 'timeout': 5}]}),
+        encoding='utf-8',
+    )
+    _write_posix_python_shim(tmp_path / '.venv/bin/python', importable=True, marker='venv-py')
+    path_dir = tmp_path / 'fake-path'
+    _write_posix_python_shim(path_dir / 'python3', importable=True, marker='path-py')
+    (tmp_path / 'harness.mjs').write_text('''import install from './extension.mjs';
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+const handlers = {};
+install({ on: (name, fn) => { handlers[name] = fn; } });
+let sessionId = 's1';
+const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => sessionId } };
+assert.equal(handlers.before_agent_start({ systemPrompt: 'base' }, ctx).systemPrompt, 'base\\n\\nvenv-py');
+fs.rmSync('.venv', { recursive: true, force: true });
+sessionId = 's2';
+handlers.session_start({}, ctx);
+assert.equal(handlers.before_agent_start({ systemPrompt: 'base' }, ctx).systemPrompt, 'base\\n\\npath-py');
+''', encoding='utf-8')
+    result = subprocess.run(
+        [node_bin, 'harness.mjs'], cwd=tmp_path,
+        env={**os.environ, 'PATH': str(path_dir)},
+        text=True, encoding='utf-8', capture_output=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_remove_pi_events_returns_preserved_status(tmp_path, monkeypatch):
+    from pathlib import Path
+    from specify_cli.integrations.pi._events import remove_pi_events
+
+    integration = PiIntegration()
+    rel = '.pi/extensions/speckit-events.ts'
+
+    # Absent extension returns False.
+    assert remove_pi_events(integration, tmp_path, IntegrationManifest('pi', tmp_path)) is False
+
+    # Unowned extension returns False and is left untouched.
+    unowned = tmp_path / rel
+    unowned.parent.mkdir(parents=True)
+    unowned.write_text('// unowned\n', encoding='utf-8')
+    assert remove_pi_events(integration, tmp_path, IntegrationManifest('pi', tmp_path)) is False
+    assert unowned.read_text(encoding='utf-8') == '// unowned\n'
+    unowned.unlink()
+
+    # Install an owned extension.
+    manifest = IntegrationManifest('pi', tmp_path)
+    events = resolve_events('pi', integration.config, tmp_path, None)
+    install_integration_events(integration, tmp_path, manifest, events)
+    manifest.save()
+    ext_path = tmp_path / rel
+
+    # Modified owned extension: check_only returns False, normal removal returns True (preserved).
+    edited = ext_path.read_text(encoding='utf-8') + '// local edit\n'
+    ext_path.write_text(edited, encoding='utf-8')
+    assert remove_pi_events(integration, tmp_path, manifest, check_only=True) is False
+    assert remove_pi_events(integration, tmp_path, manifest) is True
+    assert integration.remove_custom_events(tmp_path, manifest) is True
+    assert ext_path.read_text(encoding='utf-8') == edited
+
+    # Unreadable owned extension returns True (preserved).
+    orig_read_bytes = Path.read_bytes
+
+    def _fail_read_bytes(self):
+        if self == ext_path:
+            raise OSError('permission denied')
+        return orig_read_bytes(self)
+
+    monkeypatch.setattr(Path, 'read_bytes', _fail_read_bytes)
+    assert remove_pi_events(integration, tmp_path, manifest) is True
+    monkeypatch.undo()
+    assert ext_path.read_text(encoding='utf-8') == edited
+
+    # Force removal of modified extension returns False and deletes it.
+    assert remove_pi_events(integration, tmp_path, manifest, force=True) is False
+    assert not ext_path.exists()
+
+    # Normal removal of unmodified owned extension returns False and deletes it.
+    manifest2 = IntegrationManifest('pi', tmp_path)
+    install_integration_events(integration, tmp_path, manifest2, events)
+    manifest2.save()
+    assert remove_pi_events(integration, tmp_path, manifest2) is False
+    assert not ext_path.exists()

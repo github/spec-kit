@@ -5,8 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from ...events import (
     EVENT_TIMEOUT_BUFFER,
@@ -15,11 +15,10 @@ from ...events import (
     _ensure_safe_destination,
 )
 from ...file_helper import FileHelper, FileHelperError
+from .._context import dispatch_which
 from .._file_changes import unlink as _unlink_file, write_text as _write_text
+from ..base import IntegrationBase
 from ..manifest import IntegrationManifest, _prune_empty_parents
-
-if TYPE_CHECKING:
-    from ..base import IntegrationBase
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +107,7 @@ export default function (pi) {
   const sessionStartCache = new Map();
   pi.on("session_start", (event, ctx) => {
     sessionStartCache.delete(ctx.sessionManager.getSessionId());
+    interpreterCache.delete(ctx.cwd);
   });
   pi.on("session_shutdown", (event, ctx) => {
     sessionStartCache.delete(ctx.sessionManager.getSessionId());
@@ -222,6 +222,32 @@ def install_pi_events(
     return [config_path]
 
 
+def ensure_pi_context_python(project_root: Path | None) -> None:
+    """Fail closed when no runnable Python is available for Pi's event dispatcher."""
+    candidates: list[str] = []
+    if project_root is not None:
+        venv_py = project_root / ".venv" / "bin" / "python"
+        venv_win = project_root / ".venv" / "Scripts" / "python.exe"
+        venv_paths = (venv_win, venv_py) if sys.platform == "win32" else (venv_py, venv_win)
+        for venv_path in venv_paths:
+            if venv_path.is_file():
+                candidates.append(str(venv_path))
+    path_names = ("python", "python3") if sys.platform == "win32" else ("python3", "python")
+    for name in path_names:
+        found = dispatch_which(name)
+        if found:
+            candidates.append(found)
+    for candidate in candidates:
+        if IntegrationBase._interpreter_runs(candidate):
+            return
+    raise ValueError(
+        "Pi cannot run .specify/events.py to deliver additional_context because no "
+        "runnable Python interpreter was found in the project's .venv or on PATH. "
+        "Create a project .venv (for example, `uv venv`) or make `python`/`python3` "
+        "available on PATH."
+    )
+
+
 def remove_pi_events(
     integration: IntegrationBase,
     project_root: Path,
@@ -229,11 +255,15 @@ def remove_pi_events(
     *,
     force: bool = False,
     check_only: bool = False,
-) -> None:
-    """Validate or remove an owned Pi event extension, preserving modified or unowned files."""
+) -> bool:
+    """Validate or remove an owned Pi event extension, preserving modified or unowned files.
+
+    Returns ``True`` when an existing owned extension is preserved because it is
+    unreadable or modified on disk (and neither ``check_only`` nor ``force`` is set).
+    """
     config_file = getattr(integration, "events_config_file", None)
     if not config_file:
-        return
+        return False
     rel = Path(config_file).as_posix()
 
     if manifest is not None and rel in manifest.files:
@@ -242,7 +272,7 @@ def remove_pi_events(
         try:
             owner = IntegrationManifest.load(integration.key, project_root)
         except FileNotFoundError:
-            return
+            return False
         except (OSError, ValueError) as exc:
             if not check_only:
                 logger.warning(
@@ -250,7 +280,7 @@ def remove_pi_events(
                     integration.key,
                     exc,
                 )
-            return
+            return False
 
     if (
         owner is None
@@ -258,13 +288,13 @@ def remove_pi_events(
         or owner.is_recovered(rel)
         or owner.ownership_modes.get(rel) == "partial"
     ):
-        return
+        return False
 
     event_path = project_root / rel
     if event_path.exists():
         _ensure_safe_destination(event_path, project_root)
         if check_only:
-            return
+            return False
         if not force:
             try:
                 on_disk = event_path.read_bytes()
@@ -274,18 +304,19 @@ def remove_pi_events(
                     rel,
                     exc,
                 )
-                return
+                return True
             if hashlib.sha256(on_disk).hexdigest() != owner.files[rel]:
                 logger.warning(
                     "Preserving modified Pi extension %s during cleanup; pass --force to remove it.",
                     rel,
                 )
-                return
+                return True
         _unlink_file(event_path, missing_ok=True)
         _prune_empty_parents(project_root, event_path.parent, {project_root})
 
     if not check_only and manifest is not None:
         manifest.remove(rel)
+    return False
 
 
 def read_pi_installed_event_handlers(
