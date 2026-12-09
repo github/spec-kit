@@ -136,7 +136,7 @@ def replace_section(
     in_html_comment = False
     # Scan past a UTF-8 BOM while keeping offsets in the original content.
     offset = 1 if content.startswith("\ufeff") else 0
-    metadata = content.startswith(("---\n", "---\r\n"), offset)
+    metadata = re.match(r"---[ \t]*(?:\r\n|\r|\n)", content[offset:]) is not None
     for number, line in enumerate(
         re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+", content[offset:]), 1
     ):
