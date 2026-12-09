@@ -4380,6 +4380,34 @@ def test_alias_with_separator_keeps_its_nested_skill_and_removes_its_resources(p
     assert not primary.exists()
 
 
+def test_alias_resources_when_primary_is_user_owned(project_dir, temp_dir):
+    _create_init_options(project_dir, ai="claude", ai_skills=False)
+    skills = _create_skills_dir(project_dir)
+    ext = _create_extension_dir(temp_dir)
+    data = yaml.safe_load((ext / "extension.yml").read_text())
+    data["provides"]["commands"][0]["resources"] = ["scripts/run.sh"]
+    data["provides"]["commands"][0]["aliases"] = ["speckit.test-ext/group.alias"]
+    (ext / "extension.yml").write_text(yaml.safe_dump(data))
+    (ext / "scripts").mkdir()
+    (ext / "scripts/run.sh").write_text("echo hi\n")
+    primary = skills / "speckit-test-ext-hello"
+    primary.mkdir(parents=True)
+    (primary / "SKILL.md").write_text("My custom skill")
+    manager = ExtensionManager(project_dir)
+    manager.install_from_directory(ext, "0.1.0")
+
+    alias = skills / "speckit-test-ext/group-alias"
+    primary = skills / "speckit-test-ext-hello"
+    assert (alias / "SKILL.md").is_file() and (alias / "scripts/run.sh").is_file()
+    assert not (primary / "scripts/run.sh").exists()
+    recorded = manager.registry.get("test-ext")["skill_resource_hashes"]["project"]
+    assert alias.joinpath("scripts/run.sh").relative_to(project_dir).as_posix() in recorded
+
+    manager.remove("test-ext")
+    assert not (alias / "scripts/run.sh").exists() and not (alias / "SKILL.md").exists()
+    assert (primary / "SKILL.md").read_text() == "My custom skill"
+
+
 def test_remove_ignores_registry_records_that_are_not_generated_skill_resources(project_dir, temp_dir):
     _create_init_options(project_dir, ai="claude", ai_skills=False)
     _create_skills_dir(project_dir)

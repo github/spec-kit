@@ -881,6 +881,8 @@ class CommandRegistrar:
             pass
         _prefix = get_invocation_prefix(agent_name, registrar_writes_skills)
 
+        from .extensions._skill_resources import deliver_skill_resources
+
         for cmd_info in commands:
             cmd_name = cmd_info["name"]
             aliases = cmd_info.get("aliases", [])
@@ -1079,8 +1081,6 @@ class CommandRegistrar:
 
                 registered.append(cmd_name)
                 if copy_mode:
-                    from .extensions._skill_resources import deliver_skill_resources
-
                     assert resource_hashes is not None
                     deliver_skill_resources(
                         project_root, extension_id, commands_dir, output_name, source_dir,
