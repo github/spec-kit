@@ -275,6 +275,20 @@ class SourceDir:
         with parent, parent._using() as held:
             return native.source_bytes(held.handle, parts[-1])
 
+    def open(self, parts, mode="r", *args, filesystem=False, **kwargs):
+        parts = (filesystem_components if filesystem else components)(parts)
+        if not parts:
+            raise IsADirectoryError(self.path)
+        stream = None
+        try:
+            with self.descend(parts[:-1], filesystem=filesystem) as parent, parent._using() as held:
+                stream = native.source_open(held.handle, parts[-1], mode, *args, **kwargs)
+            return stream
+        except BaseException:
+            if stream is not None:
+                stream.close()
+            raise
+
     def read_text(self, parts, encoding="utf-8"):
         with io.TextIOWrapper(
             io.BytesIO(self.read_bytes(parts)), encoding=encoding

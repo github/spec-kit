@@ -28,6 +28,163 @@ from specify_cli._file_handles import (
 from specify_cli.file_helper import FileHelper, UnsupportedPathError
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX acquisition/descriptor fault injection")
+@pytest.mark.parametrize("failure", ["open", "metadata", "nonregular", "wrapper", "close", "body", None])
+def test_source_stream_descriptor_ownership(tmp_path, monkeypatch, failure):
+    path = tmp_path / "asset"
+    path.write_bytes(b"header\nrest")
+    parent = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    opened, closed = [], []
+    real_open, real_close, real_fstat = os.open, os.close, os.fstat
+
+    def acquire(name, flags, **kwargs):
+        assert name == "asset" and kwargs == {"dir_fd": parent}
+        assert flags & os.O_NOFOLLOW and flags & os.O_NONBLOCK
+        if failure == "open":
+            raise OSError(errno.EMFILE, "injected acquisition failure")
+        fd = real_open(name, flags, **kwargs)
+        opened.append(fd)
+        return fd
+
+    def metadata(fd):
+        if failure in {"metadata", "close"}:
+            raise OSError("injected metadata failure")
+        if failure == "nonregular":
+            return SimpleNamespace(st_mode=stat.S_IFIFO)
+        return real_fstat(fd)
+
+    def close(fd):
+        closed.append(fd)
+        real_close(fd)
+        if failure == "close":
+            raise OSError("injected close failure")
+
+    monkeypatch.setattr(handles, "os", SimpleNamespace(
+        name="posix", open=acquire, close=close, fstat=metadata,
+        O_RDONLY=os.O_RDONLY, O_NOFOLLOW=os.O_NOFOLLOW,
+        O_NONBLOCK=os.O_NONBLOCK, O_CLOEXEC=os.O_CLOEXEC,
+    ))
+    try:
+        if failure in {"open", "metadata", "nonregular", "wrapper", "close"}:
+            with pytest.raises((OSError, LookupError)):
+                handles.source_open(parent, "asset", encoding="missing-codec" if failure == "wrapper" else None)
+        else:
+            stream = handles.source_open(parent, "asset", "rb", 0)
+            try:
+                with stream:
+                    assert stream.read(6) == b"header"
+                    if failure == "body":
+                        raise RuntimeError("injected body failure")
+            except RuntimeError:
+                assert failure == "body"
+            stream.close()
+        assert len(closed) == (1 if failure in {"metadata", "nonregular", "close"} else 0)
+        assert len(opened) == (0 if failure == "open" else 1)
+        for fd in opened:
+            with pytest.raises(OSError):
+                real_fstat(fd)
+    finally:
+        real_close(parent)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fd doubles; native Windows coverage is separate")
+@pytest.mark.parametrize("failure", [None, "mode", "nonregular", "duplicate", "crt", "native-close", "wrapper"])
+def test_source_stream_windows_transfer_ownership(tmp_path, monkeypatch, failure):
+    path = tmp_path / "asset"
+    path.write_bytes(b"selected")
+    original, duplicates, native_closes = [], [], []
+    real_close = os.close
+
+    def acquire(parent, name, **kwargs):
+        assert parent == 42 and name == "asset"
+        assert kwargs == {"directory": False, "access": 0x81, "sharing": 0x7}
+        fd = os.open(path, os.O_RDONLY)
+        original.append(fd)
+        return fd
+
+    def mode(fd):
+        if failure == "mode":
+            raise OSError("injected mode failure")
+        return stat.S_IFIFO if failure == "nonregular" else os.fstat(fd).st_mode
+
+    def duplicate(process, handle, target, access, inherit, options):
+        assert (process, handle, target, access, inherit, options) == (7, original[-1], 7, 0, False, 2)
+        if failure == "duplicate":
+            raise OSError("injected duplicate failure")
+        fd = os.dup(handle)
+        duplicates.append(fd)
+        return fd
+
+    def convert(fd, flags):
+        assert fd == duplicates[-1] and flags == 0x8000
+        if failure == "crt":
+            raise OSError("injected CRT failure")
+        return fd
+
+    def native_close(fd):
+        native_closes.append(fd)
+        real_close(fd)
+        if failure == "native-close" and fd in original:
+            raise OSError("injected native close failure")
+
+    api = SimpleNamespace(GetCurrentProcess=lambda: 7, DuplicateHandle=duplicate,
+                          DUPLICATE_SAME_ACCESS=2, CloseHandle=native_close)
+    monkeypatch.setitem(sys.modules, "_winapi", api)
+    monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(open_osfhandle=convert))
+    monkeypatch.setattr(handles, "os", SimpleNamespace(name="nt", O_RDONLY=0, O_BINARY=0x8000, close=real_close))
+    monkeypatch.setattr(handles, "_open_windows_child", acquire)
+    monkeypatch.setattr(handles, "_windows_mode", mode)
+    monkeypatch.setattr(handles, "_windows_api", lambda: api)
+    if failure:
+        with pytest.raises((OSError, LookupError)):
+            handles.source_open(42, "asset", encoding="missing-codec" if failure == "wrapper" else None)
+    else:
+        with handles.source_open(42, "asset", "rb", 0) as first, handles.source_open(42, "asset", "rb", 0) as second:
+            assert first.read(3) == b"sel" and second.tell() == 0
+            assert not os.get_inheritable(first.fileno())
+            assert second.read() == b"selected"
+    assert native_closes == (duplicates + original if failure == "crt" else original)
+    for fd in set(original + duplicates):
+        with pytest.raises(OSError):
+            os.fstat(fd)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows anchored stream handles")
+def test_native_windows_source_stream_lifetime(tmp_path):
+    from tests.workflows.subprocess_support import selected
+
+    (tmp_path / "asset").write_bytes(b"selected")
+    with selected(tmp_path) as source:
+        first = source.open("asset", "rb", buffering=0)
+        second = source.open("asset", "rb", buffering=0)
+    with first, second:
+        assert first.read(3) == b"sel" and second.tell() == 0
+        assert second.read() == b"selected"
+
+
+def test_source_stream_failed_close_does_not_retry_reused_descriptor(tmp_path):
+    from tests.workflows.subprocess_support import selected
+
+    path = tmp_path / "asset"
+    path.write_bytes(b"selected")
+    with selected(tmp_path) as source:
+        stream = source.open("asset", "rb", buffering=0)
+    fd = stream.fileno()
+    os.close(fd)  # This test owns the stream and injects EBADF on its close.
+    with pytest.raises(OSError) as error:
+        stream.close()
+    assert error.value.errno == errno.EBADF and stream.closed
+    replacement = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    if replacement != fd:
+        os.dup2(replacement, fd)
+        os.close(replacement)
+    try:
+        stream.close()
+        assert os.read(fd, 8) == b"selected"
+    finally:
+        os.close(fd)
+
+
 @pytest.fixture
 def windows_snapshot_io(tmp_path, monkeypatch):
     """Run the production native-open/CRT pipeline on real retained POSIX fds."""
@@ -3008,24 +3165,137 @@ def test_retained_run_artifact_failure_cleans_only_owned_temporary(tmp_path, mon
 
 @pytest.fixture
 def artifact_resources(monkeypatch):
-    """Count releases of each registered native directory resource on either OS."""
+    """Count callback and stream releases, checking real descriptor closure."""
+    from threading import RLock, local
+
     resources = []
     original_stack = handles.ExitStack
+    original_open, original_source_open = os.open, handles.source_open
+    descriptor_close, descriptor_stat = os.close, os.fstat
+    lock, acquiring = RLock(), local()
+
+    def assert_closed(fd):
+        with pytest.raises(OSError) as error:
+            descriptor_stat(fd)
+        assert error.value.errno == errno.EBADF
+
+    def stream_released(records):
+        for record in records:
+            if record["closes"] == 0:
+                assert_closed(record["fd"])
+                record["closes"] += 1
+
+    def opening(*args, **kwargs):
+        # Keep other inspection threads from reusing an fd between its real
+        # close and the EBADF observation. Reads themselves stay concurrent.
+        with lock:
+            return original_open(*args, **kwargs)
 
     class TrackedStack(original_stack):
         def callback(self, callback, /, *args, **kwargs):
             record = {"closes": 0}
             resources.append(record)
+            fd = args[0] if callback is descriptor_close else None
+            if fd is not None:
+                descriptor_stat(fd)  # The registered resource really is live.
+                record["fd"] = fd
+                if getattr(acquiring, "records", None) is not None:
+                    acquiring.records.append(record)
 
             def release():
-                record["closes"] += 1
-                return callback(*args, **kwargs)
+                with lock:
+                    record["closes"] += 1
+                    try:
+                        return callback(*args, **kwargs)
+                    finally:
+                        if fd is not None:
+                            assert_closed(fd)
 
             super().callback(release)
             return callback
 
+    class TrackedStream:
+        def __init__(self, stream, records):
+            self.stream, self.records = stream, records
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+        def __enter__(self):
+            return self.stream.__enter__()
+
+        def __exit__(self, *exc):
+            with lock:
+                try:
+                    return self.stream.__exit__(*exc)
+                finally:
+                    assert self.stream.closed
+                    stream_released(self.records)
+
+        def close(self):
+            with lock:
+                try:
+                    return self.stream.close()
+                finally:
+                    assert self.stream.closed
+                    stream_released(self.records)
+
+    def source_open(*args, **kwargs):
+        with lock:
+            records = []
+            previous = getattr(acquiring, "records", None)
+            acquiring.records = records
+            try:
+                stream = original_source_open(*args, **kwargs)
+            except BaseException:
+                # io.open also owns cleanup if text-wrapper construction fails.
+                stream_released(records)
+                raise
+            finally:
+                acquiring.records = previous
+            assert len(records) == 1 and records[0]["fd"] == stream.fileno()
+            return TrackedStream(stream, records)
+
     monkeypatch.setattr(handles, "ExitStack", TrackedStack)
+    monkeypatch.setattr(handles.os, "open", opening)
+    monkeypatch.setattr(handles, "source_open", source_open)
     return resources
+
+
+@pytest.mark.parametrize("failure", [None, "body", "read", "wrapper"])
+def test_artifact_resources_observe_stream_transfer(tmp_path, artifact_resources, failure):
+    with handles.RunArtifacts(tmp_path, "observer", create=True) as owner:
+        owner.write_text("workflow.yml", "审阅\n")
+        count = len(artifact_resources)
+        if failure == "wrapper":
+            with pytest.raises(LookupError):
+                handles.source_open(owner.handle, "workflow.yml", encoding="missing-codec")
+        else:
+            stream = handles.source_open(owner.handle, "workflow.yml", encoding="ascii" if failure == "read" else "utf-8")
+            record = artifact_resources[-1]
+            fd = stream.fileno()
+            assert record["closes"] == 0 and record["fd"] == fd
+            assert stat.S_ISREG(os.fstat(fd).st_mode)
+            with pytest.raises(RuntimeError if failure == "body" else UnicodeDecodeError) if failure else nullcontext():
+                with stream as reader:
+                    assert reader.read() == "审阅\n"
+                    if failure == "body":
+                        raise RuntimeError("fixture stream body failed")
+            with pytest.raises(OSError) as error:
+                os.fstat(fd)
+            assert error.value.errno == errno.EBADF
+            replacement = os.open(owner.path / "workflow.yml", os.O_RDONLY | getattr(os, "O_BINARY", 0))
+            if replacement != fd:
+                os.dup2(replacement, fd)
+                os.close(replacement)
+            try:
+                stream.close()  # Idempotent close cannot close a reused fd.
+                assert os.read(fd, 100) == "审阅\n".encode()
+            finally:
+                os.close(fd)
+        assert len(artifact_resources) == count + 1
+        assert artifact_resources[-1]["closes"] == 1
+    assert all(record["closes"] == 1 for record in artifact_resources)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX retained-owner snapshot mode contract")

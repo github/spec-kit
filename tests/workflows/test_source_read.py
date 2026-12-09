@@ -11,6 +11,314 @@ import pytest
 from tests.workflows.subprocess_support import selected
 
 
+@pytest.fixture
+def streaming_resource(tmp_path):
+    from specify_cli.workflows import _import_package, _drop_modules
+
+    (tmp_path / "__init__.py").write_text("")
+    (tmp_path / "asset").write_bytes(b"header\r\ncaf\xe9\rtrailer\n" + b"x" * 2_000_000)
+    name = "_speckit_streaming_resource"
+    try:
+        with selected(tmp_path) as source:
+            module = _import_package(name, tmp_path, _source=source)
+            yield resources.files(module) / "asset", tmp_path / "asset", source
+    finally:
+        _drop_modules({name})
+
+
+def test_resource_open_streams_and_outlives_all_source_owners(streaming_resource, monkeypatch):
+    from specify_cli.workflows import _drop_modules
+    from specify_cli.workflows._source_read import SourceDir
+    from specify_cli import _file_handles as native
+
+    asset, path, source = streaming_resource
+    monkeypatch.setattr(native, "source_bytes", lambda *a: pytest.fail("eager native read"))
+    monkeypatch.setattr(SourceDir, "read_bytes", lambda *a, **k: pytest.fail("eager source read"))
+    with asset.open("rb", buffering=0) as first, asset.open("rb", 0) as second:
+        assert first.tell() == second.tell() == 0
+        assert os.fstat(first.fileno()).st_size == path.stat().st_size
+        assert not os.get_inheritable(first.fileno())
+        assert first.read(6) == b"header"
+        assert second.tell() == 0
+        source.close()
+        _drop_modules({"_speckit_streaming_resource"})
+        with pytest.raises(ImportError, match="closed"):
+            asset.open("rb")
+        assert second.read(6) == b"header"
+        assert first.read(2) == b"\r\n"
+    first.close()
+    second.close()
+
+
+@pytest.mark.parametrize("closing", [1, 2, 3])
+def test_resource_stream_closed_when_acquisition_owner_exit_fails(streaming_resource, monkeypatch, closing):
+    from specify_cli.workflows._source_read import SourceDir
+    from specify_cli import _file_handles as native
+
+    asset, _, _ = streaming_resource
+    acquire, close = native.source_open, SourceDir.close
+    streams, exits = [], []
+
+    def opened(*args, **kwargs):
+        result = acquire(*args, **kwargs)
+        streams.append(result)
+        return result
+
+    def failed_exit(reader):
+        close(reader)
+        if streams:
+            exits.append(reader)
+            if len(exits) == closing:
+                raise OSError("acquisition owner close failure")
+
+    monkeypatch.setattr(native, "source_open", opened)
+    monkeypatch.setattr(SourceDir, "close", failed_exit)
+    with pytest.raises(OSError, match="owner close failure"):
+        asset.open("rb")
+    assert streams and all(stream.closed for stream in streams)
+
+
+def test_resource_stream_read_failure_closes_file(streaming_resource):
+    asset, _, _ = streaming_resource
+    stream = asset.open(encoding="utf-8")
+    with pytest.raises(UnicodeDecodeError), stream:
+        stream.read()
+    assert stream.closed
+
+
+@pytest.mark.parametrize("number", [24, 23])
+def test_resource_stream_exhaustion_is_explicit(streaming_resource, monkeypatch, number):
+    from specify_cli import _file_handles as native
+
+    asset, _, _ = streaming_resource
+    failure = OSError(number, "descriptor exhaustion")
+
+    def exhausted(*args):
+        raise failure
+
+    monkeypatch.setattr(native, "_source_descriptor", exhausted)
+    with pytest.raises(OSError) as error:
+        asset.open("rb")
+    assert error.value is failure
+
+
+@pytest.mark.parametrize("link", ["leaf", "parent", "dangling"])
+def test_resource_stream_rejects_native_links(streaming_resource, link):
+    from tests.workflows.subprocess_support import symlink_or_skip
+
+    asset, path, _ = streaming_resource
+    root = path.parent
+    target = root if link == "parent" else root / "missing" if link == "dangling" else path
+    symlink_or_skip(root / "alias", target, directory=link == "parent")
+    resource = resources.files(sys.modules["_speckit_streaming_resource"]) / "alias"
+    if link == "parent":
+        resource = resource / "asset"
+    with pytest.raises(OSError):
+        resource.open("rb")
+
+
+def test_existing_resource_stream_survives_namespace_close_error(streaming_resource, monkeypatch):
+    asset, _, source = streaming_resource
+    stream = asset.open("rb", buffering=0)
+    directory = asset.namespace.dirs[()]
+    release = directory._shared.release
+
+    def failed_release():
+        release()
+        raise OSError("namespace close failure")
+
+    monkeypatch.setattr(directory._shared, "release", failed_release)
+    source.close()
+    with stream:
+        with pytest.raises(OSError, match="namespace close failure"):
+            asset.namespace.close()
+        assert stream.read(6) == b"header"
+        with pytest.raises(ImportError, match="closed"):
+            asset.open("rb")
+
+
+@pytest.mark.parametrize("mode,args,options", [
+    ("rb", (), {}), ("rb", (0,), {}), ("rb", (32,), {}),
+    ("rb", (), {"buffering": 0}), ("rb", (), {"buffering": 64}),
+    ("r", (), {"encoding": "latin-1"}),
+    ("rt", (64, "latin-1", "strict", ""), {}),
+    ("r", (), {"buffering": 1, "encoding": "ascii", "errors": "replace", "newline": "\r"}),
+    ("r", (), {"encoding": "ascii", "errors": "ignore", "newline": ""}),
+])
+def test_resource_open_matches_path_options(streaming_resource, mode, args, options):
+    asset, path, _ = streaming_resource
+    with path.open(mode, *args, **options) as expected, asset.open(mode, *args, **options) as actual:
+        assert actual.read(40) == expected.read(40)
+        actual.seek(0)
+        expected.seek(0)
+        assert actual.readline() == expected.readline()
+
+
+@pytest.mark.parametrize("mode,args,options", [
+    ("r", (0,), {}), ("rb", (), {"encoding": "utf-8"}),
+    ("rb", (), {"errors": "strict"}), ("rb", (), {"newline": ""}),
+    ("r", (), {"buffering": "bad"}), ("r", (), {"newline": "bad"}),
+    ("r", (), {"encoding": "missing-codec"}),
+    ("r", (), {"unexpected": True}), ("r", (32,), {"buffering": 64}),
+])
+def test_resource_open_rejects_invalid_path_options(streaming_resource, mode, args, options):
+    asset, path, _ = streaming_resource
+    with pytest.raises(Exception) as expected:
+        path.open(mode, *args, **options)
+    with pytest.raises(type(expected.value)):
+        asset.open(mode, *args, **options)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX FIFO and descriptor-relative negative controls")
+def test_resource_stream_refuses_links_fifo_and_traversal(streaming_resource):
+    asset, path, _ = streaming_resource
+    root = path.parent
+    (root / "leaf-link").symlink_to(path)
+    (root / "dangling").symlink_to(root / "absent")
+    (root / "parent-link").symlink_to(root, target_is_directory=True)
+    os.mkfifo(root / "fifo")
+    base = resources.files(sys.modules["_speckit_streaming_resource"])
+    for name in ("leaf-link", "dangling", "parent-link/asset", "fifo"):
+        with pytest.raises(OSError):
+            (base / name).open("rb")
+    with pytest.raises(ValueError):
+        asset.joinpath("../asset")
+
+
+@pytest.mark.parametrize("contents,cause", [
+    (b"{", ValueError), (b"[]", ValueError), (b"{}", ValueError),
+    (b'{"workflows": []}', ValueError), (b"\xff", UnicodeError),
+])
+def test_selected_registry_rejects_corruption(tmp_path, contents, cause):
+    from specify_cli.workflows.catalog import WorkflowRegistry
+
+    registry = tmp_path / ".specify/workflows/workflow-registry.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_bytes(contents)
+    with selected(tmp_path) as source, pytest.raises(OSError, match="corrupted") as error:
+        WorkflowRegistry(tmp_path, _source=source)
+    assert str(registry) in str(error.value)
+    assert isinstance(error.value.__cause__, cause)
+
+
+@pytest.mark.parametrize("missing", ["file", "workflows", "specify", None])
+def test_selected_registry_valid_and_genuine_absence(tmp_path, missing):
+    from specify_cli.workflows.catalog import WorkflowRegistry
+
+    if missing != "specify":
+        (tmp_path / ".specify").mkdir()
+    if missing not in {"specify", "workflows"}:
+        (tmp_path / ".specify/workflows").mkdir()
+    data = {"schema_version": "1.0", "workflows": {"child": {"enabled": True}}}
+    if missing is None:
+        import json
+        (tmp_path / ".specify/workflows/workflow-registry.json").write_text(json.dumps(data))
+    with selected(tmp_path) as source:
+        assert WorkflowRegistry(tmp_path, _source=source).data == (
+            data if missing is None else {"schema_version": "1.0", "workflows": {}}
+        )
+
+
+@pytest.mark.parametrize("link", ["specify", "workflows", "file", "dangling"])
+def test_selected_registry_links_never_become_defaults(tmp_path, link):
+    from specify_cli.workflows.catalog import WorkflowRegistry
+    from tests.workflows.subprocess_support import symlink_or_skip
+
+    project, outside = tmp_path / "project", tmp_path / "outside"
+    project.mkdir()
+    outside.mkdir()
+    (outside / "registry").write_text('{"workflows": {}}')
+    if link == "specify":
+        symlink_or_skip(project / ".specify", outside, directory=True)
+    else:
+        (project / ".specify").mkdir()
+        if link == "workflows":
+            symlink_or_skip(project / ".specify/workflows", outside, directory=True)
+        else:
+            (project / ".specify/workflows").mkdir()
+            symlink_or_skip(project / ".specify/workflows/workflow-registry.json",
+                            outside / ("absent" if link == "dangling" else "registry"))
+    with selected(project) as source, pytest.raises(OSError, match="Failed to read") as error:
+        WorkflowRegistry(project, _source=source)
+    assert isinstance(error.value.__cause__, OSError)
+
+
+def test_selected_registry_read_denial_and_exclusive_sources(tmp_path, monkeypatch):
+    from specify_cli import _file_handles as native
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.workflows.catalog import WorkflowRegistry
+    from specify_cli.workflows._source_read import SourceDir
+
+    registry = tmp_path / ".specify/workflows/workflow-registry.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text('{"workflows": {}}')
+    failure = PermissionError("registry denied")
+
+    def deny(*args):
+        raise failure
+
+    with selected(tmp_path) as source, FileHelper(tmp_path) as files:
+        monkeypatch.setattr(native, "source_bytes", deny)
+        with pytest.raises(OSError, match="Failed to read") as error:
+            WorkflowRegistry(tmp_path, _source=source)
+        assert error.value.__cause__ is failure
+        monkeypatch.setattr(SourceDir, "read_text", lambda *a: pytest.fail("read before exclusivity"))
+        with pytest.raises(ValueError, match="only one"):
+            WorkflowRegistry(tmp_path, read_files=files, _source=source)
+
+
+@pytest.mark.parametrize("entry", [{"enabled": True}, {"enabled": False}, "corrupt", None])
+def test_selected_registry_authorization_and_resolution(tmp_path, monkeypatch, entry):
+    import io
+    import json
+    import typer
+    from rich.console import Console
+    from specify_cli.workflows._commands import _require_enabled_workflow
+    from specify_cli.workflows.composition import resolve_target, CallError
+    from specify_cli.workflows.overlay import WorkflowResolver
+    from tests.workflows.test_composition_execution import definition, install
+
+    install(tmp_path, definition("child", [{"id": "value", "type": "shell", "run": "echo valid"}]))
+    path = tmp_path / ".specify/workflows/workflow-registry.json"
+    path.write_text(json.dumps({"workflows": {} if entry is None else {"child": entry}}))
+    out = Console(file=io.StringIO())
+    with selected(tmp_path) as source:
+        if entry == {"enabled": True}:
+            assert _require_enabled_workflow(tmp_path, "child", out, _source=source)
+            assert resolve_target(tmp_path, "child", (), _source=source).id == "child"
+        else:
+            monkeypatch.setattr(WorkflowResolver, "resolve", lambda *a, **k: pytest.fail("unauthorized target resolution"))
+            if entry is None:
+                assert _require_enabled_workflow(tmp_path, "child", out, _source=source) is False
+            else:
+                with pytest.raises(typer.Exit):
+                    _require_enabled_workflow(tmp_path, "child", out, _source=source)
+            with pytest.raises(CallError):
+                resolve_target(tmp_path, "child", (), _source=source)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX replacement; Windows selection is pinned")
+def test_selected_registry_replacement_cannot_authorize(tmp_path, monkeypatch):
+    import io
+    import typer
+    from rich.console import Console
+    from specify_cli.workflows._commands import _require_enabled_workflow
+    from specify_cli.workflows.composition import resolve_target, CallError
+    from specify_cli.workflows.overlay import WorkflowResolver
+    from tests.workflows.test_composition_execution import definition, install
+
+    root = tmp_path / "project"
+    install(root, definition("child", []), enabled=False)
+    with selected(root) as source:
+        root.rename(tmp_path / "selected")
+        install(root, definition("child", []), enabled=True)
+        monkeypatch.setattr(WorkflowResolver, "resolve", lambda *a, **k: pytest.fail("replacement authorized"))
+        with pytest.raises(typer.Exit):
+            _require_enabled_workflow(root, "child", Console(file=io.StringIO()), _source=source)
+        with pytest.raises(CallError, match="disabled"):
+            resolve_target(root, "child", (), _source=source)
+
+
 def test_resource_predicates_missing_ancestors_and_lifetime(tmp_path):
     from specify_cli.workflows._source_import import _Namespace, Resource
 
@@ -491,11 +799,13 @@ def test_round3_rejections_release_scans_and_success_owns_namespace(tmp_path, mo
 @pytest.mark.parametrize("kind", ["steps", "functions"])
 @pytest.mark.parametrize("stage", ["import", "registration"])
 @pytest.mark.parametrize("failure", [KeyboardInterrupt, SystemExit])
-def test_round3_loader_baseexception_unwinds(tmp_path, monkeypatch, kind, stage, failure):
+@pytest.mark.parametrize("reverse", [False, True])
+def test_round3_loader_baseexception_unwinds(tmp_path, monkeypatch, kind, stage, failure, reverse):
     import specify_cli.workflows as steps
     from specify_cli.workflows.function import loader as functions
     from specify_cli.workflows._source_read import SourceDir
     from specify_cli.workflows.expressions.filters import FILTER_TABLE
+    from specify_cli import _file_handles as native
 
     _round3_package(tmp_path, kind, "first")
     marker = tmp_path / "later-imported"
@@ -503,6 +813,26 @@ def test_round3_loader_baseexception_unwinds(tmp_path, monkeypatch, kind, stage,
                     code=f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
     owners = []
     original_child, original_detach = SourceDir.child, SourceDir.detach
+    original_names = native.source_names
+    enumerated = []
+
+    def names(*args):
+        result = original_names(*args)
+        if set(result) == {"first", "later"}:
+            result = sorted(result, reverse=reverse)
+            enumerated.append(result)
+        return result
+
+    monkeypatch.setattr(native, "source_names", names)
+    entries = SourceDir.entries
+
+    def package_order(directory):
+        result = entries(directory)
+        # This fixture's abort invariant starts at 'first', regardless of the
+        # underlying directory enumeration (deliberately reversed above).
+        return sorted(result) if directory.path == tmp_path / ".specify/workflows" / kind else result
+
+    monkeypatch.setattr(SourceDir, "entries", package_order)
 
     def child(*args):
         result = original_child(*args)
@@ -529,6 +859,7 @@ def test_round3_loader_baseexception_unwinds(tmp_path, monkeypatch, kind, stage,
     assert "owned_value" not in steps.STEP_REGISTRY and "owned_value" not in FILTER_TABLE
     assert not marker.exists()
     assert not any(name.startswith(("_speckit_custom_step_", "_speckit_workflow_function_")) for name in sys.modules)
+    assert enumerated == [["later", "first"] if reverse else ["first", "later"]]
 
 
 def test_round3_function_collision_after_rejections_precedes_import(tmp_path, monkeypatch):

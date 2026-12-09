@@ -533,9 +533,8 @@ def _windows_stat(handle: int) -> os.stat_result:
         os.close(fd)
 
 
-@contextmanager
-def windows_read_fd(handle: int) -> Iterator[int]:
-    """Read the validated object through an independently owned duplicate."""
+def _windows_read_descriptor(handle: int) -> int:
+    """Transfer a non-inheritable duplicate of the validated object to CRT."""
     import _winapi
     import msvcrt
 
@@ -544,10 +543,16 @@ def windows_read_fd(handle: int) -> Iterator[int]:
         process, handle, process, 0, False, _winapi.DUPLICATE_SAME_ACCESS
     )
     try:
-        fd = msvcrt.open_osfhandle(duplicate, os.O_RDONLY | os.O_BINARY)
+        return msvcrt.open_osfhandle(duplicate, os.O_RDONLY | os.O_BINARY)
     except BaseException:
         _winapi.CloseHandle(duplicate)
         raise
+
+
+@contextmanager
+def windows_read_fd(handle: int) -> Iterator[int]:
+    """Read the validated object through an independently owned duplicate."""
+    fd = _windows_read_descriptor(handle)
     try:
         yield fd
     finally:
@@ -871,28 +876,56 @@ def source_mode(parent, name):
     return os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
 
 
-def source_bytes(parent, name):
+def _source_descriptor(parent, name):
+    """Acquire once; return ownership of the actual no-follow regular file."""
     with ExitStack() as owners:
         if os.name == "nt":
+            import _winapi
+
             handle = _open_windows_child(
                 parent, name, directory=False, access=0x80 | 0x1, sharing=0x7
             )
-            owners.callback(_windows_api().CloseHandle, handle)
-            mode = _windows_mode(handle)
-            fd = owners.enter_context(windows_read_fd(handle))
+            try:
+                if not stat.S_ISREG(_windows_mode(handle)):
+                    raise OSError(errno.EINVAL, "Source must be a regular file")
+                fd = _windows_read_descriptor(handle)
+                owners.callback(os.close, fd)
+            finally:
+                # The CRT duplicate retains the same validated object. Keep its
+                # cleanup armed until releasing the original also succeeds.
+                _winapi.CloseHandle(handle)
         else:
             fd = os.open(
                 name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                 dir_fd=parent,
             )
             owners.callback(os.close, fd)
-            mode = os.fstat(fd).st_mode
-        if not stat.S_ISREG(mode):
-            raise OSError(errno.EINVAL, "Source must be a regular file")
-        data = bytearray()
-        while chunk := os.read(fd, 65536):
-            data.extend(chunk)
-        return bytes(data)
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(errno.EINVAL, "Source must be a regular file")
+        owners.pop_all()  # Ownership passes to io.open's FileIO, never a path.
+        return fd
+
+
+def source_open(parent, name, mode="r", buffering=-1, encoding=None, errors=None, newline=None):
+    """Standard read wrappers over an owned anchored file, with Path.open options.
+
+    io.open validates options and owns the opener's descriptor on all later
+    wrapper-construction and close paths. Its opener never opens the pathname.
+    Each call acquires a new file object, so streams have independent offsets.
+    """
+    import io
+
+    if mode not in {"r", "rt", "rb"}:
+        raise ValueError(f"Invalid source read mode: {mode!r}")
+    return io.open(
+        name, mode, buffering, encoding, errors, newline,
+        opener=lambda _path, _flags: _source_descriptor(parent, name),
+    )
+
+
+def source_bytes(parent, name):
+    with source_open(parent, name, "rb") as stream:
+        return stream.read()
 
 
 def check_directory_cwd(identity):

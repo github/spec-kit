@@ -121,36 +121,7 @@ def _own_root(value, base=None, expected=None):
         raise CallError(f"Cannot use bound execution root: {exc}") from exc
 
 
-def checked_root(value, base=None):
-    """Compatibility spelling only; binding and launch retain owned references."""
-    with _own_root(value, base) as owner:
-        return str(owner.path)
-
-
-def bind_execution(config, context, source_root, *, stack=None):
-    value = config.get("execution", {"mode": "in-process"})
-    if value["mode"] == "in-process":
-        return None
-    root = evaluate_expression(value["project_root"], context)
-    with ExitStack() as acquired:
-        source = acquired.enter_context(_own_root(os.fspath(source_root), os.getcwd()))
-        project = acquired.enter_context(
-            _own_root(root, context.project_root or os.getcwd())
-        )
-        result = {
-            "mode": "subprocess",
-            "source_root": str(source.path),
-            "project_root": str(project.path),
-            "timeout": value.get("timeout"),
-            "source_identity": source.identity,
-            "project_identity": project.identity,
-        }
-        if stack is not None:
-            stack.enter_context(acquired.pop_all())
-        return result
-
-
-def check_bound_execution(value, *, paths=False, require_identity=False):
+def check_bound_execution(value, *, require_identity=False):
     """Structural inspection does not enroll or open historical roots."""
     from specify_cli._file_handles import _check_directory_identity
 
@@ -171,30 +142,6 @@ def check_bound_execution(value, *, paths=False, require_identity=False):
         _root_path(value[role + "_root"])
         if role + "_identity" in value:
             _check_directory_identity(value[role + "_identity"])
-    if paths:
-        with bound_roots(value):
-            pass
-
-
-def bound_roots(value):
-    """Independently verify both roles; retain them through checkpoint/launch."""
-    check_bound_execution(value, require_identity=True)
-    acquired = ExitStack()
-    try:
-        roots = {}
-        for role in ("source", "project"):
-            owner = acquired.enter_context(
-                _own_root(value[role + "_root"], expected=value[role + "_identity"])
-            )
-            if str(owner.path) != value[role + "_root"]:
-                raise CallError("Bound execution root changed")
-            roots[role] = owner
-        # ExitStack supports explicit role lookup without serializing handles.
-        acquired.roots = roots
-        return acquired
-    except BaseException:
-        acquired.close()
-        raise
 
 
 def validate_runtime_call(config: dict[str, Any]) -> None:

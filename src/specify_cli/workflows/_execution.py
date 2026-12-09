@@ -1213,6 +1213,7 @@ class Execution:
         config, node, context = occurrence.config, occurrence.node, occurrence.context
         ancestry = occurrence.ancestry
         binding = node.get("binding")
+        continuing = binding is not None
         target = binding["workflow"] if binding else config.get("workflow")
         if binding is None:
             try:
@@ -1303,7 +1304,7 @@ class Execution:
                     output={"workflow": target, "status": "failed", "error": str(exc)},
                     error=str(exc),
                 )
-            return isolated_call(self, occurrence)
+            return isolated_call(self, occurrence, continuing=continuing)
         return self.bound_workflow(occurrence, definition)
 
     def bound_workflow(self, occurrence, definition):

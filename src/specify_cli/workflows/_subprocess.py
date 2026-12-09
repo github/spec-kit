@@ -874,7 +874,7 @@ def _home_origin(value, *, windows=None):
     return value if pathmod.isabs(value) else pathmod.join(os.getcwd(), value)
 
 
-def isolated_call(execution, occurrence):
+def isolated_call(execution, occurrence, *, continuing):
     from .base import StepResult, StepStatus
     binding = occurrence.node["binding"]
     metadata = binding["execution"]
@@ -969,6 +969,7 @@ def isolated_call(execution, occurrence):
                 path=list(occurrence.path),
                 qualified=occurrence.qualified,
                 is_resume=occurrence.context.is_resume,
+                continuing=continuing,
                 inside_fan_out=occurrence.context.inside_fan_out,
                 rebind=execution.rebind,
                 decision_inputs=sorted(

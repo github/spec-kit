@@ -7,7 +7,6 @@ import importlib.abc
 import importlib.machinery
 import importlib.resources
 import importlib.util
-import io
 import os
 from pathlib import Path
 import sys
@@ -103,14 +102,15 @@ class Resource(importlib.resources.abc.Traversable):
             raise ValueError(f"Invalid resource read mode: {mode!r}")
         if not self.parts:
             raise IsADirectoryError(self.path)
-        with self.namespace.directory(self.parts[:-1], filesystem=True) as directory:
-            data = directory.read_bytes(self.parts[-1], filesystem=True)
-        stream = io.BytesIO(data)
-        if "b" in mode:
-            if args or kwargs:
-                raise ValueError("Binary resource open does not accept text options")
+        stream = None
+        try:
+            with self.namespace.directory(self.parts[:-1], filesystem=True) as directory:
+                stream = directory.open(self.parts[-1], mode, *args, filesystem=True, **kwargs)
             return stream
-        return io.TextIOWrapper(stream, *args, **kwargs)
+        except BaseException:
+            if stream is not None:
+                stream.close()
+            raise
 
     def write_bytes(self, data):
         return self.path.write_bytes(data)

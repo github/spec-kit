@@ -62,6 +62,7 @@ def run(incoming, outgoing, verify_packages, *, handoff=None):
                 "path",
                 "qualified",
                 "is_resume",
+                "continuing",
                 "inside_fan_out",
                 "rebind",
                 "decision_inputs",
@@ -78,7 +79,7 @@ def run(incoming, outgoing, verify_packages, *, handoff=None):
             or not isinstance(payload["qualified"], str)
             or any(
                 type(payload[k]) is not bool
-                for k in ("is_resume", "inside_fan_out", "rebind")
+                for k in ("is_resume", "continuing", "inside_fan_out", "rebind")
             )
         ):
             raise ProtocolError("Invalid start payload")
@@ -103,7 +104,7 @@ def run(incoming, outgoing, verify_packages, *, handoff=None):
         engine = WorkflowEngine(root)
         engine._load_integrations()
         errors = validate_workflow(
-            definition, _allow_missing_steps=payload["is_resume"]
+            definition, _allow_missing_steps=payload["continuing"]
         )
         if errors:
             raise ProtocolError("Invalid frozen worker workflow: " + "; ".join(errors))

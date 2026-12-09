@@ -23,6 +23,18 @@ from tests.workflows.subprocess_support import (
 FIXTURES = Path(__file__).parent / "fixtures/subprocess"
 
 
+def test_ordinary_execute_still_bootstraps_project(tmp_path, monkeypatch):
+    from specify_cli.workflows import _subprocess
+
+    project = tmp_path / "new/project"
+    monkeypatch.setattr(_subprocess.Supervisor, "launch", lambda *a: pytest.fail("ordinary execution launched a worker"))
+    state = WorkflowEngine(project).execute(definition("parent", [lifecycle_gate()],
+        inputs={"verdict": {"type": "string", "default": "approve"}}))
+    assert state.status == RunStatus.COMPLETED
+    assert state.execution["version"] == 2
+    assert project.is_dir() and state.definition_path.is_file()
+
+
 def test_authored_isolation_does_not_bootstrap_missing_source(tmp_path):
     source = tmp_path / "missing/nested/source"
     target = tmp_path / "target"
@@ -39,7 +51,7 @@ def test_authored_isolation_does_not_bootstrap_missing_source(tmp_path):
 @pytest.mark.parametrize("invalid", ["missing", "symlink", "missing-prefix"])
 def test_default_bootstrap_does_not_relax_isolation_selectors(tmp_path, role, invalid):
     from specify_cli.workflows.base import StepContext
-    from specify_cli.workflows.composition import bind_execution, CallError
+    from specify_cli.workflows.composition import RootLeases, CallError
 
     source, target = tmp_path / "source", tmp_path / "target"
     source.mkdir()
@@ -53,8 +65,8 @@ def test_default_bootstrap_does_not_relax_isolation_selectors(tmp_path, role, in
     else:
         bad = tmp_path / "missing/nested/project"
     before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*"))
-    with pytest.raises(CallError):
-        bind_execution(
+    with RootLeases() as owners, pytest.raises(CallError):
+        owners.select({},
             isolated(bad if role == "target" else target),
             StepContext(project_root=str(source)),
             bad if role == "source" else source,
@@ -344,11 +356,11 @@ def test_resolved_roots_rejected_before_launch(projects, monkeypatch, root):
         "parent", [isolated("{{ inputs.root }}")], inputs={"root": {"type": "string"}}
     )
     # Direct context binding covers typed expression results without input coercion.
-    from specify_cli.workflows.composition import bind_execution, CallError
+    from specify_cli.workflows.composition import RootLeases, CallError
     from specify_cli.workflows.base import StepContext
 
-    with pytest.raises(CallError):
-        bind_execution(
+    with RootLeases() as owners, pytest.raises(CallError):
+        owners.select({},
             parent.steps[0],
             StepContext(project_root=str(source), inputs={"root": root}),
             source,
@@ -356,23 +368,151 @@ def test_resolved_roots_rejected_before_launch(projects, monkeypatch, root):
 
 
 def test_relative_root_uses_caller_project(projects, tmp_path, monkeypatch):
-    from specify_cli.workflows.composition import checked_root
+    from specify_cli.workflows.composition import RootLeases
 
     source, target = projects
     launch = tmp_path / "unrelated"
     launch.mkdir()
     monkeypatch.chdir(launch)
-    assert checked_root("../" + target.name, str(source)) == str(target)
+    from specify_cli.workflows.base import StepContext
+
+    with RootLeases() as owners:
+        node = {}
+        metadata = owners.select(node, isolated("../" + target.name), StepContext(project_root=str(source)), source)
+        assert metadata["project_root"] == str(target)
+        owners.release(node)
+        assert not owners.entries and not owners.calls
 
 
 def test_symlink_root_rejected(projects):
-    from specify_cli.workflows.composition import checked_root, CallError
+    from specify_cli.workflows.composition import RootLeases, CallError
 
     source, target = projects
     link = source / "link"
     symlink_or_skip(link, target, directory=True)
-    with pytest.raises(CallError, match="symlink"):
-        checked_root("link/..", str(source))
+    from specify_cli.workflows.base import StepContext
+
+    with RootLeases() as owners, pytest.raises(CallError, match="symlink"):
+        owners.select({}, isolated("link/.."), StepContext(project_root=str(source)), source)
+    assert not owners.calls and not owners.entries
+
+
+@pytest.mark.parametrize("root", ["", "bad\x00root", "{{ inputs.root }}"])
+def test_selected_root_failure_releases_retained_source(projects, root):
+    from specify_cli.workflows.base import StepContext
+    from specify_cli.workflows.composition import RootLeases, CallError
+    from tests.workflows.subprocess_support import selected
+
+    source, _ = projects
+    with selected(source) as reader, RootLeases() as owners:
+        shared = reader._shared
+        before = shared.refs
+        with pytest.raises(CallError):
+            owners.select({}, isolated(root), StepContext(project_root=str(source), inputs={"root": []}), source,
+                          source_reader=reader)
+        assert shared.refs == before
+        assert not owners.calls and not owners.entries
+        assert reader.kind() == "directory"
+
+
+def test_selected_root_retains_source_fork_and_identity(projects):
+    from specify_cli.workflows.base import StepContext
+    from specify_cli.workflows.composition import RootLeases
+    from tests.workflows.subprocess_support import selected
+
+    source, target = projects
+    with selected(source) as reader, RootLeases() as owners:
+        node = {}
+        shared = reader._shared
+        metadata = owners.select(node, isolated(target), StepContext(project_root=str(source)), source,
+                                 source_reader=reader)
+        assert metadata["source_identity"] == reader.identity
+        assert metadata["project_root"] == str(target)
+        assert shared.refs == 2
+        reader.close()
+        assert owners.calls[id(node)]["source"].kind() == "directory"
+        owners.release(node)
+        assert shared.refs == 0
+        assert not owners.calls and not owners.entries
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows ambiguous-root and absolute-root controls")
+@pytest.mark.parametrize("spelling", ["drive-relative", "root-relative", "absolute"])
+def test_selected_windows_root_spellings(projects, spelling):
+    from specify_cli.workflows.base import StepContext
+    from specify_cli.workflows.composition import RootLeases, CallError
+
+    source, target = projects
+    root = target.drive + "relative" if spelling == "drive-relative" else "\\relative" if spelling == "root-relative" else str(target)
+    with RootLeases() as owners:
+        if spelling == "absolute":
+            node = {}
+            assert owners.select(node, isolated(root), StepContext(project_root=str(source)), source)["project_root"] == str(target)
+            owners.release(node)
+        else:
+            with pytest.raises(CallError, match="drive-relative or root-relative"):
+                owners.select({}, isolated(root), StepContext(project_root=str(source)), source)
+        assert not owners.calls and not owners.entries
+
+
+@pytest.mark.parametrize("case", ["json", "shape", "encoding", "denied", "disabled", "corrupt", "link", "dangling", "enabled", "missing"])
+def test_selected_registry_gates_real_cli_continuation(projects, monkeypatch, case):
+    from typer.testing import CliRunner
+    from specify_cli import app, _file_handles as native
+    from specify_cli.workflows import _commands
+
+    source, _ = projects
+    parent = definition("parent", [lifecycle_gate(),
+        {"id": "effect", "type": "boundary-probe", "effect": "forbidden"}],
+        inputs={"verdict": {"type": "string", "default": ""}})
+    install(source, parent)
+    state = WorkflowEngine(source).execute(parent, installed_workflow_id="parent")
+    assert state.status == RunStatus.PAUSED
+    registry = source / ".specify/workflows/workflow-registry.json"
+    if case in {"link", "dangling", "missing"}:
+        original = registry.with_name("original-registry.json")
+        registry.rename(original)
+        if case != "missing":
+            symlink_or_skip(registry, original if case == "link" else source / "absent")
+    elif case in {"json", "shape", "encoding"}:
+        registry.write_bytes({"json": b"{", "shape": b"[]", "encoding": b"\xff"}[case])
+    elif case in {"disabled", "corrupt"}:
+        registry.write_text(json.dumps({"workflows": {"parent": {"enabled": False} if case == "disabled" else "corrupt"}}))
+    before = run_artifacts(state)
+    required = _commands._require_enabled_workflow
+    authorized_sources = []
+
+    def authorize(*args, **kwargs):
+        reader = kwargs["_source"]
+        assert reader is not None and reader.path == source
+        authorized_sources.append(reader)
+        return required(*args, **kwargs)
+
+    monkeypatch.setattr(_commands, "_require_enabled_workflow", authorize)
+    if case == "denied":
+        read = native.source_bytes
+
+        def denied(parent, name):
+            if name == "workflow-registry.json":
+                raise PermissionError("registry denied")
+            return read(parent, name)
+
+        monkeypatch.setattr(native, "source_bytes", denied)
+    if case not in {"enabled", "missing"}:
+        monkeypatch.setattr(WorkflowEngine, "_resume_prepared", lambda *a, **k: pytest.fail("unauthorized continuation"))
+        monkeypatch.setattr(RunState, "save", lambda *a: pytest.fail("unauthorized persistence"))
+    monkeypatch.setenv("SPECIFY_INIT_DIR", str(source))
+    result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json", "--input", "verdict=approve"])
+    assert authorized_sources
+    if case in {"enabled", "missing"}:
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["status"] == "completed"
+        assert (source / "forbidden").read_text() == "effect\n"
+    else:
+        assert result.exit_code == 1, result.output
+        assert run_artifacts(state) == before
+        assert not (source / "forbidden").exists()
+    assert all(reader._shared is None for reader in authorized_sources)
 
 
 @pytest.mark.parametrize("home_kind", ["relative", "absolute", "fallback"])
@@ -2028,6 +2168,68 @@ def test_review_resume_without_installed_implementation(projects, unfinished):
         resumed = WorkflowEngine(source).resume(paused.run_id)
         assert resumed.status == RunStatus.COMPLETED
     assert (target / "once").read_text() == "effect\n"
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+def test_first_isolated_child_validates_before_effects(projects, monkeypatch, resumed, nested):
+    from specify_cli.workflows import STEP_REGISTRY
+    from specify_cli.workflows.base import StepBase, StepResult, StepStatus
+    from specify_cli.workflows._subprocess import RemoteWorkflowError
+
+    class ControllerOnly(StepBase):
+        type_key = "controller-only"
+
+        def execute(self, config, context):
+            return StepResult(StepStatus.COMPLETED)
+
+    monkeypatch.setitem(STEP_REGISTRY, "controller-only", ControllerOnly())
+    source, target = projects
+    install(source, definition("child", [
+        {"id": "earlier", "type": "boundary-probe", "effect": "forbidden"},
+        {"id": "unavailable", "type": "controller-only"},
+    ]))
+    config = isolated(target)
+    effect_root = target
+    if nested:
+        effect_root = target / "nested"
+        effect_root.mkdir()
+        # The intermediate worker can validate this implementation, while
+        # the freshly launched nested worker cannot load it in its own cwd.
+        package = source / ".specify/workflows/steps/probe/__init__.py"
+        package.write_text(package.read_text() + f'''
+if Path.cwd() == Path({str(target)!r}):
+    class IntermediateOnly(StepBase):
+        type_key = "controller-only"
+        def execute(self, config, context):
+            return StepResult(StepStatus.COMPLETED)
+    from specify_cli.workflows import STEP_REGISTRY
+    STEP_REGISTRY["controller-only"] = IntermediateOnly()
+''')
+        config = isolated(effect_root)
+        install(source, definition("outer", [config]))
+        config = isolated(target, "outer")
+    inputs = {"verdict": {"type": "string", "default": ""}}
+    parent = definition("parent", ([lifecycle_gate()] if resumed else []) + [config], inputs=inputs)
+    engine = WorkflowEngine(source)
+    if resumed:
+        paused = engine.execute(parent)
+        assert paused.status == RunStatus.PAUSED
+        paused = RunState.load(paused.run_id, source)
+        node = paused.execution["sequence"]["nodes"][1]
+        assert "binding" not in node
+    try:
+        if resumed:
+            result = engine.resume(paused.run_id, {"verdict": "approve"})
+        else:
+            result = engine.execute(parent)
+    except RemoteWorkflowError as error:
+        assert "Invalid frozen worker workflow" in str(error)
+        assert "controller-only" in str(error)
+    else:
+        assert result.status == RunStatus.FAILED
+        assert "controller-only" in result.error
+    assert not (effect_root / "forbidden").exists()
 
 
 @pytest.mark.skipif(

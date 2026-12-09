@@ -24,6 +24,37 @@ from specify_cli.workflows.engine import WorkflowEngine, RunState
 IDENTITY = {"run_id": "parent-run", "position": [1, 0, 2], "nonce": "attempt"}
 
 
+@pytest.mark.parametrize("mutation", ["missing", "extra", None, 0, "true", []])
+def test_child_continuation_frame_validated_before_plugins(projects, monkeypatch, mutation):
+    from specify_cli.workflows import _subprocess
+    from specify_cli.workflows._subprocess import RemoteWorkflowError
+
+    source, target = projects
+    install(source, definition("child", [{"id": "effect", "type": "boundary-probe", "effect": "forbidden"}]))
+    marker = target / "plugin-imported"
+    package = source / ".specify/workflows/steps/probe/__init__.py"
+    package.write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n" + package.read_text())
+    send = _subprocess.Channel.send
+
+    def corrupt(channel, message, *args, **kwargs):
+        if message["kind"] == "start":
+            message = deepcopy(message)
+            payload = message["payload"]
+            if mutation == "missing":
+                payload.pop("continuing", None)
+            elif mutation == "extra":
+                payload["unexpected"] = True
+            else:
+                payload["continuing"] = mutation
+        return send(channel, message, *args, **kwargs)
+
+    monkeypatch.setattr(_subprocess.Channel, "send", corrupt)
+    with pytest.raises(RemoteWorkflowError, match="Invalid start payload"):
+        WorkflowEngine(source).execute(definition("parent", [isolated(target)]))
+    assert not marker.exists()
+    assert not (target / "forbidden").exists()
+
+
 def test_bootstrap_adjacent_helper_has_private_relative_imports(tmp_path, monkeypatch):
     from specify_cli.workflows import _subprocess_bootstrap as bootstrap
 
