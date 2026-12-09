@@ -6,9 +6,12 @@ import stat
 import subprocess
 import sys
 from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from specify_cli import file_helper
 from specify_cli.file_helper import (
     FileHelper, SymlinkDeniedError, UnsupportedPathError,
 )
@@ -419,3 +422,139 @@ def test_rewrite_descriptor_retries_short_writes(tmp_path, monkeypatch):
         monkeypatch.undo()
     assert len(calls) > 1
     assert target.read_bytes() == b"replacement\n"
+
+
+@pytest.mark.parametrize("failure", [None, "parent", "leaf", "mode"])
+def test_windows_stat_uses_parent_relative_lookup(tmp_path, monkeypatch, failure):
+    path = _seed(tmp_path)
+    expected = path.stat()
+    pinned = []
+    seen = []
+
+    @contextmanager
+    def pin(target, *, directory, parent=None, traverse=False):
+        assert directory and traverse
+        if parent is None:
+            assert target == tmp_path.resolve()
+            actual = target
+        else:
+            assert parent == len(pinned) + 10
+            assert target.parts == (target.name,)
+            actual = pinned[-1] / target
+        if failure == "parent" and actual.name == "parent":
+            raise OSError("injected parent failure")
+        pinned.append(actual)
+        seen.append(("dir", actual))
+        try:
+            yield len(pinned) + 10
+        finally:
+            assert pinned.pop() == actual
+
+    @contextmanager
+    def open_entry(parent, name):
+        assert parent == 12 and name == "file"
+        assert pinned == [tmp_path.resolve(), (tmp_path / "parent").resolve()]
+        if failure == "leaf":
+            raise OSError("injected leaf failure")
+        seen.append(("entry", name))
+        try:
+            yield 99
+        finally:
+            seen.append(("close_entry", 99))
+
+    def check_mode(handle, target):
+        assert handle == 99 and target == path.resolve()
+        if failure == "mode":
+            raise UnsupportedPathError("injected reparse")
+        return stat.S_IFREG
+
+    def no_path_stat(*args, **kwargs):
+        pytest.fail("Windows non-root stat must query the opened child handle, not pathname")
+
+    files = FileHelper(tmp_path)
+    monkeypatch.setattr(file_helper, "os", SimpleNamespace(**{**vars(os), "name": "nt", "stat": no_path_stat}))
+    monkeypatch.setattr(file_helper, "_windows_handle", pin)
+    monkeypatch.setattr(file_helper, "_windows_entry", open_entry)
+    monkeypatch.setattr(FileHelper, "_windows_entry_mode", staticmethod(check_mode))
+    monkeypatch.setattr(file_helper, "_windows_stat", lambda handle: expected if handle == 99 else None)
+
+    with files:
+        if failure == "mode":
+            with pytest.raises(UnsupportedPathError, match="injected reparse"):
+                files.stat(REL)
+        elif failure:
+            with pytest.raises(OSError, match="injected"):
+                files.stat(REL)
+        else:
+            assert files.stat(REL) is expected
+            assert seen == [
+                ("dir", tmp_path.resolve()),
+                ("dir", (tmp_path / "parent").resolve()),
+                ("entry", "file"),
+                ("close_entry", 99),
+            ]
+    assert pinned == []
+
+
+@pytest.mark.parametrize("failure", [None, "parent", "leaf"])
+def test_windows_open_rewrite_uses_parent_relative_lookup(tmp_path, monkeypatch, failure):
+    path = _seed(tmp_path)
+    pinned = []
+    events = []
+
+    @contextmanager
+    def pin(target, *, directory, parent=None, traverse=False):
+        assert directory and traverse
+        if parent is None:
+            assert target == tmp_path.resolve()
+            actual = target
+        else:
+            assert parent == len(pinned) + 10
+            assert target.parts == (target.name,)
+            actual = pinned[-1] / target
+        if failure == "parent" and actual.name == "parent":
+            raise OSError("injected parent failure")
+        pinned.append(actual)
+        events.append(("pin", actual))
+        try:
+            yield len(pinned) + 10
+        finally:
+            assert pinned.pop() == actual
+            events.append(("unpin", actual))
+
+    @contextmanager
+    def open_leaf(target, *, create=True, parent=None):
+        assert create is False
+        assert target == Path("file")
+        assert parent == 12
+        assert pinned == [tmp_path.resolve(), (tmp_path / "parent").resolve()]
+        if failure == "leaf":
+            raise OSError("injected leaf failure")
+        fd = os.open(path, os.O_WRONLY)
+        try:
+            yield fd
+        finally:
+            os.close(fd)
+            events.append(("close", target))
+
+    files = FileHelper(tmp_path)
+    monkeypatch.setattr(file_helper, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    monkeypatch.setattr(file_helper, "_windows_handle", pin)
+    monkeypatch.setattr(file_helper, "_windows_overwrite_fd", open_leaf)
+    with files:
+        if failure:
+            with pytest.raises(OSError, match="injected"):
+                with files.open_rewrite(REL):
+                    pytest.fail("Failed open must not enter body")
+        else:
+            with files.open_rewrite(REL) as fd:
+                FileHelper.rewrite_descriptor(fd, b"updated")
+            assert path.read_bytes() == b"updated"
+            assert events == [
+                ("pin", tmp_path.resolve()),
+                ("pin", (tmp_path / "parent").resolve()),
+                ("close", Path("file")),
+                ("unpin", (tmp_path / "parent").resolve()),
+                ("unpin", tmp_path.resolve()),
+            ]
+    assert pinned == []

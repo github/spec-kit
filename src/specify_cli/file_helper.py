@@ -414,31 +414,34 @@ class FileHelper:
         if not stat.S_ISDIR(path.stat().st_mode):
             raise NotADirectoryError(path)
 
+    def _windows_parent(self, stack: ExitStack, directory: Path) -> int:
+        """Pin each resolved directory from the root using parent-relative handles."""
+        parent = stack.enter_context(_windows_handle(
+            self._canonical_root, directory=True, traverse=True,
+        ))
+        for part in directory.relative_to(self._canonical_root).parts:
+            parent = stack.enter_context(_windows_handle(
+                Path(part), directory=True, parent=parent, traverse=True,
+            ))
+        return parent
+
     def stat(self, path: Path | str) -> os.stat_result:
         """Return the metadata of an existing entry, resolving only allowed links.
 
-        On POSIX the leaf is queried relative to the parent directory once
-        that directory is opened through the anchored hierarchy, so the lookup
-        stays anchored from that open onward and a parent swapped after it
-        cannot redirect it. On Windows the parent hierarchy is pinned but the
-        leaf is queried by absolute pathname, so that protection does not
-        apply there.
+        The leaf is queried relative to its parent directory once that directory
+        is opened through the anchored hierarchy (``dir_fd`` on POSIX, parent
+        handle on Windows), so a parent swapped after that open cannot redirect
+        the lookup.
         """
         destination = self._path(path)
         if destination == self._canonical_root:
             return os.stat(destination, follow_symlinks=False)
-        # Pin the parent hierarchy; only the POSIX path below queries the leaf through it.
         if os.name == "nt":
-            parts = destination.relative_to(self._canonical_root).parts
             with ExitStack() as stack:
-                parent = stack.enter_context(_windows_handle(
-                    self._canonical_root, directory=True, traverse=True,
-                ))
-                for part in parts[:-1]:
-                    parent = stack.enter_context(_windows_handle(
-                        Path(part), directory=True, parent=parent, traverse=True,
-                    ))
-                return os.stat(destination, follow_symlinks=False)
+                parent = self._windows_parent(stack, destination.parent)
+                with _windows_entry(parent, destination.name) as handle:
+                    self._windows_entry_mode(handle, destination)
+                    return _windows_stat(handle)
         unsupported = "Anchored stat is unsupported on this platform"
         if os.stat not in os.supports_dir_fd or os.stat not in os.supports_follow_symlinks:
             raise OSError(errno.ENOTSUP, unsupported)
@@ -546,16 +549,9 @@ class FileHelper:
         self._require_file(destination)
         with ExitStack() as stack:
             if os.name == "nt":
-                parts = destination.relative_to(self._canonical_root).parts
-                parent = stack.enter_context(_windows_handle(
-                    self._canonical_root, directory=True, traverse=True,
-                ))
-                for part in parts[:-1]:
-                    parent = stack.enter_context(_windows_handle(
-                        Path(part), directory=True, parent=parent, traverse=True,
-                    ))
+                parent = self._windows_parent(stack, destination.parent)
                 handle = stack.enter_context(_windows_handle(
-                    Path(parts[-1]), directory=False, parent=parent,
+                    Path(destination.name), directory=False, parent=parent,
                 ))
                 fd = stack.enter_context(windows_read_fd(handle))
             else:
@@ -829,6 +825,14 @@ class FileHelper:
         """Anchor the resolved hierarchy before opening a non-truncating leaf."""
         with ExitStack() as stack:
             if os.name == "nt":
+                if not create:
+                    if destination == self._canonical_root:
+                        raise UnsupportedPathError(f"Expected a regular file: {destination}")
+                    parent = self._windows_parent(stack, destination.parent)
+                    yield stack.enter_context(
+                        _windows_overwrite_fd(Path(destination.name), create=False, parent=parent)
+                    )
+                    return
                 parts = destination.relative_to(self._canonical_root).parts
                 current = self._canonical_root
                 stack.enter_context(_windows_handle(current, directory=True))
