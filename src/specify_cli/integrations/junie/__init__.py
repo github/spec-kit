@@ -223,16 +223,38 @@ def _is_escaped(line: str, idx: int) -> bool:
 
 
 def _has_ref_link_prefix(line: str) -> bool:
-    """Whether ``line`` begins with at most three spaces followed by ``[``."""
+    """Whether ``line`` begins with optional Markdown containers and <=3 spaces before ``[``."""
     n = len(line)
     p = 0
-    while p < n and p < 3 and line[p] == " ":
-        p += 1
-    return p < n and line[p] == "["
+    while p < n:
+        spaces = 0
+        while p < n and spaces < 3 and line[p] == " ":
+            p += 1
+            spaces += 1
+        if p >= n:
+            return False
+        ch = line[p]
+        if ch == ">":
+            p += 1
+            if p < n and line[p] in " \t":
+                p += 1
+            continue
+        if ch in "-*+" and p + 1 < n and line[p + 1] in " \t":
+            p += 2
+            continue
+        if ch.isascii() and ch.isdigit():
+            q = p
+            while q < n and q - p < 9 and line[q].isascii() and line[q].isdigit():
+                q += 1
+            if q < n and line[q] in ".)" and q + 1 < n and line[q + 1] in " \t":
+                p = q + 2
+                continue
+        return ch == "["
+    return False
 
 
 def _find_markdown_angle_link_dest_end(
-    line: str, lt_idx: int, last_rparen: int
+    line: str, lt_idx: int, last_rparen: int, has_ref_prefix: bool
 ) -> int:
     """Return closing ``>`` index for a Markdown ``<...>`` directory path destination, else ``-1``."""
     n = len(line)
@@ -249,7 +271,7 @@ def _find_markdown_angle_link_dest_end(
         and line[k] == ":"
         and line[k - 1] == "]"
         and not _is_escaped(line, k - 1)
-        and _has_ref_link_prefix(line)
+        and has_ref_prefix
     ):
         is_inline = False
     else:
@@ -306,6 +328,7 @@ def _hyphenate_line(line: str) -> str:
     last_env_var_end = -1
     last_closed_escaped_space_end = -1
     last_rparen = -2
+    ref_link_prefix: bool | None = None
 
     def emit_replacement(start: int, end: int, replacement: str) -> None:
         nonlocal out, last_emitted
@@ -322,7 +345,11 @@ def _hyphenate_line(line: str) -> str:
         if ch == "<":
             if last_rparen == -2:
                 last_rparen = line.rfind(")")
-            angle_end = _find_markdown_angle_link_dest_end(line, i, last_rparen)
+            if ref_link_prefix is None:
+                ref_link_prefix = _has_ref_link_prefix(line)
+            angle_end = _find_markdown_angle_link_dest_end(
+                line, i, last_rparen, ref_link_prefix
+            )
             if angle_end >= 0:
                 last_sep = -1
                 last_sep_is_dir = False
@@ -344,7 +371,7 @@ def _hyphenate_line(line: str) -> str:
             and line[last_sep] == "/"
             and last_sep_is_dir
         ):
-            is_dir = False
+            is_dir = ch == "\\"
             if i >= 1:
                 prev = line[i - 1]
                 if (
@@ -452,7 +479,7 @@ def _hyphenate_line(line: str) -> str:
             )
             last_closed_escaped_space_end = seg_end - 1 if seg_ended_escaped_space else -1
 
-            preceded_by_dir = seg_start >= 2 and line[seg_start - 1] in "/\\" and last_sep_is_dir
+            preceded_by_dir = seg_start >= 1 and line[seg_start - 1] in "/\\" and last_sep_is_dir
             followed_by_dir = False
             if seg_end < n and line[seg_end] in "/\\":
                 end_ch = line[seg_end - 1]

@@ -1179,6 +1179,11 @@ class TestJunieIntegration(MarkdownIntegrationTests):
             "![Diagram](<assets/my speckit.git.commit.png>)",
             "[run-script]: <scripts/my speckit.git.commit.sh>",
             "   [run-script]: <scripts/my speckit.git.commit.sh>",
+            "> [run-script]: <scripts/my speckit.git.commit.sh>",
+            ">> [run-script]: <scripts/my speckit.git.commit.sh>",
+            "> > [run-script]: <scripts/my speckit.git.commit.sh>",
+            "- [run-script]: <scripts/my speckit.git.commit.sh>",
+            "1. [run-script]: <scripts/my speckit.git.commit.sh>",
             "scripts/my\\ speckit.git.commit.sh",
             "scripts/my\\ nested\\ dir/my\\ speckit.git.commit.sh",
             "my\\ dir/speckit.git.commit.sh",
@@ -1224,6 +1229,12 @@ class TestJunieIntegration(MarkdownIntegrationTests):
             )
             == "    [run-script]: <scripts/my speckit-git-commit-sh>"
         )
+        assert (
+            hyphenate_command_refs(
+                ">     [run-script]: <scripts/my speckit.git.commit.sh>"
+            )
+            == ">     [run-script]: <scripts/my speckit-git-commit-sh>"
+        )
 
         unclosed = "[Run](<scripts/my speckit.git.commit.sh"
         assert isinstance(hyphenate_command_refs(unclosed), str)
@@ -1240,6 +1251,12 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         )
         assert hyphenate_command_refs(
             "   [a]: <scripts/x> " * 10_000 + "speckit.plan"
+        ).endswith("speckit-plan")
+        assert hyphenate_command_refs(
+            ">" * 10_000 + " [a]: <x> " * 10_000 + "speckit.plan"
+        ).endswith("speckit-plan")
+        assert hyphenate_command_refs(
+            "> " * 5_000 + "[a]: <scripts/x> " * 5_000 + "speckit.plan"
         ).endswith("speckit-plan")
         assert time.monotonic() - t0 < 2.0
 
@@ -1260,6 +1277,7 @@ class TestJunieIntegration(MarkdownIntegrationTests):
             (
                 "[Run script](<scripts/my speckit.git.commit.sh>) and "
                 "scripts/my\\ speckit.git.commit.sh.\n"
+                "> [run-script]: <scripts/my speckit.git.commit.sh>\n"
                 "Run speckit.plan and consult docs/setup.md alongside speckit.git.commit.\n"
             ),
             extension_id=extension_id,
@@ -1268,8 +1286,47 @@ class TestJunieIntegration(MarkdownIntegrationTests):
             f"[Run script](<{expected_script_dir}/my speckit.git.commit.sh>)" in text
         )
         assert f"{expected_script_dir}/my\\ speckit.git.commit.sh" in text
+        assert f"> [run-script]: <{expected_script_dir}/my speckit.git.commit.sh>" in text
         assert "speckit-git-commit-sh" not in text
         assert "Run speckit-plan and consult docs/setup.md alongside speckit-git-commit." in text
+
+    def test_windows_root_relative_paths(self, tmp_path):
+        """Windows root-relative backslash paths keep dots while slash-only command refs hyphenate."""
+        for preserved in (
+            "\\speckit.git.commit.md",
+            "Open \\speckit.git.commit.md",
+            '"\\speckit.git.commit.md"',
+            "\\Program Files (x86)\\speckit.git.commit.md",
+            "path=\\speckit.git.commit.md",
+        ):
+            assert hyphenate_command_refs(preserved) == preserved
+
+        assert (
+            hyphenate_command_refs("Open \\speckit.git.commit.md and run speckit.plan")
+            == "Open \\speckit.git.commit.md and run speckit-plan"
+        )
+        assert hyphenate_command_refs("\\ speckit.git.commit") == "\\ speckit-git-commit"
+        assert hyphenate_command_refs("/speckit.git.commit.md") == "/speckit-git-commit-md"
+
+        fm_out = _hyphenate_frontmatter_refs(
+            {
+                "file": "\\speckit.git.commit.md",
+                "note": "Open \\speckit.git.commit.md and run speckit.plan",
+            }
+        )
+        assert fm_out == {
+            "file": "\\speckit.git.commit.md",
+            "note": "Open \\speckit.git.commit.md and run speckit-plan",
+        }
+
+        text = self._register_junie_command(
+            tmp_path,
+            "git",
+            "Open \\speckit.git.commit.md and run speckit.plan.\n",
+            frontmatter="root_path: '\\speckit.git.commit.md'\n",
+        )
+        assert "Open \\speckit.git.commit.md and run speckit-plan." in text
+        assert "root_path: \\speckit.git.commit.md" in text
 
     def test_junie_hook_instruction_injection(self):
         """Verify junie injects the dot-to-hyphen note for hooks."""
