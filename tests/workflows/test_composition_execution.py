@@ -3710,3 +3710,114 @@ def test_fan_out_worker_exception_stops_dispatch_before_earlier_items_finish(
         )
 
     assert started == {0, 1, 2}
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_resume_does_not_rebind_consumed_child_verdict_from_unrelated_input(
+    tmp_path, probe, nested,
+):
+    install(
+        tmp_path,
+        definition(
+            "child",
+            [{
+                "id": "loop", "type": "do-while", "max_iterations": 4,
+                "condition": "{{ steps.review.output.choice != 'approve' }}",
+                "steps": [
+                    {"id": "work", "type": "probe"},
+                    {"id": "review", "type": "gate", "message": "Review?",
+                     "on_reject": "skip", "verdict_input": "decision"},
+                ],
+            }],
+            inputs={
+                "decision": {"type": "string", "enum": ["", "approve", "reject"]},
+                "note": {"type": "string"},
+            },
+        ),
+    )
+    if nested:
+        install(
+            tmp_path,
+            definition(
+                "middle",
+                [call(input={"decision": "{{ inputs.vote }}", "note": "{{ inputs.note }}"})],
+                inputs={"vote": {"type": "string"}, "note": {"type": "string"}},
+            ),
+        )
+    # Use different names at each boundary; a binding is an expression, not a
+    # name match. The same literal reject can be explicitly supplied again.
+    root = definition(
+        "parent",
+        [call("middle" if nested else "child", input={
+            "vote" if nested else "decision": "{{ inputs.parent-verdict }}",
+            "note": "{{ inputs.note }}",
+        })],
+        inputs={
+            "parent-verdict": {"type": "string", "default": ""},
+            "note": {"type": "string", "default": "initial"},
+        },
+    )
+    run = WorkflowEngine(tmp_path).execute(root)
+    assert run.status == RunStatus.PAUSED
+    run = WorkflowEngine(tmp_path).resume(run.run_id, {"parent-verdict": "reject"})
+    assert run.status == RunStatus.PAUSED
+    assert probe["work"] == 2
+
+    run = WorkflowEngine(tmp_path).resume(run.run_id, {"note": "updated"})
+    assert run.status == RunStatus.PAUSED
+    assert probe["work"] == 2
+    from specify_cli.workflows._execution import bound_scopes
+
+    *_, (_, binding, _) = bound_scopes(run.execution)
+    assert binding["inputs"] == {"decision": "", "note": "updated"}
+    assert run.inputs["parent-verdict"] == "reject"
+
+    run = WorkflowEngine(tmp_path).resume(run.run_id, {"parent-verdict": "reject"})
+    assert run.status == RunStatus.PAUSED
+    assert probe["work"] == 3
+
+    run = WorkflowEngine(tmp_path).resume(run.run_id, {"parent-verdict": "approve"})
+    assert run.status == RunStatus.COMPLETED
+    assert probe["work"] == 3
+
+
+def test_resume_still_rebinds_an_unconsumed_empty_child_verdict(tmp_path):
+    from specify_cli.workflows.expressions.filters import (
+        register_custom_filter,
+        unregister_custom_filter,
+    )
+
+    install(
+        tmp_path,
+        definition(
+            "child",
+            [{
+                "id": "review", "type": "gate", "message": "Review?",
+                "on_reject": "skip", "verdict_input": "decision",
+            }],
+            inputs={"decision": {"type": "string", "default": "", "enum": ["", "approve", "reject"]}},
+            outputs={"choice": {"value": "{{ steps.review.output.choice }}"}},
+        ),
+    )
+    root = definition(
+        "parent",
+        [call(input={"decision": "{{ '' | mapped_choice }}"})],
+        inputs={"note": {"type": "string", "default": "initial"}},
+    )
+
+    # A filter may read project state. Re-evaluating the authored mapping
+    # during resume can legitimately return a new value even when the
+    # explicitly updated caller input is not part of that mapping.
+    file = tmp_path / "verdict.txt"
+    file.write_text("", encoding="utf-8")
+    register_custom_filter("mapped_choice", lambda _: file.read_text(encoding="utf-8"), 0, 0)
+    try:
+        state = WorkflowEngine(tmp_path).execute(root)
+        assert state.status == RunStatus.PAUSED
+
+        file.write_text("approve", encoding="utf-8")
+        state = WorkflowEngine(tmp_path).resume(state.run_id, {"note": "updated"})
+        assert state.status == RunStatus.COMPLETED
+        assert state.step_results["call"]["output"]["choice"] == "approve"
+    finally:
+        unregister_custom_filter("mapped_choice")

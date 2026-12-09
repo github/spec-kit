@@ -210,11 +210,13 @@ class GateStep(StepBase):
             # immediately; ``skip`` lets downstream/rework steps run first.
             if bound_verdict_input is not None:
                 context.inputs[bound_verdict_input] = ""
-            if on_reject == "retry":
-                # Pause so the next resume re-executes this gate
-                return StepResult(status=StepStatus.PAUSED, output=output)
-            # on_reject == "skip" → completed, downstream steps decide
-            return StepResult(status=StepStatus.COMPLETED, output=output)
+            result = StepResult(
+                # Retry pauses here; skip lets downstream steps decide.
+                status=StepStatus.PAUSED if on_reject == "retry" else StepStatus.COMPLETED,
+                output=output,
+            )
+            result._consumed_verdict = bound_verdict_input is not None
+            return result
 
         return StepResult(status=StepStatus.COMPLETED, output=output)
 

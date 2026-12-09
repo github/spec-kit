@@ -11,7 +11,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import Any, ClassVar
 
 
 class StepStatus(str, Enum):
@@ -89,6 +89,9 @@ class StepContext:
     #: Workflow-level default context size.
     default_context_size: str | None = None
 
+    # Engine-only metadata; deliberately outside the public dataclass fields.
+    _resupplied_inputs: ClassVar[frozenset[str]] = frozenset()
+
 
 @dataclass
 class StepResult:
@@ -105,6 +108,9 @@ class StepResult:
 
     #: Error message if step failed.
     error: str | None = None
+
+    # Gate-only execution metadata. This is not part of a public step result.
+    _consumed_verdict: ClassVar[bool] = False
 
 
 class StepBase(ABC):

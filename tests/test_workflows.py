@@ -6851,11 +6851,7 @@ steps:
         assert not any("undeclared input" in e for e in errors)
 
     def test_retry_verdict_enum_must_allow_reset_sentinel(self):
-        # on_reject: retry resets the bound input to "" before pausing, and
-        # every resume re-resolves persisted inputs through _coerce_input. An
-        # enum that omits "" makes that reset value instantly illegal, so the
-        # next resume supplying any input dies with "value '' not in allowed
-        # values" and no verdict can reach the gate again.
+        # Keep authoring validation for new workflows that can consume a bound rejection.
         errors = self._errors("""
 workflow:
   id: wf
@@ -6921,8 +6917,7 @@ steps:
         assert not any("resets verdict input" in e for e in errors), errors
 
     def test_skip_verdict_enum_without_sentinel_is_rejected(self):
-        # skip consumes the reject verdict like retry, so the reset "" must be
-        # admitted by the enum or the next resume cannot supply a verdict.
+        # Keep authoring validation for bound rejections on skip as well as retry.
         errors = self._errors("""
 workflow:
   id: wf
@@ -6986,15 +6981,8 @@ steps:
 """)
         assert not any("on_reject='retry'" in e for e in errors), errors
 
-    def test_retry_verdict_enum_wedge_is_reachable_end_to_end(self, tmp_path):
-        """The validation error above guards a real, unrecoverable run state.
-
-        Without the guard this workflow installs and runs fine, then wedges:
-        the retry reset writes "" into the persisted inputs, and the next
-        resume that supplies *any* input re-resolves them and dies on the
-        enum. Only a resume with no inputs at all still works, so the bound
-        verdict can never be delivered.
-        """
+    def test_retry_can_resume_with_cleared_verdict_missing_from_enum(self, tmp_path):
+        """Retain a saved internal reset without admitting new empty inputs."""
         import pytest
         import yaml as _yaml
 
@@ -7028,11 +7016,14 @@ steps:
         definition = engine.load_workflow("wf")
         state = engine.execute(definition, inputs={"spec_verdict": "reject"})
         assert state.status.value == "paused"
-        # The retry reset persisted a value the input's own enum forbids.
+        # The retry reset is valid internally even with the older enum.
         assert state.inputs["spec_verdict"] == ""
-
+        state = engine.resume(state.run_id, inputs={"note": "b"})
+        assert state.status.value == "paused"
+        assert state.inputs == {"spec_verdict": "", "note": "b"}
         with pytest.raises(ValueError, match="not in allowed values"):
-            engine.resume(state.run_id, inputs={"note": "b"})
+            engine.resume(state.run_id, inputs={"spec_verdict": ""})
+        assert engine.resume(state.run_id, inputs={"spec_verdict": "approve"}).status.value == "completed"
 
     def test_verdict_input_in_switch_case(self):
         # Recursion coverage: bad reference inside a switch case must surface.

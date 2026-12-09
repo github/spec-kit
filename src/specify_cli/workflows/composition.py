@@ -134,13 +134,24 @@ def bind_inputs(
     config: dict[str, Any],
     context: StepContext,
     previous: dict[str, Any] | None = None,
+    *,
+    consumed_verdicts: set[str] | None = None,
 ):
     mapping = config.get("input", {})
     if not isinstance(mapping, dict) or any(not isinstance(k, str) for k in mapping):
         raise CallError("'input' must be a mapping with string keys")
-    provided = {
-        key: evaluate_expression(value, context) for key, value in mapping.items()
-    }
+    provided: dict[str, Any] = {}
+    resupplied: set[str] = set()
+    for key, value in mapping.items():
+        reads: set[str] | None = set() if context._resupplied_inputs else None
+        bound_value = evaluate_expression(value, context, input_reads=reads)
+        if reads is not None and reads & context._resupplied_inputs:
+            resupplied.add(key)
+        elif consumed_verdicts and key in consumed_verdicts:
+            # A child may consume a verdict without clearing the caller's
+            # own input. Remapping that stale value is not a new decision.
+            continue
+        provided[key] = bound_value
     try:
         require_json(provided)
         unknown = provided.keys() - definition.inputs.keys()
@@ -154,7 +165,7 @@ def bind_inputs(
             else engine._merge_inputs(definition, previous, provided)
         )
         require_json(resolved)
-        return resolved
+        return resolved, resupplied
     except CallError:
         raise
     except (TypeError, ValueError, RecursionError) as exc:

@@ -404,8 +404,8 @@ def validate_workflow(definition: WorkflowDefinition) -> list[str]:
     seen_ids: set[str] = set()
     # ``input_defs`` maps declared workflow input names to their definitions —
     # used by ``_validate_steps`` to cross-reference gate ``verdict_input``
-    # bindings (both that the name exists and that its ``enum`` permits the
-    # reset sentinel). ``None`` means the inputs block itself is malformed
+    # bindings (both that the name exists and that its ``enum`` permits any
+    # reset it can trigger). ``None`` means the inputs block itself is malformed
     # (already reported above); the cross-check is then disabled so one
     # authoring mistake does not cascade into N spurious "undeclared" errors.
     input_defs: dict[str, Any] | None = (
@@ -559,32 +559,18 @@ def _validate_steps(
                         f"undeclared input {verdict_input!r}."
                     )
                 elif input_defs is not None:
-                    # ``on_reject: retry`` and ``on_reject: skip`` reset the
-                    # bound input to "" after a rejection, and every later
-                    # resume re-resolves the persisted inputs through
-                    # ``_coerce_input``. If the input declares an ``enum`` that
-                    # omits "", that reset value is instantly illegal: the run
-                    # pauses fine (retry) or continues (skip), but the next
-                    # resume that supplies any input raises "value '' not in
-                    # allowed values", and no verdict can be routed through the
-                    # gate again. Require the enum to admit the sentinel so the
-                    # rework/re-ask cycle the field advertises is reachable.
-                    verdict_def = input_defs.get(verdict_input)
+                    # Prompt-only rejection leaves the bound input untouched.
+                    verdict_def = input_defs[verdict_input]
                     enum_values = (
                         verdict_def.get("enum")
                         if isinstance(verdict_def, dict)
                         else None
                     )
                     on_reject = step_config.get("on_reject")
-                    options = step_config.get("options", ["approve", "reject"])
-                    can_reject = isinstance(options, list) and any(
-                        isinstance(option, str) and option.lower() in ("reject", "abort")
-                        for option in options
-                    )
                     if (
-                        (on_reject == "retry" or (on_reject == "skip" and can_reject))
-                        and isinstance(enum_values, list)
+                        isinstance(enum_values, list)
                         and "" not in enum_values
+                        and _can_consume_verdict(step_config, enum_values)
                     ):
                         errors.append(
                             f"Gate step {step_id!r}: on_reject={on_reject!r} resets "
@@ -643,6 +629,52 @@ def _validate_steps(
                 inside_fan_out=True,
             )
             errors.extend(fan_errors)
+
+
+def _can_consume_verdict(config: dict[str, Any], enum: list | None) -> bool:
+    """Can a rejection reach this skip/retry gate through its bound input?"""
+    if config.get("on_reject") not in ("retry", "skip"):
+        return False
+    options = config.get("options", ["approve", "reject"])
+    if not isinstance(options, list):
+        return False
+    rejects = {"reject", "abort"}
+    if enum is not None:
+        rejects.intersection_update(value.lower() for value in enum if isinstance(value, str))
+    return any(isinstance(option, str) and option.lower() in rejects for option in options)
+
+
+def _cleared_verdict_inputs(definition: WorkflowDefinition, inputs: dict[str, Any]) -> set[str]:
+    """Find blank values that may have come from a gate in this workflow scope."""
+    candidates = {name for name, value in inputs.items() if value == ""}
+    if not candidates or not isinstance(definition.inputs, dict):
+        return set()
+    found: set[str] = set()
+    pending = [definition.steps]
+    seen: set[int] = set()
+    while pending and candidates - found:
+        steps = pending.pop()
+        if not isinstance(steps, list) or id(steps) in seen:
+            continue
+        seen.add(id(steps))
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            if step.get("type") == "gate":
+                name = step.get("verdict_input")
+                if isinstance(name, str) and name in candidates:
+                    input_def = definition.inputs.get(name)
+                    if isinstance(input_def, dict):
+                        enum = input_def.get("enum")
+                        if (enum is None or isinstance(enum, list)) and _can_consume_verdict(step, enum):
+                            found.add(name)
+            # These are inline steps, in the same input scope. Calls own
+            # their input scopes and verdict bindings are forbidden in fan-outs.
+            pending.extend(step.get(key) for key in ("then", "else", "steps", "default"))
+            cases = step.get("cases")
+            if isinstance(cases, dict):
+                pending.extend(cases.values())
+    return found
 
 
 # -- Run State Persistence ------------------------------------------------
@@ -1326,6 +1358,8 @@ class WorkflowEngine:
             default_context_size=definition.default_context_size,
         )
 
+        context._resupplied_inputs = frozenset((inputs or {}).keys() & state.inputs.keys())
+
         from . import STEP_REGISTRY
 
         state.error = None
@@ -1399,6 +1433,8 @@ class WorkflowEngine:
         self,
         definition: WorkflowDefinition,
         provided: dict[str, Any],
+        *,
+        retained_verdicts: set[str] | None = None,
     ) -> dict[str, Any]:
         """Resolve workflow inputs against definitions and provided values."""
         resolved: dict[str, Any] = {}
@@ -1457,6 +1493,13 @@ class WorkflowEngine:
                     for key, val in input_def.items()
                     if key != "enum"
                 }
+            # A historical enum can omit the internal value a gate wrote
+            # after consuming rejection. Exempt only that retained value,
+            # never a newly supplied/defaulted blank or the declared type.
+            if retained_verdicts and name in retained_verdicts and value == "":
+                coerce_input_def = {
+                    key: val for key, val in coerce_input_def.items() if key != "enum"
+                }
             resolved[name] = self._coerce_input(name, value, coerce_input_def)
         return resolved
 
@@ -1467,7 +1510,10 @@ class WorkflowEngine:
         updates: dict[str, Any],
     ) -> dict[str, Any]:
         """Resolve updates over an existing input snapshot."""
-        return self._resolve_inputs(definition, {**previous, **updates})
+        retained = _cleared_verdict_inputs(definition, previous) - updates.keys()
+        return self._resolve_inputs(
+            definition, {**previous, **updates}, retained_verdicts=retained
+        )
 
     def _resolve_default(self, name: str, default: Any) -> Any:
         """Resolve special default sentinels against project state.
