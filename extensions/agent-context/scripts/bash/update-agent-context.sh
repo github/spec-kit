@@ -425,24 +425,17 @@ def ensure_mdc_frontmatter(content):
 if os.path.exists(ctx_path):
     with open(ctx_path, "r", encoding="utf-8-sig") as fh:
         content = fh.read()
-    s = content.find(start)
-    e = content.find(end, s if s != -1 else 0)
-    if s != -1 and e != -1 and e > s:
-        end_of_marker = e + len(end)
-        if end_of_marker < len(content) and content[end_of_marker] == "\r":
-            end_of_marker += 1
-        if end_of_marker < len(content) and content[end_of_marker] == "\n":
-            end_of_marker += 1
-        new_content = content[:s] + section + content[end_of_marker:]
-    elif s != -1:
-        new_content = content[:s] + section
-    elif e != -1:
-        end_of_marker = e + len(end)
-        if end_of_marker < len(content) and content[end_of_marker] == "\r":
-            end_of_marker += 1
-        if end_of_marker < len(content) and content[end_of_marker] == "\n":
-            end_of_marker += 1
-        new_content = section + content[end_of_marker:]
+    # Only a standalone marker line delimits generated content.
+    marker_pattern = r"^[ \t]*{}[ \t]*(?:\n|\Z)"
+    start_match = re.search(marker_pattern.format(re.escape(start)), content, re.MULTILINE)
+    end_pattern = re.compile(marker_pattern.format(re.escape(end)), re.MULTILINE)
+    end_match = end_pattern.search(content, start_match.end() if start_match else 0)
+    if start_match and end_match:
+        new_content = content[:start_match.start()] + section + content[end_match.end():]
+    elif start_match:
+        new_content = content[:start_match.start()] + section
+    elif end_match:
+        new_content = section + content[end_match.end():]
     else:
         if content and not content.endswith("\n"):
             content += "\n"

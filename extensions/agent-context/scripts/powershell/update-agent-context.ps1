@@ -476,21 +476,21 @@ foreach ($ContextFile in $ContextFiles) {
             $content = [System.Text.Encoding]::UTF8.GetString($rawBytes)
         }
 
-        $s = $content.IndexOf($MarkerStart)
-        $e = if ($s -ge 0) { $content.IndexOf($MarkerEnd, $s) } else { $content.IndexOf($MarkerEnd) }
+        # Only a standalone marker line delimits generated content.
+        $content = $content.Replace("`r`n", "`n").Replace("`r", "`n")
+        $startPattern = '(?m)^[ \t]*' + [regex]::Escape($MarkerStart) + '[ \t]*(?:\n|\z)'
+        $endPattern = [regex]::new('(?m)^[ \t]*' + [regex]::Escape($MarkerEnd) + '[ \t]*(?:\n|\z)')
+        $startMatch = [regex]::Match($content, $startPattern)
+        $endOffset = if ($startMatch.Success) { $startMatch.Index + $startMatch.Length } else { 0 }
+        $endMatch = $endPattern.Match($content, $endOffset)
 
-        if ($s -ge 0 -and $e -ge 0 -and $e -gt $s) {
-            $endOfMarker = $e + $MarkerEnd.Length
-            if ($endOfMarker -lt $content.Length -and $content[$endOfMarker] -eq "`r") { $endOfMarker++ }
-            if ($endOfMarker -lt $content.Length -and $content[$endOfMarker] -eq "`n") { $endOfMarker++ }
-            $newContent = $content.Substring(0, $s) + $Section + $content.Substring($endOfMarker)
-        } elseif ($s -ge 0) {
-            $newContent = $content.Substring(0, $s) + $Section
-        } elseif ($e -ge 0) {
-            $endOfMarker = $e + $MarkerEnd.Length
-            if ($endOfMarker -lt $content.Length -and $content[$endOfMarker] -eq "`r") { $endOfMarker++ }
-            if ($endOfMarker -lt $content.Length -and $content[$endOfMarker] -eq "`n") { $endOfMarker++ }
-            $newContent = $Section + $content.Substring($endOfMarker)
+        if ($startMatch.Success -and $endMatch.Success) {
+            $newContent = $content.Substring(0, $startMatch.Index) + $Section +
+                $content.Substring($endMatch.Index + $endMatch.Length)
+        } elseif ($startMatch.Success) {
+            $newContent = $content.Substring(0, $startMatch.Index) + $Section
+        } elseif ($endMatch.Success) {
+            $newContent = $Section + $content.Substring($endMatch.Index + $endMatch.Length)
         } else {
             if ($content -and -not $content.EndsWith("`n")) { $content += "`n" }
             if ($content) { $newContent = $content + "`n" + $Section } else { $newContent = $Section }

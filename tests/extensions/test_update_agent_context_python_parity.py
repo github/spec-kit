@@ -144,6 +144,59 @@ def assert_parity(
 # ── Fresh file and upsert behavior ───────────────────────────────────────────
 
 
+@pytest.mark.parametrize(
+    "run_script",
+    [
+        pytest.param(run_python, id="python"),
+        pytest.param(run_bash, id="bash", marks=requires_posix_bash),
+        pytest.param(
+            run_powershell,
+            id="powershell",
+            marks=pytest.mark.skipif(not POWERSHELL, reason="no PowerShell available"),
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "with_managed_block", [True, False], ids=["replace", "append"]
+)
+def test_marker_mentions_preserve_user_content(
+    tmp_path: Path, run_script, with_managed_block: bool
+) -> None:
+    start, end = "<!-- context [start] -->", "<!-- context [end] -->"
+    repo = make_project(
+        tmp_path,
+        context_file="AGENTS.md",
+        context_markers={"start": start, "end": end},
+    )
+    add_plan(repo)
+    prose = (
+        f"# Project guidelines\n\nThe marker is `{start}`.\n\n"
+        f"{end} may appear in documentation too.\n"
+        "\nKeep these instructions.\n"
+    )
+    tail = "\nKeep this trailing section.\n"
+    existing = (
+        f"{prose}\n{start}\nstale plan\n{end}\t\n{tail}"
+        if with_managed_block
+        else f"{prose}{tail}"
+    )
+    context_file = repo / "AGENTS.md"
+    context_file.write_bytes(existing.replace("\n", "\r\n").encode("utf-8"))
+
+    result = run_script(repo)
+
+    assert result.returncode == 0, result.stderr
+    prefix = f"{prose}\n" if with_managed_block else f"{prose}{tail}\n"
+    suffix = tail if with_managed_block else ""
+    content = context_file.read_text(encoding="utf-8")
+    assert content.startswith(prefix + start + "\n")
+    assert content.endswith(end + "\n" + suffix)
+    assert "at specs/001-demo/plan.md" in content
+    assert "stale plan" not in content
+    assert content.splitlines().count(start) == content.splitlines().count(end) == 1
+
+
+
 @requires_posix_bash
 def test_python_creates_fresh_context_file_matching_bash(tmp_path: Path) -> None:
     repo_a, repo_b = twin_projects(tmp_path, context_file="AGENTS.md")
