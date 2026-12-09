@@ -433,6 +433,9 @@ def ensure_mdc_frontmatter(content):
             for key, value in root.value
             if isinstance(key, yaml.ScalarNode) and key.value == "alwaysApply"
         ]
+        if len({id(key) for key, _ in keys}) < len(keys):
+            print(warning, file=sys.stderr)
+            return content
         edits = []
         for key, value in keys:
             if (
@@ -442,7 +445,15 @@ def ensure_mdc_frontmatter(content):
                 and value.value == "true"
             ):
                 continue
-            if value.start_mark.index == value.end_mark.index:
+            if value.start_mark.index < key.end_mark.index:
+                alias = re.compile(r"\s*:\s*(\*[^\s,\[\]{}]+)").match(
+                    fm_text, key.end_mark.index
+                )
+                if not alias:
+                    print(warning, file=sys.stderr)
+                    return content
+                edits.append((alias.start(1), alias.end(1), "true"))
+            elif value.start_mark.index == value.end_mark.index:
                 colon = fm_text.find(":", key.end_mark.index, value.start_mark.index)
                 if colon == -1:
                     print(warning, file=sys.stderr)

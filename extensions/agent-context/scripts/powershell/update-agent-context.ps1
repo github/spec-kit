@@ -30,7 +30,7 @@ function Find-YamlPython {
     foreach ($candidate in $pythonCandidates) {
         if (Get-Command $candidate -ErrorAction SilentlyContinue) {
             # Verify it is Python 3 with PyYAML available.
-            $null = & $candidate -c "import sys; import yaml; sys.exit(0 if sys.version_info[0] == 3 else 1)" 2>$null
+            $null = & $candidate -c "import sys; sys.path = [p for p in sys.path if p]; import yaml; sys.exit(0 if sys.version_info[0] == 3 else 1)" 2>$null
             if ($LASTEXITCODE -eq 0) {
                 return $candidate
             }
@@ -61,8 +61,12 @@ function Repair-MdcFrontmatter {
     $pyScript = [System.IO.Path]::GetTempFileName()
     try {
         Set-Content -LiteralPath $pyScript -Encoding UTF8 -Value @'
-import importlib.util
 import sys
+
+if not getattr(sys.flags, "safe_path", False):
+    del sys.path[0]
+
+import importlib.util
 
 spec = importlib.util.spec_from_file_location("update_agent_context", sys.argv[1])
 module = importlib.util.module_from_spec(spec)

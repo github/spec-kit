@@ -846,6 +846,21 @@ _MDC_ROOT_KEY_CASES = [
         "---\nalwaysApply: true\n---\n",
         id="string-tagged-true",
     ),
+    pytest.param(
+        "---\nenabled: &flag false\nalwaysApply: *flag\n---\n\nUser notes\n",
+        "---\nenabled: &flag false\nalwaysApply: true\n---\n",
+        id="alias-value-false",
+    ),
+    pytest.param(
+        "---\n{enabled: &flag false, alwaysApply: *flag}\n---\n\nUser notes\n",
+        "---\n{enabled: &flag false, alwaysApply: true}\n---\n",
+        id="flow-alias-value-false",
+    ),
+    pytest.param(
+        "---\nenabled: &flag false\nalwaysApply: *flag\nother: *flag\n---\n\nUser notes\n",
+        "---\nenabled: &flag false\nalwaysApply: true\nother: *flag\n---\n",
+        id="alias-shared-false",
+    ),
 ]
 
 _MDC_UNREPAIRABLE_WARNING = "agent-context: unable to set alwaysApply: true"
@@ -868,6 +883,10 @@ _MDC_UNREPAIRABLE_CASES = [
         id="explicit-key-without-value",
     ),
     pytest.param("---\nalwaysApply:\tfalse\n---\n", id="tab-after-colon"),
+    pytest.param(
+        "---\nf: &f false\n&k alwaysApply: *f\n*k : *f\nalwaysApply: false\n---\n",
+        id="alias-key",
+    ),
 ]
 
 
@@ -1065,6 +1084,73 @@ class TestMdcFrontmatter:
         assert "alwaysApply: false" not in text
         assert "description: My rules" in text
         assert "User notes" in text
+
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    def test_powershell_script_does_not_import_project_yaml_module(self, tmp_path):
+        project = tmp_path / "project"
+        project.mkdir()
+        _install_agent_context_config(project, context_file=_MDC_CONTEXT_FILE)
+        marker = project / "project-yaml-imported"
+        (project / "yaml.py").write_text(
+            f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8"
+        )
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            "---\ndescription: My rules\nalwaysApply: false\n---\n\nUser notes\n",
+            encoding="utf-8",
+        )
+
+        result = _run_powershell_agent_context_script(project)
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert not marker.exists()
+        assert "alwaysApply: true" in target.read_text(encoding="utf-8")
+
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    def test_powershell_script_does_not_import_temp_dir_yaml_module(self, tmp_path):
+        project = tmp_path / "project"
+        project.mkdir()
+        config = project / ".specify" / "extensions" / "agent-context"
+        config.mkdir(parents=True)
+        (config / "agent-context-config.yml").write_text(
+            json.dumps({"context_file": _MDC_CONTEXT_FILE}), encoding="utf-8"
+        )
+        shared_tmp = tmp_path / "shared-tmp"
+        shared_tmp.mkdir()
+        marker = tmp_path / "temp-yaml-imported"
+        (shared_tmp / "yaml.py").write_text(
+            f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8"
+        )
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            "---\ndescription: My rules\nalwaysApply: false\n---\n\nUser notes\n",
+            encoding="utf-8",
+        )
+        env = os.environ.copy()
+        for name in ("TMPDIR", "TEMP", "TMP"):
+            env[name] = str(shared_tmp)
+
+        result = subprocess.run(
+            [
+                PWSH,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(EXT_DIR / "scripts" / "powershell" / "update-agent-context.ps1"),
+            ],
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert not marker.exists()
+        assert "alwaysApply: true" in target.read_text(encoding="utf-8")
 
     @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     @pytest.mark.parametrize(
