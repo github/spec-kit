@@ -79,36 +79,51 @@ if ($PathsOnly) {
     # create-the-directory behavior, and an explicit SPECIFY_FEATURE_DIRECTORY may
     # still name a directory that does not exist yet. Fail before printing any
     # path so callers never see FEATURE_DIR under a missing directory.
-    # Existence probes that look at the path itself cannot decide this:
-    # on Windows [System.IO.Directory]::Exists returns true for a dangling
-    # directory symlink because it sees the link's directory attribute without
-    # following it to the target, and Get-Item likewise hands back the link
-    # itself. So require a container-shaped item first, then probe through it:
-    # enumerating the directory follows the link and throws for a dangling one,
-    # while an existing directory (even an empty one) enumerates fine.
-    # ItemNotFound / DirectoryNotFound mean the target is gone; any other
-    # failure (e.g. access denied) still counts as present and is left for the
-    # full check to report (#5667).
-    $featureDirItem = Get-Item -LiteralPath $paths.FEATURE_DIR -Force -ErrorAction SilentlyContinue
-    $featureDirReachable = $false
-    if ($featureDirItem -and $featureDirItem.PSIsContainer) {
-        try {
-            $null = Get-ChildItem -LiteralPath $paths.FEATURE_DIR -Force -ErrorAction Stop
-            $featureDirReachable = $true
-        } catch [System.Management.Automation.ItemNotFoundException] {
-            $featureDirReachable = $false
-        } catch [System.IO.DirectoryNotFoundException] {
-            $featureDirReachable = $false
-        } catch {
-            $featureDirReachable = $true
-        }
-    }
+    # The stale-pointer guard below only ever fires for a saved pointer - no
+    # explicit SPECIFY_FEATURE_DIRECTORY and .specify/feature.json still on disk -
+    # so keep every feature-directory access inside that condition: an override
+    # run (or one with no feature.json, which Get-FeaturePathsEnv already
+    # rejected) must not touch the feature directory at all.
     $featureJson = Join-Path $paths.REPO_ROOT '.specify/feature.json'
     if (-not $env:SPECIFY_FEATURE_DIRECTORY -and
-        (Test-Path -LiteralPath $featureJson -PathType Leaf) -and
-        -not $featureDirReachable) {
-        [Console]::Error.WriteLine("ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or run the specify command to create .specify/feature.json.")
-        exit 1
+        (Test-Path -LiteralPath $featureJson -PathType Leaf)) {
+        # Existence probes that look at the path itself cannot decide this:
+        # on Windows [System.IO.Directory]::Exists returns true for a dangling
+        # directory symlink because it sees the link's directory attribute without
+        # following it to the target, and Get-Item likewise hands back the link
+        # itself. So require a container-shaped item first, then probe through it:
+        # enumerating the directory follows the link and throws for a dangling one,
+        # while an existing directory (even an empty one) enumerates fine. The
+        # enumeration is lazy: GetEnumerator + a single MoveNext is enough to reach
+        # the directory itself, and the enumerator is disposed in the finally, so a
+        # large or network-backed directory is never listed just to print paths.
+        # ItemNotFound / DirectoryNotFound mean the target is gone; any other
+        # failure (e.g. access denied) still counts as present and is left for the
+        # full check to report (#5667).
+        $featureDirItem = Get-Item -LiteralPath $paths.FEATURE_DIR -Force -ErrorAction SilentlyContinue
+        $featureDirReachable = $false
+        if ($featureDirItem -and $featureDirItem.PSIsContainer) {
+            $entryEnumerator = $null
+            try {
+                $entryEnumerator = [System.IO.Directory]::EnumerateFileSystemEntries($paths.FEATURE_DIR).GetEnumerator()
+                $null = $entryEnumerator.MoveNext()
+                $featureDirReachable = $true
+            } catch [System.Management.Automation.ItemNotFoundException] {
+                $featureDirReachable = $false
+            } catch [System.IO.DirectoryNotFoundException] {
+                $featureDirReachable = $false
+            } catch {
+                $featureDirReachable = $true
+            } finally {
+                if ($null -ne $entryEnumerator) {
+                    $entryEnumerator.Dispose()
+                }
+            }
+        }
+        if (-not $featureDirReachable) {
+            [Console]::Error.WriteLine("ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or run the specify command to create .specify/feature.json.")
+            exit 1
+        }
     }
     if ($Json) {
         [PSCustomObject]@{
