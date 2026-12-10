@@ -295,10 +295,14 @@ def test_overlong_feature_dir_component_is_not_reported_as_missing(
 # python port does (#5667). The bash port hardcodes the POSIX strerror-style
 # reason; the pwsh reason comes from the CLR/OS (e.g. "Access to the path ...
 # is denied", a PathTooLong-style message on Windows), so only the prefix and
-# the path are asserted for it.
+# the path are asserted for it. Windows PowerShell 5.1 joins so the Windows CI
+# runner exercises the PowerShell access classification (PathTooLong arrives
+# as IOException); the chmod-only case cannot run there, so its
+# windows-powershell parameter still skips by design.
 _SHELL_PORTS = [
     pytest.param("bash", marks=requires_bash),
     pytest.param("pwsh", marks=requires_pwsh),
+    pytest.param("windows-powershell", marks=requires_windows_powershell),
 ]
 
 
@@ -317,8 +321,9 @@ def test_shell_ports_report_inaccessible_feature_dir(project: Path, port: str) -
 
     The chmod marker keeps this off Windows (chmod cannot deny directory
     search there without admin ACL work) and off root, like the python case
-    above; the pwsh variant additionally needs a pwsh host, so on Windows CI
-    it is skipped by design and the python case carries the semantics.
+    above; that also skips the windows-powershell parameter everywhere, and
+    the pwsh variant additionally needs a pwsh host, so on Windows CI it is
+    skipped by design and the python case carries the semantics.
     """
     specs = project / "specs"
     feature = specs / "001-secret"
@@ -367,3 +372,150 @@ def test_shell_ports_report_overlong_feature_dir_component(
     assert "not found" not in stderr, stderr
     assert "Traceback" not in stderr, stderr
     assert "FEATURE_DIR" not in result.stdout, result.stdout
+
+
+# Buckets a --paths-only result into the states the ports classify, so the
+# bash port can be compared with its python twin on a platform-dependent
+# fixture instead of asserting a hard-coded class.
+def _paths_only_outcome(result) -> str:
+    if result.returncode == 1 and ACCESS_ERROR_PREFIX in result.stderr:
+        return "access"
+    if result.returncode == 1 and MISSING_POINTER_ERROR in result.stderr:
+        return "missing"
+    return f"unexpected exit {result.returncode}: {result.stderr!r}"
+
+
+# The multibyte cases below rely on POSIX NAME_MAX (255 *bytes*); on Windows
+# python and MSYS bash classify long multibyte names differently.
+requires_posix = pytest.mark.skipif(os.name != "posix", reason="POSIX NAME_MAX semantics")
+
+
+@requires_posix
+def test_multibyte_overlong_leaf_matches_python(project: Path) -> None:
+    """A saved leaf of 150 'e-acute' is 300 UTF-8 bytes: over NAME_MAX on
+    byte-limited filesystems (ext4, ...), yet only 150 *characters* - exactly
+    the blind spot of a character-count NAME_MAX heuristic (#5667). APFS
+    accepts the 300-byte name, so the expected class is platform-dependent;
+    either way the bash port must classify the input the same way the python
+    twin does."""
+    specs = project / "specs"
+    specs.mkdir()  # exists, so path resolution reaches the multibyte leaf
+    leaf = chr(0xE9) * 150  # 300 UTF-8 bytes, 150 characters
+    _point_at(project, f"specs/{leaf}")
+
+    bash = _paths_only(project, "bash")
+    python = _paths_only(project, "python")
+
+    assert _paths_only_outcome(python) in ("access", "missing"), python.stderr + python.stdout
+    assert _paths_only_outcome(bash) == _paths_only_outcome(python), (
+        f"bash stderr: {bash.stderr!r}\npython stderr: {python.stderr!r}"
+    )
+    assert "FEATURE_DIR" not in bash.stdout, bash.stdout
+
+
+@requires_posix
+@pytest.mark.parametrize("port", [
+    pytest.param("bash", marks=requires_bash),
+    pytest.param("python"),
+])
+def test_multibyte_overlong_leaf_is_reported_as_access(
+    project: Path,
+    port: str,
+) -> None:
+    """300 'e-acute' = 600 UTF-8 bytes: past NAME_MAX (255 bytes) on every
+    POSIX filesystem, so stat() fails with ENAMETOOLONG on all of them and
+    the saved pointer must be reported as inaccessible, not missing (#5667).
+    150 'e-acute' (300 bytes) would not do here: APFS accepts that name."""
+    specs = project / "specs"
+    specs.mkdir()  # exists, so path resolution reaches the overlong leaf
+    leaf = chr(0xE9) * 300  # 600 UTF-8 bytes, 300 characters
+    feature = specs / leaf
+    _point_at(project, f"specs/{leaf}")
+
+    result = _paths_only(project, port)
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    stderr = result.stderr
+    assert ACCESS_ERROR_PREFIX in stderr, stderr
+    assert str(feature) in stderr, stderr
+    assert "File name too long" in stderr, stderr
+    assert "not found" not in stderr, stderr
+    assert "Traceback" not in stderr, stderr
+    assert "FEATURE_DIR" not in result.stdout, result.stdout
+
+
+@requires_chmod_inaccessibility
+@pytest.mark.parametrize("port", [
+    pytest.param("bash", marks=requires_bash),
+    pytest.param("python"),
+])
+def test_symlink_target_behind_unsearchable_dir_matches_python(
+    project: Path,
+    port: str,
+) -> None:
+    """A saved leaf that is a symlink into a directory without search
+    permission: bash used to call the leaf missing because [[ -d ]] and
+    [[ -e ]] both fail on the link itself, while stat() follows the target
+    and sees its real errno (#5667). The class is platform-dependent - Linux
+    reports EACCES through the link ("access") while macOS reports ENOENT
+    ("missing") - so assert the bash port agrees with the python twin on the
+    same input either way."""
+    specs = project / "specs"
+    specs.mkdir()
+    restricted = project / "restricted"
+    real = restricted / "real-feature"
+    real.mkdir(parents=True)
+    link = specs / "001-linked"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this platform cannot create a symlink here")
+    _point_at(project, "specs/001-linked")
+    os.chmod(restricted, 0o000)
+    try:
+        bash = _paths_only(project, "bash")
+        python = _paths_only(project, "python")
+    finally:
+        os.chmod(restricted, 0o755)
+
+    python_outcome = _paths_only_outcome(python)
+    assert python_outcome in ("access", "missing"), python.stderr + python.stdout
+    assert _paths_only_outcome(bash) == python_outcome, (
+        f"bash stderr: {bash.stderr!r}\npython stderr: {python.stderr!r}"
+    )
+    if python_outcome == "access":
+        assert "Permission denied" in python.stderr, python.stderr
+        assert "Permission denied" in bash.stderr, bash.stderr
+    assert "FEATURE_DIR" not in bash.stdout, bash.stdout
+
+
+@requires_chmod_inaccessibility
+@pytest.mark.parametrize("port", [
+    pytest.param("bash", marks=requires_bash),
+    pytest.param("pwsh", marks=requires_pwsh),
+    pytest.param("python"),
+])
+def test_traverse_only_feature_dir_still_prints_paths(
+    project: Path,
+    port: str,
+) -> None:
+    """A feature directory with mode 0111 (traverse but no listing) exists
+    and must still resolve: the PowerShell port used to enumerate every
+    directory to prove it, which turned the missing read bit into a spurious
+    UnauthorizedAccessException, so --paths-only failed there while bash and
+    python printed paths (#5667). The listing is now reserved for reparse
+    points; an ordinary directory is proven by Get-Item alone."""
+    feature = project / "specs" / "001-locked"
+    feature.mkdir(parents=True)
+    (feature / "plan.md").write_text("# plan\n", encoding="utf-8")
+    _point_at(project, "specs/001-locked")
+    os.chmod(feature, 0o111)
+    try:
+        result = _paths_only(project, port)
+    finally:
+        os.chmod(feature, 0o755)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    payload = json.loads(result.stdout)
+    assert _path(payload["FEATURE_DIR"]) == feature
+    assert ACCESS_ERROR_PREFIX not in result.stderr, result.stderr

@@ -91,19 +91,22 @@ if ($PathsOnly) {
         # on Windows [System.IO.Directory]::Exists returns true for a dangling
         # directory symlink because it sees the link's directory attribute without
         # following it to the target, and Get-Item likewise hands back the link
-        # itself. So require a container-shaped item first, then probe through it:
-        # enumerating the directory follows the link and throws for a dangling one,
-        # while an existing directory (even an empty one) enumerates fine. The
-        # enumeration is lazy: GetEnumerator + a single MoveNext is enough to reach
-        # the directory itself, and the enumerator is disposed in the finally, so a
-        # large or network-backed directory is never listed just to print paths.
-        # Like the Python twin, failures are three-state (#5667): an
-        # inaccessible saved directory must not be reported as missing.
-        # ItemNotFound / DirectoryNotFound mean the target is gone, and any
-        # other unexpected failure still counts as gone for Get-Item and
-        # present for the enumeration (the historical boolean behaviour);
-        # UnauthorizedAccess / IO (PathTooLong derives from IO) mean the
-        # directory cannot be probed and get their own diagnostic.
+        # itself. So require a container-shaped item first. For an ordinary
+        # directory that is the whole proof: Get-Item above already stat'ed the
+        # path, and listing it would turn traverse-only permissions (mode 0111,
+        # no read bit) into a spurious UnauthorizedAccessException that bash and
+        # the Python twin do not share (#5667). Only a reparse point (symlink,
+        # junction) still has to prove that its target resolves, and the probe
+        # for that is a lazy enumeration through the link: GetEnumerator + a
+        # single MoveNext is enough to reach the target itself, and the
+        # enumerator is disposed in the finally, so a large or network-backed
+        # target is never listed just to print paths. Like the Python twin,
+        # failures are three-state (#5667): an inaccessible saved directory must
+        # not be reported as missing. ItemNotFound / DirectoryNotFound mean the
+        # target is gone, and any other unexpected failure still counts as gone
+        # for Get-Item and present for the enumeration (the historical boolean
+        # behaviour); UnauthorizedAccess / IO (PathTooLong derives from IO) mean
+        # the directory cannot be probed and get their own diagnostic.
         $featureDirItem = $null
         $featureDirState = 'present'
         $featureDirAccessReason = ''
@@ -126,7 +129,8 @@ if ($PathsOnly) {
             ($null -eq $featureDirItem -or -not $featureDirItem.PSIsContainer)) {
             $featureDirState = 'missing'
         }
-        if ($featureDirState -eq 'present') {
+        if ($featureDirState -eq 'present' -and
+            [bool]($featureDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
             $entryEnumerator = $null
             try {
                 $entryEnumerator = [System.IO.Directory]::EnumerateFileSystemEntries($paths.FEATURE_DIR).GetEnumerator()

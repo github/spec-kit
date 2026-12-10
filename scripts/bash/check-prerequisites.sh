@@ -121,15 +121,27 @@ if $PATHS_ONLY; then
     #
     # A bare [[ ! -d ]] cannot tell a directory that is gone from one that
     # cannot be probed, and an inaccessible saved directory must not be
-    # reported as missing (#5667). [[ ]] has no errno, so classify the way the
-    # Python twin does with stat(): walk the components in the order the
-    # kernel resolves them. An existing directory without search permission,
-    # or a component longer than NAME_MAX, is what stat() reports as
-    # EACCES/ENAMETOOLONG -> "access"; anything else the walk cannot resolve
-    # (an absent component, a regular file, a symlink that does not resolve)
-    # is ENOENT/ENOTDIR -> a stale pointer. A symlink *loop* is the one case
-    # where [[ ]] cannot match stat() (ELOOP would be "access"); it is counted
-    # as a stale pointer too, like a dangling link.
+    # reported as missing (#5667). [[ ]] has no errno, so classify the way
+    # the Python twin does with stat(): probe the saved path with the
+    # external stat command and let the kernel's errno decide. Heuristics
+    # cannot cover this: a leaf of 150 'e-acute' is 300 UTF-8 bytes (over
+    # NAME_MAX on byte-limited filesystems) yet only 150 *characters*, and a
+    # symlink whose target sits behind a directory without search permission
+    # fails every [[ ]] probe on the link itself while stat() follows the
+    # target and reports the real error. The probe appends a slash so the
+    # kernel resolves the final component as a directory: BSD stat(1) falls
+    # back on lstat(2) when -L cannot follow a link (a dangling one, or one
+    # whose target it cannot reach), which would hide the very errno we
+    # need, while "link/" is always resolved through the link by the kernel.
+    # The C-locale strerror text then decides: Permission denied (an
+    # ancestor denies search permission), File name too long (NAME_MAX is
+    # byte-based, so multibyte names are caught), and Too many levels of
+    # symbolic links (a link loop; the Python twin's stat() raises ELOOP as
+    # a plain OSError, which it also reports as access) mean the directory
+    # cannot be probed -> access; anything else (No such file or directory,
+    # Not a directory) is a stale pointer -> missing. If the stat command is
+    # unavailable, fall back to the component walk below: it cannot see
+    # errno, so it stays best-effort.
     _specify_classify_dir() {
         _specify_dir_state="present"
         _specify_dir_reason=""
@@ -138,6 +150,41 @@ if $PATHS_ONLY; then
             _specify_dir_state="missing"
             return 0
         fi
+        if ! command -v stat >/dev/null 2>&1; then
+            _specify_classify_dir_walk "$path"
+            return 0
+        fi
+        local stat_stderr
+        if stat_stderr=$(LC_ALL=C stat -L -- "$path/" 2>&1 >/dev/null); then
+            # The kernel resolved the path to a directory although the
+            # [[ -d ]] guard above disagreed (a racing replacement, say):
+            # like the Python twin, take stat() as authoritative and let
+            # the caller print the paths.
+            return 0
+        fi
+        # stat writes "stat: <path>: stat: <strerror>" (BSD) or
+        # "stat: cannot statx '<path>': <strerror>" (GNU); the strerror is
+        # whatever follows the last ": ".
+        local reason="${stat_stderr##*: }"
+        case $reason in
+            "Permission denied"|"File name too long"|"Too many levels of symbolic links")
+                _specify_dir_state="access"
+                _specify_dir_reason="$reason"
+                ;;
+            *)
+                _specify_dir_state="missing"
+                ;;
+        esac
+    }
+    # Best-effort fallback for environments without the stat command: walk
+    # the components in the order the kernel resolves them and use the cheap
+    # [[ ]] probes. Without errno this cannot match stat() everywhere (a
+    # multibyte overlong leaf is counted in characters here, and a symlink
+    # target that cannot be followed counts as missing), but stat ships on
+    # every supported platform (macOS, Linux, Git-Bash), so this only runs
+    # where errno was never available anyway.
+    _specify_classify_dir_walk() {
+        local path=$1
         local prefix="" rest="$path" comp full
         if [[ "$rest" == /* ]]; then
             prefix="/"
@@ -165,6 +212,8 @@ if $PATHS_ONLY; then
             elif [[ ${#comp} -gt 255 ]]; then
                 # Past NAME_MAX the component cannot exist on any supported
                 # filesystem, so stat() fails with ENAMETOOLONG, not ENOENT.
+                # Only a character-count fallback when stat is unavailable;
+                # the stat probe above catches the byte-based truth.
                 _specify_dir_state="access"
                 _specify_dir_reason="File name too long"
                 return 0
