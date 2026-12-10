@@ -389,6 +389,24 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             "---\nenabled: &flag false\nalwaysApply: *flag\nother: *flag\n---\n\n# Rules\n",
             "---\nenabled: &flag false\nalwaysApply: true\nother: *flag\n---\n",
         ),
+        (
+            "---\n"
+            + "l0: &l0 [x, x]\n"
+            + "".join(f"l{i}: &l{i} [*l{i - 1}, *l{i - 1}]\n" for i in range(1, 40))
+            + "alwaysApply: false\n---\n\n# Rules\n",
+            "---\n"
+            + "l0: &l0 [x, x]\n"
+            + "".join(f"l{i}: &l{i} [*l{i - 1}, *l{i - 1}]\n" for i in range(1, 40))
+            + "alwaysApply: true\n---\n",
+        ),
+        (
+            "---\na: &a [*a]\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\na: &a [*a]\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\na: .nan\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\na: .nan\nalwaysApply: true\n---\n",
+        ),
     ],
     ids=[
         "indented-true-only",
@@ -413,6 +431,9 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "alias-value-false",
         "flow-alias-value-false",
         "alias-shared-false",
+        "nested-aliases",
+        "recursive-alias",
+        "nan-value",
     ],
 )
 def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
@@ -447,7 +468,6 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "---\ndescription: Rules\n? alwaysApply\n---\n",
         "---\nalwaysApply:\tfalse\n---\n",
         "---\nf: &f false\n&k alwaysApply: *f\n*k : *f\nalwaysApply: false\n---\n",
-        "---\na: &a [*a]\nalwaysApply: false\n---\n",
         "---\na: !!int abc\nalwaysApply: false\n---\n",
         "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: false\n---\n",
         "---\na: !!bool maybe\nalwaysApply: false\n---\n",
@@ -464,7 +484,6 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "explicit-key-without-value",
         "tab-after-colon",
         "alias-key",
-        "recursive-alias",
         "invalid-int-tag",
         "deep-nesting",
         "invalid-bool-tag",
