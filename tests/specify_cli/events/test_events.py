@@ -3955,6 +3955,41 @@ class TestInstallWarnsOnMissingHookInterpreter:
         err = capsys.readouterr().err
         assert "interpreter" not in err.lower()
 
+    def test_warns_without_probing_current_directory_python_on_windows(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        # Copilot review 12 on #5714 (comment 4867859556): on Windows
+        # without a project venv, the install warning path reaches the
+        # shared resolver, which executes shutil.which results before the
+        # current-directory guard runs — a repository-local python.exe
+        # would be executed during install. The resolver must skip the
+        # current-directory match before probing it, and the install must
+        # still warn that no usable interpreter resolves.
+        import shutil as _shutil
+
+        from specify_cli.integrations.base import IntegrationBase
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setattr(
+            _shutil,
+            "which",
+            lambda name: str(tmp_path / f"{name}.exe")
+            if name in ("python3", "python")
+            else None,
+        )
+        monkeypatch.chdir(tmp_path)
+        probed = []
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: probed.append(path) or True),
+        )
+        config_path = self._install(tmp_path)
+        assert config_path.is_file()
+        err = capsys.readouterr().err
+        assert "Hook interpreter" in err
+        assert probed == []
+
 
 class TestInstallWarnsOnFormatHookInterpreter:
     """Install warns when a format's own hook interpreter is missing (#5714).
