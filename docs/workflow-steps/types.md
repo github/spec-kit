@@ -175,7 +175,7 @@ support it:
   integration_options:
     agent: root
     safety: balanced
-  model: "openai/gpt-5"
+  model: "openai/gpt-6.2-sol"
   input:
     args: "{{ inputs.spec }}"
 ```
