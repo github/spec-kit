@@ -1349,7 +1349,11 @@ def _venv_has_editable_specify_cli(site_packages: Path) -> bool:
     so the install is recognised without executing the venv (no probe
     runs at all: the static check below never launches the interpreter,
     so the .pth finder that makes it importable is never exercised).
-    A missing or unreadable directory simply counts as no marker.
+    Only the exact Spec Kit ``.pth`` marker counts: another
+    distribution's marker (``__editable__.other_specify_cli_tool-...``)
+    or a lone finder module with no ``.pth`` does not prove this
+    distribution is installed. A missing or unreadable directory
+    simply counts as no marker.
     """
     from ..file_helper import FileHelper, FileHelperError
 
@@ -1357,8 +1361,9 @@ def _venv_has_editable_specify_cli(site_packages: Path) -> bool:
         with FileHelper(site_packages, allow_symlinks=True) as files:
             entries = files.iterdir(
                 ".",
-                select=lambda name: name.startswith("__editable__")
-                and "specify_cli" in name,
+                select=lambda name: (
+                    re.fullmatch(r"__editable__\.specify_cli-.+\.pth", name) is not None
+                ),
             )
     except (OSError, FileHelperError):
         return False

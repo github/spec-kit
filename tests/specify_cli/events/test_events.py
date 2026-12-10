@@ -4465,6 +4465,72 @@ class TestInstallWarnsOnFormatHookInterpreter:
         monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is True
 
+    def test_venv_probe_other_distributions_editable_marker_is_not_counted(
+        self, tmp_path, monkeypatch
+    ):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Copilot review on #5714: a substring match also accepts
+        # another distribution's marker, so a venv holding only
+        # `__editable__.other_specify_cli_tool-1.0.pth` would count
+        # as having Spec Kit and suppress the warning. The check
+        # must require the exact Spec Kit .pth marker. The
+        # interpreter must not be executed in this test.
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        (site_packages / "__editable__.other_specify_cli_tool-1.0.pth").write_text(
+            "import __editable___other_specify_cli_tool_1_0_finder\n",
+            encoding="utf-8",
+        )
+        (
+            site_packages / "__editable___other_specify_cli_tool_1_0_finder.py"
+        ).write_text("", encoding="utf-8")
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_orphan_editable_finder_is_not_counted(
+        self, tmp_path, monkeypatch
+    ):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Copilot review on #5714: a lone finder module with no .pth
+        # must not count either. Only the exact Spec Kit .pth marker
+        # proves an editable install is present. The interpreter must
+        # not be executed in this test.
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
     @pytest.mark.skipif(
         platform.system() == "Windows",
         reason="POSIX shell wrapper cannot run on native Windows",
