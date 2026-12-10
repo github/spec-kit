@@ -289,3 +289,81 @@ def test_overlong_feature_dir_component_is_not_reported_as_missing(
     assert "not found" not in stderr, stderr
     assert "Traceback" not in stderr, stderr
     assert "FEATURE_DIR" not in result.stdout, result.stdout
+
+
+# The shell twins must classify the same filesystem states the same way the
+# python port does (#5667). The bash port hardcodes the POSIX strerror-style
+# reason; the pwsh reason comes from the CLR/OS (e.g. "Access to the path ...
+# is denied", a PathTooLong-style message on Windows), so only the prefix and
+# the path are asserted for it.
+_SHELL_PORTS = [
+    pytest.param("bash", marks=requires_bash),
+    pytest.param("pwsh", marks=requires_pwsh),
+]
+
+
+def _stderr_has_feature_path(stderr: str, feature: Path) -> bool:
+    # Git for Windows bash resolves REPO_ROOT to C:/... (forward slashes),
+    # while Path.str() gives backslashes; accept either spelling, like the
+    # _path() helper does for JSON output.
+    return str(feature) in stderr or feature.as_posix() in stderr
+
+
+@requires_chmod_inaccessibility
+@pytest.mark.parametrize("port", _SHELL_PORTS)
+def test_shell_ports_report_inaccessible_feature_dir(project: Path, port: str) -> None:
+    """A saved directory whose parent denies search permission is reported as
+    inaccessible, not missing (#5667).
+
+    The chmod marker keeps this off Windows (chmod cannot deny directory
+    search there without admin ACL work) and off root, like the python case
+    above; the pwsh variant additionally needs a pwsh host, so on Windows CI
+    it is skipped by design and the python case carries the semantics.
+    """
+    specs = project / "specs"
+    feature = specs / "001-secret"
+    feature.mkdir(parents=True)
+    _point_at(project, "specs/001-secret")
+    os.chmod(specs, 0o000)
+    try:
+        result = _paths_only(project, port)
+    finally:
+        os.chmod(specs, 0o755)
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    stderr = result.stderr
+    assert ACCESS_ERROR_PREFIX in stderr, stderr
+    assert _stderr_has_feature_path(stderr, feature), stderr
+    assert "denied" in stderr, stderr
+    if port == "bash":
+        assert "Permission denied" in stderr, stderr
+    assert "not found" not in stderr, stderr
+    assert "Traceback" not in stderr, stderr
+    assert "FEATURE_DIR" not in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("port", _SHELL_PORTS)
+def test_shell_ports_report_overlong_feature_dir_component(
+    project: Path,
+    port: str,
+) -> None:
+    """A saved component longer than NAME_MAX (~300 chars) cannot exist
+    anywhere, so probing it fails with a name-too-long error: report it as
+    inaccessible, not missing and not as a traceback (#5667)."""
+    specs = project / "specs"
+    specs.mkdir()  # exists, so path resolution reaches the overlong leaf
+    long_component = "x" * 300
+    feature = specs / long_component
+    _point_at(project, f"specs/{long_component}")
+
+    result = _paths_only(project, port)
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    stderr = result.stderr
+    assert ACCESS_ERROR_PREFIX in stderr, stderr
+    assert _stderr_has_feature_path(stderr, feature), stderr
+    if port == "bash":
+        assert "File name too long" in stderr, stderr
+    assert "not found" not in stderr, stderr
+    assert "Traceback" not in stderr, stderr
+    assert "FEATURE_DIR" not in result.stdout, result.stdout

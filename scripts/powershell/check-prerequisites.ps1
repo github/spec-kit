@@ -97,30 +97,63 @@ if ($PathsOnly) {
         # enumeration is lazy: GetEnumerator + a single MoveNext is enough to reach
         # the directory itself, and the enumerator is disposed in the finally, so a
         # large or network-backed directory is never listed just to print paths.
-        # ItemNotFound / DirectoryNotFound mean the target is gone; any other
-        # failure (e.g. access denied) still counts as present and is left for the
-        # full check to report (#5667).
-        $featureDirItem = Get-Item -LiteralPath $paths.FEATURE_DIR -Force -ErrorAction SilentlyContinue
-        $featureDirReachable = $false
-        if ($featureDirItem -and $featureDirItem.PSIsContainer) {
+        # Like the Python twin, failures are three-state (#5667): an
+        # inaccessible saved directory must not be reported as missing.
+        # ItemNotFound / DirectoryNotFound mean the target is gone, and any
+        # other unexpected failure still counts as gone for Get-Item and
+        # present for the enumeration (the historical boolean behaviour);
+        # UnauthorizedAccess / IO (PathTooLong derives from IO) mean the
+        # directory cannot be probed and get their own diagnostic.
+        $featureDirItem = $null
+        $featureDirState = 'present'
+        $featureDirAccessReason = ''
+        try {
+            $featureDirItem = Get-Item -LiteralPath $paths.FEATURE_DIR -Force -ErrorAction Stop
+        } catch [System.Management.Automation.ItemNotFoundException] {
+            $featureDirState = 'missing'
+        } catch [System.IO.DirectoryNotFoundException] {
+            $featureDirState = 'missing'
+        } catch [System.UnauthorizedAccessException] {
+            $featureDirState = 'access'
+            $featureDirAccessReason = $_.Exception.Message
+        } catch [System.IO.IOException] {
+            $featureDirState = 'access'
+            $featureDirAccessReason = $_.Exception.Message
+        } catch {
+            $featureDirState = 'missing'
+        }
+        if ($featureDirState -eq 'present' -and
+            ($null -eq $featureDirItem -or -not $featureDirItem.PSIsContainer)) {
+            $featureDirState = 'missing'
+        }
+        if ($featureDirState -eq 'present') {
             $entryEnumerator = $null
             try {
                 $entryEnumerator = [System.IO.Directory]::EnumerateFileSystemEntries($paths.FEATURE_DIR).GetEnumerator()
                 $null = $entryEnumerator.MoveNext()
-                $featureDirReachable = $true
             } catch [System.Management.Automation.ItemNotFoundException] {
-                $featureDirReachable = $false
+                $featureDirState = 'missing'
             } catch [System.IO.DirectoryNotFoundException] {
-                $featureDirReachable = $false
+                $featureDirState = 'missing'
+            } catch [System.UnauthorizedAccessException] {
+                $featureDirState = 'access'
+                $featureDirAccessReason = $_.Exception.Message
+            } catch [System.IO.IOException] {
+                $featureDirState = 'access'
+                $featureDirAccessReason = $_.Exception.Message
             } catch {
-                $featureDirReachable = $true
+                $featureDirState = 'present'
             } finally {
                 if ($null -ne $entryEnumerator) {
                     $entryEnumerator.Dispose()
                 }
             }
         }
-        if (-not $featureDirReachable) {
+        if ($featureDirState -eq 'access') {
+            [Console]::Error.WriteLine("ERROR: Cannot access feature directory $($paths.FEATURE_DIR): $featureDirAccessReason. Fix the permissions or set SPECIFY_FEATURE_DIRECTORY.")
+            exit 1
+        }
+        if ($featureDirState -eq 'missing') {
             [Console]::Error.WriteLine("ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or run the specify command to create .specify/feature.json.")
             exit 1
         }

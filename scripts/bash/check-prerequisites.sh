@@ -115,9 +115,81 @@ if $PATHS_ONLY; then
     # create-the-directory behavior, and an explicit SPECIFY_FEATURE_DIRECTORY
     # may still name a directory that does not exist yet. Fail before printing
     # any path so callers never see FEATURE_DIR under a missing directory.
+    # The stale-pointer guard below only ever fires for a saved pointer - no
+    # explicit SPECIFY_FEATURE_DIRECTORY and .specify/feature.json still on disk -
+    # so every feature-directory access stays inside that condition.
+    #
+    # A bare [[ ! -d ]] cannot tell a directory that is gone from one that
+    # cannot be probed, and an inaccessible saved directory must not be
+    # reported as missing (#5667). [[ ]] has no errno, so classify the way the
+    # Python twin does with stat(): walk the components in the order the
+    # kernel resolves them. An existing directory without search permission,
+    # or a component longer than NAME_MAX, is what stat() reports as
+    # EACCES/ENAMETOOLONG -> "access"; anything else the walk cannot resolve
+    # (an absent component, a regular file, a symlink that does not resolve)
+    # is ENOENT/ENOTDIR -> a stale pointer. A symlink *loop* is the one case
+    # where [[ ]] cannot match stat() (ELOOP would be "access"); it is counted
+    # as a stale pointer too, like a dangling link.
+    _specify_classify_dir() {
+        _specify_dir_state="present"
+        _specify_dir_reason=""
+        local path=$1
+        if [[ -z "$path" ]]; then
+            _specify_dir_state="missing"
+            return 0
+        fi
+        local prefix="" rest="$path" comp full
+        if [[ "$rest" == /* ]]; then
+            prefix="/"
+            while [[ "$rest" == /* ]]; do
+                rest="${rest#/}"
+            done
+        fi
+        while [[ -n "$rest" ]]; do
+            comp="${rest%%/*}"
+            if [[ "$rest" == */* ]]; then
+                rest="${rest#*/}"
+            else
+                rest=""
+            fi
+            if [[ -z "$comp" ]]; then
+                continue
+            fi
+            full="${prefix}${comp}"
+            if [[ -d "$full" ]]; then
+                if [[ ! -x "$full" ]]; then
+                    _specify_dir_state="access"
+                    _specify_dir_reason="Permission denied"
+                    return 0
+                fi
+            elif [[ ${#comp} -gt 255 ]]; then
+                # Past NAME_MAX the component cannot exist on any supported
+                # filesystem, so stat() fails with ENAMETOOLONG, not ENOENT.
+                _specify_dir_state="access"
+                _specify_dir_reason="File name too long"
+                return 0
+            elif [[ -n "$rest" ]]; then
+                # A middle component that is not an existing directory stops
+                # resolution before the leaf: ENOENT or ENOTDIR.
+                _specify_dir_state="missing"
+                return 0
+            else
+                # The leaf does not resolve to a directory: absent, a regular
+                # file, or a symlink that does not resolve (dangling or loop).
+                _specify_dir_state="missing"
+                return 0
+            fi
+            prefix="${full}/"
+        done
+    }
     if [[ -z "${SPECIFY_FEATURE_DIRECTORY:-}" ]] \
         && [[ -f "$REPO_ROOT/.specify/feature.json" ]] \
         && [[ ! -d "$FEATURE_DIR" ]]; then
+        _specify_classify_dir "$FEATURE_DIR"
+        if [[ "$_specify_dir_state" == "access" ]]; then
+            echo "ERROR: Cannot access feature directory $FEATURE_DIR: $_specify_dir_reason. Fix the permissions or set SPECIFY_FEATURE_DIRECTORY." >&2
+            exit 1
+        fi
         echo "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or run the specify command to create .specify/feature.json." >&2
         exit 1
     fi
