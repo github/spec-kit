@@ -487,10 +487,9 @@ foreach ($ContextFile in $ContextFiles) {
         if ($startMatch.Success -and $endMatch.Success) {
             $newContent = $content.Substring(0, $startMatch.Index) + $Section +
                 $content.Substring($endMatch.Index + $endMatch.Length)
-        } elseif ($startMatch.Success) {
-            $newContent = $content.Substring(0, $startMatch.Index) + $Section
-        } elseif ($endMatch.Success) {
-            [Console]::Error.WriteLine("agent-context: skipping $ContextFile (unmatched end marker).")
+        } elseif ($startMatch.Success -or $endMatch.Success) {
+            $unmatched = if ($startMatch.Success) { "start" } else { "end" }
+            [Console]::Error.WriteLine("agent-context: skipping $ContextFile (unmatched $unmatched marker).")
             continue
         } else {
             if ($content -and -not $content.EndsWith("`n")) { $content += "`n" }

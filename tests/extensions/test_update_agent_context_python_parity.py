@@ -220,7 +220,10 @@ def test_marker_mentions_preserve_user_content(
 
 
 @pytest.mark.parametrize("run_script", CONTEXT_SCRIPT_PORTS)
-def test_orphan_end_marker_preserves_context_bytes(tmp_path: Path, run_script) -> None:
+@pytest.mark.parametrize("unmatched", ["start", "end"])
+def test_unmatched_marker_preserves_context_bytes(
+    tmp_path: Path, run_script, unmatched: str
+) -> None:
     start, end = "<!-- context [start] -->", "<!-- context [end] -->"
     repo = make_project(
         tmp_path,
@@ -229,9 +232,14 @@ def test_orphan_end_marker_preserves_context_bytes(tmp_path: Path, run_script) -
     )
     add_plan(repo)
     context_file = repo / "AGENTS.md"
+    marker_lines = (
+        f"{start}\r\nThis document mentions `{end}` in prose."
+        if unmatched == "start"
+        else f"This document mentions `{start}` in prose.\r\n{end}"
+    )
     content = (
         "\ufeff# Project notes\r\nKeep the repository instructions.\r\n"
-        f"This document mentions `{start}` in prose.\r\n{end}\r\nTrailing notes."
+        f"{marker_lines}\r\nTrailing notes."
     ).encode("utf-8")
     context_file.write_bytes(content)
 
@@ -239,7 +247,7 @@ def test_orphan_end_marker_preserves_context_bytes(tmp_path: Path, run_script) -
 
     assert result.returncode == 0, result.stderr
     assert context_file.read_bytes() == content
-    assert "agent-context: skipping AGENTS.md (unmatched end marker)." in result.stderr
+    assert f"agent-context: skipping AGENTS.md (unmatched {unmatched} marker)." in result.stderr
     assert "agent-context: updated AGENTS.md" not in result.stdout
     assert "agent-context: updated CLAUDE.md" in result.stdout
     assert "at specs/001-demo/plan.md" in (repo / "CLAUDE.md").read_text(

@@ -432,10 +432,9 @@ if os.path.exists(ctx_path):
     end_match = end_pattern.search(content, start_match.end() if start_match else 0)
     if start_match and end_match:
         new_content = content[:start_match.start()] + section + content[end_match.end():]
-    elif start_match:
-        new_content = content[:start_match.start()] + section
-    elif end_match:
-        print(f"agent-context: skipping {context_file} (unmatched end marker).", file=sys.stderr)
+    elif start_match or end_match:
+        unmatched = "start" if start_match else "end"
+        print(f"agent-context: skipping {context_file} (unmatched {unmatched} marker).", file=sys.stderr)
         sys.exit(0)
     else:
         if content and not content.endswith("\n"):

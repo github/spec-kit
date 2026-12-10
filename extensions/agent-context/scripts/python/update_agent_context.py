@@ -266,8 +266,8 @@ def ensure_mdc_frontmatter(content: str) -> str:
 
 def _upsert_section(
     ctx_path: str, marker_start: str, marker_end: str, section: str
-) -> bool:
-    """Update the managed section unless the file has an unmatched end marker."""
+) -> str | None:
+    """Update the managed section or return the kind of unmatched marker."""
     if os.path.exists(ctx_path):
         with open(ctx_path, "r", encoding="utf-8-sig") as fh:
             content = fh.read()
@@ -278,10 +278,8 @@ def _upsert_section(
         end_match = end_pattern.search(content, start_match.end() if start_match else 0)
         if start_match and end_match:
             new_content = content[:start_match.start()] + section + content[end_match.end():]
-        elif start_match:
-            new_content = content[:start_match.start()] + section
-        elif end_match:
-            return False
+        elif start_match or end_match:
+            return "start" if start_match else "end"
         else:
             if content and not content.endswith("\n"):
                 content += "\n"
@@ -294,7 +292,7 @@ def _upsert_section(
         new_content = ensure_mdc_frontmatter(new_content)
     with open(ctx_path, "wb") as fh:
         fh.write(new_content.encode("utf-8"))
-    return True
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -360,10 +358,11 @@ def main(argv: list[str] | None = None) -> int:
     for context_file in context_files:
         ctx_path = os.path.join(project_root, context_file)
         os.makedirs(os.path.dirname(ctx_path) or ".", exist_ok=True)
-        if _upsert_section(ctx_path, marker_start, marker_end, section):
-            print(f"agent-context: updated {context_file}")
+        unmatched = _upsert_section(ctx_path, marker_start, marker_end, section)
+        if unmatched:
+            _err(f"agent-context: skipping {context_file} (unmatched {unmatched} marker).")
         else:
-            _err(f"agent-context: skipping {context_file} (unmatched end marker).")
+            print(f"agent-context: updated {context_file}")
 
     return 0
 
