@@ -4,6 +4,7 @@ from __future__ import annotations
 import typer
 
 from .._console import console
+from .._file_policy import project_files
 from .._init_options import scoped_active_integration_options
 from ..integration_state import installed_integration_keys as _installed_integration_keys
 from ._commands import integration_app
@@ -47,11 +48,14 @@ def integration_refresh(
         integration.is_skills_mode(parsed_options, project_root=project_root)
     )
 
-    with scoped_active_integration_options(
-        project_root,
-        key,
-        ai_skills=target_skills_mode,
-        script_type=selected_script,
+    with (
+        project_files(project_root) as files,
+        scoped_active_integration_options(
+            project_root,
+            key,
+            ai_skills=target_skills_mode,
+            script_type=selected_script,
+        ),
     ):
         _reregister_integration_artifacts(
             project_root,
@@ -59,6 +63,7 @@ def integration_refresh(
             extensions_continuing="Installed extensions may need manual re-registration.",
             presets_continuing="Installed presets may need manual re-registration.",
             manifest_continuing="Manifest hashes for this integration may be stale.",
+            files=files,
         )
 
     lifecycle_success(

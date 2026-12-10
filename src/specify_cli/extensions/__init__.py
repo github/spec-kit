@@ -4105,7 +4105,12 @@ class ExtensionManager:
         return removed
 
     def register_enabled_extensions_for_agent(
-        self, agent_name: str, *, force: bool = False, overwrite_modified: bool = False,
+        self,
+        agent_name: str,
+        *,
+        force: bool = False,
+        overwrite_modified: bool = False,
+        files: Any = None,
     ) -> None:
         """Register installed, enabled extensions for ``agent_name``.
 
@@ -4126,7 +4131,7 @@ class ExtensionManager:
             written_resource_hashes,
         )
 
-        registrar = CommandRegistrar(self.project_root)
+        registrar = CommandRegistrar(self.project_root, files=files)
         agent_config = registrar.AGENT_CONFIGS.get(agent_name)
         init_options = load_init_options(self.project_root)
         if not isinstance(init_options, dict):
@@ -4200,6 +4205,7 @@ class ExtensionManager:
                         agent_name, manifest, ext_dir, self.project_root,
                         previous_resource_hashes=previous_resource_hashes,
                         resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+                        files=files,
                     )
                     if agent_name == "generic":
                         registered = self._complete_generic_refresh(
@@ -4624,10 +4630,18 @@ class CommandRegistrar:
 
     AGENT_CONFIGS = _AgentRegistrar.AGENT_CONFIGS
 
-    def __init__(self, project_root: Path | None = None, *, include_generic: bool = True):
+    def __init__(
+        self,
+        project_root: Path | None = None,
+        *,
+        include_generic: bool = True,
+        files: Any = None,
+    ):
         from ..agents import CommandRegistrar as _Registrar
 
-        self._registrar = _Registrar(project_root, include_generic=include_generic)
+        self._registrar = _Registrar(
+            project_root, include_generic=include_generic, files=files
+        )
         self.AGENT_CONFIGS = self._registrar.AGENT_CONFIGS
 
     # Delegate static/utility methods
@@ -4644,10 +4658,12 @@ class CommandRegistrar:
         return _Registrar.render_frontmatter(fm)
 
     @staticmethod
-    def _write_copilot_prompt(project_root, cmd_name: str) -> None:
+    def _write_copilot_prompt(
+        project_root, cmd_name: str, *, files: Any = None
+    ) -> None:
         from ..agents import CommandRegistrar as _Registrar
 
-        _Registrar.write_copilot_prompt(project_root, cmd_name)
+        _Registrar.write_copilot_prompt(project_root, cmd_name, files=files)
 
     def _render_markdown_command(self, frontmatter, body, ext_id):
         # Preserve extension-specific comment format for backward compatibility
@@ -4674,6 +4690,7 @@ class CommandRegistrar:
         *, previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        files: Any = None,
     ) -> List[str]:
         """Register extension commands for a specific agent."""
         if agent_name not in self.AGENT_CONFIGS:
@@ -4692,6 +4709,7 @@ class CommandRegistrar:
             version=manifest.version,
             previous_resource_hashes=previous_resource_hashes,
             resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+            files=files,
         )
 
     def register_commands_for_all_agents(
@@ -4705,6 +4723,7 @@ class CommandRegistrar:
         *, previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        files: Any = None,
     ) -> Dict[str, List[str]]:
         """Register extension commands for all detected agents."""
         context_note = f"\n<!-- Extension: {manifest.id} -->\n<!-- Config: .specify/extensions/{manifest.id}/ -->\n"
@@ -4722,6 +4741,7 @@ class CommandRegistrar:
             version=manifest.version,
             previous_resource_hashes=previous_resource_hashes,
             resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+            files=files,
         )
 
     def unregister_commands(

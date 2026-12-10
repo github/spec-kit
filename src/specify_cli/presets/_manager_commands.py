@@ -233,7 +233,18 @@ class _PresetCommandMethods:
             version=manifest.version,
         )
 
-    def register_enabled_presets_for_agent(self, agent_name: str) -> None:
+    def register_enabled_presets_for_agent(
+        self, agent_name: str, *, files: Any = None
+    ) -> None:
+        """Re-register enabled presets' command overrides and skills for ``agent_name``."""
+        previous_files = getattr(self, "_registration_files", None)
+        self._registration_files = files
+        try:
+            self._register_enabled_presets_for_agent(agent_name)
+        finally:
+            self._registration_files = previous_files
+
+    def _register_enabled_presets_for_agent(self, agent_name: str) -> None:
         """Re-register enabled presets' command overrides and skills for ``agent_name``.
 
         Mirrors ``ExtensionManager.register_enabled_extensions_for_agent`` for

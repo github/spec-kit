@@ -190,6 +190,50 @@ class TestCopilotPromptTraversal:
         prompt = project / ".github" / "prompts" / "speckit.demo.run.prompt.md"
         assert prompt.read_text(encoding="utf-8") == "---\nagent: speckit.demo.run\n---\n"
 
+    def test_refuses_escaping_prompt_symlink_even_when_allow_symlinks_enabled(self, tmp_path):
+        import json
+
+        project = tmp_path / "project"
+        (project / ".specify").mkdir(parents=True)
+        (project / ".specify" / "init-options.json").write_text(
+            json.dumps({"allow_symlinks": True}), encoding="utf-8"
+        )
+        prompts_dir = project / ".github" / "prompts"
+        prompts_dir.mkdir(parents=True)
+        outside = tmp_path / "outside.txt"
+        outside.write_text("keep me\n", encoding="utf-8")
+        self._symlink_or_skip(prompts_dir / "speckit.demo.run.prompt.md", outside)
+
+        with pytest.raises(ValueError, match="outside root"):
+            CommandRegistrar.write_copilot_prompt(project, "speckit.demo.run")
+
+        assert outside.read_text(encoding="utf-8") == "keep me\n"
+
+    def test_register_commands_passes_explicit_file_helper_to_copilot_prompt(self, tmp_path):
+        from specify_cli.file_helper import FileHelper
+
+        project, ext_dir = _project_and_source(tmp_path)
+        (project / ".github" / "agents").mkdir(parents=True)
+        prompts_dir = project / ".github" / "prompts"
+        prompts_dir.mkdir(parents=True)
+        contained = project / ".github" / "contained.prompt.md"
+        contained.write_text("before\n", encoding="utf-8")
+        self._symlink_or_skip(prompts_dir / "speckit.myext.ok.prompt.md", contained)
+
+        registrar = CommandRegistrar()
+        with FileHelper(project, allow_symlinks=True) as files:
+            registered = registrar.register_commands(
+                "copilot",
+                [_cmd("speckit.myext.ok")],
+                "myext",
+                ext_dir,
+                project,
+                files=files,
+            )
+
+        assert registered == ["speckit.myext.ok"]
+        assert contained.read_text(encoding="utf-8") == "---\nagent: speckit.myext.ok\n---\n"
+
 
 ABS_OUTSIDE = "__ABS_OUTSIDE__"
 

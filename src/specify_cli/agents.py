@@ -9,11 +9,14 @@ command files into agent-specific directories in the correct format.
 import hashlib
 import os
 import re
+from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 import yaml
+
+from .file_helper import FileHelper
 
 from ._init_options import is_ai_skills_enabled, load_init_options
 from ._invocation_style import get_invocation_prefix
@@ -50,7 +53,14 @@ class CommandRegistrar:
     AGENT_CONFIGS: dict[str, dict[str, Any]] = {}
     _configs_loaded: bool = False
 
-    def __init__(self, project_root: Path | None = None, *, include_generic: bool = True) -> None:
+    def __init__(
+        self,
+        project_root: Path | None = None,
+        *,
+        include_generic: bool = True,
+        files: FileHelper | None = None,
+    ) -> None:
+        self._files = files
         from .integrations.installer import registry_synchronized
 
         @registry_synchronized
@@ -697,6 +707,7 @@ class CommandRegistrar:
         previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        files: FileHelper | None = None,
     ) -> List[str]:
         """Register commands for a specific agent.
 
@@ -747,6 +758,59 @@ class CommandRegistrar:
 
         registered = []
         source_root = source_dir.resolve()
+        copilot_files = files if files is not None else self._files
+        with ExitStack() as registration_stack:
+            if agent_name == "copilot" and copilot_files is None:
+                from ._file_policy import project_files
+
+                copilot_files = registration_stack.enter_context(
+                    project_files(project_root)
+                )
+            return self._register_commands_with_files(
+                agent_name,
+                commands,
+                source_id,
+                source_dir,
+                project_root,
+                commands_dir,
+                agent_config,
+                resolved_resources,
+                registered,
+                source_root,
+                context_note=context_note,
+                link_outputs=link_outputs,
+                extension_id=extension_id,
+                author=author,
+                version=version,
+                previous_resource_hashes=previous_resource_hashes,
+                resource_hashes=resource_hashes,
+                overwrite_modified=overwrite_modified,
+                copilot_files=copilot_files,
+            )
+
+    def _register_commands_with_files(
+        self,
+        agent_name: str,
+        commands: List[Dict[str, Any]],
+        source_id: str,
+        source_dir: Path,
+        project_root: Path,
+        commands_dir,
+        agent_config: Dict[str, Any],
+        resolved_resources: dict[str, list[str]],
+        registered: List[str],
+        source_root: Path,
+        *,
+        context_note: Optional[str] = None,
+        link_outputs: bool = False,
+        extension_id: Optional[str] = None,
+        author: object = "github-spec-kit",
+        version: str | None = None,
+        previous_resource_hashes: Optional[dict] = None,
+        resource_hashes: Optional[dict] = None,
+        overwrite_modified: bool = False,
+        copilot_files: FileHelper | None = None,
+    ) -> List[str]:
 
         # Resolve the command-reference separator for the file THIS registrar
         # is about to write.  The separator must match the *output layout* the
@@ -962,7 +1026,7 @@ class CommandRegistrar:
             )
 
             if agent_name == "copilot":
-                self.write_copilot_prompt(project_root, cmd_name)
+                self.write_copilot_prompt(project_root, cmd_name, files=copilot_files)
 
             registered.append(cmd_name)
             if copy_mode:
@@ -1060,7 +1124,7 @@ class CommandRegistrar:
                     agent_config,
                 )
                 if agent_name == "copilot":
-                    self.write_copilot_prompt(project_root, alias)
+                    self.write_copilot_prompt(project_root, alias, files=copilot_files)
                 registered.append(alias)
                 if copy_mode:
                     assert resource_hashes is not None
@@ -1123,12 +1187,18 @@ class CommandRegistrar:
         after_file_change(dest_file)
 
     @staticmethod
-    def write_copilot_prompt(project_root: Path, cmd_name: str) -> None:
+    def write_copilot_prompt(
+        project_root: Path,
+        cmd_name: str,
+        *,
+        files: FileHelper | None = None,
+    ) -> None:
         """Generate a companion .prompt.md file for a Copilot agent command.
 
         Args:
             project_root: Path to project root
             cmd_name: Command name (e.g. 'speckit.my-ext.example')
+            files: Optional policy-aware FileHelper established for ``project_root``
         """
         name_reason = relative_extension_path_violation(cmd_name)
         if name_reason:
@@ -1146,9 +1216,15 @@ class CommandRegistrar:
         # prompt directories or destinations cannot redirect writes outside
         # the project (links are refused unless the project opts in, and even
         # then must stay contained).
-        with project_files(project_root) as files, changing_file(prompt_file):
-            files.mkdir(prompt_rel.parent, parents=True, exist_ok=True)
-            files.write_text(prompt_rel, f"---\nagent: {cmd_name}\n---\n")
+        with ExitStack() as stack:
+            owner = (
+                files
+                if files is not None
+                else stack.enter_context(project_files(project_root))
+            )
+            with changing_file(prompt_file):
+                owner.mkdir(prompt_rel.parent, parents=True, exist_ok=True)
+                owner.write_text(prompt_rel, f"---\nagent: {cmd_name}\n---\n")
 
     @staticmethod
     def _resolve_agent_dir(
@@ -1213,6 +1289,7 @@ class CommandRegistrar:
         previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        files: FileHelper | None = None,
     ) -> Dict[str, List[str]]:
         """Register commands for all detected agents in the project.
 
@@ -1366,6 +1443,7 @@ class CommandRegistrar:
                     previous_resource_hashes=previous_resource_hashes,
                     resource_hashes=resource_hashes,
                     overwrite_modified=overwrite_modified,
+                    files=files if files is not None else self._files,
                 )
                 if registered:
                     results[agent_name] = registered
@@ -1389,6 +1467,7 @@ class CommandRegistrar:
         extension_id: Optional[str] = None,
         only_agent: Optional[str] = None,
         extra_agents: Optional[Iterable[str]] = None,
+        files: FileHelper | None = None,
     ) -> Dict[str, List[str]]:
         """Register commands for all non-skill agents in the project.
 
@@ -1450,6 +1529,7 @@ class CommandRegistrar:
                         _resolved_dir=agent_dir,
                         link_outputs=link_outputs,
                         extension_id=extension_id,
+                        files=files if files is not None else self._files,
                     )
                     if registered:
                         results[agent_name] = registered

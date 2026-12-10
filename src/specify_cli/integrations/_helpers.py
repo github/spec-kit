@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Callable
 
@@ -421,6 +422,7 @@ def _register_extensions_for_agent(
     continuing: str,
     force: bool = False,
     overwrite_modified: bool = False,
+    files: Any = None,
 ) -> None:
     """Register all enabled extensions' commands/skills for ``agent_key``.
 
@@ -447,7 +449,7 @@ def _register_extensions_for_agent(
         project_root,
         agent_key,
         lambda mgr, key: mgr.register_enabled_extensions_for_agent(
-            key, force=force, overwrite_modified=overwrite_modified
+            key, force=force, overwrite_modified=overwrite_modified, files=files
         ),
         phase="register extension artifacts for",
         continuing=continuing,
@@ -481,6 +483,7 @@ def _register_presets_for_agent(
     agent_key: str,
     *,
     continuing: str,
+    files: Any = None,
 ) -> None:
     """Register all enabled presets' command overrides/skills for ``agent_key``.
 
@@ -495,7 +498,7 @@ def _register_presets_for_agent(
         from ..presets import PresetManager
 
         preset_mgr = PresetManager(project_root)
-        preset_mgr.register_enabled_presets_for_agent(agent_key)
+        preset_mgr.register_enabled_presets_for_agent(agent_key, files=files)
     except Exception as preset_err:
         from .. import _print_cli_warning
 
@@ -635,26 +638,37 @@ def _reregister_integration_artifacts(
     extensions_continuing: str,
     presets_continuing: str,
     manifest_continuing: str,
+    files: Any = None,
 ) -> None:
     """Re-register enabled extensions/presets for *agent_key* and resync manifest hashes."""
-    manifest, unmodified_files = _snapshot_manifest_before_registration(project_root, agent_key)
-    _register_extensions_for_agent(
-        project_root,
-        agent_key,
-        continuing=extensions_continuing,
-    )
-    _register_presets_for_agent(
-        project_root,
-        agent_key,
-        continuing=presets_continuing,
-    )
-    if manifest is not None:
-        _resync_manifest_after_registration(
-            manifest,
-            agent_key,
-            unmodified_files=unmodified_files,
-            continuing=manifest_continuing,
+    from .._file_policy import project_files
+
+    with ExitStack() as stack:
+        active_files = (
+            files if files is not None else stack.enter_context(project_files(project_root))
         )
+        manifest, unmodified_files = _snapshot_manifest_before_registration(
+            project_root, agent_key
+        )
+        _register_extensions_for_agent(
+            project_root,
+            agent_key,
+            continuing=extensions_continuing,
+            files=active_files,
+        )
+        _register_presets_for_agent(
+            project_root,
+            agent_key,
+            continuing=presets_continuing,
+            files=active_files,
+        )
+        if manifest is not None:
+            _resync_manifest_after_registration(
+                manifest,
+                agent_key,
+                unmodified_files=unmodified_files,
+                continuing=manifest_continuing,
+            )
 
 
 def _unregister_presets_for_agent(

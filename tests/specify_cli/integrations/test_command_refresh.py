@@ -10,7 +10,11 @@ import yaml
 
 from specify_cli.integrations.manifest import IntegrationManifest
 from tests.conftest import strip_ansi
-from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
+from tests.specify_cli.integrations._helpers import (
+    _init_project,
+    _run_in_project,
+    _symlink_or_skip,
+)
 
 
 def _make_dev_extension(root: Path, ext_id: str = "my-ext") -> Path:
@@ -185,3 +189,148 @@ class TestIntegrationRefresh:
         result = _run_in_project(project, ["integration", "refresh", "codex"])
         assert result.exit_code == 1
         assert "not installed" in strip_ansi(result.output)
+
+    @staticmethod
+    def _init_claude_and_command_copilot_with_ext(tmp_path: Path) -> Path:
+        project = _init_project(tmp_path, "claude")
+        result = _run_in_project(
+            project,
+            [
+                "integration",
+                "install",
+                "copilot",
+                "--force",
+                "--script",
+                "sh",
+                "--integration-options",
+                "--commands",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+
+        ext_src = _make_dev_extension(tmp_path)
+        result = _run_in_project(project, ["extension", "add", "--dev", str(ext_src)])
+        assert result.exit_code == 0, result.output
+        return project
+
+    def test_refresh_refuses_symlinked_copilot_prompt_file_outside_project(
+        self, tmp_path: Path
+    ) -> None:
+        project = self._init_claude_and_command_copilot_with_ext(tmp_path)
+        prompts_dir = project / ".github" / "prompts"
+        prompts_dir.mkdir(parents=True, exist_ok=True)
+        outside = tmp_path / "outside.txt"
+        outside.write_text("keep me\n", encoding="utf-8")
+        _symlink_or_skip(prompts_dir / "speckit.my-ext.hello.prompt.md", outside)
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 0, result.output
+        assert outside.read_text(encoding="utf-8") == "keep me\n"
+        normalized_output = " ".join(strip_ansi(result.output).split())
+        assert "Refusing symlink" in normalized_output
+
+    def test_refresh_refuses_symlinked_copilot_prompts_dir_outside_project(
+        self, tmp_path: Path
+    ) -> None:
+        import shutil
+
+        project = self._init_claude_and_command_copilot_with_ext(tmp_path)
+        prompts_dir = project / ".github" / "prompts"
+        if prompts_dir.exists():
+            shutil.rmtree(prompts_dir)
+        outside_dir = tmp_path / "outside-prompts"
+        outside_dir.mkdir()
+        _symlink_or_skip(prompts_dir, outside_dir, directory=True)
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 0, result.output
+        assert list(outside_dir.iterdir()) == []
+        normalized_output = " ".join(strip_ansi(result.output).split())
+        assert "Refusing symlink" in normalized_output
+
+    def test_refresh_with_allow_symlinks_blocks_escaping_copilot_prompt_and_allows_contained(
+        self, tmp_path: Path
+    ) -> None:
+        project = _init_project(tmp_path, "claude")
+        result = _run_in_project(
+            project,
+            [
+                "integration",
+                "install",
+                "copilot",
+                "--force",
+                "--script",
+                "sh",
+                "--integration-options",
+                "--commands",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+
+        # Enable allow_symlinks in project init-options.json (mirrors `init --allow-symlinks`).
+        opts_path = project / ".specify" / "init-options.json"
+        opts = json.loads(opts_path.read_text(encoding="utf-8"))
+        opts["allow_symlinks"] = True
+        opts_path.write_text(json.dumps(opts, indent=2) + "\n", encoding="utf-8")
+
+        ext_src = _make_dev_extension(tmp_path)
+        result = _run_in_project(project, ["extension", "add", "--dev", str(ext_src)])
+        assert result.exit_code == 0, result.output
+
+        prompts_dir = project / ".github" / "prompts"
+        prompts_dir.mkdir(parents=True, exist_ok=True)
+        prompt_link = prompts_dir / "speckit.my-ext.hello.prompt.md"
+
+        # Contained symlink target inside the project is allowed and updated.
+        contained = project / ".github" / "contained.prompt.md"
+        contained.write_text("stale\n", encoding="utf-8")
+        _symlink_or_skip(prompt_link, contained)
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 0, result.output
+        assert contained.read_text(encoding="utf-8") == "---\nagent: speckit.my-ext.hello\n---\n"
+
+        # Escaping symlink target outside the project must still be rejected.
+        prompt_link.unlink()
+        outside = tmp_path / "outside.txt"
+        outside.write_text("keep me\n", encoding="utf-8")
+        _symlink_or_skip(prompt_link, outside)
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 0, result.output
+        assert outside.read_text(encoding="utf-8") == "keep me\n"
+        normalized_output = " ".join(strip_ansi(result.output).split())
+        assert "outside root" in normalized_output
+
+    def test_refresh_preset_refuses_symlinked_copilot_prompt_outside_project(
+        self, tmp_path: Path, tasks_preset_src: Path
+    ) -> None:
+        project = _init_project(tmp_path, "claude")
+        result = _run_in_project(
+            project,
+            [
+                "integration",
+                "install",
+                "copilot",
+                "--force",
+                "--script",
+                "sh",
+                "--integration-options",
+                "--commands",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        result = _run_in_project(project, ["preset", "add", "--dev", str(tasks_preset_src)])
+        assert result.exit_code == 0, result.output
+
+        prompts_dir = project / ".github" / "prompts"
+        prompts_dir.mkdir(parents=True, exist_ok=True)
+        prompt_link = prompts_dir / "speckit.tasks.prompt.md"
+        prompt_link.unlink(missing_ok=True)
+        outside = tmp_path / "outside-preset.txt"
+        outside.write_text("keep preset safe\n", encoding="utf-8")
+        _symlink_or_skip(prompt_link, outside)
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 0, result.output
+        assert outside.read_text(encoding="utf-8") == "keep preset safe\n"
