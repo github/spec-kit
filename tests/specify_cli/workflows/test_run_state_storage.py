@@ -2610,3 +2610,116 @@ def test_list_runs_skips_entry_mode_os_error_and_propagates_policy_errors(
     monkeypatch.setattr(FileHelper, "_entry_mode", staticmethod(raise_reparse_error))
     with pytest.raises(UnsupportedPathError, match="Windows reparse point"):
         WorkflowEngine(project_dir).list_runs()
+
+
+@pytest.mark.parametrize("portable", [False, True])
+def test_append_log_creates_storage_once_per_entry(project_dir, monkeypatch, portable):
+    from specify_cli.workflows.engine import RunState
+
+    if portable:
+        monkeypatch.setattr(
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+        )
+
+    original_run_dir = RunState._run_directory
+    original_open_runs = RunState._open_runs_directory
+    run_dir_create_calls = []
+    open_runs_create_calls = []
+
+    def spy_run_directory(cls, project_root, run_id, *, create=False):
+        if create:
+            run_dir_create_calls.append(create)
+        return original_run_dir(project_root, run_id, create=create)
+
+    def spy_open_runs_directory(cls, project_root, *, create=False, readable=False):
+        if create:
+            open_runs_create_calls.append(create)
+        return original_open_runs(project_root, create=create, readable=readable)
+
+    monkeypatch.setattr(RunState, "_run_directory", classmethod(spy_run_directory))
+    monkeypatch.setattr(
+        RunState, "_open_runs_directory", classmethod(spy_open_runs_directory)
+    )
+
+    state = _state(project_dir, "log-once-run")
+    state.append_log({"event": "first"})
+
+    assert run_dir_create_calls == [True]
+    assert open_runs_create_calls == [True]
+    assert len(state.log_entries) == 1
+    assert state.log_entries[0]["event"] == "first"
+    log_path = project_dir / ".specify" / "workflows" / "runs" / "log-once-run" / "log.jsonl"
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    written = json.loads(lines[0])
+    assert written["event"] == "first"
+    assert "timestamp" in written
+
+
+def test_append_log_after_checkpoint_failure_does_not_touch_storage(
+    tmp_path, monkeypatch
+):
+    from specify_cli.workflows._execution import CheckpointError
+    from specify_cli.workflows.engine import RunState
+
+    original_run_dir = RunState._run_directory
+    original_open_runs = RunState._open_runs_directory
+    run_dir_calls = []
+    open_runs_calls = []
+
+    def spy_run_directory(cls, project_root, run_id, *, create=False):
+        run_dir_calls.append(create)
+        return original_run_dir(project_root, run_id, create=create)
+
+    def spy_open_runs_directory(cls, project_root, *, create=False, readable=False):
+        open_runs_calls.append(create)
+        return original_open_runs(project_root, create=create, readable=readable)
+
+    monkeypatch.setattr(RunState, "_run_directory", classmethod(spy_run_directory))
+    monkeypatch.setattr(
+        RunState, "_open_runs_directory", classmethod(spy_open_runs_directory)
+    )
+
+    project_root = tmp_path / "fresh-project"
+    state = _state(project_root, "failed-checkpoint-run")
+    state._checkpoint_failed = True
+
+    with pytest.raises(CheckpointError, match="previous checkpoint failed"):
+        state.append_log({"event": "blocked"})
+
+    assert run_dir_calls == []
+    assert open_runs_calls == []
+    assert not project_root.exists()
+    assert state.log_entries == []
+
+
+@pytest.mark.usefixtures("require_symlinks")
+@pytest.mark.parametrize("portable", [False, True])
+@pytest.mark.parametrize("target", ["log.jsonl", "runs"])
+def test_append_log_policy_error_does_not_mutate_log_entries(
+    project_dir, tmp_path, monkeypatch, portable, target
+):
+    from specify_cli.file_helper import SymlinkDeniedError
+
+    if portable:
+        monkeypatch.setattr(
+            FileHelper, "_supports_scoped_descriptors", staticmethod(lambda: False)
+        )
+
+    if target == "log.jsonl":
+        run_dir = _run_dir(project_dir, "bad-log")
+        outside = tmp_path / "outside.jsonl"
+        outside.write_text("", encoding="utf-8")
+        (run_dir / "log.jsonl").symlink_to(outside)
+    else:
+        workflows_dir = project_dir / ".specify" / "workflows"
+        workflows_dir.mkdir(parents=True, exist_ok=True)
+        outside = tmp_path / "outside-runs"
+        outside.mkdir()
+        (workflows_dir / "runs").symlink_to(outside, target_is_directory=True)
+
+    state = _state(project_dir, "bad-log")
+    with pytest.raises(SymlinkDeniedError):
+        state.append_log({"event": "rejected"})
+
+    assert state.log_entries == []

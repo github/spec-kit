@@ -1431,14 +1431,12 @@ class RunState:
         worker can log once any checkpoint of this run has failed.
         """
         entry["timestamp"] = datetime.now(timezone.utc).isoformat()
-        self._run_directory(self.project_root, self.run_id, create=True)
         with self._lock:
             if self._checkpoint_failed:
                 from ._execution import CheckpointError
 
                 raise CheckpointError("A previous checkpoint failed; reload the run")
             with self._log_lock:
-                self.log_entries.append(entry)
                 log_path = self._run_artifact(
                     self.project_root, self.run_id, "log.jsonl"
                 )
@@ -1453,6 +1451,7 @@ class RunState:
                         errors="backslashreplace",
                     ) as f:
                         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                self.log_entries.append(entry)
 
 
 # -- Workflow Engine ------------------------------------------------------
