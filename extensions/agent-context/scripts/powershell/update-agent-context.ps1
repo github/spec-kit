@@ -490,7 +490,8 @@ foreach ($ContextFile in $ContextFiles) {
         } elseif ($startMatch.Success) {
             $newContent = $content.Substring(0, $startMatch.Index) + $Section
         } elseif ($endMatch.Success) {
-            $newContent = $Section + $content.Substring($endMatch.Index + $endMatch.Length)
+            [Console]::Error.WriteLine("agent-context: skipping $ContextFile (unmatched end marker).")
+            continue
         } else {
             if ($content -and -not $content.EndsWith("`n")) { $content += "`n" }
             if ($content) { $newContent = $content + "`n" + $Section } else { $newContent = $Section }

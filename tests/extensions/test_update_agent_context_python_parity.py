@@ -144,18 +144,18 @@ def assert_parity(
 # ── Fresh file and upsert behavior ───────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "run_script",
-    [
-        pytest.param(run_python, id="python"),
-        pytest.param(run_bash, id="bash", marks=requires_posix_bash),
-        pytest.param(
-            run_powershell,
-            id="powershell",
-            marks=pytest.mark.skipif(not POWERSHELL, reason="no PowerShell available"),
-        ),
-    ],
-)
+CONTEXT_SCRIPT_PORTS = [
+    pytest.param(run_python, id="python"),
+    pytest.param(run_bash, id="bash", marks=requires_posix_bash),
+    pytest.param(
+        run_powershell,
+        id="powershell",
+        marks=pytest.mark.skipif(not POWERSHELL, reason="no PowerShell available"),
+    ),
+]
+
+
+@pytest.mark.parametrize("run_script", CONTEXT_SCRIPT_PORTS)
 @pytest.mark.parametrize(
     ("existing", "prefix", "suffix"),
     [
@@ -195,13 +195,6 @@ def assert_parity(
             "",
             id="inline-at-line-boundaries",
         ),
-        pytest.param(
-            "This mentions `{start}` in a damaged managed block.\n{end}\n"
-            "Trailing notes.\n",
-            "",
-            "Trailing notes.\n",
-            id="orphan-end",
-        ),
     ],
 )
 def test_marker_mentions_preserve_user_content(
@@ -224,6 +217,34 @@ def test_marker_mentions_preserve_user_content(
     assert "at specs/001-demo/plan.md" in content
     assert "stale plan" not in content
     assert content.splitlines().count(start) == content.splitlines().count(end) == 1
+
+
+@pytest.mark.parametrize("run_script", CONTEXT_SCRIPT_PORTS)
+def test_orphan_end_marker_preserves_context_bytes(tmp_path: Path, run_script) -> None:
+    start, end = "<!-- context [start] -->", "<!-- context [end] -->"
+    repo = make_project(
+        tmp_path,
+        context_files=["AGENTS.md", "CLAUDE.md"],
+        context_markers={"start": start, "end": end},
+    )
+    add_plan(repo)
+    context_file = repo / "AGENTS.md"
+    content = (
+        "\ufeff# Project notes\r\nKeep the repository instructions.\r\n"
+        f"This document mentions `{start}` in prose.\r\n{end}\r\nTrailing notes."
+    ).encode("utf-8")
+    context_file.write_bytes(content)
+
+    result = run_script(repo)
+
+    assert result.returncode == 0, result.stderr
+    assert context_file.read_bytes() == content
+    assert "agent-context: skipping AGENTS.md (unmatched end marker)." in result.stderr
+    assert "agent-context: updated AGENTS.md" not in result.stdout
+    assert "agent-context: updated CLAUDE.md" in result.stdout
+    assert "at specs/001-demo/plan.md" in (repo / "CLAUDE.md").read_text(
+        encoding="utf-8"
+    )
 
 
 @requires_posix_bash

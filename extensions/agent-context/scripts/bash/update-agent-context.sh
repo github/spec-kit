@@ -369,12 +369,12 @@ for CONTEXT_FILE in "${CONTEXT_FILES[@]}"; do
   CTX_PATH="$PROJECT_ROOT/$CONTEXT_FILE"
   mkdir -p "$(dirname "$CTX_PATH")"
 
-  "$_python" - "$CTX_PATH" "$MARKER_START" "$MARKER_END" "$TMP_SECTION" <<'PY'
+  "$_python" - "$CTX_PATH" "$MARKER_START" "$MARKER_END" "$TMP_SECTION" "$CONTEXT_FILE" <<'PY'
 import os
 import re
 import sys
 
-ctx_path, start, end, section_path = sys.argv[1:5]
+ctx_path, start, end, section_path, context_file = sys.argv[1:6]
 with open(section_path, "r", encoding="utf-8") as fh:
     section = fh.read().rstrip("\n") + "\n"
 
@@ -435,7 +435,8 @@ if os.path.exists(ctx_path):
     elif start_match:
         new_content = content[:start_match.start()] + section
     elif end_match:
-        new_content = section + content[end_match.end():]
+        print(f"agent-context: skipping {context_file} (unmatched end marker).", file=sys.stderr)
+        sys.exit(0)
     else:
         if content and not content.endswith("\n"):
             content += "\n"
@@ -448,7 +449,6 @@ if ctx_path.casefold().endswith(".mdc"):
     new_content = ensure_mdc_frontmatter(new_content)
 with open(ctx_path, "wb") as fh:
     fh.write(new_content.encode("utf-8"))
+print(f"agent-context: updated {context_file}")
 PY
-
-  echo "agent-context: updated $CONTEXT_FILE"
 done

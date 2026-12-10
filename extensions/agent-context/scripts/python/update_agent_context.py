@@ -266,8 +266,8 @@ def ensure_mdc_frontmatter(content: str) -> str:
 
 def _upsert_section(
     ctx_path: str, marker_start: str, marker_end: str, section: str
-) -> None:
-    """Insert or replace the managed section, then normalize and write."""
+) -> bool:
+    """Update the managed section unless the file has an unmatched end marker."""
     if os.path.exists(ctx_path):
         with open(ctx_path, "r", encoding="utf-8-sig") as fh:
             content = fh.read()
@@ -281,7 +281,7 @@ def _upsert_section(
         elif start_match:
             new_content = content[:start_match.start()] + section
         elif end_match:
-            new_content = section + content[end_match.end():]
+            return False
         else:
             if content and not content.endswith("\n"):
                 content += "\n"
@@ -294,6 +294,7 @@ def _upsert_section(
         new_content = ensure_mdc_frontmatter(new_content)
     with open(ctx_path, "wb") as fh:
         fh.write(new_content.encode("utf-8"))
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -359,8 +360,10 @@ def main(argv: list[str] | None = None) -> int:
     for context_file in context_files:
         ctx_path = os.path.join(project_root, context_file)
         os.makedirs(os.path.dirname(ctx_path) or ".", exist_ok=True)
-        _upsert_section(ctx_path, marker_start, marker_end, section)
-        print(f"agent-context: updated {context_file}")
+        if _upsert_section(ctx_path, marker_start, marker_end, section):
+            print(f"agent-context: updated {context_file}")
+        else:
+            _err(f"agent-context: skipping {context_file} (unmatched end marker).")
 
     return 0
 
