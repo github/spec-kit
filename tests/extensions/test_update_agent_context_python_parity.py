@@ -411,6 +411,14 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             '---\n"<<": 1\nalwaysApply: false\n---\n\n# Rules\n',
             '---\n"<<": 1\nalwaysApply: true\n---\n',
         ),
+        (
+            "---\n?\n  description\n: Rules\n---\n\n# Rules\n",
+            "---\n?\n  description\n: Rules\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n  ?\n    description\n  : Rules\n---\n\n# Rules\n",
+            "---\n  ?\n    description\n  : Rules\n  alwaysApply: true\n---\n",
+        ),
     ],
     ids=[
         "indented-true-only",
@@ -439,6 +447,8 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "recursive-alias",
         "nan-value",
         "quoted-merge-key",
+        "explicit-key-missing",
+        "indented-explicit-key-missing",
     ],
 )
 def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(

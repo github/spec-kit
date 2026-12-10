@@ -327,9 +327,12 @@ def ensure_mdc_frontmatter(content: str) -> str:
                 text += "," if fm_text[brace : brace + 1].isspace() else ", "
             edits.append((brace, brace, text))
         elif not keys:
-            first = root.value[0][0].start_mark.index
-            line = fm_text[fm_text.rfind("\n", 0, first) + 1 :]
-            indent = line[: len(line) - len(line.lstrip(" "))]
+            start = next(
+                token
+                for token in yaml.scan(fm_text, Loader=yaml.SafeLoader)
+                if isinstance(token, yaml.BlockMappingStartToken)
+            )
+            indent = " " * start.start_mark.column
             edits.append((len(fm_text), len(fm_text), newline + indent + new_key))
 
     new_text = fm_text
