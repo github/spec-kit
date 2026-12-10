@@ -29,6 +29,7 @@ from tests.extensions.test_extension_agent_context import (
     BASH,
     EXT_DIR,
     POWERSHELL,
+    WINDOWS_POWERSHELL,
     _bash_posix_path,
     _bundled_script_env,
 )
@@ -65,10 +66,12 @@ def run_python(project_root: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-def run_powershell(project_root: Path, *args: str) -> subprocess.CompletedProcess:
+def run_powershell(
+    project_root: Path, *args: str, powershell: str | None = POWERSHELL
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            POWERSHELL,
+            powershell,
             "-NoProfile",
             "-ExecutionPolicy",
             "Bypass",
@@ -284,22 +287,24 @@ def test_marker_strings_in_prose_parity_with_bash(
     )
 
 
-@pytest.mark.skipif(not POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not WINDOWS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
 @pytest.mark.parametrize(
     "existing, preserved, removed",
     PROSE_MARKER_CASES,
     ids=PROSE_MARKER_IDS,
 )
 def test_marker_strings_in_prose_parity_with_powershell(
-    tmp_path: Path, existing: str, preserved: list[str], removed: list[str]
+    tmp_path: Path, existing: str, preserved: list[str], removed: list[str], newline: str
 ) -> None:
     repo_a = make_project(tmp_path / "proj-ps", context_file="AGENTS.md")
     repo_b = make_project(tmp_path / "proj-py", context_file="AGENTS.md")
     for repo in (repo_a, repo_b):
         add_plan(repo)
-        (repo / "AGENTS.md").write_text(existing, encoding="utf-8")
+        (repo / "AGENTS.md").write_bytes(existing.replace("\n", newline).encode("utf-8"))
 
-    ps = run_powershell(repo_a)
+    # Exercise Windows PowerShell 5.1 on Windows even when pwsh is present.
+    ps = run_powershell(repo_a, powershell=WINDOWS_POWERSHELL)
     py = run_python(repo_b)
 
     assert ps.returncode == py.returncode == 0, ps.stderr + py.stderr

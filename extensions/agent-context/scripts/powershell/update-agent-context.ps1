@@ -505,6 +505,8 @@ foreach ($ContextFile in $ContextFiles) {
             $content = [System.Text.Encoding]::UTF8.GetString($rawBytes)
         }
 
+        # Multiline regex anchors recognize LF boundaries, not lone CRs.
+        $content = $content.Replace("`r`n", "`n").Replace("`r", "`n")
         $startMatch = Find-MarkerLine -Content $content -Marker $MarkerStart
         $endSearchStart = if ($startMatch) { $startMatch.End } else { 0 }
         $endMatch = Find-MarkerLine -Content $content -Marker $MarkerEnd -StartIndex $endSearchStart
