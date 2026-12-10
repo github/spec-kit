@@ -10,6 +10,7 @@ import os
 import typer
 from rich.markup import escape as _escape_markup
 
+from ...catalogs import catalog_entry_name
 from .. import _commands
 from . import catalog_app
 from ._helpers import load_catalog_command_config
@@ -38,6 +39,8 @@ def catalog_remove(
             "[red]Error:[/red] Invalid catalog config: 'catalogs' must be a list."
         )
         raise typer.Exit(1)
+    matches = []
+    position = 0
     for index, entry in enumerate(catalogs):
         if not isinstance(entry, dict):
             _commands.console.print(
@@ -45,17 +48,22 @@ def catalog_remove(
                 f"expected a mapping, got {type(entry).__name__}"
             )
             raise typer.Exit(1)
-    safe_name = _escape_markup(name)
-    original_count = len(catalogs)
-    catalogs = [
-        catalog
-        for catalog in catalogs
-        if catalog.get("name") != name
-    ]
+        raw_name = entry.get("name")
+        listed_name = None
+        if str(entry.get("url", "")).strip():
+            position += 1
+            listed_name = catalog_entry_name(raw_name, position)
+        if name in (raw_name, listed_name):
+            matches.append(index)
 
-    if len(catalogs) == original_count:
+    safe_name = _escape_markup(name)
+    if not matches:
         _commands.console.print(f"[red]Error:[/red] Catalog '{safe_name}' not found.")
         raise typer.Exit(1)
+    if len(matches) > 1:
+        _commands.console.print(f"[red]Error:[/red] Multiple catalogs match '{safe_name}'. Give them unique names first.")
+        raise typer.Exit(1)
+    del catalogs[matches[0]]
 
     if catalogs:
         config["catalogs"] = catalogs

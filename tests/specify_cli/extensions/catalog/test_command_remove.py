@@ -104,6 +104,34 @@ class TestExtensionCatalogRemoveCLI:
         assert "Invalid catalog entry at index 1: expected a mapping, got str" in output
         assert "Removed catalog" not in output
 
+    def test_remove_unnamed_catalog_by_listed_name(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("SPECKIT_CATALOG_URL", raising=False)
+        project = self._make_project(tmp_path)
+        config = project / ".specify" / "extension-catalogs.yml"
+        skipped = {"description": "unfinished"}
+        keep = {"name": "team", "url": "https://example.com/team.json", "priority": 9}
+        target = {"url": "https://example.com/extra.json", "priority": 1}
+        config.write_text(yaml.safe_dump({"catalogs": [skipped, keep, target]}), encoding="utf-8")
+
+        listing = self._invoke(["extension", "catalog", "list"], project)
+        assert listing.exit_code == 0, listing.output
+        assert "catalog-2 (priority 1)" in _normalize_cli_output(listing.output)
+
+        removed = self._invoke(["extension", "catalog", "remove", "catalog-2"], project)
+        assert removed.exit_code == 0, removed.output
+        assert yaml.safe_load(config.read_text(encoding="utf-8"))["catalogs"] == [skipped, keep]
+
+    def test_remove_ambiguous_listed_name_preserves_config(self, tmp_path):
+        project = self._make_project(tmp_path)
+        config = project / ".specify" / "extension-catalogs.yml"
+        original = "catalogs:\n  - url: https://a.example.com\n  - name: catalog-1\n    url: https://b.example.com\n"
+        config.write_text(original, encoding="utf-8")
+
+        result = self._invoke(["extension", "catalog", "remove", "catalog-1"], project)
+        assert result.exit_code == 1, result.output
+        assert "Multiple catalogs match 'catalog-1'" in _normalize_cli_output(result.output)
+        assert config.read_text(encoding="utf-8") == original
+
     def test_extension_catalog_remove_rejects_non_mapping_config_root(self, tmp_path):
         project = self._make_project(tmp_path)
         cfg_path = project / ".specify" / "extension-catalogs.yml"
