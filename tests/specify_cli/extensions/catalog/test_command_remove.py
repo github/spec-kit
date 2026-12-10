@@ -104,6 +104,20 @@ class TestExtensionCatalogRemoveCLI:
         assert "Invalid catalog entry at index 1: expected a mapping, got str" in output
         assert "Removed catalog" not in output
 
+    @pytest.mark.parametrize("url", [["private-value"], {"key": "private-value"}, {"private-value"}])
+    def test_remove_rejects_collection_url_without_changing_config(self, tmp_path, url):
+        project = self._make_project(tmp_path)
+        config = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump({"catalogs": [{"name": "team", "url": url}]}).encode("utf-8")
+        config.write_bytes(original)
+
+        result = self._invoke(["extension", "catalog", "remove", "team"], project)
+
+        assert result.exit_code == 1, result.output
+        assert "Invalid catalog entry at index 0: expected a scalar URL" in _normalize_cli_output(result.output)
+        assert "private-value" not in result.output
+        assert config.read_bytes() == original
+
     def test_remove_unnamed_catalog_by_listed_name(self, tmp_path, monkeypatch):
         monkeypatch.delenv("SPECKIT_CATALOG_URL", raising=False)
         project = self._make_project(tmp_path)

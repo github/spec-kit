@@ -48,9 +48,15 @@ def catalog_remove(
                 f"expected a mapping, got {type(entry).__name__}"
             )
             raise typer.Exit(1)
+        url = entry.get("url", "")
+        if isinstance(url, (dict, list, set)):
+            _commands.console.print(
+                f"[red]Error:[/red] Invalid catalog entry at index {index}: expected a scalar URL."
+            )
+            raise typer.Exit(1)
         raw_name = entry.get("name")
         listed_name = None
-        if str(entry.get("url", "")).strip():
+        if str(url).strip():
             position += 1
             listed_name = catalog_entry_name(raw_name, position)
         if name in (raw_name, listed_name):
