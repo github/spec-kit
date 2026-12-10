@@ -12,6 +12,7 @@ import os
 
 import yaml
 
+from specify_cli._invocation_style import get_invocation_prefix
 from specify_cli.integrations import INTEGRATION_REGISTRY, get_integration
 from specify_cli.integrations.base import SkillsIntegration
 from specify_cli.integrations.manifest import IntegrationManifest
@@ -269,6 +270,24 @@ class SkillsIntegrationTests:
         assert content.count("replace dots") == content.count(
             "- For each executable hook, output the following"
         )
+
+    def test_hook_blocks_use_native_invocation_prefix(self, tmp_path):
+        """Hook blocks render the agent's own invocation prefix (#4954)."""
+        i = get_integration(self.KEY)
+        m = IntegrationManifest(self.KEY, tmp_path)
+        i.setup(tmp_path, m)
+        specify_skill = i.skills_dest(tmp_path) / "speckit-specify" / "SKILL.md"
+        content = specify_skill.read_text(encoding="utf-8")
+        invocation = f"`{get_invocation_prefix(self.KEY, True)}{{command}}`"
+        for label in ("Command", "Executing", "To execute"):
+            lines = [
+                line.strip()
+                for line in content.splitlines()
+                if line.strip().startswith(f"{label}: ")
+            ]
+            assert lines
+            assert set(lines) == {f"{label}: {invocation}"}
+        assert "EXECUTE_COMMAND: {command}" in content
 
     def test_hook_note_injected_for_each_instruction_independently(self):
         """Existing hook notes should not suppress later missing notes."""

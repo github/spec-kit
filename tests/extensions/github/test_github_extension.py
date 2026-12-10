@@ -40,10 +40,10 @@ EXT_DIR = PROJECT_ROOT / "extensions" / "github"
 
 # A released Spec Kit version that satisfies the manifest floor. Installs are
 # refused below it, so this cannot be an arbitrary synthetic value.
-INSTALL_SPECKIT_VERSION = "1.0.12"
-# The floor exists because auto-registered skills did not resolve command
-# reference tokens until 0.12.17 (#3544).
-MIN_SPECKIT_VERSION = "0.12.17"
+INSTALL_SPECKIT_VERSION = "1.5.1"
+# The floor exists because the run-time ``__SPECKIT_COMMAND_{command}__`` marker
+# is not resolved before 1.5.1.
+MIN_SPECKIT_VERSION = "1.5.1"
 
 COMMAND_NAME = "speckit.github.taskstoissues"
 COMMAND_FILE = EXT_DIR / "commands" / f"{COMMAND_NAME}.md"
@@ -158,7 +158,7 @@ class TestManifest:
 
         m = ExtensionManifest(EXT_DIR / "extension.yml")
         assert m.id == "github"
-        assert m.version == "1.0.8"
+        assert m.version == "1.0.9"
         assert [c["name"] for c in m.commands] == [COMMAND_NAME]
 
     def test_manifest_does_not_restore_legacy_alias(self):
@@ -185,17 +185,14 @@ class TestManifest:
     def test_version_floor_covers_all_rendering_prerequisites(self):
         """The floor must exclude releases that cannot render this command.
 
-        Extension-local ``scripts/...`` rewriting landed in 0.12.6 (#3364),
-        but auto-registered skills did not resolve ``__SPECKIT_COMMAND_*__``
-        tokens until 0.12.17 (#3544). Versions through 0.12.16 therefore
-        accept the extension but leak a raw command token in skills mode.
+        The hook blocks use ``__SPECKIT_COMMAND_{command}__``, which releases
+        through 1.5.0 would leave unrendered.
         """
         from packaging.specifiers import SpecifierSet
 
         floor = _manifest_dict()["requires"]["speckit_version"]
         spec = SpecifierSet(floor)
-        assert "0.12.5" not in spec, floor
-        assert "0.12.16" not in spec, floor
+        assert "1.5.0" not in spec, floor
         assert MIN_SPECKIT_VERSION in spec, floor
         # And the version the install tests use must satisfy it.
         assert INSTALL_SPECKIT_VERSION in spec, floor

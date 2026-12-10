@@ -452,6 +452,13 @@ This renders as `/speckit-bug-fix slug=<slug>` in Copilot chat. The first-party
 `bug` and `git` extensions use this token exclusively; see
 `extensions/bug/commands/` for working examples.
 
+When the command is only known at run time, such as a hook read from
+`.specify/extensions.yml`, put `{command}` in place of the name:
+`__SPECKIT_COMMAND_{command}__`. Spec Kit renders the agent's prefix
+(`/{command}`, or `${command}` in Codex) and the agent fills in the command when
+the hook runs. This form requires Spec Kit 1.5.1 or later. Existing content that
+spells out `/{command}` is left unchanged.
+
 For other integrations' invocation formats, see the shared
 [command invocation reference](../integrations/cli.md#command-invocation).
 
