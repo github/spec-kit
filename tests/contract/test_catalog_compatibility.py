@@ -94,12 +94,37 @@ def test_submission_checker_reads_published_manifest_and_rejects_mismatch(tmp_pa
         sys.executable, str(ROOT / ".github/scripts/check_catalog_submission.py"),
         str(catalog), family, "sample", str(release),
     ]
+    identity = "preset: {id: sample}\n" if family == "presets" else ""
     with zipfile.ZipFile(release, "w") as archive:
-        archive.writestr(f"release/sample/{manifest_name}", f'requires: {{speckit_version: "{version_range}"}}')
+        archive.writestr(manifest_name, identity + f'requires: {{speckit_version: "{version_range}"}}')
     assert subprocess.run(command, capture_output=True, text=True, check=False).returncode == 0
 
     with zipfile.ZipFile(release, "w") as archive:
-        archive.writestr(f"release/sample/{manifest_name}", 'requires: {speckit_version: ">=1"}')
+        archive.writestr(manifest_name, identity + 'requires: {speckit_version: ">=1"}')
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     assert result.returncode == 1
     assert "must match the published manifest" in result.stderr
+
+
+@pytest.mark.parametrize(("family", "members", "accepted"), [
+    ("extensions", {"extension.yml": ">=1", "fixtures/sample/extension.yml": ">=1,<2"}, False),
+    ("extensions", {"extension.yml": ">=1,<2", "fixtures/sample/extension.yml": ">=1"}, True),
+    ("extensions", {"release/extension.yml": ">=1,<2", "README.md": ""}, True),
+    ("extensions", {"fixtures/sample/extension.yml": ">=1,<2"}, False),
+    ("workflows", {"release/workflow.yml": ">=1,<2", "extra/file.txt": ""}, False),
+    ("presets", {"other/preset.yml": ">=1", "renamed/preset.yml": ">=1,<2"}, True),
+])
+def test_submission_checks_the_manifest_selected_by_the_installer(tmp_path, family, members, accepted):
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({family: {"sample": {"requires": {"speckit_version": ">=1,<2"}}}}))
+    release = tmp_path / "release.zip"
+    with zipfile.ZipFile(release, "w") as archive:
+        for path, specifier in members.items():
+            preset_id = "sample" if path == "renamed/preset.yml" else "other"
+            archive.writestr(path, f'preset: {{id: {preset_id}}}\nrequires: {{speckit_version: "{specifier}"}}')
+    result = subprocess.run(
+        [sys.executable, str(ROOT / ".github/scripts/check_catalog_submission.py"),
+         str(catalog), family, "sample", str(release)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == (0 if accepted else 1), result.stderr

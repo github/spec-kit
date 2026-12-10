@@ -363,6 +363,48 @@ def test_exact_yaml_release_verifies_digest_and_version(monkeypatch, project_dir
     assert WorkflowRegistry(project_dir).get("history-wf")["version"] == "1.0.0"
 
 
+@pytest.mark.parametrize("source_type", ["archive", "yaml"])
+@pytest.mark.parametrize(("catalog_requires", "accepted"), [
+    ({"speckit_version": ">=1,<2.0.0"}, True),
+    ({"speckit_version": ">=1.2,<2.0.0"}, False),
+    ({"speckit_version": ">=1,<2.0.0", "integrations": ["copilot"]}, False),
+])
+def test_exact_workflow_release_only_accepts_the_migration_cap(
+    monkeypatch, project_dir, source_type, catalog_requires, accepted,
+):
+    import yaml
+    from specify_cli.authentication import http
+
+    requires = {"speckit_version": ">=1"}
+    if source_type == "archive":
+        download, url = _archive("1.0.0", requires=requires), OLD_URL
+    else:
+        download = OLD_WORKFLOW_YAML + yaml.safe_dump({"requires": requires}).encode()
+        url = OLD_YAML_URL
+    entry = _entry()
+    entry["releases"]["1.0.0"] = {
+        "url": url, "sha256": hashlib.sha256(download).hexdigest(), "requires": catalog_requires,
+    }
+    _catalog(monkeypatch, project_dir, entry)
+    monkeypatch.setattr(http, "open_url", lambda requested, **kwargs: _Response(download, requested))
+    monkeypatch.chdir(project_dir)
+    result = runner.invoke(app, ["workflow", "add", "history-wf", "--version", "1.0.0"])
+    output = " ".join(result.output.split())
+    record = WorkflowRegistry(project_dir).get("history-wf")
+    published = project_dir / ".specify/workflows/history-wf/workflow.yml"
+    if accepted:
+        assert result.exit_code == 0, result.output
+        assert "manifest has no upper bound" in output
+        assert "catalog and manifest differ" in output
+        assert record["version"] == "1.0.0"
+        assert published.is_file()
+    else:
+        assert result.exit_code == 1, result.output
+        assert "requirements do not match" in output
+        assert record is None
+        assert not published.exists()
+
+
 def test_exact_yaml_release_rejects_mismatched_requirements(monkeypatch, project_dir):
     from specify_cli.authentication import http
 

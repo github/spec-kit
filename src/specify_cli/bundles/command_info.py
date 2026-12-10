@@ -116,6 +116,7 @@ def bundle_info(
         entry.requires_speckit_version,
         manifest_requirement=manifest.requires.speckit_version,
     )
+    warnings.extend(expanded.reference_compatibility_warnings(_speckit_version()))
     if as_json:
         payload = {
             "id": entry.id,

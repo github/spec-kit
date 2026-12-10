@@ -113,7 +113,8 @@ def test_info_renders_reference_provenance(project: Path, monkeypatch):
                 "child-bundle", version="1.0.0", download_url="https://example.com/child.zip"
             ),
             "grandchild-bundle": catalog_entry_dict(
-                "grandchild-bundle", version="1.0.0", download_url="https://example.com/grandchild.zip"
+                "grandchild-bundle", version="1.0.0", download_url="https://example.com/grandchild.zip",
+                requires={"speckit_version": ">=9,<10"},
             ),
         },
     )
@@ -132,6 +133,11 @@ def test_info_renders_reference_provenance(project: Path, monkeypatch):
     result = runner.invoke(app, ["bundle", "info", "demo-bundle", "--json", "--offline"])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
+    assert any(
+        warning.get("bundle_id") == "grandchild-bundle"
+        and warning["code"] == "catalog-excludes-installed-version"
+        for warning in payload["compatibility_warnings"]
+    )
     assert payload["references"] == [
         {
             "id": "child-bundle",
@@ -158,6 +164,7 @@ def test_info_renders_reference_provenance(project: Path, monkeypatch):
     transitive = next(c for c in payload["components"] if c["id"] == "grandchild-extension")
     assert transitive["origin"] == ["child-bundle", "grandchild-bundle"]
     text = runner.invoke(app, ["bundle", "info", "demo-bundle", "--offline"])
+    assert "Bundle 'grandchild-bundle'" in text.output
     assert "References:" in text.output
     assert "    - child-bundle v1.0.0 (local; verified)" in text.output
     assert "    - grandchild-bundle v1.0.0 (local; verified; via child-bundle)" in text.output

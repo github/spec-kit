@@ -178,7 +178,7 @@ def test_update_follows_parent_reference_pin_bump(project: Path, monkeypatch):
     child = BundleManifest.from_dict(child_data)
     selected = {
         "parent": SimpleNamespace(entry=SimpleNamespace(id="parent", verified=True, requires_speckit_version=">=1,<2"), source=SimpleNamespace(id="default"), install_allowed=True),
-        "child": SimpleNamespace(entry=SimpleNamespace(id="child", verified=True, requires_speckit_version=">=1,<2"), source=SimpleNamespace(id="default"), install_allowed=True),
+        "child": SimpleNamespace(entry=SimpleNamespace(id="child", verified=True, requires_speckit_version=">=9,<10"), source=SimpleNamespace(id="default"), install_allowed=True),
     }
 
     class Stack:
@@ -194,6 +194,8 @@ def test_update_follows_parent_reference_pin_bump(project: Path, monkeypatch):
     )
     result = runner.invoke(app, ["bundle", "update", "parent", "--offline"])
     assert result.exit_code == 0, result.output
+    assert "Bundle 'child'" in result.output
+    assert ">=9,<10" in result.output
     assert installer.refresh_calls == [("extensions", "child-ext")]
     record = load_records(project)[0]
     assert record.bundle_references[0].version == "2.0.0"

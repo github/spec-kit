@@ -1,6 +1,7 @@
 """Render catalog compatibility messages without changing version validation."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any
 
 from ._assets import get_speckit_version
 from ._catalog_compatibility import CompatibilityWarning, compatibility_warnings
@@ -24,6 +25,20 @@ def catalog_warnings(
         catalog_requirement(entry),
         manifest_requirement=manifest_requirement,
     )
+
+
+def installed_release_warnings(
+    entry: dict[str, Any],
+    version: str,
+    manifest_requirement: object,
+    source_catalog: str | None,
+    select_release: Callable[[dict[str, Any], str], dict[str, Any] | None],
+) -> list[CompatibilityWarning]:
+    """Compare a package only with the same source and installed release."""
+    release = None
+    if version and (not source_catalog or entry.get("_catalog_name", source_catalog) == source_catalog):
+        release = select_release(entry, version)
+    return catalog_warnings(release or {}, manifest_requirement)
 
 
 def render_compatibility_warnings(warnings: Iterable[CompatibilityWarning]) -> None:

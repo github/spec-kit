@@ -83,10 +83,22 @@ def integration_info(
             console.print(f"[red]Error:[/red] No catalog versions found for {safe_integration_id}.")
         raise typer.Exit(1)
 
-    if info:
-        from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
+    from .._catalog_compatibility_cli import (
+        catalog_requirement, catalog_warnings, installed_release_warnings, render_compatibility_warnings,
+    )
 
+    package = packages.get(integration_id)
+    if package:
+        from ._catalog_versions import select_release
+
+        render_compatibility_warnings(installed_release_warnings(
+            info or {}, package["version"], catalog_requirement(package),
+            package.get("catalog"), select_release,
+        ))
+    elif info:
         render_compatibility_warnings(catalog_warnings(info))
+
+    if info:
         name = _rich_escape(str(info.get("name", integration_id)))
         version = _rich_escape(str(info.get("version", "?")))
         console.print(

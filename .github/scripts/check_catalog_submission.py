@@ -3,7 +3,6 @@
 import argparse
 import json
 from pathlib import Path
-from pathlib import PurePosixPath
 from runpy import run_path
 import sys
 import tomllib
@@ -30,24 +29,52 @@ def requirement(data: object) -> str:
     return version
 
 
-def manifest_bytes(path: Path, name: str, entry_id: str) -> bytes:
-    if path.suffix != ".zip":
+def manifest_bytes(path: Path, name: str) -> bytes:
+    if path.suffix.lower() != ".zip":
         with path.open("rb") as manifest:
             return manifest.read(MAX_MANIFEST_BYTES + 1)
     with zipfile.ZipFile(path) as archive:
-        candidates = [
-            item for item in archive.infolist()
-            if not item.is_dir() and PurePosixPath(item.filename).name == name
-        ]
-        if len(candidates) > 1:
-            candidates = [
-                item for item in candidates
-                if PurePosixPath(item.filename).parent.name == entry_id
-            ]
+        # Match the package root used at installation. A nested example
+        # must never override the manifest at the root of the release.
+        members = archive.infolist()
+        candidates = [item for item in members if item.filename == name]
+        if not candidates and name != "bundle.yml":
+            # The extension installer permits loose files beside a single
+            # wrapper directory. Other installers require a sole wrapper.
+            roots = {
+                item.filename.partition("/")[0] for item in members
+                if name != "extension.yml" or "/" in item.filename
+            }
+            if len(roots) == 1:
+                wrapper = roots.pop()
+                if wrapper not in {"", ".", ".."}:
+                    candidates = [item for item in members if item.filename == f"{wrapper}/{name}"]
         if len(candidates) != 1:
-            raise ValueError(f"Expected one {name} for {entry_id} in the release ZIP")
+            raise ValueError(f"Expected one {name} at the package root in the release ZIP")
         with archive.open(candidates[0]) as manifest:
             return manifest.read(MAX_MANIFEST_BYTES + 1)
+
+
+def published_manifest(path: Path, family: str, entry_id: str) -> object:
+    import yaml
+
+    if family == "presets" and path.suffix.lower() == ".zip":
+        # Preset archives can contain several packs in arbitrarily named
+        # directories. The existing verifier selects by the declared ID.
+        import validate_community_preset as verifier
+
+        try:
+            manifest, _ = verifier.published_manifest(path, entry_id)
+        except verifier.SubmissionMismatch as error:
+            raise ValueError(str(error)) from error
+        except verifier.Blocked as error:
+            raise OSError(str(error)) from error
+        return manifest
+
+    data = manifest_bytes(path, MANIFESTS[family])
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise ValueError("The published manifest exceeds 1 MiB")
+    return yaml.safe_load(data)
 
 
 def main() -> int:
@@ -65,10 +92,7 @@ def main() -> int:
         if not isinstance(catalog, dict) or not isinstance(catalog.get(options.family), dict):
             raise ValueError(f"Catalog has no {options.family} mapping")
         entry = catalog[options.family].get(options.entry_id)
-        published_bytes = manifest_bytes(options.manifest, MANIFESTS[options.family], options.entry_id)
-        if len(published_bytes) > MAX_MANIFEST_BYTES:
-            raise ValueError("The published manifest exceeds 1 MiB")
-        manifest = yaml.safe_load(published_bytes)
+        manifest = published_manifest(options.manifest, options.family, options.entry_id)
         cli_version = tomllib.loads((REPOSITORY / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
         module = run_path(str(REPOSITORY / "src/specify_cli/_catalog_compatibility.py"))
         validate_catalog_submission = module["validate_catalog_submission"]

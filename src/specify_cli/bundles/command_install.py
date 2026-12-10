@@ -113,6 +113,7 @@ def bundle_install(
             stack=stack,
             download=_download_manifest,
         )
+        render_compatibility_warnings(expanded.reference_compatibility_warnings(_speckit_version()))
         require_installable(expanded)
 
         if project_root is None:

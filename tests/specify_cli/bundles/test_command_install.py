@@ -171,7 +171,7 @@ def test_local_parent_installs_referenced_catalog_components(
     )
 
     resolved = SimpleNamespace(
-        entry=SimpleNamespace(id="child-pack", verified=True, requires_speckit_version=">=1,<2"),
+        entry=SimpleNamespace(id="child-pack", verified=True, requires_speckit_version=">=9,<10"),
         source=SimpleNamespace(id="test-catalog"),
         install_allowed=True,
     )
@@ -191,6 +191,8 @@ def test_local_parent_installs_referenced_catalog_components(
     result = runner.invoke(app, ["bundle", "add", str(parent_path), "--offline"])
 
     assert result.exit_code == 0, result.output
+    assert "Bundle 'child-pack'" in result.output
+    assert ">=9,<10" in result.output
     assert (project / ".specify/extensions/agent-context/extension.yml").is_file()
     from specify_cli.bundles.records import load_records
 

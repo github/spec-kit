@@ -1,10 +1,11 @@
 """Expansion of bundle references into a flat, provenance-aware component plan."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable, Protocol
 
 from . import BundlerError
+from .._catalog_compatibility import CompatibilityWarning, compatibility_warnings
 from .conflict import component_differences
 from .manifest import COMPONENT_KINDS, BundleManifest, BundleRef, ComponentRef
 from .versioning import same_version
@@ -19,6 +20,7 @@ class LoadedBundle:
     source_id: str
     install_allowed: bool
     verified: bool = False
+    catalog_requirement: str | None = None
 
 
 class BundleLoader(Protocol):
@@ -34,6 +36,7 @@ class ResolvedReference:
     via: tuple[str, ...]
     manifest: BundleManifest
     verified: bool = False
+    catalog_requirement: str | None = None
 
 
 class SourceMismatchError(BundlerError):
@@ -87,6 +90,21 @@ class ExpandedManifest:
     @property
     def has_references(self) -> bool:
         return bool(self.references)
+
+    def reference_compatibility_warnings(self, cli_version: str) -> list[CompatibilityWarning]:
+        """Report each catalog reference once, even when several paths reach it."""
+        result: list[CompatibilityWarning] = []
+        for ref in self.references:
+            for warning in compatibility_warnings(
+                cli_version, ref.catalog_requirement,
+                manifest_requirement=ref.manifest.requires.speckit_version,
+            ):
+                result.append({
+                    **warning,
+                    "bundle_id": ref.id,
+                    "message": f"Bundle '{ref.id}' — {warning['message']}",
+                })
+        return result
 
 
 @dataclass(frozen=True)
@@ -143,6 +161,7 @@ class _ExpansionState:
             via=via,
             manifest=loaded.manifest,
             verified=loaded.verified,
+            catalog_requirement=loaded.catalog_requirement,
         )
         index = self._reference_indexes.get(ref.id)
         if index is None:
@@ -164,15 +183,7 @@ class _ExpansionState:
             previous = self.references[index]
             via = chain[1:] + path[:-1]
             if len(via) < len(previous.via):
-                self.references[index] = ResolvedReference(
-                    id=previous.id,
-                    version=previous.version,
-                    source_id=previous.source_id,
-                    install_allowed=previous.install_allowed,
-                    via=via,
-                    manifest=previous.manifest,
-                    verified=previous.verified,
-                )
+                self.references[index] = replace(previous, via=via)
 
 
 def format_chain(chain: tuple[str, ...]) -> str:

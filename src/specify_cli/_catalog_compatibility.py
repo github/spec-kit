@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
@@ -81,6 +81,7 @@ def matches_legacy_catalog_cap(
 class CompatibilityWarning(TypedDict):
     code: str
     message: str
+    bundle_id: NotRequired[str]
 
 
 def compatibility_warnings(

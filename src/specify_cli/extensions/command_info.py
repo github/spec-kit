@@ -9,8 +9,8 @@ import typer
 from rich.markup import escape as _escape_markup
 
 from .._installed_info_json import extension_info_item
-from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
-from .._installed_list_json import InstalledListJSONCommand, emit_json, emit_json_error
+from .._catalog_compatibility_cli import catalog_warnings, installed_release_warnings, render_compatibility_warnings
+from .._installed_list_json import InstalledListJSONCommand, _normalized_source, emit_json, emit_json_error
 from .._project import resolve_specify_project_root
 from . import _commands
 
@@ -59,10 +59,24 @@ def extension_info(
     # Direct compatibility callers receive Typer's OptionInfo default rather
     # than a parsed bool; only the CLI's explicit True enables this view.
     show_versions = versions is True
+    installed_record = next((item for item in installed if item["id"] == resolved_installed_id), {})
+    installed_source = _normalized_source(installed_record.get("_json_source"))
 
     # Case 1: Found in catalog - show full catalog info
     if ext_info:
-        render_compatibility_warnings(catalog_warnings(ext_info))
+        manifest = None
+        if resolved_installed_id and not show_versions and installed_source["kind"] == "catalog":
+            manifest = manager.get_extension(resolved_installed_id)
+        if manifest is not None:
+            from ._catalog_versions import select_release
+
+            warnings = installed_release_warnings(
+                ext_info, manifest.version, manifest.requires_speckit_version,
+                installed_source.get("catalog"), select_release,
+            )
+        else:
+            warnings = catalog_warnings(ext_info)
+        render_compatibility_warnings(warnings)
         if show_versions:
             try:
                 from ._catalog_versions import available_versions
@@ -112,6 +126,8 @@ def extension_info(
         _commands.console.print()
 
         if ext_manifest:
+            if installed_source["kind"] == "catalog":
+                render_compatibility_warnings(catalog_warnings({}, ext_manifest.requires_speckit_version))
             _commands.console.print(f"{_escape_markup(str(ext_manifest.description))}")
             _commands.console.print()
             # Author is optional in extension.yml, safely retrieve it
