@@ -12,12 +12,15 @@ import hashlib
 import json
 import os
 import tempfile
-from collections.abc import Iterable
+import warnings
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from ._file_changes import after_file_change, atomic_write_bytes, before_file_change
+from ..file_helper import FileHelper
+from ._file_changes import after_file_change, atomic_write_bytes, before_file_change, file_change_observer
 
 OWNERSHIP_MODES = frozenset({"whole", "partial", "shared"})
 
@@ -607,3 +610,81 @@ class IntegrationManifest:
             )
 
         return inst
+
+    def refresh_rewritten(
+        self, writes: dict[Path, tuple[str | None, str | None]], files: FileHelper
+    ) -> None:
+        """Adopt observed ``{path: (hash before, hash written)}`` writes and save.
+
+        A file that didn't match its recorded hash before the write, or that no
+        longer holds the written bytes, was edited and keeps its old hash.
+        """
+        observed = {}
+        for path, hashes in writes.items():
+            for root in (files.root, self.project_root):
+                if path.is_relative_to(root):
+                    observed[path.relative_to(root).as_posix()] = hashes
+                    break
+        refreshed = {}
+        for rel, recorded in self._files.items():
+            original, written = observed.get(rel, (None, None))
+            if written and written != recorded and original in (None, recorded) and _digest(files, rel) == written:
+                refreshed[rel] = written
+        if refreshed:
+            self._files.update(refreshed)
+            self._recovered_files.difference_update(refreshed)
+            self.save()
+
+
+def _digest(files: FileHelper, path: Path | str) -> str | None:
+    """Hash a regular file: ``None`` if missing, ``""`` if it can't be compared."""
+    try:
+        return hashlib.sha256(files.read_bytes(path)).hexdigest()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):  # FileHelperError is a ValueError: links, FIFOs, outside paths
+        return ""
+
+
+@contextmanager
+def refresh_rewritten_hashes(project_root: Path) -> Iterator[None]:
+    """Refresh the recorded hashes of tracked files the enclosed operation writes.
+
+    Writes are observed, so a file the operation didn't write is never
+    refreshed. Manifests are loaded afterwards, so one saved in the meantime
+    isn't replaced by older data. If the operation raises, nothing is
+    refreshed: its rollback may have left generated files behind.
+    """
+    from ..integration_state import installed_integration_keys, try_read_integration_json
+
+    outer = file_change_observer.get()
+    writes: dict[Path, tuple[str | None, str | None]] = {}
+
+    with FileHelper(project_root) as files:
+
+        def observe(path: Path, before: bool, removal: bool) -> None:
+            if outer is not None:
+                outer(path, before, removal)
+            path = Path(path)
+            digest = _digest(files, path)
+            original, written = writes.get(path, (digest, digest))
+            if not before:
+                written = digest
+            elif digest != written:
+                original = ""  # edited between two of the operation's writes
+            writes[path] = (original, written)
+
+        token = file_change_observer.set(observe)
+        try:
+            yield
+        finally:
+            file_change_observer.reset(token)
+
+        state, _ = try_read_integration_json(project_root)
+        for key in installed_integration_keys(state or {}):
+            try:
+                IntegrationManifest.load(key, project_root).refresh_rewritten(writes, files)
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as exc:
+                warnings.warn(f"Could not refresh the manifest hashes of '{key}': {exc}", stacklevel=3)

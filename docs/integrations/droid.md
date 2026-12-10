@@ -55,10 +55,8 @@ not describe this behaviour.
   Droid: commands that install, remove or update presets (including `specify
   bundle` commands that carry presets), `specify integration use droid`, and
   `specify integration switch droid` when Droid is installed but not the
-  default. To reapply the option, run `specify integration upgrade droid
-  --force` while Droid is the default integration (`--force` is needed because
-  those commands modify installed skill files, and it overwrites local edits to
-  Spec Kit-managed files).
+  default. To reapply the option, run `specify integration upgrade droid` while
+  Droid is the default integration.
 
 ## Workflow Dispatch
 

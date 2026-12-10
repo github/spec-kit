@@ -34,7 +34,7 @@ def preset_update(
 ):
     """Replace an installed preset using the normal remove and add flows."""
     from .. import _require_specify_project
-    from . import PresetManager
+    from . import PresetError, PresetManager
 
     if from_url is not None and dev is not None:
         console.print("[red]Error:[/red] --from and --dev are mutually exclusive")
@@ -53,6 +53,11 @@ def preset_update(
     if not manager.registry.is_installed(preset_id):
         console.print(f"[red]Error:[/red] Preset '{preset_id}' is not installed")
         raise typer.Exit(1)
+    try:
+        manager.ensure_replaceable(preset_id)
+    except PresetError as error:
+        console.print(f"[red]Error:[/red] {_escape_markup(str(error))}")
+        raise typer.Exit(1) from error
 
     _commands.preset_remove(preset_id)
 

@@ -1156,7 +1156,7 @@ class TestVibeNoModelInvocationOption:
 
     def test_upgrade_reapplies_option_to_preset_overrides(self, tmp_path):
         """``preset add`` runs without ``setup()`` (documented limitation);
-        ``integration upgrade vibe --force`` reapplies the option to the
+        a plain ``integration upgrade vibe`` reapplies the option to the
         core-command skills a preset overrides."""
         from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
 
@@ -1175,15 +1175,8 @@ class TestVibeNoModelInvocationOption:
         # preset commands start honouring the option.
         assert fm["disable-model-invocation"] is False
 
-        # The docs say ``--force`` is needed here: preset add modified
-        # installed skill files, so a plain upgrade refuses.
-        result = _run_in_project(project, ["integration", "upgrade", "vibe"])
-        assert result.exit_code != 0
-        assert "modified since installation" in result.output
-        assert _skill_frontmatter(skill_file)["disable-model-invocation"] is False
-
         get_integration("vibe")._disable_model_invocation = False
-        result = _run_in_project(project, ["integration", "upgrade", "vibe", "--force"])
+        result = _run_in_project(project, ["integration", "upgrade", "vibe"])
         assert result.exit_code == 0, result.output
         fm = _skill_frontmatter(skill_file)
         assert fm["metadata"]["source"] == "preset:lean"

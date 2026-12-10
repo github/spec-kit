@@ -57,6 +57,13 @@ its selected command or skill format. The generic integration does not
 register preset overrides. Required extension dependencies produce warnings
 when unmet, not installation failures or automatic dependency installation.
 
+Installation stops before copying anything if a file it would rewrite was
+modified since installation. This covers only files an integration manifest
+tracks, such as core commands and skills. Edits to commands and skills that
+only a preset provides are replaced without warning. To keep a tracked edit,
+save it, run `specify integration upgrade <key> --force` to discard it, then
+retry.
+
 Download URLs must use HTTPS with a hostname; HTTP is allowed only for
 `localhost`, `127.0.0.1`, or `::1`. Archives must contain `preset.yml` at their
 root or inside one top-level directory.
@@ -79,6 +86,7 @@ patch. `update` does not accept `--version`.
 
 Before removing anything, the command rejects combined `--from` and `--dev`,
 empty source arguments, priorities below `1`, and an ID that is not installed.
+It also stops, as `add` does, if a tracked file it would rewrite was edited.
 Beyond those checks, it does not inspect the replacement source in advance.
 With `--from` or `--dev`, the replacement manifest's ID is not checked against
 the requested ID before removal, so a different preset can be installed
