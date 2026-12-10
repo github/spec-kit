@@ -3775,6 +3775,51 @@ class TestHookInterpreterAvailable:
         monkeypatch.setattr(_shutil, "which", lambda name: None)
         assert hook_interpreter_available("python3", tmp_path) is False
 
+    def test_bare_name_in_current_directory_is_not_probed_on_windows(
+        self, tmp_path, monkeypatch
+    ):
+        # On Windows shutil.which also searches the current directory, so
+        # a repository-local python.exe would be handed to the probe and
+        # executed. A match sitting in the working directory must not
+        # count, and the probe must never see it.
+        from specify_cli.events import hook_interpreter_available
+        from specify_cli.integrations.base import IntegrationBase
+        import shutil as _shutil
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setattr(
+            _shutil, "which", lambda name: str(tmp_path / "python.exe")
+        )
+        monkeypatch.chdir(tmp_path)
+        probed = []
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: probed.append(path) or True),
+        )
+        assert hook_interpreter_available("python", tmp_path) is False
+        assert probed == []
+
+    def test_bare_name_outside_current_directory_is_probed_on_windows(
+        self, tmp_path, monkeypatch
+    ):
+        from specify_cli.events import hook_interpreter_available
+        from specify_cli.integrations.base import IntegrationBase
+        import shutil as _shutil
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        outside = str(tmp_path.parent / "python311" / "python.exe")
+        monkeypatch.setattr(_shutil, "which", lambda name: outside)
+        monkeypatch.chdir(tmp_path)
+        probed = []
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: probed.append(path) or True),
+        )
+        assert hook_interpreter_available("python", tmp_path) is True
+        assert probed == [outside]
+
     def test_project_venv_path_resolves_against_project_root(self, tmp_path):
         from specify_cli.events import hook_interpreter_available
 

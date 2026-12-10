@@ -1240,6 +1240,20 @@ def _path_is_executable(path: Path) -> bool:
         return False
 
 
+def _found_in_current_directory(found: str) -> bool:
+    """Return True when *found* names a file in the working directory.
+
+    On Windows ``shutil.which`` searches the current directory as well
+    as ``PATH``, so a bare name can resolve to a repository-local
+    executable. Such a match is project controlled, not a trusted PATH
+    interpreter, and must never be probed. The comparison is lexical
+    (``abspath`` does no I/O) and case-insensitive on Windows via
+    ``normcase``.
+    """
+    found_dir = os.path.dirname(os.path.abspath(found))
+    return os.path.normcase(found_dir) == os.path.normcase(os.getcwd())
+
+
 def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
     """Return True when *interpreter* resolves to a runnable Python (#5619).
 
@@ -1266,6 +1280,8 @@ def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
     if sys.platform == "win32":
         from ..integrations.base import IntegrationBase
 
+        if _found_in_current_directory(found):
+            return False
         return IntegrationBase._interpreter_runs(found)
     return True
 
