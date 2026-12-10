@@ -239,9 +239,9 @@ class TestPresetAdd:
         result = _run_in_project(project, ["integration", "upgrade", "--script", "sh"])
         assert result.exit_code == 0, result.output
 
-    @pytest.mark.parametrize("edited", ["plan", "analyze"])
-    def test_add_does_not_bless_earlier_user_edits(self, tmp_path, edited):
-        """An edited skill stays modified, whether or not the preset rewrites it."""
+    @pytest.mark.parametrize(("edited", "rewritten"), [("plan", True), ("analyze", False)])
+    def test_add_does_not_bless_earlier_user_edits(self, tmp_path, edited, rewritten):
+        """An edited skill is kept and stays modified; the preset won't overwrite it."""
         from specify_cli.integrations.manifest import IntegrationManifest
 
         project = _init_project(tmp_path, "claude")
@@ -250,7 +250,8 @@ class TestPresetAdd:
 
         result = _run_in_project(project, ["preset", "add", "lean"])
 
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == (1 if rewritten else 0), result.output
+        assert (project / rel).read_bytes() == b"User-edited skill\n"
         assert IntegrationManifest.load("claude", project).check_modified() == [rel]
         result = _run_in_project(project, ["integration", "upgrade", "--script", "sh"])
         assert result.exit_code == 1, result.output
@@ -274,6 +275,35 @@ class TestPresetAdd:
 
         assert result.exit_code == 0, result.output
         assert IntegrationManifest.load("claude", project).check_modified() == [rel]
+
+    def test_add_refuses_to_overwrite_an_edited_override(self, tmp_path):
+        """A lower-priority preset rewrites the winner's bytes, which would hide the edit."""
+        import shutil
+
+        from specify_cli._assets import _locate_bundled_preset
+        from specify_cli.integrations.manifest import IntegrationManifest
+
+        project = _init_project(tmp_path, "claude")
+        stacked = tmp_path / "lean-copy"
+        shutil.copytree(_locate_bundled_preset("lean"), stacked)
+        manifest = stacked / "preset.yml"
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8").replace('id: "lean"', 'id: "lean-copy"', 1),
+            encoding="utf-8",
+        )
+        result = _run_in_project(project, ["preset", "add", "lean", "--priority", "1"])
+        assert result.exit_code == 0, result.output
+        rel = ".claude/skills/speckit-plan/SKILL.md"
+        edited = (project / rel).read_bytes() + b"Team rule\n"
+        (project / rel).write_bytes(edited)
+
+        result = _run_in_project(project, ["preset", "add", "--dev", str(stacked)])
+
+        assert result.exit_code == 1, result.output
+        assert rel in result.output
+        assert (project / rel).read_bytes() == edited
+        assert IntegrationManifest.load("claude", project).check_modified() == [rel]
+        assert not PresetManager(project).registry.is_installed("lean-copy")
 
     def test_add_keeps_a_manifest_saved_while_it_runs(self, tmp_path, monkeypatch):
         """A concurrent upgrade's manifest is updated, not replaced by older data."""

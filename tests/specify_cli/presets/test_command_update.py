@@ -338,3 +338,19 @@ def test_update_ignores_edits_outside_the_preset(tmp_path):
     assert result.exit_code == 0, result.output
     assert (project / rel).read_bytes() == b"User-edited skill\n"
     assert IntegrationManifest.load("claude", project).check_modified() == [rel]
+
+
+def test_update_keeps_an_edited_copilot_prompt(tmp_path):
+    """Copilot's commands layout writes a companion prompt for every command."""
+    project = _init_project(tmp_path, "copilot", integration_options="--commands")
+    result = _run_in_project(project, ["preset", "add", "lean"])
+    assert result.exit_code == 0, result.output
+    rel = ".github/prompts/speckit.plan.prompt.md"
+    edited = (project / rel).read_bytes() + b"Team rule\n"
+    (project / rel).write_bytes(edited)
+
+    result = _run_in_project(project, ["preset", "update", "lean"])
+
+    assert result.exit_code == 1, result.output
+    assert rel in result.output
+    assert (project / rel).read_bytes() == edited

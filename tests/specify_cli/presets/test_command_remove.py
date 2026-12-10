@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -88,3 +90,28 @@ def test_preset_skill_cleanup_rollback_preserves_directory_mode(
     check_cleanup_rollback_preserves_directory_mode(
         tmp_path, monkeypatch, capsys, PRESET_REMOVE, user_reference, fallback
     )
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_remove_does_not_hang_on_a_fifo(tmp_path):
+    """Hashing a generated file replaced by a FIFO must not block on open()."""
+    project = _init_project(tmp_path, "gemini")
+    result = _run_in_project(project, ["preset", "add", "lean"])
+    assert result.exit_code == 0, result.output
+    fifo = project / ".gemini/commands/speckit.plan.toml"
+    fifo.unlink()
+    os.mkfifo(fifo)
+    results = []
+    worker = threading.Thread(
+        target=lambda: results.append(_run_in_project(project, ["preset", "remove", "lean"])),
+        daemon=True,
+    )
+
+    worker.start()
+    worker.join(30)
+
+    if worker.is_alive():  # Release the blocked reader before failing.
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(30)
+        pytest.fail("preset remove blocked opening a FIFO")
+    assert results[0].exit_code == 0, results[0].output

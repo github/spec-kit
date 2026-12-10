@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..file_helper import FileHelper
 from ._file_changes import after_file_change, atomic_write_bytes, before_file_change, file_change_observer
 
 OWNERSHIP_MODES = frozenset({"whole", "partial", "shared"})
@@ -610,17 +611,24 @@ class IntegrationManifest:
 
         return inst
 
-    def refresh_rewritten(self, writes: dict[Path, tuple[str | None, str | None]]) -> None:
+    def refresh_rewritten(
+        self, writes: dict[Path, tuple[str | None, str | None]], files: FileHelper
+    ) -> None:
         """Adopt observed ``{path: (hash before, hash written)}`` writes and save.
 
         A file that didn't match its recorded hash before the write, or that no
         longer holds the written bytes, was edited and keeps its old hash.
         """
+        observed = {}
+        for path, hashes in writes.items():
+            for root in (files.root, self.project_root):
+                if path.is_relative_to(root):
+                    observed[path.relative_to(root).as_posix()] = hashes
+                    break
         refreshed = {}
         for rel, recorded in self._files.items():
-            path = _leaf_path(self.project_root / rel)
-            original, written = writes.get(path, (None, None))
-            if written and written != recorded and original in (None, recorded) and _digest(path) == written:
+            original, written = observed.get(rel, (None, None))
+            if written and written != recorded and original in (None, recorded) and _digest(files, rel) == written:
                 refreshed[rel] = written
         if refreshed:
             self._files.update(refreshed)
@@ -628,18 +636,13 @@ class IntegrationManifest:
             self.save()
 
 
-def _leaf_path(path: Path) -> Path:
-    """Resolve linked parents but not the file itself, so spellings compare equal."""
-    return Path(os.path.realpath(path.parent), path.name)
-
-
-def _digest(path: Path) -> str | None:
+def _digest(files: FileHelper, path: Path | str) -> str | None:
     """Hash a regular file: ``None`` if missing, ``""`` if it can't be compared."""
     try:
-        if path.is_symlink():
-            return ""
-        return _sha256(path) if path.exists() else None
-    except OSError:
+        return hashlib.sha256(files.read_bytes(path)).hexdigest()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):  # FileHelperError is a ValueError: links, FIFOs, outside paths
         return ""
 
 
@@ -657,29 +660,31 @@ def refresh_rewritten_hashes(project_root: Path) -> Iterator[None]:
     outer = file_change_observer.get()
     writes: dict[Path, tuple[str | None, str | None]] = {}
 
-    def observe(path: Path, before: bool, removal: bool) -> None:
-        if outer is not None:
-            outer(path, before, removal)
-        path = _leaf_path(path)
-        digest = _digest(path)
-        original, written = writes.get(path, (digest, digest))
-        if not before:
-            written = digest
-        elif digest != written:
-            original = ""  # edited between two of the operation's writes
-        writes[path] = (original, written)
+    with FileHelper(project_root) as files:
 
-    token = file_change_observer.set(observe)
-    try:
-        yield
-    finally:
-        file_change_observer.reset(token)
+        def observe(path: Path, before: bool, removal: bool) -> None:
+            if outer is not None:
+                outer(path, before, removal)
+            path = Path(path)
+            digest = _digest(files, path)
+            original, written = writes.get(path, (digest, digest))
+            if not before:
+                written = digest
+            elif digest != written:
+                original = ""  # edited between two of the operation's writes
+            writes[path] = (original, written)
 
-    state, _ = try_read_integration_json(project_root)
-    for key in installed_integration_keys(state or {}):
+        token = file_change_observer.set(observe)
         try:
-            IntegrationManifest.load(key, project_root).refresh_rewritten(writes)
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError) as exc:
-            warnings.warn(f"Could not refresh the manifest hashes of '{key}': {exc}", stacklevel=3)
+            yield
+        finally:
+            file_change_observer.reset(token)
+
+        state, _ = try_read_integration_json(project_root)
+        for key in installed_integration_keys(state or {}):
+            try:
+                IntegrationManifest.load(key, project_root).refresh_rewritten(writes, files)
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as exc:
+                warnings.warn(f"Could not refresh the manifest hashes of '{key}': {exc}", stacklevel=3)
