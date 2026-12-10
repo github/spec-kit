@@ -388,11 +388,13 @@ def previously_consumed_verdict(config, node):
     )
 
 
-def consumed_child_verdicts(seq, steps, inputs):
-    """Find cleared gate inputs for this call, excluding nested call scopes."""
+def consumed_scope_verdicts(seq, inputs, *, steps=None):
+    """Find cleared gate inputs in this scope, including persisted expansions."""
     candidates = {key for key, value in inputs.items() if value == ""}
+    if not candidates:
+        return set()
     consumed = set()
-    pending = [(seq, steps)]
+    pending = [(seq, steps_of(seq) if steps is None else steps)]
     while pending and candidates - consumed:
         seq, steps = pending.pop()
         for config, node in zip(steps, seq["nodes"]):
@@ -918,8 +920,8 @@ class Execution:
                 previous = binding["inputs"]
                 inputs, resupplied = bind_inputs(
                     self.engine, definition, config, context, previous,
-                    consumed_verdicts=consumed_child_verdicts(
-                        node["children"][0], definition.steps, previous,
+                    consumed_verdicts=consumed_scope_verdicts(
+                        node["children"][0], previous, steps=definition.steps,
                     ),
                 )
                 binding = {**binding, "inputs": inputs}

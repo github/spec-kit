@@ -1341,7 +1341,16 @@ class WorkflowEngine:
         # Merge any newly-supplied inputs over the persisted ones and
         # re-validate through the same typing path as the initial run.
         if inputs:
-            state.inputs = self._merge_inputs(definition, state.inputs, inputs)
+            consumed_verdicts = None
+            if state.execution is not None:
+                from ._execution import consumed_scope_verdicts
+
+                consumed_verdicts = consumed_scope_verdicts(
+                    state.execution["sequence"], state.inputs,
+                )
+            state.inputs = self._merge_inputs(
+                definition, state.inputs, inputs, consumed_verdicts=consumed_verdicts,
+            )
 
         # Restore context
         context = StepContext(
@@ -1508,11 +1517,17 @@ class WorkflowEngine:
         definition: WorkflowDefinition,
         previous: dict[str, Any],
         updates: dict[str, Any],
+        *,
+        consumed_verdicts: set[str] | None = None,
     ) -> dict[str, Any]:
         """Resolve updates over an existing input snapshot."""
-        retained = _cleared_verdict_inputs(definition, previous) - updates.keys()
+        # Keep the static fallback for historical checkpoints and include
+        # receipts from runtime expansions absent from the authored definition.
+        retained = _cleared_verdict_inputs(definition, previous)
+        if consumed_verdicts:
+            retained.update(consumed_verdicts)
         return self._resolve_inputs(
-            definition, {**previous, **updates}, retained_verdicts=retained
+            definition, {**previous, **updates}, retained_verdicts=retained - updates.keys()
         )
 
     def _resolve_default(self, name: str, default: Any) -> Any:

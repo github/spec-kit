@@ -904,3 +904,97 @@ def test_prompt_only_rejection_with_approve_only_verdict_enum(
     assert state.status.value == "completed"
     assert state.step_results["review"]["output"]["choice"] == "approve"
     assert "verdict" not in state.inputs
+
+
+@pytest.mark.parametrize("called", [False, True], ids=["root", "called"])
+def test_resume_preserves_verdict_consumed_by_custom_expansion(project_dir, monkeypatch, called):
+    from typer.testing import CliRunner
+
+    from specify_cli import app
+    from specify_cli.workflows.engine import RunState
+
+    monkeypatch.chdir(project_dir)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    step = project_dir / ".specify" / "workflows" / "steps" / "expand-review"
+    step.mkdir(parents=True)
+    (step / "step.yml").write_text(
+        'schema_version: "1.0"\nstep: {type_key: expand-review, name: Expand Review, version: "1.0.0"}\n',
+        encoding="utf-8",
+    )
+    (step / "__init__.py").write_text(
+        """
+from specify_cli.workflows.base import StepBase, StepResult
+
+
+class ExpandReview(StepBase):
+    type_key = "expand-review"
+
+    def execute(self, config, context):
+        return StepResult(next_steps=[
+            {"id": "review", "type": "gate", "message": "Review?",
+             "on_reject": "skip", "verdict_input": "verdict"},
+            {"id": "final", "type": "gate", "message": "Ready?",
+             "verdict_input": "approval"},
+        ])
+""",
+        encoding="utf-8",
+    )
+    workflow = project_dir / "dynamic-review.yml"
+    workflow.write_text(
+        """
+workflow: {id: dynamic-review, name: Dynamic Review, version: "1.0.0"}
+inputs:
+  verdict: {type: string, enum: [approve, reject]}
+  approval: {type: string, default: ""}
+steps:
+  - {id: expand, type: expand-review}
+""",
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    if called:
+        installed = runner.invoke(app, ["workflow", "add", str(workflow)])
+        assert installed.exit_code == 0, installed.output
+        workflow = project_dir / "parent.yml"
+        workflow.write_text(
+            """
+workflow: {id: parent, name: Parent, version: "1.0.0"}
+inputs:
+  verdict: {type: string, enum: [approve, reject]}
+  approval: {type: string, default: ""}
+steps:
+  - id: call
+    type: workflow
+    workflow: dynamic-review
+    input:
+      verdict: "{{ inputs.verdict }}"
+      approval: "{{ inputs.approval }}"
+""",
+            encoding="utf-8",
+        )
+
+    started = runner.invoke(
+        app, ["workflow", "run", str(workflow), "--json", "--input", "verdict=reject"]
+    )
+    assert started.exit_code == 0, started.output
+    info = json.loads(started.stdout)
+    assert info["status"] == "paused"
+    run_id = info["run_id"]
+
+    invalid = runner.invoke(
+        app, ["workflow", "resume", run_id, "--json", "--input", "verdict="]
+    )
+    assert invalid.exit_code == 1
+    assert "not in allowed values" in invalid.stderr
+
+    resumed = runner.invoke(
+        app, ["workflow", "resume", run_id, "--json", "--input", "approval=approve"]
+    )
+    assert resumed.exit_code == 0, resumed.output
+    assert json.loads(resumed.stdout)["status"] == "completed"
+    saved = RunState.load(run_id, project_dir)
+    if called:
+        assert saved.inputs["verdict"] == "reject"
+        assert saved.execution["sequence"]["nodes"][0]["binding"]["inputs"]["verdict"] == ""
+    else:
+        assert saved.inputs["verdict"] == ""

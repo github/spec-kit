@@ -162,7 +162,9 @@ def bind_inputs(
         resolved = (
             engine._resolve_inputs(definition, provided)
             if previous is None
-            else engine._merge_inputs(definition, previous, provided)
+            else engine._merge_inputs(
+                definition, previous, provided, consumed_verdicts=consumed_verdicts,
+            )
         )
         require_json(resolved)
         return resolved, resupplied
