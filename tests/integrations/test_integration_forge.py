@@ -625,15 +625,22 @@ class TestForgeDottedFilenameMigration:
 
     @pytest.fixture
     def project(self, tmp_path, monkeypatch):
+        return self._legacy(tmp_path / "proj", monkeypatch)
+
+    @classmethod
+    def _legacy(cls, project, monkeypatch, script="sh"):
         from specify_cli.integrations.base import MarkdownIntegration
         from specify_cli.integrations.forge import ForgeIntegration
-        from tests.specify_cli.integrations._helpers import _init_project
 
+        project.mkdir(exist_ok=True)
         with monkeypatch.context() as patch:
             patch.setattr(
                 ForgeIntegration, "command_filename", MarkdownIntegration.command_filename
             )
-            project = _init_project(tmp_path, "forge")
+            cls._run(
+                project, "init", "--here", "--force", "--integration", "forge",
+                "--script", script, "--ignore-agent-tools",
+            )
         assert (project / ".forge/commands/speckit.plan.md").is_file()
         return project
 
@@ -712,3 +719,35 @@ class TestForgeDottedFilenameMigration:
         assert not list(commands_dir.glob("speckit.*"))
         self._run(project, "integration", "uninstall", "forge")
         assert not commands_dir.exists() or not list(commands_dir.iterdir())
+
+    def test_upgrade_renders_with_the_project_interpreter(self, tmp_path, monkeypatch):
+        """Commands restored after a preset is removed name the project's .venv."""
+        python = tmp_path / "proj" / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_bytes(b"")
+        project = self._legacy(tmp_path / "proj", monkeypatch, script="py")
+        self._run(project, "preset", "add", "lean")
+        self._run(project, "preset", "remove", "lean")
+        assert b".venv/bin/python" in (project / ".forge/commands/speckit-plan.md").read_bytes()
+
+        self._run(project, "integration", "upgrade", "forge", "--script", "py")
+
+        assert not list((project / ".forge" / "commands").glob("speckit.*"))
+
+    def test_check_writes_nothing_through_linked_presets(self, project, tmp_path):
+        """Rendering for the check must not record Forge in a preset's registry entry."""
+        self._run(project, "integration", "install", "claude", "--script", "sh", "--force")
+        self._run(project, "integration", "use", "claude")
+        self._run(project, "preset", "add", "lean")
+        (project / ".forge" / "commands" / "speckit-plan.md").write_bytes(b"Team plan\n")
+        presets, shared = project / ".specify" / "presets", tmp_path / "shared-presets"
+        presets.rename(shared)
+        try:
+            presets.symlink_to(shared, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks are unavailable")
+        before = {path: path.read_bytes() for path in shared.rglob("*") if path.is_file()}
+
+        self._run(project, "integration", "upgrade", "forge", "--script", "sh", exit_code=1)
+
+        assert {path: path.read_bytes() for path in shared.rglob("*") if path.is_file()} == before

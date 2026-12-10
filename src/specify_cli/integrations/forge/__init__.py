@@ -9,8 +9,6 @@ Forge has several unique behaviors compared to standard markdown agents:
 
 from __future__ import annotations
 
-import shutil
-import tempfile
 import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -112,9 +110,15 @@ class ForgeIntegration(MarkdownIntegration):
 
         Before core commands used hyphenated filenames, only presets wrote these
         paths, and the manifest has no hash for them. A file is an unmodified
-        generated command only if rendering it again gives the same bytes.
+        generated command only if rendering it again gives the same bytes. The
+        render runs against this project, so it sees the same interpreter and
+        trusted integrations, and it keeps the output in memory.
         """
-        root = manifest.project_root
+        from ...agents import CommandRegistrar
+        from ...file_helper import FileHelper
+        from ...presets import PresetManager, PresetResolver
+
+        root, key = manifest.project_root, self.key
         command_dir = self.registrar_config["dir"]
         untracked = {}
         for template in self.list_command_templates():
@@ -123,29 +127,47 @@ class ForgeIntegration(MarkdownIntegration):
                 untracked[rel] = f"speckit.{template.stem}"
         if not untracked:
             return []
+        rendered: dict[str, str] = {}
 
-        from ...presets import PresetManager
+        class Capture(CommandRegistrar):
+            def __init__(self, project_root: Path, **kwargs: Any) -> None:
+                super().__init__(project_root, **kwargs)
+                self.AGENT_CONFIGS = {key: self.AGENT_CONFIGS[key]}
 
-        with tempfile.TemporaryDirectory() as tmp, warnings.catch_warnings():
+            def _write_registered_output(self, dest_file: Path, content: str, *args: Any, **kwargs: Any) -> None:
+                rendered[Path(dest_file).name] = content
+
+        class Preview(PresetManager):
+            def _command_registrar(self) -> CommandRegistrar:
+                return Capture(self.project_root, include_generic=False)
+
+            def _merge_pack_registered_commands(self, *args: Any) -> None:
+                pass
+
+            def _merge_extension_registered_commands(self, *args: Any) -> None:
+                pass
+
+        with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            rendered = Path(tmp).resolve()
             try:
-                shutil.copytree(root / ".specify", rendered / ".specify", symlinks=True)
-                (rendered / command_dir).mkdir(parents=True)
-                PresetManager(rendered)._reconcile_composed_commands(
-                    list(untracked.values()), extra_agents={self.key}
-                )
+                resolver = PresetResolver(root)
+                # ponytail: composed commands write a cache file when rendered, so they count as unrecognized.
+                names = [
+                    name for name in untracked.values()
+                    if all(layer["strategy"] == "replace" for layer in resolver.collect_all_layers(name, "command")[:1])
+                ]
+                Preview(root)._reconcile_composed_commands(names, extra_agents={key})
             except Exception:  # noqa: BLE001, S110 - a file that can't be rendered is unrecognized
                 pass
 
+        with FileHelper(root) as files:
+
             def recognized(rel: str) -> bool:
                 try:
-                    return (
-                        not (root / rel).is_symlink()
-                        and (root / rel).read_bytes() == (rendered / rel).read_bytes()
-                    )
-                except OSError:
+                    text = files.read_bytes(rel).decode("utf-8").replace("\r\n", "\n")
+                except (OSError, ValueError):  # FileHelperError: links, FIFOs
                     return False
+                return text == rendered.get(Path(rel).name)
 
             return [rel for rel in untracked if not recognized(rel)]
 
