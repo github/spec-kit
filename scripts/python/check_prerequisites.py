@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -230,13 +231,19 @@ def main(argv: list[str] | None = None) -> int:
             "SPECIFY_FEATURE_DIRECTORY", ""
         ) and (paths.repo_root / ".specify" / "feature.json").is_file():
             try:
-                feature_dir_present = paths.feature_dir.is_dir()
+                feature_dir_mode = paths.feature_dir.stat().st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                feature_dir_present = False
             except OSError as exc:
-                # Path.is_dir() re-raises OSError other than ENOENT/ENOTDIR
-                # (e.g. PermissionError when an ancestor denies search
-                # permission, ENAMETOOLONG for an overlong component), so a
-                # directory that exists but cannot be probed must not crash
-                # with a traceback nor pass as missing (#5667).
+                # Probe with stat() rather than is_dir(): pathlib's is_dir()
+                # only re-raises OSError other than ENOENT/ENOTDIR (e.g.
+                # PermissionError when an ancestor denies search permission,
+                # ENAMETOOLONG for an overlong component) through Python 3.13;
+                # on 3.14+ it swallows every OSError and returns False, which
+                # would misreport an inaccessible directory as missing (#5667).
+                # stat() raises for all filesystem errors on every supported
+                # Python, so a directory that exists but cannot be probed must
+                # not crash with a traceback nor pass as missing.
                 reason = exc.strerror or exc.__class__.__name__
                 print(
                     f"ERROR: Cannot access feature directory {paths.feature_dir}: "
@@ -244,6 +251,8 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
                 return 1
+            else:
+                feature_dir_present = stat.S_ISDIR(feature_dir_mode)
             if not feature_dir_present:
                 print(
                     "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY "
