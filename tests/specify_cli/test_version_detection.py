@@ -53,6 +53,25 @@ class TestRelocatedToolDetection:
         entrypoint.touch()
         assert _detect_install_method(str(entrypoint)) == _InstallMethod.UVX_EPHEMERAL
 
+    @pytest.mark.parametrize("platform", ["win32", "linux"])
+    @pytest.mark.parametrize("use_override", [False, True])
+    def test_uvx_xdg_cache_precedence(self, monkeypatch, tmp_path, platform, use_override):
+        monkeypatch.setattr(sys, "platform", platform)
+        xdg = tmp_path / "xdg"
+        override = tmp_path / "override"
+        monkeypatch.setenv("XDG_CACHE_HOME", str(xdg))
+        if use_override:
+            monkeypatch.setenv("UV_CACHE_DIR", str(override))
+        else:
+            monkeypatch.delenv("UV_CACHE_DIR", raising=False)
+        for root, active in ((override, use_override), (xdg / "uv", platform != "win32" and not use_override)):
+            entrypoint = root / "archive-v0/env/bin/specify"
+            entrypoint.parent.mkdir(parents=True)
+            entrypoint.touch()
+            with patch("specify_cli._version._editable_marker_seen", return_value=False):
+                expected = _InstallMethod.UVX_EPHEMERAL if active else _InstallMethod.UNSUPPORTED
+                assert _detect_install_method(str(entrypoint)) == expected
+
     @pytest.mark.parametrize("value", ["./data", "~/custom-data"])
     @pytest.mark.parametrize("suffix", ["uv/tools/specify-cli/", "pipx/venvs/specify-cli/"])
     def test_relative_xdg_data_home_is_not_accepted(self, monkeypatch, tmp_path, suffix, value):
@@ -120,7 +139,6 @@ class TestRelocatedToolDetection:
 
     @pytest.mark.parametrize("env_name,suffix,method", [
         ("UV_CACHE_DIR", "archive-v0/env/bin/specify", _InstallMethod.UVX_EPHEMERAL),
-        ("XDG_CACHE_HOME", "uv/archive-v0/env/bin/specify", _InstallMethod.UVX_EPHEMERAL),
         ("UV_TOOL_DIR", "specify-cli/bin/specify", _InstallMethod.UV_TOOL),
         ("XDG_DATA_HOME", "uv/tools/specify-cli/bin/specify", _InstallMethod.UV_TOOL),
         ("APPDATA", "uv/data/tools/specify-cli/bin/specify", _InstallMethod.UV_TOOL),

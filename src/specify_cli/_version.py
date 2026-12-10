@@ -210,7 +210,6 @@ _INSTALLER_PATH_PREFIXES: dict[str, list[str]] = {
     ],
     "uvx-ephemeral": [
         "${UV_CACHE_DIR}/archive-v0/",
-        "${XDG_CACHE_HOME}/uv/archive-v0/",
         "~/.cache/uv/archive-v0/",
         "%LOCALAPPDATA%\\uv\\cache\\archive-v0\\",
     ],
@@ -593,6 +592,9 @@ def _detect_install_method(
 
     # --- Tier 1: path prefix match ---
     for method_str, prefixes in _INSTALLER_PATH_PREFIXES.items():
+        # uv consults XDG_CACHE_HOME only on Unix and only without an explicit cache.
+        if method_str == "uvx-ephemeral" and sys.platform != "win32" and not os.environ.get("UV_CACHE_DIR"):
+            prefixes = ["${XDG_CACHE_HOME}/uv/archive-v0/", *prefixes]
         for prefix in prefixes:
             expanded = _expand_prefix(prefix)
             if expanded is None:
