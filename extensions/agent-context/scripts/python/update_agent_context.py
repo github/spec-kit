@@ -228,8 +228,8 @@ def ensure_mdc_frontmatter(content: str) -> str:
     ``alwaysApply: true``. Prepend it when missing. Otherwise parse the
     frontmatter with PyYAML and set the root ``alwaysApply`` key in place, so
     the rest of the frontmatter keeps its bytes. A frontmatter that PyYAML
-    cannot load as a mapping, or whose repair it cannot confirm, stays
-    unchanged, with a warning on stderr.
+    cannot load as a mapping, holds a merge key, or whose repair it cannot
+    confirm, stays unchanged, with a warning on stderr.
     """
     import yaml
 
@@ -261,6 +261,20 @@ def ensure_mdc_frontmatter(content: str) -> str:
     except (yaml.YAMLError, RecursionError):
         print(warning, file=sys.stderr)
         return content
+
+    nodes, seen = [root], set()
+    while nodes:
+        node = nodes.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            if any(key.tag == "tag:yaml.org,2002:merge" for key, _ in node.value):
+                print(warning, file=sys.stderr)
+                return content
+            nodes.extend(child for pair in node.value for child in pair)
+        elif isinstance(node, yaml.SequenceNode):
+            nodes.extend(node.value)
 
     if root is None:
         if fm_text.strip():
