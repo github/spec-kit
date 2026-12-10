@@ -1688,6 +1688,7 @@ def planned_event_cleanup_outputs(
         return []
     import tempfile
 
+    from .._file_handles import real_path
     from ..file_helper import FileHelper
     from ..integrations import _file_changes
     from ..integrations.manifest import IntegrationManifest
@@ -1711,7 +1712,11 @@ def planned_event_cleanup_outputs(
     try:
         for item in loggers:
             item.disabled = True
-        with FileHelper(Path(tempfile.gettempdir())) as temp, temp.temporary_directory(
+        # The cleanup refuses a symlinked ancestor, and the temporary directory
+        # can sit under one (macOS /var -> /private/var), so stage under its
+        # real path.
+        temp_root = real_path(Path(tempfile.gettempdir()))
+        with FileHelper(temp_root) as temp, temp.temporary_directory(
             ".", prefix="speckit-plan-"
         ) as staging:
             with FileHelper(staging) as copy:

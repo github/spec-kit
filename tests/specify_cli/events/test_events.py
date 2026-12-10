@@ -597,6 +597,47 @@ def test_planned_event_cleanup_outputs_name_the_config_an_empty_install_strips(
     assert config.read_text(encoding="utf-8") == mention
 
 
+@pytest.mark.parametrize(
+    "integration_key",
+    [
+        key for key in _event_capable_keys()
+        if getattr(get_integration(key), "events_config_file", None)
+    ],
+)
+def test_planned_event_cleanup_outputs_under_a_symlinked_temp_dir(
+    tmp_path, monkeypatch, integration_key
+):
+    """A temporary directory under a symlinked ancestor (macOS ``/var``) still gets the dry run."""
+    import tempfile
+
+    real_temp = tmp_path / "private-tmp"
+    real_temp.mkdir()
+    alias = tmp_path / "tmp-alias"
+    try:
+        alias.symlink_to(real_temp, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    monkeypatch.setattr(tempfile, "tempdir", str(alias))
+    assert tempfile.gettempdir() == str(alias)
+
+    integration = type(get_integration(integration_key))()
+    event_name = next(iter(integration.CANONICAL_TO_NATIVE))
+    project = tmp_path / "project"
+    project.mkdir()
+    manifest = IntegrationManifest(integration_key, project)
+    install_integration_events(
+        integration, project, manifest, {event_name: [{"command": "speckit.plan"}]}
+    )
+    config = project / integration.events_config_file
+    before = config.read_bytes()
+
+    assert planned_event_cleanup_outputs(integration, project, {}) == [
+        Path(integration.events_config_file)
+    ]
+    assert config.read_bytes() == before
+    assert list(real_temp.iterdir()) == []
+
+
 # -- Claude settings JSON merging -------------------------------------------
 
 class TestClaudeJsonMerging:
