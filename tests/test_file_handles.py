@@ -1515,7 +1515,7 @@ def test_windows_stat_anchors_children_after_attribute_only_junction_change(tmp_
         with _file_handles._windows_handle(path, **kwargs) as handle:
             locations[handle] = actual
             try:
-                if kwargs["directory"] and actual == (root if level == "root" else directory):
+                if kwargs.get("traverse") and actual == (root if level == "root" else directory):
                     displaced = directory if level == "root" else selected
                     displaced.rename(tmp_path / "retained")
                     _set_windows_symlink_reparse(actual, outside, junction=True, access=0x100)
@@ -1564,7 +1564,7 @@ def test_windows_open_rewrite_anchors_children_after_attribute_only_junction_cha
         with _file_handles._windows_handle(path, **kwargs) as handle:
             locations[handle] = actual
             try:
-                if kwargs["directory"] and actual == (root if level == "root" else directory):
+                if kwargs.get("traverse") and actual == (root if level == "root" else directory):
                     displaced = directory if level == "root" else selected
                     displaced.rename(tmp_path / "retained")
                     _set_windows_symlink_reparse(actual, outside, junction=True, access=0x100)
@@ -1601,7 +1601,7 @@ def test_windows_open_rewrite_refuses_in_place_reparse_leaf(tmp_path, monkeypatc
     def exchange(path, **kwargs):
         nonlocal changed
         with _file_handles._windows_handle(path, **kwargs) as handle:
-            if kwargs.get("parent") is None and kwargs["directory"]:
+            if kwargs.get("parent") is None and kwargs["directory"] and kwargs.get("traverse"):
                 try:
                     _set_windows_symlink_reparse(selected, outside)
                 except OSError as exc:
