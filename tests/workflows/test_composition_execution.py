@@ -172,6 +172,55 @@ def test_unrelated_step_value_error_preserves_exception_handling(tmp_path, monke
         )
 
 
+@pytest.mark.parametrize("kind", ["while", "do-while"])
+@pytest.mark.parametrize("continue_on_error", [False, True])
+def test_loop_condition_failure_preserves_completed_children(
+    tmp_path, monkeypatch, probe, kind, continue_on_error
+):
+    from specify_cli.workflows import _execution
+
+    private_marker = "private-loop-evaluation-details"
+
+    def fail_condition(condition, context):
+        raise ExpressionEvaluationError(private_marker)
+
+    monkeypatch.setattr(_execution, "evaluate_condition", fail_condition)
+    engine = WorkflowEngine(tmp_path)
+    state = engine.execute(
+        definition(
+            "loop-expression-error",
+            [
+                {
+                    "id": "loop",
+                    "type": kind,
+                    "condition": True,
+                    "continue_on_error": continue_on_error,
+                    "steps": [{"id": "work", "type": "probe"}],
+                },
+                {"id": "after", "type": "probe"},
+            ],
+        ),
+    )
+    assert state.step_results["loop"]["status"] == "failed"
+    assert state.step_results["loop"]["error"] == (
+        "Expression evaluation failed: check the workflow inputs."
+    )
+    assert state.step_results["work"]["status"] == "completed"
+    assert state.status == (RunStatus.COMPLETED if continue_on_error else RunStatus.FAILED)
+    assert probe["work"] == 1
+    assert probe["after"] == int(continue_on_error)
+    assert "workflow_failed" not in _logged_events(state)
+    for name in ("state.json", "log.jsonl"):
+        assert private_marker not in (state.runs_dir / name).read_text(encoding="utf-8")
+
+    if not continue_on_error:
+        monkeypatch.setattr(_execution, "evaluate_condition", lambda *_: False)
+        resumed = engine.resume(state.run_id)
+        assert resumed.status == RunStatus.COMPLETED
+        assert resumed.step_results["loop"]["status"] == "completed"
+        assert probe == {"work": 1, "after": 1}
+
+
 def test_declared_output_and_scope_isolation(tmp_path, probe):
     child = definition(
         "child",
