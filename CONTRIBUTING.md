@@ -243,6 +243,9 @@ repository and all generated PowerShell functionality MUST support PowerShell
 7 and later. Check syntax, cmdlet and parameter availability, .NET APIs,
 encoding, and process/runtime behavior against that baseline.
 
+The repository test suite and CI run PowerShell tests only on PowerShell 7+
+(`pwsh`).
+
 Bug fixes also need a regression test that fails before the fix and passes
 afterward. If a baseline or an execution path cannot be tested automatically,
 explain the limitation and provide reproducible evidence for the affected
@@ -286,6 +289,11 @@ In PowerShell on Windows:
 
 On macOS, use `LC_ALL=en_US.UTF-8 .venv/bin/python -m pytest tests -q`
 so Bash Unicode handling uses a UTF-8 locale.
+
+Install PowerShell 7+ and put `pwsh` on `PATH` to exercise the PowerShell
+cases. Without `pwsh`, those cases are skipped locally. Set
+`SPECKIT_TEST_REQUIRE_PWSH=1` (as CI does) to fail instead of skipping when
+`pwsh` is missing. An installed host older than 7 fails the version check.
 
 Explicit environment paths prevent tests from importing another checkout's
 editable install. Start with the affected test files; run the full suite when

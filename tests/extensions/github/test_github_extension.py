@@ -26,15 +26,8 @@ import yaml
 
 from specify_cli import _locate_bundled_extension
 from tests.conftest import requires_bash
-from tests.parity_helpers import (
-    HAS_POWERSHELL,
-    HAS_PWSH,
-    POWERSHELL_EXE,
-    WINDOWS_POWERSHELL,
-    make_python3_path_shim,
-)
-
-
+from tests.parity_helpers import make_python3_path_shim
+from tests.powershell_helpers import HAS_PWSH, PWSH
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 EXT_DIR = PROJECT_ROOT / "extensions" / "github"
 
@@ -763,7 +756,7 @@ class TestResolveTasksPython:
 
 def _run_ps(project: Path) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [POWERSHELL_EXE, "-NoProfile", "-File", str(PS_SCRIPT), "-Json"],
+        [PWSH, "-NoProfile", "-File", str(PS_SCRIPT), "-Json"],
         cwd=project,
         capture_output=True,
         text=True,
@@ -783,37 +776,19 @@ def _run_py(project: Path) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 class TestResolveTasksPowerShellParity:
     """The PowerShell twin must agree with the Python twin."""
 
-    @pytest.mark.parametrize(
-        "exe",
-        [
-            pytest.param(
-                "pwsh",
-                marks=pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available"),
-                id="pwsh",
-            ),
-            pytest.param(
-                WINDOWS_POWERSHELL,
-                marks=pytest.mark.skipif(
-                    not WINDOWS_POWERSHELL, reason="Windows PowerShell 5.1 not available"
-                ),
-                id="windows-powershell-5.1",
-            ),
-        ],
-    )
-    def test_reads_bomless_utf8_feature_json(self, tmp_path: Path, exe: str | None):
-        """The vendored resolver must decode non-ASCII paths on Windows PS 5.1."""
-        assert exe is not None
+    @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+    def test_reads_utf8_feature_json(self, tmp_path: Path, encoding: str):
+        """The vendored resolver must decode non-ASCII paths with or without a BOM."""
         project = _make_feature_project(tmp_path)
         feature = _add_feature(project, "002-后台信息架构")
         feature_json = project / ".specify" / "feature.json"
         raw = json.dumps(
             {"feature_directory": "specs/002-后台信息架构"}, ensure_ascii=False
-        ).encode("utf-8")
-        assert raw.startswith(b"{") and "后台信息架构".encode("utf-8") in raw
+        ).encode(encoding)
         feature_json.write_bytes(raw)
 
         # Write the PowerShell result as UTF-8 inside the process so the
@@ -826,7 +801,7 @@ class TestResolveTasksPowerShellParity:
         }
         result = subprocess.run(
             [
-                exe,
+                PWSH,
                 "-NoProfile",
                 "-Command",
                 "$payload = & $env:SPECKIT_RESOLVER_SCRIPT -Json; "
@@ -847,27 +822,10 @@ class TestResolveTasksPowerShellParity:
         assert payload["TASKS"] == str(feature / "tasks.md")
         assert payload["AVAILABLE_DOCS"] == ["tasks.md"]
 
-    @pytest.mark.parametrize(
-        "exe",
-        [
-            pytest.param(
-                "pwsh",
-                marks=pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available"),
-                id="pwsh",
-            ),
-            pytest.param(
-                WINDOWS_POWERSHELL,
-                marks=pytest.mark.skipif(
-                    not WINDOWS_POWERSHELL, reason="Windows PowerShell 5.1 not available"
-                ),
-                id="windows-powershell-5.1",
-            ),
-        ],
-    )
+    @pytest.mark.parametrize("stdout_encoding", ["iso-8859-1", "us-ascii"])
     def test_json_mode_survives_legacy_stdout_with_non_ascii_path(
-        self, tmp_path: Path, exe: str | None
+        self, tmp_path: Path, stdout_encoding: str
     ):
-        assert exe is not None
         project = _make_feature_project(tmp_path)
         name = "002-é-后台-🚀"
         try:
@@ -881,11 +839,11 @@ class TestResolveTasksPowerShellParity:
         )
         quoted = "'" + str(PS_SCRIPT).replace("'", "''") + "'"
         cmd = [
-            exe,
+            PWSH,
             "-NoProfile",
             "-Command",
             "$previous = [Console]::OutputEncoding; "
-            "[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding('iso-8859-1'); "
+            f"[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding('{stdout_encoding}'); "
             f"try {{ & {quoted} -Json }} finally {{ [Console]::OutputEncoding = $previous }}; "
             "exit $LASTEXITCODE",
         ]
@@ -1133,7 +1091,7 @@ _TWINS = [
     pytest.param("sh", marks=requires_bash, id="bash"),
     pytest.param(
         "ps",
-        marks=pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available"),
+        marks=pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available"),
         id="powershell",
     ),
     pytest.param("py", id="python"),
@@ -1145,7 +1103,7 @@ def _run_twin(
 ) -> subprocess.CompletedProcess:
     argv = {
         "sh": ["bash", str(SH_SCRIPT), "--json"],
-        "ps": [POWERSHELL_EXE, "-NoProfile", "-File", str(PS_SCRIPT), "-Json"],
+        "ps": [PWSH, "-NoProfile", "-File", str(PS_SCRIPT), "-Json"],
         "py": [sys.executable, str(PY_SCRIPT), "--json"],
     }[twin]
     return subprocess.run(

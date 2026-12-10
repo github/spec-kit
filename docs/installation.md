@@ -109,7 +109,7 @@ specify init <project_name> --script py
 #### Installing PowerShell 7 or later
 
 Spec Kit's PowerShell scripts require PowerShell 7 or later (`pwsh`). If `pwsh`
-is not available, follow [Microsoft's installation instructions](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell).
+is not available, follow [Microsoft's installation instructions](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell).
 On Windows, one option is:
 
 ```powershell

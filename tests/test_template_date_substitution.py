@@ -9,7 +9,6 @@ import pytest
 
 from tests.conftest import requires_bash
 from tests.parity_helpers import (
-    HAS_POWERSHELL,
     PROJECT_ROOT,
     bash_cmd,
     install_scripts,
@@ -20,6 +19,7 @@ from tests.parity_helpers import (
     run,
     write_feature_json,
 )
+from tests.powershell_helpers import HAS_PWSH
 
 SPEC_TEMPLATE = PROJECT_ROOT / "templates" / "spec-template.md"
 PLAN_TEMPLATE = PROJECT_ROOT / "templates" / "plan-template.md"
@@ -28,7 +28,7 @@ PORTS = [
     pytest.param("bash", marks=requires_bash),
     pytest.param(
         "powershell",
-        marks=pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available"),
+        marks=pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available"),
     ),
     pytest.param("python"),
 ]
