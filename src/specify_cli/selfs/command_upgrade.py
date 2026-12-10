@@ -116,8 +116,7 @@ def self_upgrade(
             _emit_guidance(plan.method, plan.target_tag)
             raise typer.Exit(0)
         console.print("Dry run — no changes will be made.")
-        for line in plan.preview_summary.splitlines():
-            console.print(line)
+        console.print(plan.preview_summary, soft_wrap=True, markup=False)
         if (
             plan.method == _InstallMethod.UV_TOOL
             and plan.installer_argv is not None

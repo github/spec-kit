@@ -773,22 +773,20 @@ Python API, so they surface hooks in configured YAML order.
 ## Extension Hooks
 
 **Optional Hook**: {extension}
-Command: `{invocation}`
+Command: `/{command}`
 Description: {description}
 
 Prompt: {prompt}
-To execute: `{invocation}`
+To execute: `/{command}`
 ```
 
 Or for mandatory hooks:
 
 ```markdown
 **Automatic Hook**: {extension}
-Executing: `{invocation}`
+Executing: `/{command}`
 EXECUTE_COMMAND: {command}
 ```
-
-`{invocation}` is the hook's `command` written the way the active agent invokes commands (for example `/speckit.git.commit`, `/speckit-git-commit` or `$speckit-git-commit`). Command templates that render hook blocks should not hard-code a `/` prefix; use `__SPECKIT_COMMAND_<NAME>__` to show the agent's invocation form, as described in [Referencing other commands](developing.md#referencing-other-commands).
 
 ---
 

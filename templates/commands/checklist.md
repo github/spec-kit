@@ -1,9 +1,9 @@
 ---
 description: Generate a custom checklist for the current feature based on user requirements.
 scripts:
-  sh: scripts/bash/check-prerequisites.sh --json --template checklist-template
-  ps: scripts/powershell/check-prerequisites.ps1 -Json -Template checklist-template
-  py: scripts/python/check_prerequisites.py --json --template checklist-template
+  sh: scripts/bash/check-prerequisites.sh --json --require-spec --template checklist-template
+  ps: scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -Template checklist-template
+  py: scripts/python/check_prerequisites.py --json --require-spec --template checklist-template
 ---
 
 ## Checklist Purpose: "Unit Tests for English"
@@ -54,24 +54,24 @@ You **MUST** consider the user input before proceeding (if not empty).
 - For each remaining hook, do **not** attempt to interpret or evaluate hook `condition` expressions:
   - If the hook has no `condition` field, or it is null/empty, treat the hook as executable
   - If the hook defines a non-empty `condition`, skip the hook and leave condition evaluation to the HookExecutor implementation
-- For each executable hook, output the following based on its `optional` flag, where `{invocation}` is the hook's `command` written the way you invoke commands in this agent (for example, `speckit.git.commit` is invoked as `__SPECKIT_COMMAND_GIT_COMMIT__`):
+- For each executable hook, output the following based on its `optional` flag:
   - **Optional hook** (`optional: true`):
     ```
     ## Extension Hooks
 
     **Optional Pre-Hook**: {extension}
-    Command: `{invocation}`
+    Command: `/{command}`
     Description: {description}
 
     Prompt: {prompt}
-    To execute: `{invocation}`
+    To execute: `/{command}`
     ```
   - **Mandatory hook** (`optional: false`):
     ```
     ## Extension Hooks
 
     **Automatic Pre-Hook**: {extension}
-    Executing: `{invocation}`
+    Executing: `/{command}`
     EXECUTE_COMMAND: {command}
 
     Wait for the result of the hook command before proceeding to the Execution Steps.
@@ -127,7 +127,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 5. **Load feature context**: Read from FEATURE_DIR:
    - spec.md: Feature requirements and scope
-   - plan.md (if exists): Technical details, dependencies
+   - plan.md: Technical details, dependencies
    - tasks.md (if exists): Implementation tasks
 
    **Context Loading Strategy**:
@@ -355,24 +355,24 @@ Check if `.specify/extensions.yml` exists in the project root.
 - For each remaining hook, do **not** attempt to interpret or evaluate hook `condition` expressions:
   - If the hook has no `condition` field, or it is null/empty, treat the hook as executable
   - If the hook defines a non-empty `condition`, skip the hook and leave condition evaluation to the HookExecutor implementation
-- For each executable hook, output the following based on its `optional` flag, where `{invocation}` is the hook's `command` written the way you invoke commands in this agent (for example, `speckit.git.commit` is invoked as `__SPECKIT_COMMAND_GIT_COMMIT__`):
+- For each executable hook, output the following based on its `optional` flag:
   - **Optional hook** (`optional: true`):
     ```
     ## Extension Hooks
 
     **Optional Hook**: {extension}
-    Command: `{invocation}`
+    Command: `/{command}`
     Description: {description}
 
     Prompt: {prompt}
-    To execute: `{invocation}`
+    To execute: `/{command}`
     ```
   - **Mandatory hook** (`optional: false`):
     ```
     ## Extension Hooks
 
     **Automatic Hook**: {extension}
-    Executing: `{invocation}`
+    Executing: `/{command}`
     EXECUTE_COMMAND: {command}
     ```
     After emitting the block above you MUST actually invoke the hook and wait for it to finish before continuing. Run it the same way you would run the command yourself in this agent/session (the invocation may differ from the literal `{command}` id shown above, e.g. a skills-mode agent runs it as `/skill:speckit-...` or `$speckit-...`). Emitting the block alone does not run the hook.

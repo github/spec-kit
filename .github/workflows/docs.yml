@@ -7,6 +7,8 @@ on:
     branches: ["main"]
     paths:
       - 'docs/**'
+      - 'extensions/catalog.community.json'
+      - 'integrations/catalog.community.json'
       - 'presets/catalog.community.json'
       - 'bundles/catalog.community.json'
       - 'workflows/catalog.community.json'
@@ -49,6 +51,16 @@ jobs:
 
       - name: Setup DocFX
         run: dotnet tool install -g docfx
+
+      - name: Generate community extension documentation
+        run: python3 docs/generate_extensions.py --fetch-stars
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Generate community integration documentation
+        run: python3 docs/generate_integrations.py --fetch-stars
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Generate community preset documentation
         run: python3 docs/generate_presets.py --fetch-stars
