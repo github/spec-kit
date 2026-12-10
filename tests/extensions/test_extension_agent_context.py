@@ -1197,7 +1197,7 @@ class TestMdcFrontmatter:
             "---\ndescription: My rules\nalwaysApply: false\n---\n\nUser notes\n",
             encoding="utf-8",
         )
-        env = os.environ.copy()
+        env = _bundled_script_env(project)
         for name in ("TMPDIR", "TEMP", "TMP"):
             env[name] = str(shared_tmp)
 
