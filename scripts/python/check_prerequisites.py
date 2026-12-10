@@ -226,17 +226,31 @@ def main(argv: list[str] | None = None) -> int:
         # SPECIFY_FEATURE_DIRECTORY may still name a directory that does not
         # exist yet. Fail before printing any path so callers never see
         # FEATURE_DIR under a missing directory.
-        if (
-            not os.environ.get("SPECIFY_FEATURE_DIRECTORY", "")
-            and (paths.repo_root / ".specify" / "feature.json").is_file()
-            and not paths.feature_dir.is_dir()
-        ):
-            print(
-                "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY "
-                "or run the specify command to create .specify/feature.json.",
-                file=sys.stderr,
-            )
-            return 1
+        if not os.environ.get(
+            "SPECIFY_FEATURE_DIRECTORY", ""
+        ) and (paths.repo_root / ".specify" / "feature.json").is_file():
+            try:
+                feature_dir_present = paths.feature_dir.is_dir()
+            except OSError as exc:
+                # Path.is_dir() re-raises OSError other than ENOENT/ENOTDIR
+                # (e.g. PermissionError when an ancestor denies search
+                # permission, ENAMETOOLONG for an overlong component), so a
+                # directory that exists but cannot be probed must not crash
+                # with a traceback nor pass as missing (#5667).
+                reason = exc.strerror or exc.__class__.__name__
+                print(
+                    f"ERROR: Cannot access feature directory {paths.feature_dir}: "
+                    f"{reason}. Fix the permissions or set SPECIFY_FEATURE_DIRECTORY.",
+                    file=sys.stderr,
+                )
+                return 1
+            if not feature_dir_present:
+                print(
+                    "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY "
+                    "or run the specify command to create .specify/feature.json.",
+                    file=sys.stderr,
+                )
+                return 1
         _print_paths_only(paths, args.json_mode)
         return 0
 

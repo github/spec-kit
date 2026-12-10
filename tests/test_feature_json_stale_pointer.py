@@ -228,3 +228,64 @@ def test_setup_plan_rebuilds_from_a_pointer_to_a_deleted_dir(
 
     assert result.returncode == 0, result.stderr + result.stdout
     assert (later / "plan.md").is_file()
+
+
+# Printed by the python port when probing the saved path fails outright (#5667).
+ACCESS_ERROR_PREFIX = "ERROR: Cannot access feature directory "
+
+# stat() on the saved path only fails with EACCES when an *ancestor* denies
+# search permission (mode 000 on the leaf itself still lets stat() succeed).
+# Root ignores permission bits, and POSIX chmod does not translate to Windows.
+_CAN_CHMOD_INACCESSIBLE = os.name == "posix" and os.geteuid() != 0
+requires_chmod_inaccessibility = pytest.mark.skipif(
+    not _CAN_CHMOD_INACCESSIBLE,
+    reason="chmod-based inaccessibility needs a non-root POSIX user",
+)
+
+
+@requires_chmod_inaccessibility
+def test_inaccessible_feature_dir_is_not_reported_as_missing(project: Path) -> None:
+    """The python port reports a saved directory it cannot probe instead of
+    crashing with a traceback or calling it missing (#5667)."""
+    specs = project / "specs"
+    feature = specs / "001-secret"
+    feature.mkdir(parents=True)
+    _point_at(project, "specs/001-secret")
+    os.chmod(specs, 0o000)
+    try:
+        result = _paths_only(project, "python")
+    finally:
+        os.chmod(specs, 0o755)
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    stderr = result.stderr
+    assert ACCESS_ERROR_PREFIX in stderr, stderr
+    assert str(feature) in stderr, stderr
+    assert "Permission denied" in stderr, stderr
+    assert "not found" not in stderr, stderr
+    assert "Traceback" not in stderr, stderr
+    assert "FEATURE_DIR" not in result.stdout, result.stdout
+
+
+def test_overlong_feature_dir_component_is_not_reported_as_missing(
+    project: Path,
+) -> None:
+    """A saved component longer than NAME_MAX (~300 chars) cannot exist anywhere,
+    and stat() fails with ENAMETOOLONG: report it as inaccessible, not missing
+    and not as a traceback (#5667)."""
+    specs = project / "specs"
+    specs.mkdir()  # exists, so path resolution reaches the overlong leaf
+    long_component = "x" * 300
+    _point_at(project, f"specs/{long_component}")
+
+    result = _paths_only(project, "python")
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    stderr = result.stderr
+    assert ACCESS_ERROR_PREFIX in stderr, stderr
+    assert str(specs / long_component) in stderr, stderr
+    if os.name == "posix":
+        assert "File name too long" in stderr, stderr
+    assert "not found" not in stderr, stderr
+    assert "Traceback" not in stderr, stderr
+    assert "FEATURE_DIR" not in result.stdout, result.stdout
