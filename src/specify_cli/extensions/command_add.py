@@ -13,6 +13,7 @@ from packaging.version import InvalidVersion, Version
 from rich.markup import escape as _escape_markup
 from rich.panel import Panel
 
+from .._catalog_compatibility import catalog_release_metadata
 from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
 from .._console import console
 from . import _commands
@@ -229,7 +230,8 @@ def extension_add(
                             if packaged_matches:
                                 bundled_path = candidate
                                 manifest = manager.install_from_directory(
-                                    bundled_path, speckit_version, priority=priority, force=force
+                                    bundled_path, speckit_version, priority=priority, force=force,
+                                    catalog_name=ext_info.get("_catalog_name"), **catalog_release_metadata(ext_info),
                                 )
                         if bundled_path is None:
                             console.print(
@@ -242,7 +244,8 @@ def extension_add(
                         bundled_path = _commands._locate_bundled_extension(resolved_id)
                         if bundled_path is not None:
                             manifest = manager.install_from_directory(
-                                bundled_path, speckit_version, priority=priority, force=force
+                                bundled_path, speckit_version, priority=priority, force=force,
+                                catalog_name=ext_info.get("_catalog_name"), **catalog_release_metadata(ext_info),
                             )
 
                     if bundled_path is None:
@@ -300,16 +303,18 @@ def extension_add(
                                 priority=priority,
                                 force=force,
                                 catalog_name=ext_info.get("_catalog_name"),
+                                **catalog_release_metadata(ext_info),
                                 **(
                                     {"expected_id": extension_id, "expected_version": version}
                                     if version is not None else {}
                                 ),
                             )
-                            render_compatibility_warnings(catalog_warnings(
-                                ext_info, manifest.requires_speckit_version, cli_version=speckit_version,
-                            ))
                         finally:
                             archive_path.unlink(missing_ok=True)
+
+                    render_compatibility_warnings(catalog_warnings(
+                        ext_info, manifest.requires_speckit_version, cli_version=speckit_version,
+                    ))
 
         console.print("\n[green]✓[/green] Extension installed successfully!")
         console.print(f"\n[bold]{_escape_markup(str(manifest.name))}[/bold] (v{_escape_markup(str(manifest.version))})")

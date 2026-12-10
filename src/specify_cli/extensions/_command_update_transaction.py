@@ -14,6 +14,7 @@ from uuid import uuid4
 import typer
 from rich.markup import escape as _escape_markup
 
+from .._catalog_compatibility import catalog_release_metadata
 from .._console import console
 from .._init_options import is_ai_skills_enabled
 from . import _commands
@@ -424,12 +425,10 @@ def run_update_command(extension: str | None) -> None:
                         update.available,
                         speckit_version,
                     )
-                    from .._catalog_compatibility import compatibility_warnings
-                    from .._catalog_compatibility_cli import render_compatibility_warnings
+                    from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
 
-                    render_compatibility_warnings(compatibility_warnings(
-                        speckit_version, update.catalog_requirement,
-                        manifest_requirement=preflight.manifest_requirement,
+                    render_compatibility_warnings(catalog_warnings(
+                        update.catalog_metadata or {}, preflight.manifest_requirement, cli_version=speckit_version,
                     ))
                     new_command_names = preflight.command_names
                     new_skill_names = preflight.skill_names
@@ -591,6 +590,7 @@ def run_update_command(extension: str | None) -> None:
                         archive_path,
                         speckit_version,
                         catalog_name=update.catalog_name,
+                        **catalog_release_metadata(update.catalog_metadata or {}),
                     )
 
                     # Restore user config files from backup after successful install.

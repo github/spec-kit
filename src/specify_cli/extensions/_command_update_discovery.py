@@ -8,7 +8,6 @@ from typing import Any
 from packaging import version as pkg_version
 from rich.markup import escape as _escape_markup
 
-from .._catalog_compatibility_cli import catalog_requirement
 from .._console import console
 from . import _commands
 
@@ -24,7 +23,7 @@ class UpdateCandidate:
     download_url: str | None
     bundled_dir: Path | None
     catalog_name: str | None
-    catalog_requirement: object = None
+    catalog_metadata: dict[str, Any] | None = None
 
 
 def _bundled_update_source(ext_id: str):
@@ -151,7 +150,7 @@ def discover_updates(
                 download_url=download_url,
                 bundled_dir=bundled_dir,
                 catalog_name=ext_info.get("_catalog_name"),
-                catalog_requirement=catalog_requirement(ext_info),
+                catalog_metadata=ext_info if available_version == catalog_version else None,
             )
         )
 

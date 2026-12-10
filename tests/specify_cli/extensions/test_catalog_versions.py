@@ -695,6 +695,7 @@ def test_exact_cli_bundled_version_must_match_packaged_manifest(
         if version_case == "mismatch"
         else packaged_version,
         "bundled": True,
+        "requires": {"speckit_version": ">=0.2.0,<2.0.0"},
         "_catalog_name": "trusted",
         "_install_allowed": True,
     }
@@ -711,6 +712,12 @@ def test_exact_cli_bundled_version_must_match_packaged_manifest(
     if version_case != "mismatch":
         assert result.exit_code == 0, result.output
         assert ExtensionManifest(installed_manifest).version == packaged_version
+        output = " ".join(result.output.split())
+        assert "manifest has no upper bound" in output
+        assert "catalog and manifest differ" in output
+        info = CliRunner().invoke(app, ["extension", "info", "agent-context", "--json"])
+        assert info.exit_code == 0, info.output
+        assert "catalog-manifest-range-mismatch" in info.stdout
     else:
         assert result.exit_code == 1
         assert f"version {requested_version} is not shipped" in " ".join(

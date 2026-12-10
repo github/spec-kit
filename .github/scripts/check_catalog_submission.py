@@ -19,6 +19,11 @@ MANIFESTS = {
 }
 MAX_MANIFEST_BYTES = 1024 * 1024
 
+# The standalone submission workflow has no installed CLI dependencies.
+security = run_path(str(REPOSITORY / "src/specify_cli/_download_security.py"))
+open_zip_bounded = security["open_zip_bounded"]
+normalize_zip_member_name = security["normalize_zip_member_name"]
+
 
 def requirement(data: object) -> str:
     if not isinstance(data, dict) or not isinstance(data.get("requires"), dict):
@@ -33,22 +38,22 @@ def manifest_bytes(path: Path, name: str) -> bytes:
     if path.suffix.lower() != ".zip":
         with path.open("rb") as manifest:
             return manifest.read(MAX_MANIFEST_BYTES + 1)
-    with zipfile.ZipFile(path) as archive:
+    with open_zip_bounded(path) as archive:
         # Match the package root used at installation. A nested example
         # must never override the manifest at the root of the release.
-        members = archive.infolist()
-        candidates = [item for item in members if item.filename == name]
+        members = [(normalize_zip_member_name(item.filename), item) for item in archive.infolist()]
+        candidates = [item for path_name, item in members if path_name == name]
         if not candidates and name != "bundle.yml":
             # The extension installer permits loose files beside a single
             # wrapper directory. Other installers require a sole wrapper.
             roots = {
-                item.filename.partition("/")[0] for item in members
-                if name != "extension.yml" or "/" in item.filename
+                path_name.partition("/")[0] for path_name, _ in members
+                if name != "extension.yml" or "/" in path_name
             }
             if len(roots) == 1:
                 wrapper = roots.pop()
                 if wrapper not in {"", ".", ".."}:
-                    candidates = [item for item in members if item.filename == f"{wrapper}/{name}"]
+                    candidates = [item for path_name, item in members if path_name == f"{wrapper}/{name}"]
         if len(candidates) != 1:
             raise ValueError(f"Expected one {name} at the package root in the release ZIP")
         with archive.open(candidates[0]) as manifest:

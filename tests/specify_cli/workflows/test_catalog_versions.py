@@ -396,6 +396,9 @@ def test_exact_workflow_release_only_accepts_the_migration_cap(
         assert result.exit_code == 0, result.output
         assert "manifest has no upper bound" in output
         assert "catalog and manifest differ" in output
+        info = runner.invoke(app, ["workflow", "info", "history-wf"])
+        assert info.exit_code == 0, info.output
+        assert "catalog and manifest differ" in " ".join(info.output.split())
         assert record["version"] == "1.0.0"
         assert published.is_file()
     else:

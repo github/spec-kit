@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from . import _commands as cli
-from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
+from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings, saved_release_warnings
 
 
 @cli.workflow_app.command("info")
@@ -63,7 +63,9 @@ def workflow_info(
 
     if definition:
         if installed and installed.get("source") == "catalog":
-            render_compatibility_warnings(catalog_warnings({}, definition.requires.get("speckit_version", "")))
+            render_compatibility_warnings(saved_release_warnings(
+                installed, definition.version, definition.requires.get("speckit_version", ""),
+            ))
         # Escape every user-controlled field: workflow.yml values (name,
         # version, author, description, integration, input names/types) are not
         # trusted, and console.print has Rich markup enabled, so an unescaped

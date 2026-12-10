@@ -232,10 +232,12 @@ class TestPresetAdd:
             "version": "1.0.0",
             "bundled": True,
             "_install_allowed": True,
+            "_catalog_name": "official",
+            "requires": {"speckit_version": ">=0.6.0,<2.0.0"},
         }
         with (
             patch.object(Path, "cwd", return_value=project_dir),
-            patch("specify_cli.get_speckit_version", return_value="0.6.0"),
+            patch("specify_cli.get_speckit_version", return_value="1.4.8"),
             patch.object(PresetCatalog, "get_pack_info", return_value=entry),
             patch.object(PresetCatalog, "download_pack_info") as download,
             patch.object(PresetManager, "install_from_zip") as install_zip,
@@ -246,7 +248,14 @@ class TestPresetAdd:
 
         assert result.exit_code == 0, result.output
         assert "Lean Workflow" in result.output
+        output = " ".join(result.output.split())
+        assert "manifest has no upper bound" in output
+        assert "catalog and manifest differ" in output
         assert PresetManager(project_dir).get_pack("lean").version == "1.0.0"
+        with patch.object(Path, "cwd", return_value=project_dir):
+            info = CliRunner().invoke(app, ["preset", "info", "lean"])
+        assert info.exit_code == 0, info.output
+        assert "catalog and manifest differ" in " ".join(info.output.split())
         download.assert_not_called()
         install_zip.assert_not_called()
 

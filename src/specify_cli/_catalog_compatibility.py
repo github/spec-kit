@@ -9,6 +9,59 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 
+def catalog_requirement(entry: Mapping[str, object]) -> object:
+    """Extract the compatibility range from catalog or manifest metadata."""
+    requires = entry.get("requires")
+    return requires.get("speckit_version") if isinstance(requires, Mapping) else None
+
+
+def catalog_release_metadata(entry: Mapping[str, object]) -> dict[str, dict[str, str]]:
+    """Keep only the selected release's compatibility data for offline info."""
+    catalog = entry.get("_catalog_name")
+    version = entry.get("version")
+    requirement = catalog_requirement(entry)
+    if not isinstance(catalog, str) or not catalog.strip():
+        return {}
+    if not isinstance(version, str) or not version or not isinstance(requirement, str) or not requirement:
+        return {}
+    return {"catalog_release": {
+        "catalog": catalog.strip(), "version": version, "speckit_version": requirement,
+    }}
+
+
+def catalog_install_source(
+    catalog_name: str | None, release: dict[str, str] | None,
+) -> dict[str, object] | str:
+    """Build a preset or extension registry source, including a matching release if known."""
+    if not isinstance(catalog_name, str) or not catalog_name.strip():
+        return "local"
+    source: dict[str, object] = {"kind": "catalog", "catalog": catalog_name.strip()}
+    if release and release.get("catalog") == source["catalog"]:
+        source["catalog_release"] = release
+    return source
+
+
+def saved_catalog_requirement(source: Mapping[str, object], version: object) -> str | None:
+    """Ignore legacy, malformed, or stale metadata from a different source or release."""
+    release = source.get("catalog_release")
+    catalog = source.get("catalog", source.get("catalog_name"))
+    if not isinstance(catalog, str) or not catalog or not isinstance(release, Mapping):
+        return None
+    if release.get("catalog") != catalog or not isinstance(version, str) or not version:
+        return None
+    saved_version = release.get("version")
+    if not isinstance(saved_version, str):
+        return None
+    if saved_version != version:
+        try:
+            if Version(saved_version) != Version(version):
+                return None
+        except InvalidVersion:
+            return None
+    requirement = release.get("speckit_version")
+    return requirement if isinstance(requirement, str) else None
+
+
 def _successor(release: tuple[int, ...], epoch: int) -> Version:
     prefix = ".".join(str(part) for part in (*release[:-1], release[-1] + 1))
     return Version(f"{epoch}!{prefix}")

@@ -19,7 +19,7 @@ import yaml
 from rich.markup import escape as _escape_markup
 
 from .._assets import get_speckit_version
-from .._catalog_compatibility import matches_legacy_catalog_cap
+from .._catalog_compatibility import catalog_release_metadata, matches_legacy_catalog_cap
 from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
 from .._console import console, err_console
 from .._download_security import (
@@ -916,6 +916,7 @@ def _install_workflow_package(
                     {
                         "source": "catalog",
                         "catalog_name": catalog_info.get("_catalog_name", ""),
+                        **catalog_release_metadata(catalog_info),
                         "url": catalog_info.get("url", ""),
                     }
                 )
@@ -1716,6 +1717,7 @@ def _install_workflow_from_catalog(
                 or info.get("description", ""),
                 "source": "catalog",
                 "catalog_name": info.get("_catalog_name", ""),
+                **catalog_release_metadata(info),
                 "url": workflow_url,
             }
             # Preserve a prior disabled state across updates/reinstalls.

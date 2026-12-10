@@ -4,14 +4,23 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from ._assets import get_speckit_version
-from ._catalog_compatibility import CompatibilityWarning, compatibility_warnings
+from ._catalog_compatibility import (
+    CompatibilityWarning,
+    catalog_requirement,
+    compatibility_warnings,
+    saved_catalog_requirement,
+)
 from ._console import err_console
 
 
-def catalog_requirement(entry: Mapping[str, object]) -> object:
-    """Extract the compatibility range from catalog or manifest metadata."""
-    requires = entry.get("requires")
-    return requires.get("speckit_version") if isinstance(requires, Mapping) else None
+def saved_release_warnings(
+    source: Mapping[str, object], version: object, manifest_requirement: object,
+) -> list[CompatibilityWarning]:
+    """Read installed compatibility information without accessing a catalog."""
+    return compatibility_warnings(
+        get_speckit_version(), saved_catalog_requirement(source, version),
+        manifest_requirement=manifest_requirement,
+    )
 
 
 def catalog_warnings(

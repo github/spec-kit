@@ -9,7 +9,7 @@ import typer
 from rich.markup import escape as _escape_markup
 
 from .._installed_info_json import extension_info_item
-from .._catalog_compatibility_cli import catalog_warnings, installed_release_warnings, render_compatibility_warnings
+from .._catalog_compatibility_cli import catalog_warnings, installed_release_warnings, render_compatibility_warnings, saved_release_warnings
 from .._installed_list_json import InstalledListJSONCommand, _normalized_source, emit_json, emit_json_error
 from .._project import resolve_specify_project_root
 from . import _commands
@@ -127,7 +127,9 @@ def extension_info(
 
         if ext_manifest:
             if installed_source["kind"] == "catalog":
-                render_compatibility_warnings(catalog_warnings({}, ext_manifest.requires_speckit_version))
+                render_compatibility_warnings(saved_release_warnings(
+                    installed_record["_json_source"], ext_manifest.version, ext_manifest.requires_speckit_version,
+                ))
             _commands.console.print(f"{_escape_markup(str(ext_manifest.description))}")
             _commands.console.print()
             # Author is optional in extension.yml, safely retrieve it

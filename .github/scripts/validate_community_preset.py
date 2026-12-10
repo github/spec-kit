@@ -12,6 +12,7 @@ import sys
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from runpy import run_path
 from urllib.parse import urlsplit
 
 try:
@@ -111,14 +112,17 @@ def normalized_release_asset(filename: str) -> str:
 
 
 def published_manifest(archive_path: Path, preset_id: str) -> tuple[dict, bool]:
+    security = run_path(str(Path(__file__).resolve().parents[2] / "src/specify_cli/_download_security.py"))
+    open_zip_bounded = security["open_zip_bounded"]
+    normalize_zip_member_name = security["normalize_zip_member_name"]
     try:
-        with zipfile.ZipFile(archive_path) as archive:
+        with archive_path.open("rb") as stream, open_zip_bounded(archive_path, archive_file=stream) as archive:
             matching = []
             invalid = []
             manifests = [
                 member for member in archive.infolist()
                 if not member.is_dir()
-                and member.filename.rsplit("/", 1)[-1] == "preset.yml"
+                and normalize_zip_member_name(member.filename).rsplit("/", 1)[-1] == "preset.yml"
             ]
             if len(manifests) > MAX_MANIFEST_COUNT:
                 raise SubmissionMismatch(
@@ -148,7 +152,7 @@ def published_manifest(archive_path: Path, preset_id: str) -> tuple[dict, bool]:
         raise Blocked(f"cannot read downloaded archive at {archive_path}: {exc}") from exc
     except OSError as exc:
         raise Blocked(f"cannot read downloaded archive at {archive_path}: {exc}") from exc
-    except (zipfile.BadZipFile, EOFError) as exc:
+    except (ValueError, zipfile.BadZipFile, EOFError) as exc:
         raise SubmissionMismatch(f"downloaded archive is not a readable ZIP: {exc}") from exc
     if len(matching) != 1:
         if not matching and invalid:

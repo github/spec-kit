@@ -106,10 +106,32 @@ def test_submission_checker_reads_published_manifest_and_rejects_mismatch(tmp_pa
     assert "must match the published manifest" in result.stderr
 
 
+@pytest.mark.parametrize(("family", "manifest"), [("extensions", "extension.yml"), ("presets", "preset.yml")])
+def test_submission_preflights_archive_before_reading_manifest(tmp_path, family, manifest):
+    from specify_cli._download_security import MAX_ZIP_ENTRIES
+
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({family: {"sample": {"requires": {"speckit_version": ">=1,<2"}}}}))
+    release = tmp_path / "release.zip"
+    with zipfile.ZipFile(release, "w") as archive:
+        archive.writestr(manifest, 'preset: {id: sample}\nrequires: {speckit_version: ">=1,<2"}')
+        for index in range(MAX_ZIP_ENTRIES):
+            archive.writestr(f"file-{index}", "")
+    result = subprocess.run(
+        [sys.executable, str(ROOT / ".github/scripts/check_catalog_submission.py"),
+         str(catalog), family, "sample", str(release)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 1
+    assert "too many entries" in result.stderr
+
+
 @pytest.mark.parametrize(("family", "members", "accepted"), [
     ("extensions", {"extension.yml": ">=1", "fixtures/sample/extension.yml": ">=1,<2"}, False),
     ("extensions", {"extension.yml": ">=1,<2", "fixtures/sample/extension.yml": ">=1"}, True),
     ("extensions", {"release/extension.yml": ">=1,<2", "README.md": ""}, True),
+    ("extensions", {r"release\extension.yml": ">=1,<2", "README.md": ""}, True),
+    ("extensions", {r"release\extension.yml": ">=1,<2", "release/extension.yml": ">=1,<2"}, False),
     ("extensions", {"fixtures/sample/extension.yml": ">=1,<2"}, False),
     ("workflows", {"release/workflow.yml": ">=1,<2", "extra/file.txt": ""}, False),
     ("presets", {"other/preset.yml": ">=1", "renamed/preset.yml": ">=1,<2"}, True),

@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Set
 from packaging import version as pkg_version
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
+from .._catalog_compatibility import catalog_install_source
 from .._download_security import safe_extract_archive
 from .._init_options import is_ai_skills_enabled, resolve_active_agent_for_registration
 from .._install_ignore import load_install_ignore
@@ -369,6 +370,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         force: bool = False,
         *,
         catalog_name: str | None = None,
+        catalog_release: dict[str, str] | None = None,
     ) -> PresetManifest:
         """Install preset from a local directory.
 
@@ -418,14 +420,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
 
         # Pre-register the preset so that composition resolution can see it
         # in the priority stack when resolving composed command content.
-        normalized_catalog_name = (
-            catalog_name.strip() if isinstance(catalog_name, str) else ""
-        )
-        source = (
-            {"kind": "catalog", "catalog": normalized_catalog_name}
-            if normalized_catalog_name
-            else "local"
-        )
+        source = catalog_install_source(catalog_name, catalog_release)
         self.registry.add(manifest.id, {
             "version": manifest.version,
             "source": source,
@@ -573,6 +568,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         force: bool = False,
         *,
         catalog_name: str | None = None,
+        catalog_release: dict[str, str] | None = None,
         expected_id: str | None = None,
         expected_version: str | None = None,
     ) -> PresetManifest:
@@ -645,6 +641,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                 priority,
                 force=force,
                 catalog_name=catalog_name,
+                catalog_release=catalog_release,
             )
 
     def install_from_zip(
@@ -655,6 +652,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         force: bool = False,
         *,
         catalog_name: str | None = None,
+        catalog_release: dict[str, str] | None = None,
         expected_id: str | None = None,
         expected_version: str | None = None,
     ) -> PresetManifest:
@@ -665,6 +663,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             priority,
             force=force,
             catalog_name=catalog_name,
+            catalog_release=catalog_release,
             expected_id=expected_id,
             expected_version=expected_version,
         )
