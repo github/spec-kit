@@ -78,6 +78,16 @@ class PinnedDirectory:
     path: Path
     _handle: int | None = field(default=None, repr=False)
     _identity: _WindowsFileIdentity | None = field(default=None, repr=False)
+    _created: os.stat_result | None = field(default=None, repr=False)
+
+    def _is_created_directory(self) -> bool:
+        """Whether the name still leads to the POSIX directory created, not a later one."""
+        if self._created is None:
+            return os.path.lexists(self.path)
+        try:
+            return os.path.samestat(self._created, os.lstat(self.path))
+        except OSError:
+            return False
 
     def __fspath__(self) -> str:
         return str(self.path)
@@ -98,7 +108,7 @@ class PinnedDirectory:
             if self._identity is not None:
                 self.release()
                 _windows_remove_directory_if_same(self.path, self._identity)
-            elif os.path.lexists(self.path):
+            elif self._is_created_directory():
                 os.rmdir(self.path)
         finally:
             self.release()
@@ -142,7 +152,9 @@ class PinnedDirectory:
                 # A directory rmtree could not open was made readable above; a
                 # second pass removes what the first had to leave. On Windows
                 # the pin keeps ``root`` itself, which ``remove`` then takes.
-                if os.path.lexists(root):
+                # Only the directory created is retried: once it is gone, a
+                # directory another process puts at the name is not ours.
+                if self._is_created_directory():
                     shutil.rmtree(root, onerror=writable_and_retry)
             except OSError:
                 pass
@@ -172,7 +184,10 @@ def _private_mkdtemp(prefix: str, *, hold: bool) -> PinnedDirectory:
             # return that spelling: a junction or link in the temp path could
             # be repointed later, while the canonical path cannot.
             handle, identity = created if created is not None else (None, None)
-            return PinnedDirectory(files.canonical_root / name, handle, identity)
+            path = files.canonical_root / name
+            return PinnedDirectory(
+                path, handle, identity, os.lstat(path) if identity is None else None
+            )
     raise FileExistsError(errno.EEXIST, "No usable temporary directory name found", str(parent))
 
 
@@ -191,34 +206,55 @@ def _trusted_temp_parent(parent: Path) -> Path:
     if os.name == "nt" or not hasattr(os, "geteuid"):
         return parent
     resolved = parent.resolve(strict=True)
-    for directory in (resolved, *resolved.parents):
-        subject = f"Refusing temp directory {resolved}: {directory}"
-        # Search-only, so a directory without read permission (mode 0300)
-        # opens; every check below reads this one descriptor.
-        try:
-            fd = os.open(directory, FileHelper._directory_flags())
-        except PermissionError:
-            if sys.platform == "darwin" or _has_search_only_open():
+    # Walk from the filesystem root down, each directory opened relative to the
+    # one before it, so every component checked is the child of one already
+    # trusted and a swap partway through cannot make the checks describe a
+    # different tree from the path returned.
+    chain = (*reversed(resolved.parents), resolved)
+    above: int | None = None
+    try:
+        for directory in chain:
+            subject = f"Refusing temp directory {resolved}: {directory}"
+            # Search-only, so a directory without read permission (mode 0300)
+            # opens; every check below reads this one descriptor.
+            try:
+                if above is None:
+                    fd = os.open(directory, FileHelper._directory_flags())
+                else:
+                    fd = os.open(directory.name, FileHelper._directory_flags(), dir_fd=above)
+            except PermissionError:
+                if sys.platform == "darwin" or _has_search_only_open():
+                    raise
+                # Without O_PATH or O_SEARCH the open needs read permission, which a
+                # search-only ancestor (a root-owned 0711 /home on such a BSD) withholds. Owner
+                # and mode are then read by path; no ACL is inspected off macOS, and the walk
+                # continues by path from here.
+                _require_unreplaceable_entries(None, subject, os.stat(directory))
+                if above is not None:
+                    os.close(above)
+                    above = None
+                continue
+            try:
+                _require_unreplaceable_entries(fd, subject)
+                if (
+                    directory == resolved
+                    and sys.platform == "darwin"
+                    and _has_inherited_allow_entry(fd)
+                ):
+                    raise PermissionError(
+                        errno.EACCES,
+                        f"Refusing temp directory {resolved}: its ACL has allow entries, "
+                        "which can let others replace entries in it",
+                    )
+            except BaseException:
+                os.close(fd)
                 raise
-            # Without O_PATH or O_SEARCH the open needs read permission, which a
-            # search-only ancestor (a root-owned 0711 /home on such a BSD) withholds. Owner
-            # and mode are then read by path; no ACL is inspected off macOS.
-            _require_unreplaceable_entries(None, subject, os.stat(directory))
-            continue
-        try:
-            _require_unreplaceable_entries(fd, subject)
-            if (
-                directory == resolved
-                and sys.platform == "darwin"
-                and _has_inherited_allow_entry(fd)
-            ):
-                raise PermissionError(
-                    errno.EACCES,
-                    f"Refusing temp directory {resolved}: its ACL has allow entries, "
-                    "which can let others replace entries in it",
-                )
-        finally:
-            os.close(fd)
+            if above is not None:
+                os.close(above)
+            above = fd
+    finally:
+        if above is not None:
+            os.close(above)
     return resolved
 
 

@@ -739,6 +739,40 @@ def test_pinned_private_mkdtemp_remove_tree_removes_read_only_entries(tmp_path, 
     assert not any(tmp_path.iterdir())
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX directory names")
+def test_pinned_remove_tree_leaves_a_directory_created_at_the_vacated_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    pin = pinned_private_mkdtemp(prefix="speckit-test-")
+    real_rmtree = file_helper.shutil.rmtree
+
+    def rmtree_then_race(path, *args, **kwargs):
+        real_rmtree(path, *args, **kwargs)
+        pin.path.mkdir()
+        (pin.path / "unrelated").write_bytes(b"keep")
+
+    monkeypatch.setattr(file_helper.shutil, "rmtree", rmtree_then_race)
+    pin.remove_tree()
+    assert (pin.path / "unrelated").read_bytes() == b"keep"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX temp ancestors")
+def test_private_mkdtemp_checks_temp_ancestors_from_the_root_down(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    checked = []
+    real_check = file_helper._require_unreplaceable_entries
+
+    def record(fd, subject, info=None):
+        checked.append(subject.rsplit(": ", 1)[1])
+        return real_check(fd, subject, info)
+
+    monkeypatch.setattr(file_helper, "_require_unreplaceable_entries", record)
+    file_helper.private_mkdtemp(prefix="speckit-test-")
+    resolved = tmp_path.resolve()
+    assert checked[: len(resolved.parents) + 1] == [
+        str(p) for p in (*reversed(resolved.parents), resolved)
+    ]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows pins")
 def test_pinned_remove_tree_after_release_leaves_a_replacement(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
