@@ -889,6 +889,16 @@ _MDC_ROOT_KEY_CASES = [
         '---\n"<<": 1\nalwaysApply: true\n---\n',
         id="quoted-merge-key",
     ),
+    pytest.param(
+        "---\n?\n  description\n: Rules\n---\n\nUser notes\n",
+        "---\n?\n  description\n: Rules\nalwaysApply: true\n---\n",
+        id="explicit-key-missing",
+    ),
+    pytest.param(
+        "---\n  ?\n    description\n  : Rules\n---\n\nUser notes\n",
+        "---\n  ?\n    description\n  : Rules\n  alwaysApply: true\n---\n",
+        id="indented-explicit-key-missing",
+    ),
 ]
 
 _MDC_UNREPAIRABLE_WARNING = "agent-context: unable to set alwaysApply: true"
