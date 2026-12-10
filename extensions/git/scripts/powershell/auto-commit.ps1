@@ -84,6 +84,15 @@ if (-not $isRepo) {
     exit 0
 }
 
+# Drop a trailing YAML comment from a scalar value. A "#" inside a quoted value,
+# or not preceded by whitespace, is part of the value.
+function Remove-YamlComment {
+    param([string]$Value)
+    if ($Value -match '^("(?:[^"\\]|\\.)*"|''(?:[^'']|'''')*'')\s+#') { return $matches[1] }
+    if ($Value -match '^["'']') { return $Value }
+    return $Value -replace '(^|\s+)#.*$', ''
+}
+
 # Read per-command config from git-config.yml
 $configFile = Join-Path $repoRoot ".specify/extensions/git/git-config.yml"
 $enabled = $false
@@ -128,7 +137,7 @@ if (Test-Path -LiteralPath $configFile) {
         if ($inAutoCommit) {
             # Check default key
             if ($line -match '^\s+default:\s*(.+)$') {
-                $val = $matches[1].Trim().ToLower()
+                $val = (Remove-YamlComment $matches[1]).Trim().ToLower()
                 if ($val -eq 'true') { $defaultEnabled = $true }
             }
 
@@ -145,13 +154,13 @@ if (Test-Path -LiteralPath $configFile) {
                     $inEvent = $false
                     continue
                 }
-                if ($line -match '\s+enabled:\s*(.+)$') {
-                    $val = $matches[1].Trim().ToLower()
+                if ($line -match '^\s+enabled:\s*(.+)$') {
+                    $val = (Remove-YamlComment $matches[1]).Trim().ToLower()
                     if ($val -eq 'true') { $enabled = $true }
                     if ($val -eq 'false') { $enabled = $false }
                 }
-                if ($line -match '\s+message:\s*(.+)$') {
-                    $commitMsg = $matches[1].Trim() -replace '^["'']' -replace '["'']$'
+                if ($line -match '^\s+message:\s*(.+)$') {
+                    $commitMsg = (Remove-YamlComment $matches[1]).Trim() -replace '^["'']' -replace '["'']$'
                 }
             }
         }

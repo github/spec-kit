@@ -2,6 +2,82 @@
 
 <!-- insert new changelog below this comment -->
 
+## [1.5.0] - 2026-12-09
+
+### Changed
+
+- Clarify PowerShell support in installation guides (#5789)
+- feat: deprecate Windows PowerShell 5.1 support (#5788)
+- docs: clarify workflow resume coordination (#5787)
+- Add CodeNeter to the community integrations catalog (#5786)
+- Treat trailing-whitespace YAML opening delimiters as front matter in rep (#5779)
+- fix: require the feature spec before generating a checklist (#5785)
+- Update DocGuard — CDD Enforcement to v0.52.0 (#5784)
+- Update Checkwright extension to v0.77.0 (#5783)
+- Add EPIC Framework Spec Quality extension to community catalog (#5777)
+- Update Quality Gates (Enforcement Layer) extension to v0.7.1 (#5775)
+- Update Checkwright extension to v0.76.0 (#5774)
+- Update Checkwright extension to v0.75.0 (#5768)
+- docs: refresh In the news entries (#5767)
+- chore: clarify code review scope (#5766)
+- [preset] Update Cross-Platform Governance preset to v0.2.6 (#5761)
+- fix: abort plan setup when the staged template cannot be read (#5710)
+- Update Checkwright extension to v0.74.0 (#5760)
+- docs: clarify the project scope and exit status of specify check (#5739)
+- perf(scripts): skip the per-byte loop in bash json_escape when there is nothing to escape (#5430)
+- chore: release 1.4.9, begin 1.4.10.dev0 development (#5762)
+
+## [1.4.9] - 2026-12-08
+
+### Changed
+
+- docs: list the saved workflow definition (#5758)
+- fix(workflows): keep and/or boolean, point default values at the default filter (#5686)
+- Add 简体中文 preset to community catalog (#5756)
+- Update Spec Status extension to v0.6.1 (#5744)
+- Update Agent Parity Governance preset to v0.4.6 (#5755)
+- Update A11Y Governance preset to v0.4.7 (#5753)
+- Add Agent BDD extension to community catalog (#5752)
+- docs: add kwant to community friends (#5722)
+- docs: clarify workflow run JSON outcomes (#5748)
+- docs: use a bundled preset in the init example (#5747)
+- fix(git): ignore YAML comments in git-config.yml values (#5733)
+- docs: make project filesystem policy discoverable to coding agents (#5716)
+- Recognize section headings and frontmatter after a UTF-8 BOM (#5693)
+- docs: fix the dead Spec Kit docs link in the extension template README (#5713)
+- [preset] Update Model Routing Governance preset to v0.2.9 (#5745)
+- Update Checkwright extension to v0.73.0 (#5743)
+- Add Kodrudder extension to community catalog (#5736)
+- Add Spec Flow-Forward extension to community catalog (#5737)
+- [extension] Add Multirepo Workspace Orchestration extension to community catalog (#5639)
+- chore: release 1.4.8, begin 1.4.9.dev0 development (#5712)
+
+## [1.4.8] - 2026-12-04
+
+### Changed
+
+- chore(deps): bump the codeql-action group with 2 updates (#5698)
+- fix(workflows): do not coerce numeric strings when comparing against booleans (#5629)
+- Ignore HTML comment blocks during Markdown section replacement (#5683)
+- docs: add November 2026 newsletter (#5707)
+- Update Intake Authoring Governance preset to v0.3.14 (#5706)
+- Add Checkwright extension to community catalog (#5704)
+- fix(cli): preserve the exact self-upgrade dry-run command (#5675)
+- docs(assess): align decide's needs-clarification step with the assessment guide (#5329)
+- Update Secure Development Assurance Governance preset to v0.1.11 (#5690)
+- Update Spec Status extension to v0.6.0 (#5691)
+- Update DocGuard — CDD Enforcement to v0.51.0 (#5680)
+- docs: add environment variables reference (#5673)
+- Update Superpowers Implementation Bridge extension to v1.4.0 (#5671)
+- fix(workflows): support exponent literals and chained list indexing (#5624)
+- docs: add printable Spec Kit cheat sheet (#5672)
+- fix(presets): tolerate trailing whitespace on command frontmatter fences (#5660)
+- docs: align Chinese README with current process discovery (#5653)
+- test: match the broken workflow package namespace (#5652)
+- fix(junie): stop unrelated prose from suppressing the hook command note (#5602)
+- chore(deps): bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#5596)
+- chore: release 1.4.7, begin 1.4.8.dev0 development (#5670)
+
 ## [1.4.7] - 2026-12-02
 
 ### Changed

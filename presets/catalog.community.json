@@ -1,19 +1,19 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-03T00:00:00Z",
+  "updated_at": "2026-12-10T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/presets/catalog.community.json",
   "presets": {
     "a11y-governance": {
       "name": "A11Y Governance",
       "id": "a11y-governance",
-      "version": "0.4.6",
-      "description": "Adds accessibility (WCAG 2.2 AA), accessible text and JSON status parity, bilingual DE/EN delivery, CEFR-B2 readability, inclusive-content governance, didactic inline-code-comment review, and audit-ready Spec-Kit run evidence to Spec Kit.",
+      "version": "0.4.7",
+      "description": "Adds WCAG 2.2 AA governance, accessible text/JSON reviews, bilingual German/English delivery, CEFR B2 readability, and accessibility evidence templates to Spec Kit.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-a11y-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-a11y-governance/archive/refs/tags/v0.4.6.zip",
-      "sha256": "150cc5c1709d0bc6e9f682badb510922595cd784299ff3d9a9c17389919ec89f",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-a11y-governance/archive/refs/tags/v0.4.7.zip",
+      "sha256": "b36a394952cf78353febca1b86437f09a78ac582672ba4afb789a63428d1a631",
       "homepage": "https://github.com/hindermath/spec-kit-preset-a11y-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-a11y-governance/blob/v0.4.6/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-a11y-governance/blob/v0.4.7/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.0,<2.0.0"
@@ -30,19 +30,19 @@
         "inclusion"
       ],
       "created_at": "2026-04-27T00:00:00Z",
-      "updated_at": "2026-11-02T00:00:00Z"
+      "updated_at": "2026-12-07T00:00:00Z"
     },
     "agent-parity-governance": {
       "name": "Agent Parity Governance",
       "id": "agent-parity-governance",
-      "version": "0.4.5",
-      "description": "Adds shared-guidance and generated-command parity, fleet-completion evidence, secret-free runner metadata, and traceable Spec Kit evidence across declared AI-agent surfaces.",
+      "version": "0.4.6",
+      "description": "Adds shared guidance and command parity, repository-fleet evidence, secret-free status metadata, and agent-neutral model-routing guidance across declared AI-agent integrations.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-agent-parity-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-agent-parity-governance/archive/refs/tags/v0.4.5.zip",
-      "sha256": "2c730ad78a0dcc03893523e417c37f0be93754f888efd85739ab12001eb4eb11",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-agent-parity-governance/archive/refs/tags/v0.4.6.zip",
+      "sha256": "f0bda68dfea8c8c4eab23fa8157aa6a783b6950ed1f657f4e2d928558081773d",
       "homepage": "https://github.com/hindermath/spec-kit-preset-agent-parity-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-agent-parity-governance/blob/v0.4.5/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-agent-parity-governance/blob/v0.4.6/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.0,<2.0.0"
@@ -56,10 +56,10 @@
         "governance",
         "parity",
         "agent-guidance",
-        "multi-agent"
+        "model-routing"
       ],
       "created_at": "2026-04-27T00:00:00Z",
-      "updated_at": "2026-11-04T00:00:00Z"
+      "updated_at": "2026-12-07T00:00:00Z"
     },
     "agentstandards-gate": {
       "name": "Agentstandards Task Gate",
@@ -316,14 +316,14 @@
     "cross-platform-governance": {
       "name": "Cross-Platform Governance",
       "id": "cross-platform-governance",
-      "version": "0.2.5",
+      "version": "0.2.6",
       "description": "Adds Bash/PowerShell parity, read-only checks, scoped native-override review, Unix man-pages, bilingual help, Verb-Noun discipline, and traceable Spec Kit evidence to scripting projects.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-cross-platform-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-cross-platform-governance/archive/refs/tags/v0.2.5.zip",
-      "sha256": "eeb88517330858ceae706d35d79bb7ff04e7c37f1f17faf66159eb7e4d917cdc",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-cross-platform-governance/archive/refs/tags/v0.2.6.zip",
+      "sha256": "28ff71a029eee3da3034cf88a92e6d9eef1702373344b0067df45df9afc66dac",
       "homepage": "https://github.com/hindermath/spec-kit-preset-cross-platform-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-cross-platform-governance/blob/v0.2.5/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-cross-platform-governance/blob/v0.2.6/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.0,<2.0.0"
@@ -340,7 +340,7 @@
         "man-page"
       ],
       "created_at": "2026-04-27T00:00:00Z",
-      "updated_at": "2026-11-02T00:00:00Z"
+      "updated_at": "2026-12-08T00:00:00Z"
     },
     "db-standards": {
       "name": "Database Standards",
@@ -464,44 +464,43 @@
     "intake-authoring-governance": {
       "name": "Intake Authoring Governance",
       "id": "intake-authoring-governance",
-      "version": "0.3.12",
+      "version": "0.3.14",
       "description": "Governs traceable intake CRUD, language-aware requirements collections, bounded public HTTPS sources, and explicitly approved single or series authoring.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance/archive/refs/tags/v0.3.12.zip",
-      "sha256": "109aaa5f2014209695ef9ee3aa4529dfd8be6ea107f077249242ccf5a951bb81",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance/archive/refs/tags/v0.3.14.zip",
+      "sha256": "b70b73e6e096e2bb2e0ccfda63704938d4a9ec4ff815b134c8a892f302d5fc79",
       "homepage": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance/blob/v0.3.12/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-intake-authoring-governance/blob/v0.3.14/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.3,<2.0.0"
       },
       "provides": {
         "templates": 13,
-        "commands": 5,
-        "scripts": 9
+        "commands": 5
       },
       "tags": [
         "intake",
         "authoring",
         "requirements",
         "governance",
-        "provenance"
+        "spec-kit"
       ],
       "created_at": "2026-07-22T00:00:00Z",
-      "updated_at": "2026-11-10T00:00:00Z"
+      "updated_at": "2026-12-04T00:00:00Z"
     },
     "intake-review-governance": {
       "name": "Intake Review Governance",
       "id": "intake-review-governance",
-      "version": "0.2.8",
+      "version": "0.2.9",
       "description": "Reviews single, series, campaign, and language-aware requirements collections before Spec Kit execution.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-intake-review-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-intake-review-governance/archive/refs/tags/v0.2.8.zip",
-      "sha256": "ddc36c0608fcf4399d81e8a6dc8de7efc026536319b310827e9f57f7fc73acf2",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-intake-review-governance/archive/refs/tags/v0.2.9.zip",
+      "sha256": "eca4191109a84b2ed172e505f3a0fa499e23ab86a379c8f212c6dfd1b0c1fada",
       "homepage": "https://github.com/hindermath/spec-kit-preset-intake-review-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-intake-review-governance/blob/v0.2.8/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-intake-review-governance/blob/v0.2.9/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.3,<2.0.0"
@@ -515,11 +514,11 @@
         "intake",
         "review",
         "governance",
-        "quality-gate",
-        "campaign"
+        "requirements",
+        "quality"
       ],
       "created_at": "2026-07-21T00:00:00Z",
-      "updated_at": "2026-11-11T00:00:00Z"
+      "updated_at": "2026-12-10T00:00:00Z"
     },
     "intake-sequencing-governance": {
       "name": "Intake Sequencing Governance",
@@ -673,32 +672,31 @@
     "model-routing-governance": {
       "name": "Model Routing Governance",
       "id": "model-routing-governance",
-      "version": "0.2.8",
+      "version": "0.2.9",
       "description": "Discovers harness-local models and maps provider-neutral Spec Kit roles to validated local runner profiles without storing credentials or machine-specific availability in Git.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-model-routing-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-model-routing-governance/archive/refs/tags/v0.2.8.zip",
-      "sha256": "8decfabfd2f59f3ddfa44e8e4744adafa3d04acda508c85dcfd4501d1b1489fb",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-model-routing-governance/archive/refs/tags/v0.2.9.zip",
+      "sha256": "c604067ece8e3473db442151f1e466da4475899aeaa65f20f4bd83164852ef11",
       "homepage": "https://github.com/hindermath/spec-kit-preset-model-routing-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-model-routing-governance/blob/v0.2.8/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-model-routing-governance/blob/v0.2.9/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.3,<2.0.0"
       },
       "provides": {
         "templates": 4,
-        "commands": 2,
-        "scripts": 6
+        "commands": 2
       },
       "tags": [
         "model-routing",
         "agents",
         "governance",
         "provider-neutral",
-        "cross-platform"
+        "spec-kit"
       ],
       "created_at": "2026-08-10T00:00:00Z",
-      "updated_at": "2026-11-09T00:00:00Z"
+      "updated_at": "2026-12-07T00:00:00Z"
     },
     "multi-repo-branching": {
       "name": "Multi-Repo Branching",
@@ -1273,6 +1271,34 @@
       ],
       "created_at": "2026-05-27T00:00:00Z",
       "updated_at": "2026-06-30T00:00:00Z"
+    },
+    "zh-cn": {
+      "name": "简体中文",
+      "id": "zh-cn",
+      "version": "0.0.4",
+      "description": "Localizes Spec Kit templates and workflow output to Simplified Chinese while preserving machine-readable identifiers and workflow formats.",
+      "author": "lin52025iq",
+      "repository": "https://github.com/lin52025iq/spec-kit-preset-zh-cn",
+      "download_url": "https://github.com/lin52025iq/spec-kit-preset-zh-cn/releases/download/v0.0.4/latest.zip",
+      "sha256": "57d2139de23ad16768b42e465ff696aeccb0a2420f8a64cd6334442f460575d4",
+      "homepage": "https://github.com/lin52025iq/spec-kit-preset-zh-cn",
+      "documentation": "https://github.com/lin52025iq/spec-kit-preset-zh-cn/blob/abd53c14d57d26906d354b31ff268aefefef9541/README.md",
+      "license": "MIT",
+      "requires": {
+        "speckit_version": ">=1.4.6,<2.0.0"
+      },
+      "provides": {
+        "templates": 5,
+        "commands": 9
+      },
+      "tags": [
+        "localization",
+        "chinese",
+        "zh-cn",
+        "i18n"
+      ],
+      "created_at": "2026-12-07T00:00:00Z",
+      "updated_at": "2026-12-07T00:00:00Z"
     }
   }
 }

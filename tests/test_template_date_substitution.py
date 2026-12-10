@@ -1,4 +1,4 @@
-"""Regression tests for mechanical [DATE] substitution (#4335)."""
+"""Regression tests for spec and plan template metadata (#4335)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import pytest
 
 from tests.conftest import requires_bash
 from tests.parity_helpers import (
-    HAS_POWERSHELL,
     PROJECT_ROOT,
     bash_cmd,
     install_scripts,
@@ -20,6 +19,7 @@ from tests.parity_helpers import (
     run,
     write_feature_json,
 )
+from tests.powershell_helpers import HAS_PWSH
 
 SPEC_TEMPLATE = PROJECT_ROOT / "templates" / "spec-template.md"
 PLAN_TEMPLATE = PROJECT_ROOT / "templates" / "plan-template.md"
@@ -28,7 +28,7 @@ PORTS = [
     pytest.param("bash", marks=requires_bash),
     pytest.param(
         "powershell",
-        marks=pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available"),
+        marks=pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available"),
     ),
     pytest.param("python"),
 ]
@@ -99,11 +99,16 @@ def _setup_create_repo(tmp_path: Path, template_bytes: bytes | None) -> Path:
     return repo
 
 
-def _setup_plan_repo(tmp_path: Path, template_bytes: bytes | None) -> tuple[Path, Path]:
+def _setup_plan_repo(
+    tmp_path: Path,
+    template_bytes: bytes | None,
+    *,
+    feature_directory: str = "specs/001-my-feature",
+) -> tuple[Path, Path]:
     repo = make_repo(tmp_path)
     install_scripts(repo, "setup-plan")
-    write_feature_json(repo, "specs/001-my-feature")
-    feature_dir = repo / "specs" / "001-my-feature"
+    write_feature_json(repo, feature_directory)
+    feature_dir = repo / feature_directory
     feature_dir.mkdir(parents=True)
     templates = repo / ".specify" / "templates"
     templates.mkdir(parents=True, exist_ok=True)
@@ -280,7 +285,28 @@ def test_setup_plan_substitutes_stock_plan_template_date(
     rendered = raw.decode("utf-8")
     assert "[DATE]" not in rendered
     assert any(f"**Date**: {day}" in rendered for day in (before, after))
-    assert "**Input**: Feature specification from `/specs/[###-feature-name]/spec.md`" in rendered
+
+
+@pytest.mark.parametrize("port", PORTS)
+@pytest.mark.parametrize(
+    "feature_directory",
+    ["specs/001-my-feature", "docs/features/001-my-feature"],
+    ids=["default-directory", "custom-directory"],
+)
+def test_setup_plan_links_to_sibling_spec(
+    tmp_path: Path, port: str, feature_directory: str
+) -> None:
+    repo, feature_dir = _setup_plan_repo(
+        tmp_path, PLAN_TEMPLATE.read_bytes(), feature_directory=feature_directory
+    )
+    (feature_dir / "spec.md").write_text("# Feature specification\n", encoding="utf-8")
+
+    result = run(_setup_plan_cmd(repo, port), repo)
+
+    assert result.returncode == 0, result.stderr
+    rendered = (feature_dir / "plan.md").read_text(encoding="utf-8")
+    assert "**Spec**: [spec.md](./spec.md)" in rendered
+    assert "/specs/[###-feature-name]/spec.md" not in rendered
 
 
 @pytest.mark.parametrize("port", PORTS)
