@@ -417,9 +417,15 @@ class TestExtensionCatalogRemoveCLI:
             "catalogs": [{"name": "legacy", "url": "   "}],
         }
 
-    @pytest.mark.parametrize("field", ["name", "url"])
+    @pytest.mark.parametrize(
+        ("field", "target"),
+        [
+            ("name", "team"),
+            ("url", "does-not-exist"),
+        ],
+    )
     def test_remove_rejects_collection_valued_fields_without_expanding_yaml_aliases(
-        self, tmp_path, field
+        self, tmp_path, field, target
     ):
         """Collection-valued names/URLs (including YAML alias bombs) are rejected before str()."""
         project = self._make_project(tmp_path)
@@ -435,12 +441,77 @@ class TestExtensionCatalogRemoveCLI:
         original = ("\n".join(alias_lines + entry_lines) + "\n").encode("utf-8")
         config_path.write_bytes(original)
 
-        result = self._invoke(["extension", "catalog", "remove", "team"], project)
+        result = self._invoke(["extension", "catalog", "remove", target], project)
 
         assert result.exit_code == 1, result.output
         assert config_path.read_bytes() == original
         output = _normalize_cli_output(result.output)
         assert f"Invalid catalog entry at index 0: '{field}' must be a scalar value, got list" in output
+        assert "Removed catalog" not in output
+
+    def test_remove_deletes_unique_exact_name_row_with_malformed_url_without_stringifying(
+        self, tmp_path
+    ):
+        """A uniquely named row with a collection-valued URL can be deleted by exact name."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        alias_lines = ["aliases:", "  a0: &a0 [x, x]"]
+        for i in range(1, 22):
+            alias_lines.append(f"  a{i}: &a{i} [*a{i - 1}, *a{i - 1}]")
+        alias_lines.extend(["catalogs:", "  - name: broken", "    url: *a21"])
+        config_path.write_text("\n".join(alias_lines) + "\n", encoding="utf-8")
+
+        removed_bomb = self._invoke(["extension", "catalog", "remove", "broken"], project)
+        assert removed_bomb.exit_code == 0, removed_bomb.output
+        assert not config_path.exists()
+        assert "Removed catalog 'broken'" in _normalize_cli_output(removed_bomb.output)
+
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        {"name": "team", "url": ["https://bad.example.com"]},
+                        {"name": " team ", "url": "https://example.com/padded.json"},
+                    ]
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+        removed_exact = self._invoke(["extension", "catalog", "remove", "team"], project)
+        assert removed_exact.exit_code == 0, removed_exact.output
+        assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["catalogs"] == [
+            {"name": " team ", "url": "https://example.com/padded.json"}
+        ]
+
+    @pytest.mark.parametrize(
+        ("entries", "target"),
+        [
+            ([{"name": " broken ", "url": ["https://bad.example.com"]}], "broken"),
+            (
+                [
+                    {"name": "broken", "url": ["https://bad-1.example.com"]},
+                    {"name": "broken", "url": ["https://bad-2.example.com"]},
+                ],
+                "broken",
+            ),
+        ],
+    )
+    def test_remove_rejects_malformed_url_when_not_uniquely_matched_by_exact_name(
+        self, tmp_path, entries, target
+    ):
+        """Padded-only or duplicate exact-name rows with malformed URLs remain rejected."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump({"catalogs": entries}, sort_keys=False).encode("utf-8")
+        config_path.write_bytes(original)
+
+        result = self._invoke(["extension", "catalog", "remove", target], project)
+
+        assert result.exit_code == 1, result.output
+        assert config_path.read_bytes() == original
+        output = _normalize_cli_output(result.output)
+        assert "Invalid catalog entry at index 0: 'url' must be a scalar value, got list" in output
         assert "Removed catalog" not in output
 
     def test_remove_prefers_exact_raw_name_over_padded_collision(self, tmp_path):

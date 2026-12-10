@@ -80,25 +80,43 @@ def catalog_add(
         _commands.console.print(f"[red]Error:[/red] {_escape_markup(str(error))}")
         raise typer.Exit(1)
 
-    for existing, existing_display_name in zip(catalogs, existing_names):
-        if isinstance(existing, dict) and existing_display_name == name:
-            if all(
-                existing.get(field) == entry[field]
-                for field in (
-                    "url",
-                    "priority",
-                    "install_allowed",
-                    "description",
-                )
-            ):
-                return
-            _commands.console.print(
-                f"[yellow]Warning:[/yellow] A catalog named '{safe_name}' already exists."
+    matched_existing = next(
+        (
+            existing
+            for existing, existing_display_name in zip(catalogs, existing_names)
+            if isinstance(existing, dict)
+            and existing_display_name == name
+            and existing.get("name") == name
+        ),
+        None,
+    )
+    if matched_existing is None:
+        matched_existing = next(
+            (
+                existing
+                for existing, existing_display_name in zip(catalogs, existing_names)
+                if isinstance(existing, dict) and existing_display_name == name
+            ),
+            None,
+        )
+    if matched_existing is not None:
+        if all(
+            matched_existing.get(field) == entry[field]
+            for field in (
+                "url",
+                "priority",
+                "install_allowed",
+                "description",
             )
-            _commands.console.print(
-                "Use 'specify extension catalog remove' first, or choose a different name."
-            )
-            raise typer.Exit(1)
+        ):
+            return
+        _commands.console.print(
+            f"[yellow]Warning:[/yellow] A catalog named '{safe_name}' already exists."
+        )
+        _commands.console.print(
+            "Use 'specify extension catalog remove' first, or choose a different name."
+        )
+        raise typer.Exit(1)
 
     catalogs.append(entry)
 

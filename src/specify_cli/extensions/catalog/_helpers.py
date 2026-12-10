@@ -19,6 +19,7 @@ class CatalogEntryName:
     display_name: str
     is_listed: bool
     collection_name_error: ValueError | None = None
+    collection_url_error: ValueError | None = None
 
 
 def load_catalog_command_config(project_root: Path, config_path: Path) -> dict:
@@ -49,21 +50,6 @@ def load_catalog_command_config(project_root: Path, config_path: Path) -> dict:
     return config
 
 
-def _scalar_catalog_field(
-    entry: dict, field: str, index: int, *, default: object = None
-) -> str:
-    """Return a stripped scalar catalog field without stringifying collections."""
-    value = entry.get(field, default)
-    if value is None and default is None:
-        return ""
-    if isinstance(value, _COLLECTION_TYPES):
-        raise ValueError(
-            f"Invalid catalog entry at index {index}: '{field}' must be a scalar "
-            f"value, got {type(value).__name__}"
-        )
-    return str(value).strip()
-
-
 def inspect_catalog_entries(catalogs: list) -> list[CatalogEntryName]:
     """Inspect catalog entries to compute display names and listing status.
 
@@ -78,9 +64,38 @@ def inspect_catalog_entries(catalogs: list) -> list[CatalogEntryName]:
         if not isinstance(entry, dict):
             inspected.append(CatalogEntryName(display_name="", is_listed=False))
             continue
-        url = _scalar_catalog_field(entry, "url", index, default="")
+        raw_url = entry.get("url", "")
         raw_name = entry.get("name")
         is_collection_name = isinstance(raw_name, _COLLECTION_TYPES)
+        if isinstance(raw_url, _COLLECTION_TYPES):
+            url_err = ValueError(
+                f"Invalid catalog entry at index {index}: 'url' must be a scalar "
+                f"value, got {type(raw_url).__name__}"
+            )
+            name_err = (
+                ValueError(
+                    f"Invalid catalog entry at index {index}: 'name' must be a "
+                    f"scalar value, got {type(raw_name).__name__}"
+                )
+                if is_collection_name
+                else None
+            )
+            display_name = (
+                ""
+                if is_collection_name or raw_name is None
+                else str(raw_name).strip()
+            )
+            inspected.append(
+                CatalogEntryName(
+                    display_name=display_name,
+                    is_listed=False,
+                    collection_name_error=name_err,
+                    collection_url_error=url_err,
+                )
+            )
+            continue
+
+        url = str(raw_url).strip()
         if not url:
             display_name = (
                 ""
@@ -133,6 +148,8 @@ def displayed_catalog_names(catalogs: list, *, usable_only: bool = False) -> lis
     """
     names: list[str] = []
     for info in inspect_catalog_entries(catalogs):
+        if info.collection_url_error is not None:
+            raise info.collection_url_error
         if not info.is_listed:
             names.append("" if usable_only else info.display_name)
             continue

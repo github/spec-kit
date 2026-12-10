@@ -388,3 +388,59 @@ class TestExtensionCatalogAddIntegrationCLI:
                 "description": "",
             },
         ]
+
+    @pytest.mark.parametrize("padded_first", [False, True])
+    def test_catalog_add_prefers_exact_stored_name_over_padded_collision_in_either_order(
+        self, tmp_path, padded_first
+    ):
+        """Re-adding identical `team` is a no-op regardless of whether ` team ` appears first."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        exact_entry = {
+            "name": "team",
+            "url": "https://example.com/team.json",
+            "priority": 10,
+            "install_allowed": False,
+            "description": "",
+        }
+        padded_entry = {
+            "name": " team ",
+            "url": "https://example.com/padded.json",
+            "priority": 10,
+            "install_allowed": False,
+            "description": "",
+        }
+        entries = [padded_entry, exact_entry] if padded_first else [exact_entry, padded_entry]
+        original = yaml.safe_dump({"catalogs": entries}, sort_keys=False).encode("utf-8")
+        config_path.write_bytes(original)
+
+        identical = self._invoke(
+            [
+                "extension",
+                "catalog",
+                "add",
+                "https://example.com/team.json",
+                "--name",
+                "team",
+            ],
+            project,
+        )
+        assert identical.exit_code == 0, identical.output
+        assert config_path.read_bytes() == original
+
+        conflict = self._invoke(
+            [
+                "extension",
+                "catalog",
+                "add",
+                "https://example.com/other.json",
+                "--name",
+                "team",
+            ],
+            project,
+        )
+        assert conflict.exit_code == 1, conflict.output
+        assert config_path.read_bytes() == original
+        assert "A catalog named 'team' already exists." in _normalize_cli_output(
+            conflict.output
+        )
