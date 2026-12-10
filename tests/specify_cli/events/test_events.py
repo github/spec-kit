@@ -4644,11 +4644,129 @@ class TestInstallWarnsOnFormatHookInterpreter:
             "version = 3.14.0\n",
             encoding="utf-8",
         )
-        paths = _venv_site_packages(candidate)
+        paths = _venv_site_packages(candidate, tmp_path)
         assert paths == [
             tmp_path / ".venv" / "Lib" / "site-packages",
             Path("C:\\Python311") / "Lib" / "site-packages",
         ]
+
+    def test_venv_probe_linked_venv_dir_is_not_trusted(self, tmp_path, monkeypatch):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Copilot review on #5714: the venv helpers treated .venv as a
+        # trusted root with symlinks enabled, so a linked .venv (or a
+        # linked pyvenv.cfg) was read through, bypassing the project
+        # symlink policy. A venv reached only through a link must not
+        # count: the check reads project-relative paths under the
+        # project policy instead. The interpreter must not be executed.
+        real_venv = tmp_path / "elsewhere-venv"
+        version = _sys.version_info
+        (real_venv / "bin").mkdir(parents=True)
+        candidate = real_venv / "bin" / "python"
+        candidate.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(candidate, 0o755)
+        (real_venv / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        site_packages = (
+            real_venv
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        site_packages.mkdir(parents=True)
+        (site_packages / "__editable__.specify_cli-1.0.pth").write_text(
+            "import __editable___specify_cli_1_0_finder\n", encoding="utf-8"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+        os.symlink(real_venv, tmp_path / ".venv")
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_linked_pyvenv_cfg_is_not_trusted(self, tmp_path, monkeypatch):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # A linked pyvenv.cfg must not be read through either: the
+        # config is project policy, not venv-controlled content. The
+        # link target sits inside the venv so the old code follows it
+        # (an outside target already fails the root-containment walk).
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        real_cfg = tmp_path / ".venv" / "real.cfg"
+        real_cfg.write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        cfg = tmp_path / ".venv" / "pyvenv.cfg"
+        cfg.unlink()
+        os.symlink("real.cfg", cfg)
+        (site_packages / "__editable__.specify_cli-1.0.pth").write_text(
+            "import __editable___specify_cli_1_0_finder\n", encoding="utf-8"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_linked_editable_marker_is_not_counted(
+        self, tmp_path, monkeypatch
+    ):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # A symlinked editable marker must not count: the marker check
+        # reads the venv's own files, not links pointing elsewhere.
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        real_marker = site_packages / "real-marker.pth"
+        real_marker.write_text(
+            "import __editable___specify_cli_1_0_finder\n", encoding="utf-8"
+        )
+        os.symlink(
+            "real-marker.pth", site_packages / "__editable__.specify_cli-1.0.pth"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
 
     def test_venv_probe_editable_marker_without_candidate_is_not_counted(
         self, tmp_path, monkeypatch

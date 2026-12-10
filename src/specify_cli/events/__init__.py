@@ -1286,23 +1286,31 @@ def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
     return True
 
 
-def _venv_site_packages(candidate: Path) -> list[Path]:
+def _venv_site_packages(candidate: Path, project_root: Path) -> list[Path]:
     """Return a venv interpreter's site-packages dirs without executing it.
 
-    Reads ``.venv/pyvenv.cfg`` through FileHelper (``version``, ``home``,
+    Reads ``.venv/pyvenv.cfg`` project-relative through a deny-mode
+    FileHelper rooted at *project_root* (``version``, ``home``,
     ``include-system-site-packages``) and derives the layout: POSIX venvs
     use ``lib/pythonX.Y/site-packages``, Windows venvs use
     ``Lib/site-packages``. A venv that shares the base interpreter's
     packages also contributes the base site-packages. A missing or
     unreadable config, or an unknown layout, yields no paths, so the
-    caller treats the venv as unverifiable instead of executing it.
+    caller treats the venv as unverifiable instead of executing it. The
+    config is read under the project symlink policy, not through a
+    helper rooted at the venv with symlinks enabled: a linked ``.venv``
+    directory or a linked ``pyvenv.cfg`` is unverifiable, so the caller
+    warns instead of trusting config the venv controls.
     """
     from ..file_helper import FileHelper, FileHelperError
 
     venv_root = candidate.parent.parent
+    if not venv_root.is_relative_to(project_root):
+        return []
+    venv_rel = venv_root.relative_to(project_root)
     try:
-        with FileHelper(venv_root, allow_symlinks=True) as files:
-            config = files.read_text("pyvenv.cfg")
+        with FileHelper(project_root) as files:
+            config = files.read_text(venv_rel / "pyvenv.cfg")
     except (OSError, FileHelperError, UnicodeDecodeError):
         return []
     version = ""
@@ -1330,8 +1338,8 @@ def _venv_site_packages(candidate: Path) -> list[Path]:
     else:
         # Unknown version: enumerate lib/python*/site-packages.
         try:
-            with FileHelper(venv_root, allow_symlinks=True) as files:
-                lib = files.iterdir("lib")
+            with FileHelper(project_root) as files:
+                lib = files.iterdir(venv_rel / "lib")
         except (OSError, FileHelperError):
             lib = ()
         for entry in lib:
@@ -1369,12 +1377,13 @@ def _venv_has_editable_specify_cli(site_packages: Path) -> bool:
     distribution's marker (``__editable__.other_specify_cli_tool-...``)
     or a lone finder module with no ``.pth`` does not prove this
     distribution is installed. A missing or unreadable directory
-    simply counts as no marker.
+    simply counts as no marker. Contained links are denied, so a
+    linked marker file does not count either.
     """
     from ..file_helper import FileHelper, FileHelperError
 
     try:
-        with FileHelper(site_packages, allow_symlinks=True) as files:
+        with FileHelper(site_packages) as files:
             entries = files.iterdir(
                 ".",
                 select=lambda name: (
@@ -1393,12 +1402,13 @@ def _venv_site_packages_have_specify_cli(site_packages: Path) -> bool:
     ``specify_cli`` package directory (or single-file module) in
     site-packages, so importability is verifiable without executing the
     venv interpreter. A missing or unreadable directory counts as no
-    package.
+    package. Contained links are denied, so a linked package does not
+    count either.
     """
     from ..file_helper import FileHelper, FileHelperError
 
     try:
-        with FileHelper(site_packages, allow_symlinks=True) as files:
+        with FileHelper(site_packages) as files:
             return files.file_exists(
                 "specify_cli/__init__.py"
             ) or files.file_exists("specify_cli.py")
@@ -1434,7 +1444,7 @@ def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
         project_root / ".venv" / "bin" / "python",
         project_root / ".venv" / "Scripts" / "python.exe",
     ):
-        site_packages = _venv_site_packages(candidate)
+        site_packages = _venv_site_packages(candidate, project_root)
         # A missing or unrunnable candidate is skipped without executing
         # anything: its markers must not count, and there is no
         # interpreter to verify.
