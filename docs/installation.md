@@ -2,12 +2,13 @@
 
 ## Prerequisites
 
-- **Linux/macOS** (or Windows; PowerShell scripts now supported without WSL)
+- Linux, macOS, or Windows
 - A [supported AI coding agent](integrations/index.md#choose-an-integration).
   See your integration's page for its installation requirements, or use
   [`none`](integrations/none.md) for agent-neutral scaffolding.
 - [uv](https://docs.astral.sh/uv/) for package management (recommended) or [pipx](https://pipx.pypa.io/) for persistent installation
 - [Python 3.11+](https://www.python.org/downloads/)
+- [PowerShell 7+](#installing-powershell-7-or-later) when running the PowerShell (`ps`) scripts (the default script type on Windows)
 - [Git](https://git-scm.com/downloads) *(optional — required only when the git extension is enabled)*
 
 ## Installation
@@ -107,21 +108,19 @@ specify init <project_name> --script py
 
 #### Installing PowerShell 7 or later
 
-Windows PowerShell 5.1 (`powershell.exe`) remains supported but is deprecated.
-Starting with the next minor release, PowerShell 7 or later (`pwsh`) will be
-required to run Spec Kit's PowerShell scripts. To prepare, install
-[PowerShell 7 or later](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows)
-if `pwsh` is not available. On Windows, one option is:
+Spec Kit's PowerShell scripts require PowerShell 7 or later (`pwsh`). If `pwsh`
+is not available, follow [Microsoft's installation instructions](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell).
+On Windows, one option is:
 
 ```powershell
 winget install --id Microsoft.PowerShell --source winget
 ```
 
 Open a new shell and run `pwsh --version` to confirm the installation.
-PowerShell 7 installs alongside Windows PowerShell 5.1. To run Spec Kit's
-PowerShell scripts in PowerShell 7 or later, use `pwsh` instead of
-`powershell.exe`. No project migration is needed, but update any local or CI
-commands that explicitly invoke `powershell.exe` for these scripts.
+No project migration is needed, but update any local or CI commands that
+explicitly invoke `powershell.exe` for these scripts to use `pwsh` instead.
+If you cannot install PowerShell, select `--script py` when initializing your
+project.
 
 ### CI and AI Agent Harnesses
 

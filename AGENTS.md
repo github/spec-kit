@@ -54,12 +54,11 @@ before-and-after regression evidence.
 ## PowerShell Compatibility
 
 All PowerShell scripts in the repository and all generated PowerShell
-functionality MUST target Windows PowerShell 5.1, the version included with
-Windows. When adding or changing PowerShell code, use only syntax, cmdlets,
-parameters, and .NET APIs available in Windows PowerShell 5.1. Account for
-encoding and other runtime differences, preserve the required behavioral
-parity with Bash and Python implementations, and provide Windows PowerShell
-5.1 validation evidence for behavioral changes.
+functionality MUST support PowerShell 7 and later. Use syntax, cmdlets,
+parameters, and .NET APIs available at that minimum. Preserve behavioral parity
+with Bash and Python, and follow the
+[contributor testing guidance](CONTRIBUTING.md#testing-deterministic-behavior)
+for PowerShell validation evidence.
 
 ## Branches and Agent Contributions
 

@@ -72,6 +72,8 @@ community source code before installing or running it.
 
 You need Python 3.11+, [uv](https://github.github.io/spec-kit/install/uv.html),
 and a supported AI coding agent on Linux, macOS, or Windows.
+The PowerShell scripts, the default on Windows, require
+[PowerShell 7+](https://github.github.io/spec-kit/installation.html#installing-powershell-7-or-later).
 
 Run these commands in your terminal to install Spec Kit and create a project.
 This example uses GitHub Copilot.
