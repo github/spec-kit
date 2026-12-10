@@ -747,6 +747,10 @@ _MDC_NESTED_ALIASES = "l0: &l0 [x, x]\n" + "".join(
     f"l{i}: &l{i} [*l{i - 1}, *l{i - 1}]\n" for i in range(1, 40)
 )
 
+_MDC_NESTED_MERGES = "m0: &m0 {x: 1}\n" + "".join(
+    f"m{i}: &m{i} {{<<: [*m{i - 1}, *m{i - 1}]}}\n" for i in range(1, 40)
+)
+
 _MDC_ROOT_KEY_CASES = [
     pytest.param(
         _MDC_INDENTED_TRUE_ONLY,
@@ -880,6 +884,11 @@ _MDC_ROOT_KEY_CASES = [
         "---\na: .nan\nalwaysApply: true\n---\n",
         id="nan-value",
     ),
+    pytest.param(
+        '---\n"<<": 1\nalwaysApply: false\n---\n\nUser notes\n',
+        '---\n"<<": 1\nalwaysApply: true\n---\n',
+        id="quoted-merge-key",
+    ),
 ]
 
 _MDC_UNREPAIRABLE_WARNING = "agent-context: unable to set alwaysApply: true"
@@ -926,6 +935,26 @@ _MDC_UNREPAIRABLE_CASES = [
     pytest.param(
         "---\na: " + ":".join(["1"] * 200) + ".5\nalwaysApply: false\n---\n",
         id="float-overflow",
+    ),
+    pytest.param(
+        "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: false\n---\n",
+        id="merge-key",
+    ),
+    pytest.param(
+        "---\n<<: {alwaysApply: false}\ndescription: Rules\n---\n",
+        id="root-merge-key",
+    ),
+    pytest.param(
+        "---\nbase: &b {x: 1}\n? !!merge x\n: *b\nalwaysApply: false\n---\n",
+        id="explicit-merge-tag",
+    ),
+    pytest.param(
+        "---\n" + _MDC_NESTED_MERGES + "alwaysApply: false\n---\n",
+        id="nested-merge-keys",
+    ),
+    pytest.param(
+        "---\nb: &b {x: 1}\na: [{<<: *b}]\nalwaysApply: false\n---\n",
+        id="merge-key-in-sequence",
     ),
 ]
 
