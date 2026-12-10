@@ -166,6 +166,35 @@ function Test-IsSubPath {
         $pathFull.StartsWith($rootFull + [System.IO.Path]::DirectorySeparatorChar, $comparison)
 }
 
+function Find-MarkerLine {
+    <#
+        Locate a standalone marker line, ignoring marker strings quoted in
+        prose. A marker counts only when it is the entire line apart from
+        surrounding whitespace. Returns Start/End offsets covering the line
+        and its trailing newline, or $null when not found.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Content,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Marker,
+        [int]$StartIndex = 0
+    )
+
+    if (-not $Marker.Trim() -or $StartIndex -gt $Content.Length) {
+        return $null
+    }
+    $pattern = '(?m)^[ \t]*' + [regex]::Escape($Marker.Trim()) + '[ \t]*\r?$'
+    $regex = [System.Text.RegularExpressions.Regex]::new($pattern)
+    $match = $regex.Match($Content, $StartIndex)
+    if (-not $match.Success) {
+        return $null
+    }
+    $lineEnd = $match.Index + $match.Length
+    if ($lineEnd -lt $Content.Length -and $Content[$lineEnd] -eq "`n") {
+        $lineEnd++
+    }
+    return [pscustomobject]@{ Start = $match.Index; End = $lineEnd }
+}
+
 $ErrorActionPreference = 'Stop'
 $DefaultStart = '<!-- SPECKIT START -->'
 $DefaultEnd   = '<!-- SPECKIT END -->'
@@ -476,21 +505,18 @@ foreach ($ContextFile in $ContextFiles) {
             $content = [System.Text.Encoding]::UTF8.GetString($rawBytes)
         }
 
-        $s = $content.IndexOf($MarkerStart)
-        $e = if ($s -ge 0) { $content.IndexOf($MarkerEnd, $s) } else { $content.IndexOf($MarkerEnd) }
+        # Multiline regex anchors recognize LF boundaries, not lone CRs.
+        $content = $content.Replace("`r`n", "`n").Replace("`r", "`n")
+        $startMatch = Find-MarkerLine -Content $content -Marker $MarkerStart
+        $endSearchStart = if ($startMatch) { $startMatch.End } else { 0 }
+        $endMatch = Find-MarkerLine -Content $content -Marker $MarkerEnd -StartIndex $endSearchStart
 
-        if ($s -ge 0 -and $e -ge 0 -and $e -gt $s) {
-            $endOfMarker = $e + $MarkerEnd.Length
-            if ($endOfMarker -lt $content.Length -and $content[$endOfMarker] -eq "`r") { $endOfMarker++ }
-            if ($endOfMarker -lt $content.Length -and $content[$endOfMarker] -eq "`n") { $endOfMarker++ }
-            $newContent = $content.Substring(0, $s) + $Section + $content.Substring($endOfMarker)
-        } elseif ($s -ge 0) {
-            $newContent = $content.Substring(0, $s) + $Section
-        } elseif ($e -ge 0) {
-            $endOfMarker = $e + $MarkerEnd.Length
-            if ($endOfMarker -lt $content.Length -and $content[$endOfMarker] -eq "`r") { $endOfMarker++ }
-            if ($endOfMarker -lt $content.Length -and $content[$endOfMarker] -eq "`n") { $endOfMarker++ }
-            $newContent = $Section + $content.Substring($endOfMarker)
+        if ($startMatch -and $endMatch -and $endMatch.Start -gt $startMatch.Start) {
+            $newContent = $content.Substring(0, $startMatch.Start) + $Section + $content.Substring($endMatch.End)
+        } elseif ($startMatch) {
+            $newContent = $content.Substring(0, $startMatch.Start) + $Section
+        } elseif ($endMatch) {
+            $newContent = $Section + $content.Substring($endMatch.End)
         } else {
             if ($content -and -not $content.EndsWith("`n")) { $content += "`n" }
             if ($content) { $newContent = $content + "`n" + $Section } else { $newContent = $Section }

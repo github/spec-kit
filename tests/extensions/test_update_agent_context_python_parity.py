@@ -29,6 +29,7 @@ from tests.extensions.test_extension_agent_context import (
     BASH,
     EXT_DIR,
     POWERSHELL,
+    WINDOWS_POWERSHELL,
     _bash_posix_path,
     _bundled_script_env,
 )
@@ -65,10 +66,12 @@ def run_python(project_root: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-def run_powershell(project_root: Path, *args: str) -> subprocess.CompletedProcess:
+def run_powershell(
+    project_root: Path, *args: str, powershell: str | None = POWERSHELL
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            POWERSHELL,
+            powershell,
             "-NoProfile",
             "-ExecutionPolicy",
             "Bypass",
@@ -181,6 +184,134 @@ def test_python_replaces_existing_section_matching_bash(tmp_path: Path) -> None:
     assert "stale section" not in content
     assert content.startswith("# My project\n")
     assert "Trailing prose stays." in content
+
+
+PROSE_MARKER_CASES = [
+    (
+        "# Project\n\n"
+        "Do not hand-edit the `<!-- SPECKIT START -->` ... "
+        "`<!-- SPECKIT END -->` managed block.\n\n"
+        "## User notes\n\nKeep me.\n\n"
+        "<!-- SPECKIT START -->\nstale managed content\n<!-- SPECKIT END -->\n\n"
+        "Tail prose.\n",
+        ["Do not hand-edit the", "## User notes", "Keep me.", "Tail prose."],
+        ["stale managed content"],
+    ),
+    (
+        "# Project\n\n"
+        "Do not hand-edit the `<!-- SPECKIT START -->` managed block.\n\n"
+        "## User notes\n\nKeep me.\n\n"
+        "<!-- SPECKIT START -->\nstale managed content\n<!-- SPECKIT END -->\n",
+        ["Do not hand-edit the", "## User notes", "Keep me."],
+        ["stale managed content"],
+    ),
+    (
+        "# Project\n\n"
+        "Do not hand-edit the `<!-- SPECKIT START -->` managed block.\n",
+        [
+            "# Project",
+            "Do not hand-edit the",
+            "`<!-- SPECKIT START -->` managed block.",
+        ],
+        [],
+    ),
+    (
+        "# Project\n\nThe `<!-- SPECKIT END -->` marker ends the block.\n",
+        ["# Project", "The `<!-- SPECKIT END -->` marker ends the block."],
+        [],
+    ),
+]
+PROSE_MARKER_IDS = [
+    "prose-both-markers",
+    "prose-start-marker-only",
+    "no-block-prose-start-marker",
+    "no-block-prose-end-marker",
+]
+
+
+def _standalone_marker_count(content: str, marker: str) -> int:
+    return sum(1 for line in content.splitlines() if line.strip() == marker)
+
+
+def _assert_prose_preserved(
+    content: str, preserved: list[str], removed: list[str]
+) -> None:
+    for expected in preserved:
+        assert expected in content
+    for stale in removed:
+        assert stale not in content
+    assert _standalone_marker_count(content, "<!-- SPECKIT START -->") == 1
+    assert _standalone_marker_count(content, "<!-- SPECKIT END -->") == 1
+
+
+@pytest.mark.parametrize(
+    "existing, preserved, removed",
+    PROSE_MARKER_CASES,
+    ids=PROSE_MARKER_IDS,
+)
+def test_python_ignores_marker_strings_in_prose(
+    tmp_path: Path, existing: str, preserved: list[str], removed: list[str]
+) -> None:
+    repo = make_project(tmp_path / "proj", context_file="AGENTS.md")
+    add_plan(repo)
+    (repo / "AGENTS.md").write_text(existing, encoding="utf-8")
+
+    py = run_python(repo)
+
+    assert py.returncode == 0, py.stderr
+    content = (repo / "AGENTS.md").read_text(encoding="utf-8")
+    _assert_prose_preserved(content, preserved, removed)
+
+
+@requires_posix_bash
+@pytest.mark.parametrize(
+    "existing, preserved, removed",
+    PROSE_MARKER_CASES,
+    ids=PROSE_MARKER_IDS,
+)
+def test_marker_strings_in_prose_parity_with_bash(
+    tmp_path: Path, existing: str, preserved: list[str], removed: list[str]
+) -> None:
+    repo_a, repo_b = twin_projects(tmp_path, context_file="AGENTS.md")
+    for repo in (repo_a, repo_b):
+        add_plan(repo)
+        (repo / "AGENTS.md").write_text(existing, encoding="utf-8")
+
+    bash = run_bash(repo_a)
+    py = run_python(repo_b)
+
+    assert_parity(bash, py, repo_a, repo_b)
+    assert (repo_a / "AGENTS.md").read_bytes() == (repo_b / "AGENTS.md").read_bytes()
+    _assert_prose_preserved(
+        (repo_a / "AGENTS.md").read_text(encoding="utf-8"), preserved, removed
+    )
+
+
+@pytest.mark.skipif(not WINDOWS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize(
+    "existing, preserved, removed",
+    PROSE_MARKER_CASES,
+    ids=PROSE_MARKER_IDS,
+)
+def test_marker_strings_in_prose_parity_with_powershell(
+    tmp_path: Path, existing: str, preserved: list[str], removed: list[str], newline: str
+) -> None:
+    repo_a = make_project(tmp_path / "proj-ps", context_file="AGENTS.md")
+    repo_b = make_project(tmp_path / "proj-py", context_file="AGENTS.md")
+    for repo in (repo_a, repo_b):
+        add_plan(repo)
+        (repo / "AGENTS.md").write_bytes(existing.replace("\n", newline).encode("utf-8"))
+
+    # Exercise Windows PowerShell 5.1 on Windows even when pwsh is present.
+    ps = run_powershell(repo_a, powershell=WINDOWS_POWERSHELL)
+    py = run_python(repo_b)
+
+    assert ps.returncode == py.returncode == 0, ps.stderr + py.stderr
+    assert (repo_a / "AGENTS.md").read_bytes() == (repo_b / "AGENTS.md").read_bytes()
+    _assert_prose_preserved(
+        (repo_a / "AGENTS.md").read_text(encoding="utf-8"), preserved, removed
+    )
 
 
 @requires_posix_bash
