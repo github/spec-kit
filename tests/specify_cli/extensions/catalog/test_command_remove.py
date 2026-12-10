@@ -104,17 +104,21 @@ class TestExtensionCatalogRemoveCLI:
         assert "Invalid catalog entry at index 1: expected a mapping, got str" in output
         assert "Removed catalog" not in output
 
-    @pytest.mark.parametrize("url", [["private-value"], {"key": "private-value"}, {"private-value"}])
-    def test_remove_rejects_collection_url_without_changing_config(self, tmp_path, url):
+    @pytest.mark.parametrize(("field", "label"), [("url", "URL"), ("name", "name")])
+    @pytest.mark.parametrize("value", [["private-value"], {"key": "private-value"}, {"private-value"}])
+    def test_remove_rejects_collection_field_without_changing_config(self, tmp_path, field, label, value):
         project = self._make_project(tmp_path)
         config = project / ".specify" / "extension-catalogs.yml"
-        original = yaml.safe_dump({"catalogs": [{"name": "team", "url": url}]}).encode("utf-8")
+        target = {"name": "team", "url": "https://example.com/team.json"}
+        other = {"name": "extra", "url": "https://example.com/extra.json"}
+        other[field] = value
+        original = yaml.safe_dump({"catalogs": [target, other]}).encode("utf-8")
         config.write_bytes(original)
 
         result = self._invoke(["extension", "catalog", "remove", "team"], project)
 
         assert result.exit_code == 1, result.output
-        assert "Invalid catalog entry at index 0: expected a scalar URL" in _normalize_cli_output(result.output)
+        assert f"Invalid catalog entry at index 1: expected a scalar {label}" in _normalize_cli_output(result.output)
         assert "private-value" not in result.output
         assert config.read_bytes() == original
 
