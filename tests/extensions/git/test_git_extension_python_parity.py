@@ -17,10 +17,8 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import requires_bash
-from tests.parity_helpers import WINDOWS_POWERSHELL, collation_range_locale
 from tests.extensions.git.test_git_extension import (
     _GIT_ENV,
-    HAS_PWSH,
     _add_prompt_probe_remote,
     _init_git,
     _probe_log,
@@ -29,6 +27,8 @@ from tests.extensions.git.test_git_extension import (
     _setup_project,
     _write_config,
 )
+from tests.parity_helpers import collation_range_locale
+from tests.powershell_helpers import HAS_PWSH
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 EXT_PY = PROJECT_ROOT / "extensions" / "git" / "scripts" / "python"
@@ -954,8 +954,7 @@ def _run_variant(variant: str, script: str, cwd: Path, *args: str) -> subprocess
         return _run_bash(f"{script}.sh", cwd, *args)
     if variant == "python":
         return _run_py(script, cwd, *args)
-    exe = "pwsh" if variant == "pwsh" else WINDOWS_POWERSHELL
-    return _run_pwsh(f"{script}.ps1", cwd, *args, exe=exe)
+    return _run_pwsh(f"{script}.ps1", cwd, *args)
 
 
 @pytest.mark.parametrize(
@@ -966,10 +965,7 @@ def _run_variant(variant: str, script: str, cwd: Path, *args: str) -> subprocess
             "pwsh", marks=pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
         ),
         pytest.param(
-            "windows-powershell-5.1",
-            marks=pytest.mark.skipif(
-                not WINDOWS_POWERSHELL, reason="Windows PowerShell 5.1 not available"
-            ),
+            "pwsh-crlf", marks=pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
         ),
         "python",
     ],
@@ -987,8 +983,12 @@ class TestGitConfigYamlComments:
             check=True,
         ).stdout.strip()
 
+    @staticmethod
+    def _write_yaml(variant: str, project: Path, config: str) -> None:
+        _write_config(project, config, newline="\r\n" if variant == "pwsh-crlf" else "\n")
+
     def _auto_commit(self, variant: str, project: Path, config: str) -> str:
-        _write_config(project, f"auto_commit:\n{config}")
+        self._write_yaml(variant, project, f"auto_commit:\n{config}")
         (project / "change.txt").write_text("dirty\n", encoding="utf-8")
         result = _run_variant(variant, "auto-commit", project, "after_specify")
         assert result.returncode == 0, result.stdout + result.stderr
@@ -1082,7 +1082,7 @@ class TestGitConfigYamlComments:
         self, tmp_path: Path, variant: str, value: str, expected: str | None
     ):
         project = _setup_py_project(tmp_path, git=False)
-        _write_config(project, f"init_commit_message: {value}\n")
+        self._write_yaml(variant, project, f"init_commit_message: {value}\n")
         result = _run_variant(variant, "initialize-repo", project)
         assert result.returncode == 0, result.stdout + result.stderr
         assert self._subject(project) == (expected or "[Spec Kit] Initial commit")

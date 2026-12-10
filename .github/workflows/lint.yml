@@ -199,8 +199,10 @@ jobs:
       # Keep live per-platform resolution separate from the deterministic
       # committed snapshot used by push, pull request, and manual runs.
       - name: Compile scheduled audit requirements
+        shell: pwsh
         run: |
           uv pip compile pyproject.toml --extra test --python-version "${{ matrix.python-version }}" --upgrade --generate-hashes --quiet --output-file "${{ runner.temp }}/spec-kit-audit-requirements.txt"
 
       - name: Run pip-audit (scheduled live resolution)
+        shell: pwsh
         run: uvx --from pip-audit==2.10.0 pip-audit --disable-pip --require-hashes -r "${{ runner.temp }}/spec-kit-audit-requirements.txt" --progress-spinner off

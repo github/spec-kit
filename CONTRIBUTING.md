@@ -236,12 +236,16 @@ core scripts, extensions, presets, and tooling; workflow step types; and
 execution wiring such as script selection, workflow shell steps, and CI `run:`
 steps. Existing tests count when they cover the changed behavior.
 
-Behavioral changes to repository-maintained or generated PowerShell
+Behavioral changes to shipped or generated PowerShell
 functionality must include evidence from Windows PowerShell 5.1 or reproducible
-evidence that demonstrates 5.1 compatibility. All PowerShell scripts in the
-repository and all generated PowerShell functionality MUST target Windows
+evidence that demonstrates 5.1 compatibility. Shipped PowerShell scripts and
+generated PowerShell functionality MUST target Windows
 PowerShell 5.1. Check syntax, cmdlet and parameter availability, .NET Framework
 APIs, encoding, and process/runtime behavior against that target.
+
+The repository test suite and CI run PowerShell tests only on PowerShell 7+
+(`pwsh`). This test-host requirement does not change support for shipped or
+generated scripts in the current release.
 
 Bug fixes also need a regression test that fails before the fix and passes
 afterward. If a baseline or an execution path cannot be tested automatically,
@@ -286,6 +290,11 @@ On Windows PowerShell:
 
 On macOS, use `LC_ALL=en_US.UTF-8 .venv/bin/python -m pytest tests -q`
 so Bash Unicode handling uses a UTF-8 locale.
+
+Install PowerShell 7+ and put `pwsh` on `PATH` to exercise the PowerShell
+cases. Without `pwsh`, those cases are skipped locally. Set
+`SPECKIT_TEST_REQUIRE_PWSH=1` (as CI does) to fail instead of skipping when
+`pwsh` is missing. An installed host older than 7 fails the version check.
 
 Explicit environment paths prevent tests from importing another checkout's
 editable install. Start with the affected test files; run the full suite when
