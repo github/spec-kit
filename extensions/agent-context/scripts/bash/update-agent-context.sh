@@ -480,14 +480,30 @@ def ensure_mdc_frontmatter(content):
     for start, end, text in sorted(edits, reverse=True):
         new_text = new_text[:start] + text + new_text[end:]
 
+    def same(a, b, seen):
+        if a is b or (id(a), id(b)) in seen:
+            return True
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, dict):
+            seen.add((id(a), id(b)))
+            return a.keys() == b.keys() and all(same(a[k], b[k], seen) for k in a)
+        if isinstance(a, (list, tuple)):
+            seen.add((id(a), id(b)))
+            return len(a) == len(b) and all(same(x, y, seen) for x, y in zip(a, b))
+        return a == b
+
     try:
         before = yaml.safe_load(fm_text + newline) or {}
         after = yaml.safe_load(new_text + newline)
         repaired = (
             isinstance(after, dict)
             and after.get("alwaysApply") is True
-            and {k: v for k, v in after.items() if k != "alwaysApply"}
-            == {k: v for k, v in before.items() if k != "alwaysApply"}
+            and same(
+                {k: v for k, v in after.items() if k != "alwaysApply"},
+                {k: v for k, v in before.items() if k != "alwaysApply"},
+                set(),
+            )
         )
     except Exception:
         repaired = False

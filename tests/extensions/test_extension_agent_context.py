@@ -743,6 +743,10 @@ _MDC_INDENTED_AND_TOP_LEVEL_FALSE_REPAIRED = (
     "---\ndescription: |\n  Disabled example:\n    alwaysApply: false\n"
     "alwaysApply: true\n---\n"
 )
+_MDC_NESTED_ALIASES = "l0: &l0 [x, x]\n" + "".join(
+    f"l{i}: &l{i} [*l{i - 1}, *l{i - 1}]\n" for i in range(1, 40)
+)
+
 _MDC_ROOT_KEY_CASES = [
     pytest.param(
         _MDC_INDENTED_TRUE_ONLY,
@@ -861,6 +865,21 @@ _MDC_ROOT_KEY_CASES = [
         "---\nenabled: &flag false\nalwaysApply: true\nother: *flag\n---\n",
         id="alias-shared-false",
     ),
+    pytest.param(
+        "---\n" + _MDC_NESTED_ALIASES + "alwaysApply: false\n---\n\nUser notes\n",
+        "---\n" + _MDC_NESTED_ALIASES + "alwaysApply: true\n---\n",
+        id="nested-aliases",
+    ),
+    pytest.param(
+        "---\na: &a [*a]\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\na: &a [*a]\nalwaysApply: true\n---\n",
+        id="recursive-alias",
+    ),
+    pytest.param(
+        "---\na: .nan\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\na: .nan\nalwaysApply: true\n---\n",
+        id="nan-value",
+    ),
 ]
 
 _MDC_UNREPAIRABLE_WARNING = "agent-context: unable to set alwaysApply: true"
@@ -886,9 +905,6 @@ _MDC_UNREPAIRABLE_CASES = [
     pytest.param(
         "---\nf: &f false\n&k alwaysApply: *f\n*k : *f\nalwaysApply: false\n---\n",
         id="alias-key",
-    ),
-    pytest.param(
-        "---\na: &a [*a]\nalwaysApply: false\n---\n", id="recursive-alias"
     ),
     pytest.param("---\na: !!int abc\nalwaysApply: false\n---\n", id="invalid-int-tag"),
     pytest.param(
