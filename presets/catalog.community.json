@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-08T00:00:00Z",
+  "updated_at": "2026-12-10T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/presets/catalog.community.json",
   "presets": {
     "a11y-governance": {
@@ -493,14 +493,14 @@
     "intake-review-governance": {
       "name": "Intake Review Governance",
       "id": "intake-review-governance",
-      "version": "0.2.8",
+      "version": "0.2.9",
       "description": "Reviews single, series, campaign, and language-aware requirements collections before Spec Kit execution.",
       "author": "Thorsten Hindermann",
       "repository": "https://github.com/hindermath/spec-kit-preset-intake-review-governance",
-      "download_url": "https://github.com/hindermath/spec-kit-preset-intake-review-governance/archive/refs/tags/v0.2.8.zip",
-      "sha256": "ddc36c0608fcf4399d81e8a6dc8de7efc026536319b310827e9f57f7fc73acf2",
+      "download_url": "https://github.com/hindermath/spec-kit-preset-intake-review-governance/archive/refs/tags/v0.2.9.zip",
+      "sha256": "eca4191109a84b2ed172e505f3a0fa499e23ab86a379c8f212c6dfd1b0c1fada",
       "homepage": "https://github.com/hindermath/spec-kit-preset-intake-review-governance",
-      "documentation": "https://github.com/hindermath/spec-kit-preset-intake-review-governance/blob/v0.2.8/README.md",
+      "documentation": "https://github.com/hindermath/spec-kit-preset-intake-review-governance/blob/v0.2.9/README.md",
       "license": "MIT",
       "requires": {
         "speckit_version": ">=0.8.3"
@@ -514,11 +514,11 @@
         "intake",
         "review",
         "governance",
-        "quality-gate",
-        "campaign"
+        "requirements",
+        "quality"
       ],
       "created_at": "2026-07-21T00:00:00Z",
-      "updated_at": "2026-11-11T00:00:00Z"
+      "updated_at": "2026-12-10T00:00:00Z"
     },
     "intake-sequencing-governance": {
       "name": "Intake Sequencing Governance",
