@@ -1272,7 +1272,15 @@ class TestJunieIntegration(MarkdownIntegrationTests):
             "[Run]({}\n)",
             "[Run](\n{})",
             '[Run](\n{}\n "title")',
+            '[Run]({}\n "title"\n)',
+            '[Run](\n{}\n "title"\n)',
+            '[Run](\n{}\n "line 1\n line 2"\n)',
+            "[Run]({}\n 'line 1\n line 2'\n)",
+            "[Run]({}\n (line 1\n line 2)\n)",
+            '[Run]({} "line 1\n line 2"\n)',
+            '[Run]({}\n "line \\"1\\"\n line 2"\n)',
             "> - [Run](\n>   {}\n>   )",
+            '> - [Run](\n>   {}\n>   "line 1\n>   line 2"\n>   )',
             "[run]:\n  {}",
             "> [run]:\n>   {}",
             "1. [run]:\n   {}",
@@ -1300,6 +1308,36 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         assert hyphenate_command_refs(
             '[Run speckit.plan](\n <scripts/my speckit.git.commit.sh> "Use speckit.plan"\n)'
         ) == '[Run speckit-plan](\n <scripts/my speckit.git.commit.sh> "Use speckit-plan"\n)'
+
+    @pytest.mark.parametrize("title", ['"', "'", "("])
+    def test_multiline_markdown_title_rewrites_prose(self, title):
+        closer = ")" if title == "(" else title
+        text = (
+            "[Run speckit.plan](\n<scripts/my speckit.git.commit.sh>\n"
+            f" {title}Use speckit.plan\n then speckit.plan{closer}\n)\nRun speckit.plan"
+        )
+        assert hyphenate_command_refs(text) == text.replace("speckit.plan", "speckit-plan")
+
+    @pytest.mark.parametrize(
+        "tail",
+        [
+            '\n "unclosed\nRun speckit.plan',
+            '\n "title"\nRun speckit.plan',
+            '\n "title"\n\n)\nRun speckit.plan',
+            '\n "line 1\n\n line 2"\n)\nRun speckit.plan',
+            '\n "unclosed )\nRun speckit.plan',
+        ],
+    )
+    def test_invalid_multiline_markdown_title_does_not_preserve_destination(self, tail):
+        text = "[Run](<scripts/my speckit.git.commit.sh>" + tail
+        assert hyphenate_command_refs(text) == text.replace(
+            "speckit.git.commit.sh", "speckit-git-commit-sh"
+        ).replace("speckit.plan", "speckit-plan")
+
+    def test_long_multiline_markdown_title(self):
+        text = '[Run](<scripts/my speckit.git.commit.sh>\n "' + "line speckit.plan\n" * 1000
+        text += 'end"\n)\nRun speckit.plan'
+        assert hyphenate_command_refs(text) == text.replace("speckit.plan", "speckit-plan")
 
     @pytest.mark.parametrize(
         ("source_id", "extension_id", "expected_script_dir"),

@@ -7,7 +7,7 @@ from ..manifest import IntegrationManifest
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 # Note injected into hook sections so Junie maps dot-notation command
 # names (from extensions.yml) to the hyphenated slash commands it uses.
@@ -253,14 +253,65 @@ def _has_ref_link_prefix(line: str) -> bool:
     return False
 
 
+_MARKDOWN_CONTINUATION_PREFIX = re.compile(r"[ \t]*(?:>[ \t]*)*")
+
+
+class _MarkdownLinkContinuation(NamedTuple):
+    """Valid ways for a following nonblank line to finish an inline link."""
+
+    closes_link: bool = False
+    closes_destination: bool = False
+    closes_titles: frozenset[str] = frozenset()
+
+
+def _markdown_title_closes(
+    line: str, start: int, opener: str, following: _MarkdownLinkContinuation
+) -> bool:
+    """Check a title suffix using the already-scanned following lines."""
+    closer = ")" if opener == "(" else opener
+    n = len(line)
+    while start < n:
+        ch = line[start]
+        if ch == "\\":
+            start += 2
+            continue
+        if ch == closer:
+            start += 1
+            while start < n and line[start] in " \t":
+                start += 1
+            return line.startswith(")", start) or (
+                (start == n or line[start] in "\r\n") and following.closes_link
+            )
+        if opener == "(" and ch == "(":
+            return False
+        start += 1
+    return opener in following.closes_titles
+
+
+def _markdown_link_continuation(
+    line: str, following: _MarkdownLinkContinuation
+) -> _MarkdownLinkContinuation:
+    start = _MARKDOWN_CONTINUATION_PREFIX.match(line).end()
+    # Blank lines end the paragraph and cannot occur inside a link title.
+    if start == len(line) or line[start] in "\r\n":
+        return _MarkdownLinkContinuation()
+    closes_link = line[start] == ")"
+    closes_destination = closes_link or (
+        line[start] in "\"'(" and _markdown_title_closes(line, start + 1, line[start], following)
+    )
+    closes_titles = frozenset(
+        opener for opener in "\"'(" if _markdown_title_closes(line, start, opener, following)
+    )
+    return _MarkdownLinkContinuation(closes_link, closes_destination, closes_titles)
+
+
 def _find_markdown_angle_link_dest_end(
     line: str,
     lt_idx: int,
-    last_rparen: int,
     has_ref_prefix: bool,
     *,
     continuation: str = "",
-    closes_next_line: bool = False,
+    following: _MarkdownLinkContinuation = _MarkdownLinkContinuation(),
 ) -> int:
     """Return closing ``>`` index for a Markdown ``<...>`` directory path destination, else ``-1``."""
     n = len(line)
@@ -306,9 +357,11 @@ def _find_markdown_angle_link_dest_end(
     while tail < n and line[tail] in " \t":
         tail += 1
     if is_inline:
-        if tail < n and (line[tail] == ")" or (line[tail] in "\"'(" and tail < last_rparen)):
-            return j
-        if closes_next_line and (tail == n or line[tail] in "\r\n\"'("):
+        if tail == n or line[tail] in "\r\n":
+            return j if following.closes_destination else -1
+        if line[tail] == ")" or (
+            line[tail] in "\"'(" and _markdown_title_closes(line, tail + 1, line[tail], following)
+        ):
             return j
         return -1
     if tail == n or line[tail] in "\r\n\"'(":
@@ -316,11 +369,12 @@ def _find_markdown_angle_link_dest_end(
     return -1
 
 
-_MARKDOWN_CONTINUATION_PREFIX = re.compile(r"[ \t]*(?:>[ \t]*)*")
-
-
-def _hyphenate_line(line: str, previous_line: str = "", next_line: str = "") -> str:
-    """Normalize dotted refs on one line using adjacent Markdown destination context."""
+def _hyphenate_line(
+    line: str,
+    previous_line: str = "",
+    following: _MarkdownLinkContinuation = _MarkdownLinkContinuation(),
+) -> str:
+    """Normalize dotted refs on one line using Markdown destination context."""
     if "speckit." not in line:
         return line
 
@@ -340,11 +394,9 @@ def _hyphenate_line(line: str, previous_line: str = "", next_line: str = "") -> 
     last_closed_bracket_has_prefix = False
     last_env_var_end = -1
     last_closed_escaped_space_end = -1
-    last_rparen = -2
     ref_link_prefix: bool | None = None
     continued_angle = -1
     continuation = ""
-    closes_next_line = False
     if "<" in line:
         # List continuations use indentation, while blockquotes may repeat `>`.
         start = _MARKDOWN_CONTINUATION_PREFIX.match(line).end()
@@ -357,11 +409,6 @@ def _hyphenate_line(line: str, previous_line: str = "", next_line: str = "") -> 
             ):
                 continued_angle = start
                 continuation = previous[-1]
-        next_start = _MARKDOWN_CONTINUATION_PREFIX.match(next_line).end()
-        closes_next_line = next_line.startswith(")", next_start) or (
-            next_line.startswith(('"', "'", "("), next_start)
-            and next_line.rfind(")") > next_start
-        )
 
     def emit_replacement(start: int, end: int, replacement: str) -> None:
         nonlocal out, last_emitted
@@ -376,17 +423,14 @@ def _hyphenate_line(line: str, previous_line: str = "", next_line: str = "") -> 
         ch = line[i]
 
         if ch == "<":
-            if last_rparen == -2:
-                last_rparen = line.rfind(")")
             if ref_link_prefix is None:
                 ref_link_prefix = _has_ref_link_prefix(line)
             angle_end = _find_markdown_angle_link_dest_end(
                 line,
                 i,
-                last_rparen,
                 ref_link_prefix,
                 continuation=continuation if i == continued_angle else "",
-                closes_next_line=closes_next_line,
+                following=following,
             )
             if angle_end >= 0:
                 last_sep = -1
@@ -559,7 +603,7 @@ def _hyphenate_line(line: str, previous_line: str = "", next_line: str = "") -> 
 def hyphenate_command_refs(text: str) -> str:
     """Hyphenate dotted ``speckit.*`` command references in *text*.
 
-    Streams line-by-line with bounded adjacent-line context for Markdown links.
+    Scans lines backwards with bounded state for multiline Markdown link titles.
     Explicit path syntax (tokens directly adjacent to ``/`` or ``\\``, including Windows drive
     roots, ``%VAR%`` directories, dotted ancestor directories, bracketed
     directory components, shell paths with ``\\ `` escaped spaces, and
@@ -570,37 +614,18 @@ def hyphenate_command_refs(text: str) -> str:
     if "speckit." not in text:
         return text
 
-    n = len(text)
-    pos = 0
-    out: list[str] | None = None
-    last_emitted = 0
-    previous_line = ""
-
-    while pos < n:
-        nl = text.find("\n", pos)
-        line_end = n if nl < 0 else nl + 1
-        line = text[pos:line_end]
-        if "speckit." in line:
-            next_line = ""
-            if "<" in line:
-                next_nl = text.find("\n", line_end)
-                next_line = text[line_end:n if next_nl < 0 else next_nl + 1]
-            normalized = _hyphenate_line(line, previous_line, next_line)
-            if normalized != line:
-                if out is None:
-                    out = []
-                if pos > last_emitted:
-                    out.append(text[last_emitted:pos])
-                out.append(normalized)
-                last_emitted = line_end
-        previous_line = line
-        pos = line_end
-
-    if out is None:
-        return text
-    if last_emitted < n:
-        out.append(text[last_emitted:])
-    return "".join(out)
+    lines = text.split("\n")
+    following = _MarkdownLinkContinuation()
+    has_angles = "<" in text
+    for i in range(len(lines) - 1, -1, -1):
+        line = lines[i]
+        previous_line = lines[i - 1] if i else ""
+        lines[i] = _hyphenate_line(line, previous_line, following)
+        # Use the original line, not its rewritten title/prose, and carry only
+        # closure flags so even long or unclosed titles are scanned in O(N).
+        if has_angles:
+            following = _markdown_link_continuation(line, following)
+    return "\n".join(lines)
 
 
 def _hyphenate_frontmatter_refs(
