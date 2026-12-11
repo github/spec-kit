@@ -564,3 +564,84 @@ def test_symlink_to_traverse_only_target_still_prints_paths(
     payload = json.loads(result.stdout)
     assert _path(payload["FEATURE_DIR"]) == link
     assert ACCESS_ERROR_PREFIX not in result.stderr, result.stderr
+
+
+@requires_posix
+@pytest.mark.parametrize("port", [
+    pytest.param("bash", marks=requires_bash),
+    pytest.param("pwsh", marks=requires_pwsh),
+    pytest.param("python"),
+])
+def test_relative_target_through_intervening_symlink_still_prints_paths(
+    project: Path,
+    port: str,
+) -> None:
+    """A relative stored target whose ".." must be applied *through* an
+    intervening symlink still resolves (#5667).
+
+    The saved link targets "via/../001-real" and "specs/via" points at
+    "../other/deep", so the kernel's component-by-component resolution lands
+    on "other/001-real": ".." applies to where the symlink *went*, not to
+    where it *is written*. The PowerShell port used to lexically normalize
+    "via/../001-real" against the link's own directory before probing
+    ([IO.Path]::GetFullPath), collapsing it to "specs/001-real" - beside the
+    intervening symlink instead of through it - and rejected an existing
+    feature. bash (stat -L) and python (stat()) always resolved it; the pwsh
+    port now probes the original link path with Test-Path -PathType Container,
+    whose kernel-resolved existence machinery follows the whole chain with
+    nothing normalized lexically.
+    POSIX only: this pins POSIX kernel path-resolution semantics for ".."
+    after a symlink; Windows parts of its path layer normalize dot-dot
+    segments lexically instead, which is a pre-existing platform difference
+    outside this change (windows-powershell is likewise not in the matrix)."""
+    other = project / "other"
+    deep = other / "deep"
+    deep.mkdir(parents=True)
+    real = other / "001-real"
+    real.mkdir()
+    specs = project / "specs"
+    specs.mkdir()
+    try:
+        (specs / "via").symlink_to("../other/deep", target_is_directory=True)
+        link = specs / "001-via-link"
+        link.symlink_to("via/../001-real", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this platform cannot create a symlink here")
+    _point_at(project, "specs/001-via-link")
+
+    result = _paths_only(project, port)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    payload = json.loads(result.stdout)
+    assert _path(payload["FEATURE_DIR"]) == link
+    assert ACCESS_ERROR_PREFIX not in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("port", PORTS)
+def test_two_hop_dangling_chain_is_missing(project: Path, port: str) -> None:
+    """A two-hop dangling chain "outer -> inner -> missing-directory" is no
+    context (#5667).
+
+    The Windows PowerShell probe used to stop after the first hop: outer's
+    stored target "inner" is itself a readable link whose metadata probes
+    fine, so the chain stayed "present" and --paths-only printed a
+    nonexistent directory. The probe now follows the complete chain - hop by
+    hop through the stored targets on Windows, through the kernel's stat on
+    POSIX - and reports missing like bash and python do."""
+    specs = project / "specs"
+    specs.mkdir()
+    try:
+        inner = specs / "001-chain-inner"
+        inner.symlink_to("missing-directory", target_is_directory=True)
+        outer = specs / "001-chain-outer"
+        outer.symlink_to("001-chain-inner", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this platform cannot create a symlink here")
+    _point_at(project, "specs/001-chain-outer")
+
+    result = _paths_only(project, port)
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    assert MISSING_POINTER_ERROR in result.stderr, result.stderr
+    # The symptom: a FEATURE_DIR printed under the nonexistent chain target.
+    assert "FEATURE_DIR" not in result.stdout, result.stdout
