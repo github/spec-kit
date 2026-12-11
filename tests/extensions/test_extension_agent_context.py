@@ -899,6 +899,41 @@ _MDC_ROOT_KEY_CASES = [
         "---\n  ?\n    description\n  : Rules\n  alwaysApply: true\n---\n",
         id="indented-explicit-key-missing",
     ),
+    pytest.param(
+        "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: true\n---\n",
+        id="merge-key",
+    ),
+    pytest.param(
+        "---\nbase: &b {x: 1}\nrule:\n  <<: *b\n---\n\nUser notes\n",
+        "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: true\n---\n",
+        id="merge-key-missing",
+    ),
+    pytest.param(
+        "---\n<<: {alwaysApply: false}\ndescription: Rules\n---\n\nUser notes\n",
+        "---\n<<: {alwaysApply: false}\ndescription: Rules\nalwaysApply: true\n---\n",
+        id="root-merge-key",
+    ),
+    pytest.param(
+        "---\nbase: &b {x: 1}\n? !!merge x\n: *b\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\nbase: &b {x: 1}\n? !!merge x\n: *b\nalwaysApply: true\n---\n",
+        id="explicit-merge-tag",
+    ),
+    pytest.param(
+        "---\n" + _MDC_NESTED_MERGES + "alwaysApply: false\n---\n\nUser notes\n",
+        "---\n" + _MDC_NESTED_MERGES + "alwaysApply: true\n---\n",
+        id="nested-merge-keys",
+    ),
+    pytest.param(
+        "---\nb: &b {x: 1}\na: [{<<: *b}]\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\nb: &b {x: 1}\na: [{<<: *b}]\nalwaysApply: true\n---\n",
+        id="merge-key-in-sequence",
+    ),
+    pytest.param(
+        "---\nrule: {<<: 1}\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\nrule: {<<: 1}\nalwaysApply: true\n---\n",
+        id="merge-key-scalar-value",
+    ),
 ]
 
 _MDC_UNREPAIRABLE_WARNING = "agent-context: unable to set alwaysApply: true"
@@ -945,26 +980,6 @@ _MDC_UNREPAIRABLE_CASES = [
     pytest.param(
         "---\na: " + ":".join(["1"] * 200) + ".5\nalwaysApply: false\n---\n",
         id="float-overflow",
-    ),
-    pytest.param(
-        "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: false\n---\n",
-        id="merge-key",
-    ),
-    pytest.param(
-        "---\n<<: {alwaysApply: false}\ndescription: Rules\n---\n",
-        id="root-merge-key",
-    ),
-    pytest.param(
-        "---\nbase: &b {x: 1}\n? !!merge x\n: *b\nalwaysApply: false\n---\n",
-        id="explicit-merge-tag",
-    ),
-    pytest.param(
-        "---\n" + _MDC_NESTED_MERGES + "alwaysApply: false\n---\n",
-        id="nested-merge-keys",
-    ),
-    pytest.param(
-        "---\nb: &b {x: 1}\na: [{<<: *b}]\nalwaysApply: false\n---\n",
-        id="merge-key-in-sequence",
     ),
 ]
 

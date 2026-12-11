@@ -386,8 +386,9 @@ def ensure_mdc_frontmatter(content):
     ``alwaysApply: true``. Prepend it when missing. Otherwise parse the
     frontmatter with PyYAML and set the root ``alwaysApply`` key in place, so
     the rest of the frontmatter keeps its bytes. A frontmatter that PyYAML
-    cannot load as a mapping, holds a merge key, or whose repair it cannot
-    confirm, stays unchanged, with a warning on stderr.
+    cannot load as a mapping, or whose repair it cannot confirm, stays
+    unchanged, with a warning on stderr. The check reads a merge key (``<<``)
+    as a plain key and does not expand it.
     """
     import yaml
 
@@ -419,20 +420,6 @@ def ensure_mdc_frontmatter(content):
     except (yaml.YAMLError, RecursionError):
         print(warning, file=sys.stderr)
         return content
-
-    nodes, seen = [root], set()
-    while nodes:
-        node = nodes.pop()
-        if id(node) in seen:
-            continue
-        seen.add(id(node))
-        if isinstance(node, yaml.MappingNode):
-            if any(key.tag == "tag:yaml.org,2002:merge" for key, _ in node.value):
-                print(warning, file=sys.stderr)
-                return content
-            nodes.extend(child for pair in node.value for child in pair)
-        elif isinstance(node, yaml.SequenceNode):
-            nodes.extend(node.value)
 
     if root is None:
         if fm_text.strip():
@@ -510,9 +497,15 @@ def ensure_mdc_frontmatter(content):
             return len(a) == len(b) and all(same(x, y, seen) for x, y in zip(a, b))
         return a == b
 
+    class NoMergeLoader(yaml.SafeLoader):
+        def flatten_mapping(self, node):
+            for key, _ in node.value:
+                if key.tag in ("tag:yaml.org,2002:merge", "tag:yaml.org,2002:value"):
+                    key.tag = "tag:yaml.org,2002:str"
+
     try:
-        before = yaml.safe_load(fm_text + newline) or {}
-        after = yaml.safe_load(new_text + newline)
+        before = yaml.load(fm_text + newline, Loader=NoMergeLoader) or {}
+        after = yaml.load(new_text + newline, Loader=NoMergeLoader)
         repaired = (
             isinstance(after, dict)
             and after.get("alwaysApply") is True
