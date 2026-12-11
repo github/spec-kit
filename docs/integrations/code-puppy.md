@@ -4,6 +4,7 @@ Install [Code Puppy](https://github.com/mpfaffenberger/code_puppy) before setup,
 for example with `uv tool install code-puppy`.
 The integration key is `code-puppy`. The default layout targets Code Puppy 1.0
 and newer; the [commands layout](#commands-layout) supports earlier releases.
+Check the installed release with `code-puppy --version`.
 
 ## Multi-Install Safety
 
@@ -28,8 +29,9 @@ for example `/speckit-specify` or `/speckit-bug-assess` for the installed bug
 extension. Code Puppy replaces `$ARGUMENTS` with the text typed after the
 command.
 
-Code Puppy 1.0 does not load project skills on Windows, so this layout has no
-effect there.
+Code Puppy 1.0 does not load project skills on Windows, so these commands are
+not available there. [Workflow dispatch](#workflow-dispatch) does not depend on
+them.
 
 ## Commands Layout
 
@@ -63,7 +65,14 @@ Workflow steps use `code-puppy -p <prompt>`, with `--model` when configured.
 Code Puppy has no structured-output flag, so Spec Kit does not request JSON
 output. Headless runs need a configured model or a saved default model.
 
+In the default skills layout, the prompt is the installed skill rendered the
+way Code Puppy 1.0 renders `/speckit-<command>`: a heading, the skill
+directory, and the body with `$ARGUMENTS` replaced. Code Puppy 1.0 does not
+expand commands in a `-p` prompt, and loads no project skills on Windows. If
+the skill cannot be read, Spec Kit sends `/speckit-<command>` instead.
+
 In the commands layout, Code Puppy runs a `/speckit.<command>` prompt as that
-command. Code Puppy 1.0 sends a `-p` prompt to the model without running
-commands, so the model loads the matching `speckit-<command>` skill from its
-skill catalog.
+command.
+
+No one can approve a tool call in a headless run, so Code Puppy 1.0 denies the
+calls that would ask. Keep `/permissions full`, the default, for workflow runs.

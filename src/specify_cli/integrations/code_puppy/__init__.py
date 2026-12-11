@@ -14,10 +14,16 @@ context`` rather than substituting ``$ARGUMENTS``.
 
 Whether a project uses skills or commands is a configuration choice resolved
 by :meth:`CodePuppyIntegration.is_skills_mode`, as for Bob and Copilot.
+
+Code Puppy 1.0 sends a ``-p`` prompt to the model without expanding
+``/<name>`` commands, and loads no project skills on Windows, so workflow
+dispatch in the skills layout sends the installed skill rendered the way its
+``/speckit-<command>`` command would be.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -39,6 +45,14 @@ _INSTALL_URL = "https://github.com/mpfaffenberger/code_puppy"
 # text may be rendered inside YAML strings.
 _COMMANDS_ARGS_FALLBACK = (
     "(the text typed after the command, appended at the end of this prompt)"
+)
+
+# The placeholders Code Puppy 1.0 replaces when it runs a skill as a
+# ``/<name> <arguments>`` command (pydantic-ai-harness
+# ``SkillDefinition.render``). ``$ARGUMENTS[0]`` and the like stay as written.
+_ARGUMENTS_PLACEHOLDER = re.compile(r"\$ARGUMENTS(?![\[\w])")
+_SKILL_PLACEHOLDERS = re.compile(
+    rf"{_ARGUMENTS_PLACEHOLDER.pattern}|\$\{{(?:CLAUDE_)?SKILL_DIR\}}"
 )
 
 
@@ -100,6 +114,71 @@ class _CodePuppyCommandsHelper(MarkdownIntegration):
         "extension": ".md",
         "invoke_separator": ".",
     }
+
+
+def _skill_body(text: str) -> str | None:
+    """Return a ``SKILL.md`` body as Code Puppy 1.0 reads it.
+
+    The body follows the frontmatter, without leading or trailing blank
+    lines. ``None`` means Code Puppy would not load the file, because it does
+    not open with a ``---`` line or never closes the frontmatter.
+    """
+    lines = text.splitlines()
+    if not lines or lines[0] != "---":
+        return None
+    closing = next(
+        (index for index, line in enumerate(lines[1:], start=1) if line == "---"),
+        None,
+    )
+    if closing is None:
+        return None
+    body = lines[closing + 1 :]
+    while body and not body[0].strip():
+        body.pop(0)
+    while body and not body[-1].strip():
+        body.pop()
+    return "\n".join(body)
+
+
+def _render_skill(name: str, directory: Path, body: str, arguments: str) -> str:
+    """Render a skill as Code Puppy 1.0 does for ``/<name> <arguments>``."""
+
+    def substitute(match: re.Match[str]) -> str:
+        return arguments if match.group() == "$ARGUMENTS" else str(directory)
+
+    # One pass, so text put in for one placeholder is not read as another.
+    rendered = _SKILL_PLACEHOLDERS.sub(substitute, body)
+    if arguments and not _ARGUMENTS_PLACEHOLDER.search(body):
+        rendered = "\n\n".join(
+            part for part in (rendered, f"ARGUMENTS: {arguments}") if part
+        )
+    heading = (
+        f"# Skill: {name}\n\nSkill directory: `{directory}`. "
+        "Relative paths in this skill resolve against it."
+    )
+    return f"{heading}\n\n{rendered}" if rendered else heading
+
+
+def _render_installed_skill(
+    project_root: Path, command_name: str, arguments: str
+) -> str | None:
+    """Render the skill installed for *command_name*; ``None`` if unusable."""
+    from ..._file_policy import project_files
+
+    helper = _CodePuppySkillsHelper()
+    name = helper.build_command_invocation(command_name).removeprefix("/")
+    skill_dir = helper.skills_dest(project_root).relative_to(project_root) / name
+    try:
+        with project_files(project_root) as files:
+            text = files.read_text(skill_dir / "SKILL.md")
+    except (OSError, ValueError):
+        # Missing, unreadable, refused by the project's symlink policy, or
+        # not UTF-8.
+        return None
+    body = _skill_body(text)
+    if body is None:
+        return None
+    return _render_skill(name, project_root.resolve() / skill_dir, body, arguments)
 
 
 class CodePuppyIntegration(IntegrationBase):
@@ -239,8 +318,20 @@ class CodePuppyIntegration(IntegrationBase):
 
         ``dispatch_command`` runs ``code-puppy`` in ``project_root``, or in the
         current directory when no root is given, so detect that layout.
+
+        Code Puppy before 1.0 runs a ``/speckit.<command>`` prompt as that
+        command. Code Puppy 1.0 does not expand commands in a ``-p`` prompt,
+        so the skills layout sends the installed skill as its
+        ``/speckit-<command>`` command would render it, and falls back to that
+        command when the skill cannot be read. The largest bundled skill
+        renders to about 22,500 characters, within the 32,767 that Windows
+        allows on a command line.
         """
         root = project_root if project_root is not None else Path.cwd()
+        if self.is_skills_mode(None, root):
+            rendered = _render_installed_skill(root, command_name, args)
+            if rendered is not None:
+                return rendered
         return self.build_command_invocation(command_name, args, project_root=root)
 
     def build_exec_args(

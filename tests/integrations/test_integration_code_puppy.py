@@ -2,6 +2,9 @@
 
 import json
 import re
+import shutil
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 import typer
@@ -17,10 +20,19 @@ CORE_COMMANDS = {
     "analyze", "checklist", "clarify", "constitution", "converge",
     "implement", "plan", "specify", "tasks",
 }
-# Code Puppy 1.0 skips a SKILL.md whose name differs from its directory or is
-# not lowercase letters and digits joined by single hyphens.
+# Code Puppy 1.0 skips a SKILL.md whose name differs from its directory, is
+# not lowercase letters and digits joined by single hyphens, or whose
+# description is empty.
 _SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _ARGUMENT_NOTE = "appended at the end of this prompt"
+
+
+def _skill_heading(name, directory):
+    """The lines Code Puppy 1.0 puts before a skill body it runs as a command."""
+    return (
+        f"# Skill: {name}\n\nSkill directory: `{directory}`. "
+        "Relative paths in this skill resolve against it.\n\n"
+    )
 
 
 def _init(tmp_path, integration_options=None):
@@ -43,6 +55,36 @@ def _init_options(project):
     return json.loads((project / ".specify" / "init-options.json").read_text(encoding="utf-8"))
 
 
+def _dispatched_prompt(monkeypatch, project, command, args):
+    """Run the real dispatch path and return the ``-p`` prompt it passes."""
+    monkeypatch.delenv("SPECKIT_INTEGRATION_CODE_PUPPY_EXECUTABLE", raising=False)
+    monkeypatch.delenv("SPECKIT_INTEGRATION_CODE_PUPPY_EXTRA_ARGS", raising=False)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    result = get_integration(KEY).dispatch_command(
+        command, args, project_root=project, stream=False
+    )
+
+    assert result["exit_code"] == 0
+    [argv] = calls
+    assert argv[:2] == ["code-puppy", "-p"]
+    assert len(argv) == 3
+    return argv[2]
+
+
+def _write_skill(project, name, text):
+    skill = project / ".agents" / "skills" / name / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(text, encoding="utf-8")
+    return skill.parent
+
+
 class TestSkillsLayout:
     def test_init_installs_skills_code_puppy_can_load(self, tmp_path):
         project, output = _init(tmp_path)
@@ -50,9 +92,11 @@ class TestSkillsLayout:
         skills = sorted((project / ".agents" / "skills").glob("speckit-*/SKILL.md"))
         assert {path.parent.name.removeprefix("speckit-") for path in skills} == CORE_COMMANDS
         for skill in skills:
-            name = yaml.safe_load(skill.read_text(encoding="utf-8").split("---", 2)[1])["name"]
+            frontmatter = yaml.safe_load(skill.read_text(encoding="utf-8").split("---", 2)[1])
+            name = frontmatter["name"]
             assert name == skill.parent.name
             assert len(name) <= 64 and _SKILL_NAME.fullmatch(name), name
+            assert str(frontmatter.get("description") or "").strip(), name
         assert "$ARGUMENTS" in (project / ".agents/skills/speckit-specify/SKILL.md").read_text(
             encoding="utf-8"
         )
@@ -175,6 +219,76 @@ class TestDispatch:
         assert integration.build_command_invocation(
             "speckit.git.commit", "now", project_root=commands_project
         ) == "/speckit.git.commit now"
+
+    def test_skills_dispatch_sends_the_installed_skill(self, tmp_path, monkeypatch):
+        """Code Puppy 1.0 does not expand /speckit-<command> in a -p prompt.
+
+        Send the skill the way its chat command renders it instead: heading,
+        skill directory, then the body with $ARGUMENTS replaced.
+        """
+        project, _ = _init(tmp_path)
+        skill_dir = project.resolve() / ".agents" / "skills" / "speckit-plan"
+        text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+        body = text.split("\n---\n", 1)[1].strip("\n")
+
+        prompt = _dispatched_prompt(monkeypatch, project, "plan", "auth flow")
+
+        assert "$ARGUMENTS" in body
+        assert prompt == _skill_heading("speckit-plan", skill_dir) + body.replace(
+            "$ARGUMENTS", "auth flow"
+        )
+
+    @pytest.mark.parametrize(
+        ("body", "rendered"),
+        [
+            (
+                "Use $ARGUMENTS, not $ARGUMENTS[0] or $ARGUMENTSX, in ${SKILL_DIR}.",
+                "Use auth flow, not $ARGUMENTS[0] or $ARGUMENTSX, in {directory}.",
+            ),
+            ("Plan the work.", "Plan the work.\n\nARGUMENTS: auth flow"),
+        ],
+        ids=["placeholders", "no-placeholder"],
+    )
+    def test_skills_dispatch_renders_like_code_puppy(
+        self, tmp_path, monkeypatch, body, rendered
+    ):
+        """Mirror Code Puppy 1.0, which appends ARGUMENTS when no $ARGUMENTS is present."""
+        skill_dir = _write_skill(
+            tmp_path,
+            "speckit-my-ext-run",
+            f"---\nname: speckit-my-ext-run\ndescription: Run.\n---\n\n{body}\n\n",
+        )
+
+        prompt = _dispatched_prompt(monkeypatch, tmp_path, "speckit.my-ext.run", "auth flow")
+
+        directory = skill_dir.resolve()
+        assert prompt == _skill_heading("speckit-my-ext-run", directory) + rendered.format(
+            directory=directory
+        )
+
+    @pytest.mark.parametrize(
+        "skill_text",
+        [None, "No frontmatter, so Code Puppy would not load it.\n", "---\nname: x\n"],
+        ids=["missing", "no-frontmatter", "unclosed-frontmatter"],
+    )
+    def test_skills_dispatch_falls_back_to_the_command(
+        self, tmp_path, monkeypatch, skill_text
+    ):
+        """Without a readable skill, send the command Code Puppy's chat accepts."""
+        if skill_text is not None:
+            _write_skill(tmp_path, "speckit-plan", skill_text)
+
+        prompt = _dispatched_prompt(monkeypatch, tmp_path, "plan", "auth flow")
+
+        assert prompt == "/speckit-plan auth flow"
+
+    def test_commands_dispatch_sends_the_command(self, tmp_path, monkeypatch):
+        """Code Puppy before 1.0 runs a /speckit.<command> -p prompt as that command."""
+        project, _ = _init(tmp_path, "--commands")
+
+        prompt = _dispatched_prompt(monkeypatch, project, "plan", "auth flow")
+
+        assert prompt == "/speckit.plan auth flow"
 
 
 def test_install_beside_codex_requires_force(tmp_path, monkeypatch):
