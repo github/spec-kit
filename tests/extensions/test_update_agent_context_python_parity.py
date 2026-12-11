@@ -419,6 +419,44 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             "---\n  ?\n    description\n  : Rules\n---\n\n# Rules\n",
             "---\n  ?\n    description\n  : Rules\n  alwaysApply: true\n---\n",
         ),
+        (
+            "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nbase: &b {x: 1}\nrule:\n  <<: *b\n---\n\n# Rules\n",
+            "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n<<: {alwaysApply: false}\ndescription: Rules\n---\n\n# Rules\n",
+            "---\n<<: {alwaysApply: false}\ndescription: Rules\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nbase: &b {x: 1}\n? !!merge x\n: *b\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\nbase: &b {x: 1}\n? !!merge x\n: *b\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n"
+            + "m0: &m0 {x: 1}\n"
+            + "".join(
+                f"m{i}: &m{i} {{<<: [*m{i - 1}, *m{i - 1}]}}\n" for i in range(1, 40)
+            )
+            + "alwaysApply: false\n---\n\n# Rules\n",
+            "---\n"
+            + "m0: &m0 {x: 1}\n"
+            + "".join(
+                f"m{i}: &m{i} {{<<: [*m{i - 1}, *m{i - 1}]}}\n" for i in range(1, 40)
+            )
+            + "alwaysApply: true\n---\n",
+        ),
+        (
+            "---\nb: &b {x: 1}\na: [{<<: *b}]\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\nb: &b {x: 1}\na: [{<<: *b}]\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nrule: {<<: 1}\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\nrule: {<<: 1}\nalwaysApply: true\n---\n",
+        ),
     ],
     ids=[
         "indented-true-only",
@@ -449,6 +487,13 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "quoted-merge-key",
         "explicit-key-missing",
         "indented-explicit-key-missing",
+        "merge-key",
+        "merge-key-missing",
+        "root-merge-key",
+        "explicit-merge-tag",
+        "nested-merge-keys",
+        "merge-key-in-sequence",
+        "merge-key-scalar-value",
     ],
 )
 def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
@@ -489,16 +534,6 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "---\na: !!timestamp abc\nalwaysApply: false\n---\n",
         "---\na: !!float ''\nalwaysApply: false\n---\n",
         "---\na: " + ":".join(["1"] * 200) + ".5\nalwaysApply: false\n---\n",
-        "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: false\n---\n",
-        "---\n<<: {alwaysApply: false}\ndescription: Rules\n---\n",
-        "---\nbase: &b {x: 1}\n? !!merge x\n: *b\nalwaysApply: false\n---\n",
-        "---\n"
-        + "m0: &m0 {x: 1}\n"
-        + "".join(
-            f"m{i}: &m{i} {{<<: [*m{i - 1}, *m{i - 1}]}}\n" for i in range(1, 40)
-        )
-        + "alwaysApply: false\n---\n",
-        "---\nb: &b {x: 1}\na: [{<<: *b}]\nalwaysApply: false\n---\n",
     ],
     ids=[
         "invalid-yaml",
@@ -515,11 +550,6 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "invalid-timestamp-tag",
         "empty-float-tag",
         "float-overflow",
-        "merge-key",
-        "root-merge-key",
-        "explicit-merge-tag",
-        "nested-merge-keys",
-        "merge-key-in-sequence",
     ],
 )
 def test_python_mdc_frontmatter_leaves_unrepairable_matching_bash(
