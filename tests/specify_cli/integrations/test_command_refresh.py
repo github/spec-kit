@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 from specify_cli.integrations.manifest import IntegrationManifest
@@ -17,7 +18,9 @@ from tests.specify_cli.integrations._helpers import (
 )
 
 
-def _make_dev_extension(root: Path, ext_id: str = "my-ext") -> Path:
+def _make_dev_extension(
+    root: Path, ext_id: str = "my-ext", *, extra_commands: tuple[dict, ...] = ()
+) -> Path:
     ext_dir = root / ext_id
     (ext_dir / "commands").mkdir(parents=True)
     (ext_dir / "commands" / "hello.md").write_text(
@@ -39,7 +42,8 @@ def _make_dev_extension(root: Path, ext_id: str = "my-ext") -> Path:
                     "name": f"speckit.{ext_id}.hello",
                     "file": "commands/hello.md",
                     "description": "Sample extension command",
-                }
+                },
+                *extra_commands,
             ]
         },
     }
@@ -191,7 +195,9 @@ class TestIntegrationRefresh:
         assert "not installed" in strip_ansi(result.output)
 
     @staticmethod
-    def _init_claude_and_command_copilot_with_ext(tmp_path: Path) -> Path:
+    def _init_claude_and_command_copilot_with_ext(
+        tmp_path: Path, *, extra_commands: tuple[dict, ...] = ()
+    ) -> Path:
         project = _init_project(tmp_path, "claude")
         result = _run_in_project(
             project,
@@ -208,10 +214,58 @@ class TestIntegrationRefresh:
         )
         assert result.exit_code == 0, result.output
 
-        ext_src = _make_dev_extension(tmp_path)
+        ext_src = _make_dev_extension(tmp_path, extra_commands=extra_commands)
         result = _run_in_project(project, ["extension", "add", "--dev", str(ext_src)])
         assert result.exit_code == 0, result.output
         return project
+
+    @pytest.mark.parametrize("blocked_name", ["goodbye", "bye"])
+    def test_refresh_preflights_all_copilot_prompts_before_registering_extension(
+        self, tmp_path: Path, blocked_name: str
+    ) -> None:
+        project = self._init_claude_and_command_copilot_with_ext(
+            tmp_path,
+            extra_commands=(
+                {
+                    "name": "speckit.my-ext.goodbye",
+                    "file": "commands/hello.md",
+                    "description": "Second extension command",
+                    "aliases": ["speckit.my-ext.bye"],
+                },
+            ),
+        )
+        registry = project / ".specify" / "extensions" / ".registry"
+        registry_before = registry.read_bytes()
+        agents_dir = project / ".github" / "agents"
+        prompts_dir = project / ".github" / "prompts"
+        blocked_prompt = prompts_dir / f"speckit.my-ext.{blocked_name}.prompt.md"
+        blocked_prompt.mkdir(parents=True)
+        existing_prompt = prompts_dir / "speckit.my-ext.hello.prompt.md"
+        existing_prompt.write_text("keep existing prompt", encoding="utf-8")
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 0, result.output
+        assert "Expected a regular file" in " ".join(strip_ansi(result.output).split())
+        assert registry.read_bytes() == registry_before
+        assert list(agents_dir.glob("speckit.my-ext.*")) == []
+        assert existing_prompt.read_text(encoding="utf-8") == "keep existing prompt"
+        assert blocked_prompt.is_dir()
+        assert sorted(prompts_dir.glob("speckit.my-ext.*")) == sorted([existing_prompt, blocked_prompt])
+
+        blocked_prompt.rmdir()
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 0, result.output
+        names = ["speckit.my-ext.hello", "speckit.my-ext.goodbye", "speckit.my-ext.bye"]
+        registered = json.loads(registry.read_bytes())["extensions"]["my-ext"]["registered_commands"]
+        assert registered["copilot"] == names
+        for name in names:
+            assert (agents_dir / f"{name}.agent.md").is_file()
+            assert (prompts_dir / f"{name}.prompt.md").read_text(encoding="utf-8") == f"---\nagent: {name}\n---\n"
+
+        result = _run_in_project(project, ["extension", "remove", "my-ext", "--force"])
+        assert result.exit_code == 0, result.output
+        assert list(agents_dir.glob("speckit.my-ext.*")) == []
+        assert list(prompts_dir.glob("speckit.my-ext.*")) == []
 
     def test_refresh_refuses_symlinked_copilot_prompt_file_outside_project(
         self, tmp_path: Path

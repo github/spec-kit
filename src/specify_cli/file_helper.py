@@ -592,11 +592,19 @@ class FileHelper:
     ) -> None:
         self.create_bytes(path, content.encode(encoding), mode=mode)
 
-    def write_bytes(self, path: Path | str, content: bytes, *, mode: int = 0o644) -> None:
-        """Atomically create/replace a file, preserving any allowed leaf link."""
+    def _write_destination(self, path: Path | str) -> Path:
         destination = self._path(path, allow_missing=True)
         if destination.exists():
             self._require_file(destination)
+        return destination
+
+    def preflight_write(self, path: Path | str) -> None:
+        """Check the policy and file type for a planned write without mutating the tree."""
+        self._write_destination(path)
+
+    def write_bytes(self, path: Path | str, content: bytes, *, mode: int = 0o644) -> None:
+        """Atomically create/replace a file, preserving any allowed leaf link."""
+        destination = self._write_destination(path)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
         with ExitStack() as staging:
