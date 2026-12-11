@@ -1338,12 +1338,23 @@ class TestMdcFrontmatter:
         )
 
     @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    @pytest.mark.parametrize(
+        "frontmatter",
+        [
+            pytest.param(
+                "---\ndescription: My rules\nalwaysApply: false\n---\n", id="frontmatter"
+            ),
+            pytest.param(
+                "\n---\ndescription: My rules\nalwaysApply: false\n---\n",
+                id="leading-blank-line",
+            ),
+        ],
+    )
     def test_powershell_script_without_python_leaves_mdc_frontmatter(
-        self, tmp_path
+        self, tmp_path, frontmatter
     ):
         project = tmp_path / "project"
         project.mkdir()
-        frontmatter = "---\ndescription: My rules\nalwaysApply: false\n---\n"
         target = project / _MDC_CONTEXT_FILE
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(frontmatter + "\nUser notes\n", encoding="utf-8")
@@ -1363,6 +1374,7 @@ class TestMdcFrontmatter:
             pytest.param(None, "<!-- SPECKIT START -->", id="new-file"),
             pytest.param("User notes\n", "User notes\n", id="no-frontmatter"),
             pytest.param("---\nUser notes\n", "---\nUser notes\n", id="unclosed-frontmatter"),
+            pytest.param("---x\nUser notes\n", "---x\nUser notes\n", id="text-after-dashes"),
         ],
     )
     def test_powershell_script_without_python_prepends_mdc_frontmatter(
