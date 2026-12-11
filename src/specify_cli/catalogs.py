@@ -15,6 +15,12 @@ from typing import ClassVar
 import yaml
 
 
+def catalog_entry_name(raw_name: object, position: int) -> str:
+    """Return the listed name, using the 1-based position among sources with URLs."""
+    name = str(raw_name).strip() if raw_name is not None else ""
+    return name or f"catalog-{position}"
+
+
 @dataclass
 class CatalogEntry:
     """Represents a single catalog source in a catalog stack."""
@@ -173,15 +179,10 @@ class CatalogStackBase:
             else:
                 install_allowed = bool(raw_install)
 
-            raw_name = item.get("name")
-            name = str(raw_name).strip() if raw_name is not None else ""
-            if not name:
-                name = f"catalog-{len(entries) + 1}"
-
             entries.append(
                 self._entry(
                     url=url,
-                    name=name,
+                    name=catalog_entry_name(item.get("name"), len(entries) + 1),
                     priority=priority,
                     install_allowed=install_allowed,
                     description=str(item.get("description", "")),
