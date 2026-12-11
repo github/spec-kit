@@ -1891,6 +1891,32 @@ def test_extension_and_preset_contributions_follow_active_external_adapter(
     assert json.loads((project / ".specify/integration.json").read_text())["integration"] == "claude"
 
 
+def test_partial_refresh_commits_successful_registrations_with_external_adapter(tmp_path, server, monkeypatch):
+    from specify_cli.presets import PresetManager
+
+    publish(server)
+    project = catalog_project(tmp_path, server)
+    result = run(project, ["integration", "install", "claude", "--script", "py"])
+    assert result.exit_code == 0, result.output
+    install(project)
+    result = run(project, ["extension", "add", "git"])
+    assert result.exit_code == 0, result.output
+    skill = project / ".sample-agent/skills/speckit-git-commit/SKILL.md"
+    assert not skill.exists()
+
+    def fail_presets(*args, **kwargs):
+        raise OSError("preset registration failed")
+
+    monkeypatch.setattr(PresetManager, "register_enabled_presets_for_agent", fail_presets)
+    result = run(project, ["integration", "refresh", KEY])
+    assert result.exit_code == 1, result.output
+    assert "Refresh incomplete" in result.output
+    assert "Refreshed extensions" not in result.output
+    assert skill.is_file()
+    registry = json.loads((project / ".specify/extensions/.registry").read_bytes())
+    assert KEY in registry["extensions"]["git"]["registered_commands"]
+
+
 def test_refresh_preserves_unrelated_adapter_package_when_installed_state_has_drifted(tmp_path, server):
     publish(server)
     project = catalog_project(tmp_path, server)

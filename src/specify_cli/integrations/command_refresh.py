@@ -18,11 +18,25 @@ from ._lifecycle import external_lifecycle, lifecycle_success
 
 
 @integration_app.command("refresh")
-@external_lifecycle("refresh")
 def integration_refresh(
     key: str = typer.Argument(help="Installed integration key to re-register extensions and presets for"),
 ):
     """Re-register enabled extensions and presets for an installed integration without changing the default."""
+    from ._refresh import track_refresh
+
+    # Commit successful registrations before returning a partial failure to the CLI.
+    with track_refresh() as result:
+        _refresh(key)
+    if result.failed:
+        console.print(f"[red]Refresh incomplete for {key}. See warnings above.[/red]")
+        raise typer.Exit(1)
+    lifecycle_success(
+        f"[green]✓[/green] Refreshed extensions and presets for [bold]{key}[/bold]."
+    )
+
+
+@external_lifecycle("refresh")
+def _refresh(key: str) -> None:
     from . import get_integration
     from .. import _require_specify_project
 
@@ -65,7 +79,3 @@ def integration_refresh(
             manifest_continuing="Manifest hashes for this integration may be stale.",
             files=files,
         )
-
-    lifecycle_success(
-        f"[green]✓[/green] Refreshed extensions and presets for [bold]{key}[/bold]."
-    )

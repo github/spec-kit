@@ -4485,6 +4485,19 @@ class ExtensionManager:
                 # Best-effort per extension: warn and move on so a single bad
                 # extension cannot silently drop the others. See #2950.
                 from .. import _print_cli_warning
+                from ..agents import PartialCommandRegistrationError
+
+                if isinstance(ext_err, PartialCommandRegistrationError):
+                    previous = metadata.get("registered_commands")
+                    commands = dict(previous) if isinstance(previous, dict) else {}
+                    owned = self._valid_name_list(commands.get(agent_name))
+                    commands[agent_name] = list(dict.fromkeys(owned + ext_err.names))
+                    try:
+                        self.registry.update(ext_id, {"registered_commands": commands})
+                    except Exception as error:
+                        ext_err = ExtensionError(
+                            f"{ext_err}; failed to record partial registration: {error}"
+                        )
 
                 if generic_snapshot is None:
                     # No snapshot to restore: remove the resource copies this

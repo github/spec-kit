@@ -190,6 +190,59 @@ class TestIntegrationRefresh:
         assert manifest.files[edited_rel] == before_plan_hash
         assert edited_rel in manifest.check_modified()
 
+    def test_refresh_preserves_edited_preset_destination(self, tmp_path, tasks_preset_src):
+        project = _init_project(tmp_path, "claude")
+        for args in (["integration", "install", "codex", "--script", "sh"],
+                     ["preset", "add", "--dev", str(tasks_preset_src)]):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+
+        rel = ".agents/skills/speckit-tasks/SKILL.md"
+        original_hash = IntegrationManifest.load("codex", project).files[rel]
+        (project / rel).write_bytes(b"local tasks edits")
+
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert (project / rel).read_bytes() == b"local tasks edits"
+        assert IntegrationManifest.load("codex", project).files[rel] == original_hash
+        assert result.exit_code == 1, result.output
+        assert "local edits" in " ".join(strip_ansi(result.output).split())
+
+    def test_refresh_tracks_partial_copilot_batch_and_continues(self, tmp_path, monkeypatch):
+        from specify_cli.agents import CommandRegistrar
+
+        project = self._init_claude_and_command_copilot_with_ext(
+            tmp_path,
+            extra_commands=({
+                "name": "speckit.my-ext.later",
+                "file": "commands/hello.md",
+                "description": "Second command",
+            },),
+        )
+        other = _make_dev_extension(tmp_path, "other-ext")
+        result = _run_in_project(project, ["extension", "add", "--dev", str(other)])
+        assert result.exit_code == 0, result.output
+        original = CommandRegistrar._write_registered_output
+
+        def fail_later(dest, *args, **kwargs):
+            if dest.name == "speckit.my-ext.later.agent.md":
+                raise OSError("simulated write failure")
+            original(dest, *args, **kwargs)
+
+        monkeypatch.setattr(CommandRegistrar, "_write_registered_output", staticmethod(fail_later))
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        registry = json.loads((project / ".specify/extensions/.registry").read_bytes())["extensions"]
+        assert registry["my-ext"]["registered_commands"]["copilot"] == ["speckit.my-ext.hello"]
+        assert registry["other-ext"]["registered_commands"]["copilot"] == ["speckit.other-ext.hello"]
+        assert result.exit_code == 1, result.output
+        assert "simulated write failure" in " ".join(strip_ansi(result.output).split())
+        assert "Refreshed extensions" not in result.output
+        agent = project / ".github/agents/speckit.my-ext.hello.agent.md"
+        prompt = project / ".github/prompts/speckit.my-ext.hello.prompt.md"
+        assert agent.is_file() and prompt.is_file()
+        result = _run_in_project(project, ["extension", "remove", "my-ext", "--force"])
+        assert result.exit_code == 0, result.output
+        assert not agent.exists() and not prompt.exists()
+
     def test_refresh_requires_installed_integration(self, tmp_path: Path) -> None:
         project = _init_project(tmp_path, "claude")
         result = _run_in_project(project, ["integration", "refresh", "codex"])
@@ -264,7 +317,7 @@ class TestIntegrationRefresh:
 
         with journal:
             result = _run_in_project(project, ["integration", "refresh", "copilot"])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output
         assert expected_warning in " ".join(strip_ansi(result.output).split())
         assert registry.read_bytes() == registry_before
         assert list(agents_dir.glob("speckit.my-ext.*")) == []
@@ -302,7 +355,7 @@ class TestIntegrationRefresh:
         _symlink_or_skip(prompts_dir / "speckit.my-ext.hello.prompt.md", outside)
 
         result = _run_in_project(project, ["integration", "refresh", "copilot"])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output
         assert outside.read_text(encoding="utf-8") == "keep me\n"
         normalized_output = " ".join(strip_ansi(result.output).split())
         assert "Refusing symlink" in normalized_output
@@ -321,7 +374,7 @@ class TestIntegrationRefresh:
         _symlink_or_skip(prompts_dir, outside_dir, directory=True)
 
         result = _run_in_project(project, ["integration", "refresh", "copilot"])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output
         assert list(outside_dir.iterdir()) == []
         normalized_output = " ".join(strip_ansi(result.output).split())
         assert "Refusing symlink" in normalized_output
@@ -375,7 +428,7 @@ class TestIntegrationRefresh:
         _symlink_or_skip(prompt_link, outside)
 
         result = _run_in_project(project, ["integration", "refresh", "copilot"])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output
         assert outside.read_text(encoding="utf-8") == "keep me\n"
         normalized_output = " ".join(strip_ansi(result.output).split())
         assert "outside root" in normalized_output
@@ -410,5 +463,5 @@ class TestIntegrationRefresh:
         _symlink_or_skip(prompt_link, outside)
 
         result = _run_in_project(project, ["integration", "refresh", "copilot"])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == 1, result.output
         assert outside.read_text(encoding="utf-8") == "keep preset safe\n"

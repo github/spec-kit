@@ -376,6 +376,9 @@ def _print_cli_warning(
     continuing: str | None = None,
 ) -> None:
     """Print a warning that names the failed CLI phase and target."""
+    from .integrations._refresh import registration_failed
+
+    registration_failed()
     label = _cli_phase_label(phase, target_kind, target)
     console.print(f"[yellow]Warning:[/yellow] Failed to {label}: {_cli_error_detail(exc)}")
     if continuing:

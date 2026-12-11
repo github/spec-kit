@@ -548,6 +548,11 @@ def _snapshot_manifest_before_registration(
     except FileNotFoundError:
         return None, set()
     except Exception as manifest_err:  # noqa: BLE001 - manifest refresh is best-effort
+        from ._refresh import refresh_active
+
+        if refresh_active():
+            # Cannot distinguish edited destinations from generated ones.
+            raise
         from .. import _print_cli_warning
 
         _print_cli_warning(
@@ -650,6 +655,10 @@ def _reregister_integration_artifacts(
         manifest, unmodified_files = _snapshot_manifest_before_registration(
             project_root, agent_key
         )
+        if manifest is not None:
+            from ._refresh import protect_edits
+
+            protect_edits(manifest.project_root, set(manifest.files) - unmodified_files)
         _register_extensions_for_agent(
             project_root,
             agent_key,

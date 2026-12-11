@@ -24,6 +24,7 @@ from ._toml_string import escape_toml_basic as _escape_toml_basic
 from ._toml_string import has_illegal_toml_control as _has_illegal_toml_control
 from ._utils import relative_extension_path_violation
 from .integrations._file_changes import make_directories, preflight_file_write
+from .integrations._refresh import refresh_active, report_registration_error
 from .integrations._registration import project_registration
 
 
@@ -39,6 +40,14 @@ def _build_agent_configs() -> dict[str, Any]:
         if integration.registrar_config:
             configs[key] = resolve_registrar_config(integration)
     return configs
+
+
+class PartialCommandRegistrationError(Exception):
+    """A failed Copilot batch with agent files already published."""
+
+    def __init__(self, names: list[str], cause: Exception):
+        self.names = names
+        super().__init__(str(cause))
 
 
 class CommandRegistrar:
@@ -1136,10 +1145,15 @@ class CommandRegistrar:
                 prompt_rel = self._copilot_prompt_path(project_root, name)
                 copilot_files.preflight_write(prompt_rel)
                 preflight_file_write(project_root / prompt_rel)
-            for name, output_name, dest_file, output in copilot_outputs:
-                write_output(output_name, dest_file, output)
-                self.write_copilot_prompt(project_root, name, files=copilot_files)
-                registered.append(name)
+            try:
+                for name, output_name, dest_file, output in copilot_outputs:
+                    write_output(output_name, dest_file, output)
+                    registered.append(name)
+                    self.write_copilot_prompt(project_root, name, files=copilot_files)
+            except Exception as exc:
+                if registered and extension_id and refresh_active():
+                    raise PartialCommandRegistrationError(registered, exc) from exc
+                raise
 
         return registered
 
@@ -1458,10 +1472,12 @@ class CommandRegistrar:
                 )
                 if registered:
                     results[agent_name] = registered
-            except ValueError:
+            except ValueError as exc:
+                report_registration_error(agent_name, exc)
                 continue
-            except OSError:
+            except OSError as exc:
                 if register_missing_active_skills_agent:
+                    report_registration_error(agent_name, exc)
                     continue
                 raise
 
@@ -1544,7 +1560,8 @@ class CommandRegistrar:
                     )
                     if registered:
                         results[agent_name] = registered
-                except ValueError:
+                except ValueError as exc:
+                    report_registration_error(agent_name, exc)
                     continue
         return results
 

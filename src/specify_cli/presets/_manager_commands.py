@@ -568,13 +568,18 @@ class _PresetCommandMethods:
             except Exception as exc:
                 import warnings
 
-                warnings.warn(
-                    f"Post-rescaffold reconciliation failed for '{agent_name}': "
-                    f"{exc}. Agent command files may be stale; re-run "
-                    f"'specify integration use {agent_name}' or reinstall "
-                    f"affected presets to refresh.",
-                    stacklevel=2,
-                )
+                from ..integrations._refresh import refresh_active, report_registration_error
+
+                if refresh_active():
+                    report_registration_error(agent_name, exc)
+                else:
+                    warnings.warn(
+                        f"Post-rescaffold reconciliation failed for '{agent_name}': "
+                        f"{exc}. Agent command files may be stale; re-run "
+                        f"'specify integration use {agent_name}' or reinstall "
+                        f"affected presets to refresh.",
+                        stacklevel=2,
+                    )
 
         successfully_replaced_winners = {
             command_name

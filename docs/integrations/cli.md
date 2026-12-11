@@ -270,6 +270,11 @@ specify integration refresh <key>
 
 Re-registers enabled extensions and presets for an installed integration without
 changing the project's default integration or overwriting core templates.
+Refresh preserves locally edited files tracked by the integration manifest.
+If a destination conflicts with local edits or registration fails, refresh
+continues with the remaining extensions and presets, keeps successful changes,
+and exits with status 1. Review the warnings, resolve conflicts, and rerun
+the command.
 
 ## Upgrade an Integration
 
