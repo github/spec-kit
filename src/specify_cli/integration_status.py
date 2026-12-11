@@ -345,12 +345,16 @@ def build_integration_status_report(project_root: Path) -> dict[str, Any]:
         IntegrationInstallError, load_installed_integrations, read_records, unload_installed_integrations,
     )
 
+    state_result = None
     try:
         if project_root_is_resolved:
             load_installed_integrations(project_root_resolved)
         else:
             unload_installed_integrations()
-            if read_records(project_root):
+            # State acquisition owns the unresolved-root diagnostic. Do not
+            # probe packages or manifests before that boundary can be read.
+            state_result = try_read_integration_json_with_raw(project_root)
+            if state_result[2] is None and read_records(project_root):
                 raise IntegrationInstallError("Cannot safely load adapters from an unresolved project root")
     except (IntegrationInstallError, OSError) as exc:
         findings.append(
@@ -358,7 +362,10 @@ def build_integration_status_report(project_root: Path) -> dict[str, Any]:
                      suggestion="Restore the installed adapter package and its registry from a trusted backup.")
         )
         return _build_report(None, [], findings, {}, None)
-    state, raw_state, error = try_read_integration_json_with_raw(project_root)
+    state, raw_state, error = (
+        state_result if state_result is not None
+        else try_read_integration_json_with_raw(project_root)
+    )
     if error is not None:
         findings.append(
             _finding(

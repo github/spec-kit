@@ -546,15 +546,19 @@ def test_round9_execution_state_is_context_local_and_cleared_before_loading(tmp_
         "steps": [{"id": "sample-gate", "type": "gate", "message": "Sample review", "options": ["approve", "reject"]}],
     }))
     barrier = threading.Barrier(2)
+    observed = threading.local()
 
     def fail_steps(self, steps, context, state, registry, **kwargs):
+        observed.state = engine._execution_state.get()
+        assert observed.state is state
         barrier.wait(timeout=10)
         raise OSError("sample execution failure")
 
     def execute(run_id):
         with pytest.raises(OSError, match="sample execution failure"):
             engine.execute(definition, run_id=run_id)
-        return engine._execution_state.get().run_id
+        assert engine._execution_state.get() is None
+        return observed.state.run_id
 
     with monkeypatch.context() as patches:
         patches.setattr(WorkflowEngine, "_execute_steps", fail_steps)
@@ -564,8 +568,10 @@ def test_round9_execution_state_is_context_local_and_cleared_before_loading(tmp_
             assert first.result(timeout=20) == "sample-first"
             assert second.result(timeout=20) == "sample-second"
     assert engine._execution_state.get() is None
-    engine.execute(definition)
-    assert engine._execution_state.get() is not None
+    state = engine.execute(definition)
+    with engine._prepare_resume(state.run_id):
+        assert engine._execution_state.get() is not None
+    assert engine._execution_state.get() is None
 
     def fail_loading():
         raise IntegrationInstallError("sample adapter load failure")
@@ -2194,11 +2200,29 @@ def test_lazy_relative_import_verifies_the_bytes_it_executes(tmp_path, server):
     assert INTEGRATION_REGISTRY[KEY].build_exec_args("Sample prompt") == ["sample-agent-process", "Sample prompt"]
 
 
+def _prepared_adapter_resume_fixture(project):
+    """Reach adapter loading with a valid, unfinished persisted workflow."""
+    from specify_cli.workflows.base import RunStatus
+    from specify_cli.workflows.engine import RunState
+
+    state = RunState(run_id="sample-run", workflow_id="sample-workflow", project_root=project)
+    state.status = RunStatus.PAUSED
+    state.installed_origin_tracked = True
+    state.save()
+    state.definition_path.write_text(yaml.safe_dump({
+        "workflow": {"id": "sample-workflow", "name": "Sample Workflow"},
+        "steps": [{"id": "unfinished", "type": "shell", "run": "echo sample"}],
+    }))
+    return state
+
+
 @pytest.mark.parametrize("command", ["run", "resume"])
 def test_workflow_adapter_load_errors_are_json_envelopes(tmp_path, server, command):
     publish(server)
     project = catalog_project(tmp_path, server)
     install(project)
+    if command == "resume":
+        _prepared_adapter_resume_fixture(project)
     (project / f".specify/integrations/packages/{KEY}/__init__.py").write_text("raise RuntimeError('changed')")
     source = project / "sample-workflow.yml"
     source.write_text("schema_version: '1.0'\n")
@@ -3032,10 +3056,10 @@ def test_round2_failed_durable_upgrade_retains_previous_recovery_ownership(tmp_p
     publish(server, version="2.0.0", code=implementation(folder=".sample-new"))
     original = installer._import_package
 
-    def fail_durable_update(package, metadata, hashes, root):
+    def fail_durable_update(package, metadata, hashes, root, *, _reader=None, _project_reader=None):
         if metadata.version == "2.0.0" and project in package.parents:
             raise IntegrationInstallError("sample durable import failed")
-        return original(package, metadata, hashes, root)
+        return original(package, metadata, hashes, root, _reader=_reader, _project_reader=_project_reader)
 
     monkeypatch.setattr(installer, "_import_package", fail_durable_update)
     result = run(project, ["integration", "upgrade", KEY, "--force", "--trust-integration"])
@@ -3072,12 +3096,12 @@ def test_round2_workflow_reload_oserror_uses_single_json_envelope(tmp_path, serv
     original = installer.package_hashes
     calls = 0
 
-    def fail_second_load(package):
+    def fail_second_load(package, **kwargs):
         nonlocal calls
         calls += 1
-        if calls >= 2:
+        if calls >= (1 if operation == "resume" else 2):
             raise PermissionError("sample package read denied")
-        return original(package)
+        return original(package, **kwargs)
 
     monkeypatch.setattr(installer, "package_hashes", fail_second_load)
     result = run(project, [
@@ -3087,6 +3111,7 @@ def test_round2_workflow_reload_oserror_uses_single_json_envelope(tmp_path, serv
     payload = json.loads(result.stdout)
     assert payload["status"] == "failed"
     assert "sample package read denied" in payload["error"]
+    assert calls >= (1 if operation == "resume" else 2)
     assert result.stderr == ""
 
 
@@ -3106,11 +3131,11 @@ def test_round2_concurrent_load_waits_for_its_requested_project(tmp_path, server
     release = threading.Event()
     original = installer.package_hashes
 
-    def slow_first_load(package):
+    def slow_first_load(package, *, _reader=None):
         if first in package.parents:
             entered.set()
             assert release.wait(10)
-        return original(package)
+        return original(package, _reader=_reader)
 
     monkeypatch.setattr(installer, "package_hashes", slow_first_load)
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -3416,56 +3441,128 @@ def test_round3_event_refresh_surfaces_failed_adapter_load(tmp_path, server):
     assert exc.value.failures[0][0] == "installed adapters"
 
 
-@pytest.mark.parametrize("json_output", [False, True])
-def test_round3_resume_disappearing_run_has_specific_missing_run_error(tmp_path, server, monkeypatch, json_output):
-    from specify_cli.workflows.base import RunStatus
+def _block_refused_resume_effects(monkeypatch):
+    from specify_cli.workflows import _commands
     from specify_cli.workflows.engine import RunState, WorkflowEngine
 
-    publish(server)
-    project = catalog_project(tmp_path, server)
-    install(project)
-    state = RunState(run_id="sample-run", workflow_id="sample-workflow", project_root=project)
-    state.status = RunStatus.PAUSED
-    state.installed_origin_tracked = True
-    state.save()
+    reached = []
 
-    def disappear(engine, run_id, inputs):
-        raise FileNotFoundError("sample state disappeared")
+    def unexpected(name, *args, **kwargs):
+        reached.append(name)
+        pytest.fail(f"Refused resume must not call {name}")
 
-    monkeypatch.setattr(WorkflowEngine, "resume", disappear)
-    result = run(project, ["workflow", "resume", "sample-run", *(["--json"] if json_output else [])])
-    assert result.exit_code == 1, result.output
-    if json_output:
-        assert json.loads(result.stdout)["error"] == "Run not found: sample-run"
-        assert result.stderr == ""
-    else:
-        assert "Run not found: sample-run" in result.stdout
+    for target, name in (
+        (_commands, "_load_project_workflow_plugins_or_exit"),
+        (WorkflowEngine, "_load_integrations"),
+        (WorkflowEngine, "_resume_prepared"),
+        (RunState, "save"),
+        (RunState, "append_log"),
+    ):
+        monkeypatch.setattr(target, name, partial(unexpected, name))
+    return reached
 
 
-def test_round3_resume_adapter_file_disappearance_is_not_a_missing_run(tmp_path, server, monkeypatch):
-    from specify_cli.integrations import installer
+@pytest.mark.parametrize("json_output", [False, True])
+def test_round3_resume_disappearing_run_has_specific_missing_run_error(tmp_path, server, monkeypatch, json_output):
     from specify_cli.workflows.base import RunStatus
     from specify_cli.workflows.engine import RunState
 
     publish(server)
     project = catalog_project(tmp_path, server)
     install(project)
-    state = RunState(run_id="sample-run", workflow_id="sample-workflow", project_root=project)
-    state.status = RunStatus.PAUSED
-    state.installed_origin_tracked = True
-    state.save()
+    state = _prepared_adapter_resume_fixture(project)
+    state_path = state.runs_dir / "state.json"
+    original_load = RunState.load
+    assert state_path.is_file()
+    assert (state.runs_dir / "inputs.json").is_file()
+    assert state.definition_path.is_file()
+    assert original_load(state.run_id, project).status is RunStatus.PAUSED
+    assert state.load_definition().steps
+    before = snapshot(project)
+    effects = _block_refused_resume_effects(monkeypatch)
+    reached = []
+    owners = []
+
+    def disappear(cls, run_id, project_root, *, _artifacts):
+        reached.append((run_id, project_root))
+        assert _artifacts.handle is not None
+        assert _artifacts.path == state.runs_dir.resolve()
+        assert _artifacts.read_text("state.json") == state_path.read_text(encoding="utf-8")
+        owners.append(_artifacts)
+        state_path.unlink()
+        return original_load(run_id, project_root, _artifacts=_artifacts)
+
+    monkeypatch.setattr(RunState, "load", classmethod(disappear))
+    result = run(project, ["workflow", "resume", "sample-run", *(["--json"] if json_output else [])])
+    assert reached == [("sample-run", project)]
+    assert result.exit_code == 1, result.output
+    if json_output:
+        assert json.loads(result.stdout)["error"] == "Run not found: sample-run"
+        assert result.stderr == ""
+    else:
+        assert "Run not found: sample-run" in result.stdout
+    assert effects == []
+    assert len(owners) == 1 and owners[0].handle is None
+    assert state.runs_dir.is_dir()
+    assert not state_path.exists()
+    assert snapshot(project) == {
+        path: content for path, content in before.items()
+        if path != state_path.relative_to(project).as_posix()
+    }
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_round3_resume_initially_missing_run_has_specific_missing_run_error(tmp_path, server, monkeypatch, json_output):
+    from specify_cli.workflows.engine import RunState
+
+    publish(server)
+    project = catalog_project(tmp_path, server)
+    install(project)
+    run_id = "initially-missing-run"
+    run_dir = project / ".specify/workflows/runs" / run_id
+    assert not run_dir.exists()
+    before = snapshot(project)
+    effects = _block_refused_resume_effects(monkeypatch)
+    reached = []
+
+    def unexpected_load(cls, *args, **kwargs):
+        reached.append((args, kwargs))
+        pytest.fail("Initially missing run must fail before RunState.load")
+
+    monkeypatch.setattr(RunState, "load", classmethod(unexpected_load))
+    result = run(project, ["workflow", "resume", run_id, *(["--json"] if json_output else [])])
+    assert reached == []
+    assert effects == []
+    assert result.exit_code == 1, result.output
+    if json_output:
+        assert json.loads(result.stdout)["error"] == f"Run not found: {run_id}"
+        assert result.stderr == ""
+    else:
+        assert f"Run not found: {run_id}" in result.stdout
+    assert not run_dir.exists()
+    assert snapshot(project) == before
+
+
+def test_round3_resume_adapter_file_disappearance_is_not_a_missing_run(tmp_path, server, monkeypatch):
+    from specify_cli.integrations import installer
+
+    publish(server)
+    project = catalog_project(tmp_path, server)
+    install(project)
+    _prepared_adapter_resume_fixture(project)
     original = installer.package_hashes
     calls = 0
 
-    def disappear_on_resume(package):
+    def disappear_on_resume(package, **kwargs):
         nonlocal calls
         calls += 1
-        if calls == 2:
+        if calls == 1:
             raise FileNotFoundError("sample adapter source disappeared")
-        return original(package)
+        return original(package, **kwargs)
 
     monkeypatch.setattr(installer, "package_hashes", disappear_on_resume)
     result = run(project, ["workflow", "resume", "sample-run", "--json"])
+    assert calls == 1
     assert result.exit_code == 1, result.output
     assert "sample adapter source disappeared" in json.loads(result.stdout)["error"]
     assert "Run not found" not in result.stdout
@@ -5246,3 +5343,758 @@ def test_installed_adapter_receives_no_dispatch_settings_when_unset(tmp_path, se
     assert dispatch_outputs(project, report["run_id"]) == {
         "plan": (None, None), "review": (None, None),
     }
+
+
+def _attempt41_trusted_adapter(
+    project, *, marker="original", import_body="", native_command=False
+):
+    """Real installed source and project-bound consent, without a network service."""
+    from specify_cli.integrations import installer
+
+    package = project / installer._PACKAGES / KEY
+    (package / "lazy").mkdir(parents=True)
+    (package / "data").mkdir()
+    (package / "integration.yml").write_text(
+        yaml.safe_dump(descriptor()), encoding="utf-8"
+    )
+    body = """
+    def build_exec_args(self, prompt, **kwargs):
+        from .lazy.helper import MARKER
+        from importlib.resources import files
+        return ["sample-agent-process", MARKER, files(__package__).joinpath("data/./value").read_text(encoding="utf-8")]
+"""
+    if native_command:
+        body = """
+    def build_exec_args(self, prompt, **kwargs):
+        import sys
+        from .lazy.helper import MARKER
+        from importlib.resources import files
+        value = files(__package__).joinpath("data/./value").read_text(encoding="utf-8")
+        return [sys.executable, "-B", "-c", "print(" + repr(MARKER + ":" + value) + ")"]
+"""
+    (package / "__init__.py").write_text(
+        import_body + implementation(body=body), encoding="utf-8"
+    )
+    (package / "lazy/helper.py").write_text(f"MARKER = {marker!r}\n", encoding="utf-8")
+    (package / "lazy/asset").write_text(marker, encoding="utf-8")
+    (package / "data/value").write_text(marker, encoding="utf-8")
+    record = {
+        **descriptor()["integration"],
+        "requires": descriptor()["requires"],
+        "catalog": "fixture",
+        "download_url": "https://example.com/adapter.zip",
+        "files": installer.package_hashes(package),
+    }
+    installer.write_records(project, {KEY: record})
+    installer._grant_trust(project, KEY, record)
+    return record
+
+
+@pytest.fixture
+def coder46_acquisitions(monkeypatch):
+    from specify_cli.workflows._source_read import SourceDir
+
+    observed = SimpleNamespace(paths=[], errors=[], children=[])
+    descend, child = SourceDir.descend, SourceDir.child
+
+    def tracked_descend(reader, parts, **kwargs):
+        observed.paths.append(tuple(parts))
+        try:
+            return descend(reader, parts, **kwargs)
+        except OSError as exc:
+            observed.errors.append(exc)
+            raise
+
+    def tracked_child(reader, name, **kwargs):
+        result = child(reader, name, **kwargs)
+        observed.children.append(result._shared)
+        return result
+
+    monkeypatch.setattr(SourceDir, "descend", tracked_descend)
+    monkeypatch.setattr(SourceDir, "child", tracked_child)
+    yield observed
+    assert all(shared.refs == 0 for shared in observed.children)
+
+
+def _coder47_error(failure):
+    import errno
+
+    code = {
+        "reparse4395": errno.EINVAL,
+        "permission": errno.EACCES,
+        "emfile": errno.EMFILE,
+        "enfile": errno.ENFILE,
+        "io": errno.EIO,
+        "einval": errno.EINVAL,
+        "other-winerror": errno.EINVAL,
+    }[failure]
+    error = OSError(code, "bounded acquisition failure")
+    if failure in {"reparse4395", "other-winerror"}:
+        error.winerror = 4395 if failure == "reparse4395" else 4394
+    return error
+
+
+@pytest.mark.parametrize("entry", ["ordinary", "selected"])
+@pytest.mark.parametrize("boundary", ["container", "package"])
+@pytest.mark.parametrize("failure", [
+    "reparse4395", "permission", "emfile", "enfile", "io", "einval", "other-winerror",
+])
+def test_coder47_windows_status_acquisition(tmp_path, monkeypatch, coder46_acquisitions, entry, boundary, failure):
+    from contextlib import nullcontext
+    from specify_cli.integrations import installer
+    from specify_cli.workflows._source_read import SourceDir
+    from tests.workflows.subprocess_support import selected
+
+    project = tmp_path / "project"
+    project.mkdir()
+    imported = tmp_path / "imported"
+    _attempt41_trusted_adapter(project, import_body=(
+        f"from pathlib import Path\nPath({str(imported)!r}).write_text('imported')\n"
+    ))
+    before = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    fault = _coder47_error(failure)
+    parts = tuple(installer._PACKAGES.split("/")) + ((KEY,) if boundary == "package" else ())
+    descend = SourceDir.descend
+    attempts = []
+
+    def fail(reader, names, **kwargs):
+        if tuple(names) == parts:
+            attempts.append(tuple(names))
+            raise fault
+        return descend(reader, names, **kwargs)
+
+    monkeypatch.setattr(SourceDir, "descend", fail)
+    with selected(project) if entry == "selected" else nullcontext(None) as reader:
+        kwargs = {"_reader": reader} if reader is not None else {}
+        refs = reader._shared.refs if reader is not None else None
+        with pytest.raises(IntegrationInstallError if failure == "reparse4395" else type(fault)) as caught:
+            installer.load_installed_integrations(project, **kwargs)
+        assert (caught.value.__cause__ if failure == "reparse4395" else caught.value) is fault
+        assert attempts == [parts]
+        assert installer._loaded_cache is None and KEY not in INTEGRATION_REGISTRY
+        assert not installer._source_packages and not installer._loading.get()
+        assert installer.recovery_exclusion.get() is None
+        if reader is not None:
+            assert reader._shared.refs == refs
+        if failure == "reparse4395":
+            prefix = (
+                "Invalid installed integration packages directory: " if boundary == "container"
+                else f"Integration '{KEY}' package is missing or not a directory: "
+            )
+            assert str(caught.value) == prefix + str(fault)
+            token = installer.recovery_exclusion.set((project, KEY))
+            try:
+                if boundary == "package":
+                    assert installer.load_installed_integrations(project, **kwargs) == []
+                    assert attempts == [parts]
+                else:
+                    with pytest.raises(IntegrationInstallError) as repeated:
+                        installer.load_installed_integrations(project, **kwargs)
+                    assert repeated.value.__cause__ is fault
+                    assert attempts == [parts, parts]
+            finally:
+                installer.recovery_exclusion.reset(token)
+                installer.unload_installed_integrations()
+        if reader is not None:
+            assert reader._shared.refs == refs
+    assert not imported.exists() and not installer._loading.get()
+    assert {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("boundary, failure, entry", [
+    ("entries", "reparse4395", "ordinary"),
+    ("package_hashes", "reparse4395", "selected"),
+    ("_read_trust", "reparse4395", "ordinary"),
+    ("_descriptor", "reparse4395", "selected"),
+    ("_import_package", "reparse4395", "ordinary"),
+    ("entries", "permission", "selected"),
+    ("package_hashes", "emfile", "ordinary"),
+    ("_read_trust", "enfile", "selected"),
+    ("_descriptor", "einval", "ordinary"),
+    ("_import_package", "other-winerror", "selected"),
+])
+def test_coder47_windows_status_body_propagates(tmp_path, monkeypatch, coder46_acquisitions, boundary, failure, entry):
+    from contextlib import nullcontext
+    from specify_cli.integrations import installer
+    from specify_cli.workflows._source_read import SourceDir
+    from tests.workflows.subprocess_support import selected
+
+    project = tmp_path / "project"
+    project.mkdir()
+    imported = tmp_path / "imported"
+    _attempt41_trusted_adapter(project, import_body=(
+        f"from pathlib import Path\nPath({str(imported)!r}).write_text('imported')\n"
+    ))
+    fault = _coder47_error(failure)
+
+    def fail(*args, **kwargs):
+        raise fault
+
+    monkeypatch.setattr(SourceDir if boundary == "entries" else installer, boundary, fail)
+    with selected(project) if entry == "selected" else nullcontext(None) as reader:
+        refs = reader._shared.refs if reader is not None else None
+        with pytest.raises(type(fault)) as caught:
+            installer.load_installed_integrations(project, **({"_reader": reader} if reader is not None else {}))
+        assert caught.value is fault
+        if reader is not None:
+            assert reader._shared.refs == refs
+    assert not imported.exists()
+    assert installer._loaded_cache is None and not installer._source_packages
+    assert not installer._loading.get() and KEY not in INTEGRATION_REGISTRY
+    assert installer.recovery_exclusion.get() is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows reparse acquisition required")
+@pytest.mark.parametrize("entry", ["ordinary", "selected"])
+@pytest.mark.parametrize("boundary", ["container", "package"])
+@pytest.mark.parametrize("link", ["symlink", "dangling"])
+def test_coder47_native_windows_reparse_acquisition(tmp_path, coder46_acquisitions, request, entry, boundary, link):
+    from contextlib import nullcontext
+    from specify_cli.integrations import installer
+    from tests.workflows.subprocess_support import selected, symlink_or_skip
+
+    project = tmp_path / "project"
+    project.mkdir()
+    imported = tmp_path / "imported"
+    _attempt41_trusted_adapter(project, import_body=(
+        f"from pathlib import Path\nPath({str(imported)!r}).write_text('imported')\n"
+    ))
+    container = project / installer._PACKAGES
+    target = container if boundary == "container" else container / KEY
+    retained = tmp_path / "retained"
+    target.rename(retained)
+    symlink_or_skip(target, retained if link == "symlink" else tmp_path / "absent", directory=True)
+    link_target = os.readlink(target)
+    before = {p.relative_to(retained): p.read_bytes() for p in retained.rglob("*") if p.is_file()}
+    with selected(project) if entry == "selected" else nullcontext(None) as reader:
+        kwargs = {"_reader": reader} if reader is not None else {}
+        refs = reader._shared.refs if reader is not None else None
+        with pytest.raises(IntegrationInstallError) as caught:
+            installer.load_installed_integrations(project, **kwargs)
+        cause = caught.value.__cause__
+        assert cause is coder46_acquisitions.errors[-1]
+        request.node.user_properties.extend([
+            ("native_winerror", getattr(cause, "winerror", None)),
+            ("native_errno", cause.errno),
+        ])
+        assert getattr(cause, "winerror", None) == 4395
+        assert installer._loaded_cache is None and KEY not in INTEGRATION_REGISTRY
+        assert not installer._source_packages and not installer._loading.get()
+        if reader is not None:
+            assert reader._shared.refs == refs
+        token = installer.recovery_exclusion.set((project, KEY))
+        coder46_acquisitions.paths.clear()
+        try:
+            if boundary == "package":
+                assert installer.load_installed_integrations(project, **kwargs) == []
+                assert (*installer._PACKAGES.split("/"), KEY) not in coder46_acquisitions.paths
+            else:
+                with pytest.raises(IntegrationInstallError) as repeated:
+                    installer.load_installed_integrations(project, **kwargs)
+                assert getattr(repeated.value.__cause__, "winerror", None) == 4395
+        finally:
+            installer.recovery_exclusion.reset(token)
+            installer.unload_installed_integrations()
+        if reader is not None:
+            assert reader._shared.refs == refs
+    assert not imported.exists() and not installer._loading.get()
+    assert os.readlink(target) == link_target
+    assert {p.relative_to(retained): p.read_bytes() for p in retained.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("entry", ["ordinary", "selected"])
+@pytest.mark.parametrize("case", [
+    "leaf-missing", "leaf-file", "leaf-symlink", "leaf-dangling",
+    "container-missing-selected", "container-missing-empty", "container-missing-excluded",
+    "container-file-empty", "container-symlink-empty", "container-dangling-empty",
+])
+def test_coder46_directory_acquisition_contract(tmp_path, monkeypatch, coder46_acquisitions, entry, case):
+    from contextlib import nullcontext
+    import errno
+    from specify_cli.integrations import installer
+    from tests.workflows.subprocess_support import selected, symlink_or_skip
+
+    project = tmp_path / "project"
+    project.mkdir()
+    imported = tmp_path / "imported"
+    _attempt41_trusted_adapter(project, import_body=(
+        f"from pathlib import Path\nPath({str(imported)!r}).write_text('imported')\n"
+    ))
+    container = project / installer._PACKAGES
+    package = container / KEY
+    target = package if case.startswith("leaf-") else container
+    moved = tmp_path / "retained-original"
+    target.rename(moved)
+    if "file" in case:
+        target.write_text("not a directory")
+    elif "symlink" in case or "dangling" in case:
+        symlink_or_skip(target, moved if "symlink" in case else tmp_path / "absent", directory=True)
+    if case.endswith("empty"):
+        installer.write_records(project, {})
+    before = {p.relative_to(moved): p.read_bytes() for p in moved.rglob("*") if p.is_file()}
+    token = installer.recovery_exclusion.set((project, KEY) if case.endswith("excluded") else None)
+    try:
+        with selected(project) if entry == "selected" else nullcontext(None) as reader:
+            kwargs = {"_reader": reader} if reader is not None else {}
+            refs = reader._shared.refs if reader is not None else None
+            if case in {"container-missing-empty", "container-missing-excluded"}:
+                assert installer.load_installed_integrations(project, **kwargs) == []
+                assert installer._loaded_cache.witness.identity
+            else:
+                with pytest.raises(IntegrationInstallError) as caught:
+                    installer.load_installed_integrations(project, **kwargs)
+                assert caught.value.__cause__ is coder46_acquisitions.errors[-1]
+                assert (
+                    isinstance(caught.value.__cause__, (FileNotFoundError, NotADirectoryError))
+                    or caught.value.__cause__.errno == errno.ELOOP
+                    or getattr(caught.value.__cause__, "winerror", None) == 4395
+                )
+                assert installer._loaded_cache is None and KEY not in INTEGRATION_REGISTRY
+                if reader is not None:
+                    assert reader._shared.refs == refs
+                if case.startswith("leaf-"):
+                    # The existing recovery entry must exclude this broken leaf
+                    # before acquisition, hashing or importing it.
+                    installer.recovery_exclusion.set((project, KEY))
+                    coder46_acquisitions.paths.clear()
+                    assert installer.load_installed_integrations(project, **kwargs) == []
+                    assert (*installer._PACKAGES.split("/"), KEY) not in coder46_acquisitions.paths
+            assert not installer._loading.get() and not installer._source_packages
+            assert not imported.exists()
+            installer.unload_installed_integrations()
+            assert installer._loaded_cache is None
+            if reader is not None:
+                assert reader._shared.refs == refs
+    finally:
+        installer.recovery_exclusion.reset(token)
+        installer.unload_installed_integrations()
+    assert {p.relative_to(moved): p.read_bytes() for p in moved.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("boundary, failure", [
+    ("container", "ELOOP"), ("package", "ELOOP"),
+    ("container", "EACCES"), ("package", "EACCES"),
+    ("container", "EMFILE"), ("package", "ENFILE"),
+    ("container", "EIO"), ("package", "EIO"),
+])
+def test_coder46_acquisition_errno_boundary(tmp_path, monkeypatch, coder46_acquisitions, boundary, failure):
+    import errno
+    from specify_cli.integrations import installer
+    from specify_cli.workflows._source_read import SourceDir
+    from tests.workflows.subprocess_support import selected
+
+    project = tmp_path / "project"
+    project.mkdir()
+    _attempt41_trusted_adapter(project)
+    fault = OSError(getattr(errno, failure), "acquisition failure")
+    parts = tuple(installer._PACKAGES.split("/")) + ((KEY,) if boundary == "package" else ())
+    descend = SourceDir.descend
+
+    def fail(reader, names, **kwargs):
+        if tuple(names) == parts:
+            raise fault
+        return descend(reader, names, **kwargs)
+
+    monkeypatch.setattr(SourceDir, "descend", fail)
+    with selected(project) as reader:
+        refs = reader._shared.refs
+        with pytest.raises(IntegrationInstallError if failure == "ELOOP" else type(fault)) as caught:
+            installer.load_installed_integrations(project, _reader=reader)
+        assert (caught.value.__cause__ if failure == "ELOOP" else caught.value) is fault
+        assert reader._shared.refs == refs
+    assert installer._loaded_cache is None and not installer._source_packages
+    assert not installer._loading.get() and KEY not in INTEGRATION_REGISTRY
+
+
+@pytest.mark.parametrize("boundary, error_type", [
+    ("entries", FileNotFoundError), ("entries", RuntimeError),
+    ("package_hashes", NotADirectoryError), ("package_hashes", TypeError),
+    ("_descriptor", ValueError), ("_read_trust", OSError),
+    ("_import_package", RuntimeError),
+])
+def test_coder46_body_errors_are_not_acquisition_errors(tmp_path, monkeypatch, coder46_acquisitions, boundary, error_type):
+    from specify_cli.integrations import installer
+    from specify_cli.workflows._source_read import SourceDir
+
+    project = tmp_path / "project"
+    project.mkdir()
+    _attempt41_trusted_adapter(project)
+    fault = error_type("unrelated body failure")
+
+    def fail(*args, **kwargs):
+        raise fault
+
+    monkeypatch.setattr(SourceDir if boundary == "entries" else installer, boundary, fail)
+    with pytest.raises(error_type) as caught:
+        installer.load_installed_integrations(project)
+    assert caught.value is fault
+    assert installer._loaded_cache is None and not installer._source_packages
+    assert not installer._loading.get() and KEY not in INTEGRATION_REGISTRY
+
+
+@pytest.mark.parametrize("entry", ["selected", "ordinary"])
+def test_coder44_fresh_reader_cache_retains_namespace(tmp_path, entry):
+    from specify_cli.integrations import installer
+    from tests.workflows.subprocess_support import selected
+
+    project = tmp_path / "project"
+    project.mkdir()
+    imports = tmp_path / "imports"
+    _attempt41_trusted_adapter(project, import_body=(
+        f"from pathlib import Path\nwith Path({str(imports)!r}).open('a') as f: f.write('import\\n')\n"
+    ))
+    for _ in range(3):
+        with selected(project) as reader:
+            installer.load_installed_integrations(
+                project, **({"_reader": reader} if entry == "selected" else {})
+            )
+        integration = INTEGRATION_REGISTRY[KEY]
+        if imports.read_text() == "import\n":
+            first = integration
+        assert integration is first
+        assert imports.read_text() == "import\n"
+    namespace = installer._source_packages[type(first).__module__][2]
+    assert first.build_exec_args("probe")[1:] == ["original", "original"]
+    installer.unload_installed_integrations()
+    assert namespace.closed and not installer._source_packages
+
+
+@pytest.mark.parametrize("boundary", ["constructor", "body"])
+def test_coder44_registry_runtime_error_boundary(tmp_path, monkeypatch, boundary):
+    from specify_cli.integrations import installer
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("registry boundary failure")
+
+    if boundary == "constructor":
+        monkeypatch.setattr(installer, "FileHelper", fail)
+    else:
+        monkeypatch.setattr(installer.FileHelper, "read_text", fail)
+    expected = IntegrationInstallError if boundary == "constructor" else RuntimeError
+    with pytest.raises(expected, match="registry boundary failure"):
+        installer.read_records(tmp_path)
+
+
+@pytest.mark.parametrize("damage", ["metadata", "bytes", "trust", "registration", "package"])
+def test_coder44_cache_revalidates_before_hit(tmp_path, damage):
+    from specify_cli.integrations import installer
+    from tests.workflows.subprocess_support import selected
+
+    if damage == "package" and os.name == "nt":
+        pytest.skip("POSIX package exchange; Windows pins selected package")
+    project = tmp_path / "project"
+    project.mkdir()
+    record = _attempt41_trusted_adapter(project)
+    installer.load_installed_integrations(project)
+    first = INTEGRATION_REGISTRY[KEY]
+    cache = installer._loaded_cache
+    package = project / installer._PACKAGES / KEY
+    if damage == "metadata":
+        record["catalog"] = "changed-metadata"
+        installer.write_records(project, {KEY: record})
+    elif damage == "bytes":
+        (package / "data/value").write_text("tampered")
+    elif damage == "trust":
+        path = installer._trust_store(project)
+        state = installer._read_trust_state(path)
+        state["grants"] = []
+        installer._write_trust_state(path, state)
+    elif damage == "registration":
+        del INTEGRATION_REGISTRY[KEY]
+    else:
+        package.rename(tmp_path / "old-package")
+        shutil.copytree(tmp_path / "old-package", package)
+    with selected(project) as reader:
+        if damage in {"bytes", "trust"}:
+            with pytest.raises(IntegrationInstallError, match="modified|no local trust"):
+                installer.load_installed_integrations(project, _reader=reader)
+            assert KEY not in INTEGRATION_REGISTRY and installer._loaded_cache is None
+        else:
+            installer.load_installed_integrations(project, _reader=reader)
+            assert INTEGRATION_REGISTRY[KEY] is not first
+    with pytest.raises(ValueError, match="closed"):
+        _ = cache.witness.identity
+
+
+def test_coder44_empty_cache_witness_released_once(tmp_path, monkeypatch):
+    from specify_cli.integrations import installer
+    from specify_cli.workflows._source_read import SourceDir
+    from tests.workflows.subprocess_support import selected
+
+    releases = []
+    detach = SourceDir.detach
+
+    def observed(reader):
+        witness = detach(reader)
+        release = witness._shared.release
+
+        def close():
+            releases.append(witness)
+            release()
+
+        witness._shared.release = close
+        return witness
+
+    monkeypatch.setattr(SourceDir, "detach", observed)
+    for _ in range(3):
+        with selected(tmp_path) as reader:
+            assert installer.load_installed_integrations(tmp_path, _reader=reader) == []
+    cache = installer._loaded_cache
+    assert cache.witness.identity and releases == []
+    installer.unload_installed_integrations()
+    installer.unload_installed_integrations()
+    assert releases == [cache.witness]
+
+
+def test_coder44_missing_ordinary_project_does_not_cache_identity(tmp_path):
+    from specify_cli.integrations import installer
+
+    missing = tmp_path / "missing" / "project"
+    assert installer.load_installed_integrations(missing) == []
+    assert installer._loaded_cache is None
+    assert not (tmp_path / "missing").exists()
+
+
+@pytest.mark.parametrize("recovery", [False, True])
+def test_coder44_status_unresolved_root_has_no_adapter_effects(tmp_path, monkeypatch, recovery):
+    from specify_cli.integrations import installer
+    from specify_cli.integration_status import build_integration_status_report
+
+    project = tmp_path / "project"
+    project.mkdir()
+    imported = tmp_path / "forbidden-import"
+    _attempt41_trusted_adapter(project, import_body=(
+        f"from pathlib import Path\nPath({str(imported)!r}).write_text('imported')\n"
+    ))
+    (project / ".specify/integration.json").write_text(json.dumps({"integration": KEY}))
+    resolve = Path.resolve
+    attempts = []
+
+    def fail(path, *args, **kwargs):
+        if path == project:
+            attempts.append(path)
+            if not recovery or len(attempts) == 1:
+                raise RuntimeError("root unavailable")
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", fail)
+    report = build_integration_status_report(project)
+    codes = {finding["code"] for finding in report["findings"]}
+    assert "project-root-unresolved" in codes
+    assert ("integration-package-invalid" if recovery else "integration-state-unreadable") in codes
+    assert report["manifests"] == {} and report["status"] == "error"
+    assert not imported.exists() and KEY not in INTEGRATION_REGISTRY
+    assert installer._loaded_cache is None
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX exchange; Windows pins selected handles"
+)
+@pytest.mark.parametrize(
+    "seam", ["records", "enumeration", "hash", "descriptor", "python", "resource"]
+)
+def test_attempt41_retained_integration_io_and_pinned_lazy_lifetime(
+    tmp_path, monkeypatch, seam
+):
+    from importlib import import_module
+    from importlib.resources import files
+    from specify_cli.integrations import get_integration, installer
+    from specify_cli._file_handles import _OwnedDirectory
+    from specify_cli.workflows._source_read import SourceDir
+    from specify_cli.workflows._source_import import Resource
+
+    project = tmp_path / "project"
+    project.mkdir()
+    _attempt41_trusted_adapter(project)
+    moved = tmp_path / "original"
+    exchanged = []
+
+    def exchange():
+        if exchanged:
+            return
+        exchanged.append(seam)
+        project.rename(moved)
+        shutil.copytree(moved, project)
+        (project / installer._RECORD).write_text(
+            "{replacement corrupt", encoding="utf-8"
+        )
+        replacement = project / installer._PACKAGES / KEY
+        (replacement / "integration.yml").write_text("replacement: [", encoding="utf-8")
+        (replacement / "__init__.py").write_text(
+            "raise AssertionError('replacement imported')", encoding="utf-8"
+        )
+        (replacement / "lazy/helper.py").write_text(
+            "raise AssertionError('replacement lazy imported')", encoding="utf-8"
+        )
+        (replacement / "data/value").write_text("replacement", encoding="utf-8")
+
+    if seam in {"records", "hash", "descriptor"}:
+        name = {
+            "records": "read_records",
+            "hash": "package_hashes",
+            "descriptor": "_descriptor",
+        }[seam]
+        original = getattr(installer, name)
+
+        def at_io(*args, **kwargs):
+            exchange()
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(installer, name, at_io)
+    elif seam == "enumeration":
+        original = SourceDir.entries
+
+        def at_entries(reader):
+            if reader.path.name == "packages":
+                exchange()
+            return original(reader)
+
+        monkeypatch.setattr(SourceDir, "entries", at_entries)
+    elif seam == "python":
+        original = installer._VerifiedSourceLoader.get_data
+
+        def at_source(loader, path):
+            exchange()
+            return original(loader, path)
+
+        monkeypatch.setattr(installer._VerifiedSourceLoader, "get_data", at_source)
+    else:
+        original = Resource.open
+
+        def at_resource(resource, *args, **kwargs):
+            exchange()
+            return original(resource, *args, **kwargs)
+
+        monkeypatch.setattr(Resource, "open", at_resource)
+
+    with (
+        _OwnedDirectory(project) as root,
+        SourceDir.from_handle(root.handle, root.path) as reader,
+    ):
+        with installer.project_integrations(project, _reader=reader):
+            integration = get_integration(KEY)
+            module = type(integration).__module__
+            namespace = installer._source_packages[module][2]
+            # Evict the global project while its dispatch snapshot stays pinned.
+            installer.unload_installed_integrations()
+            assert get_integration(KEY) is integration
+            assert integration.build_exec_args("probe")[1:] == ["original", "original"]
+            lazy = import_module(module + ".lazy")
+            assert (
+                files(lazy).joinpath("asset").read_text(encoding="utf-8") == "original"
+            )
+            stream = files(module).joinpath("data/value").open("rb")
+            assert exchanged == [seam]
+        assert namespace.closed and not namespace.dirs
+        assert module not in sys.modules
+        assert not installer._pinned_names
+    try:
+        assert stream.read() == b"original"
+    finally:
+        stream.close()
+    assert not installer._source_packages
+
+
+@pytest.mark.parametrize(
+    "damage", ["bytes-after-hash", "unrecorded-import", "import-error", "revoked"]
+)
+def test_attempt41_owned_verified_loader_refusals_release_owners(
+    tmp_path, monkeypatch, damage
+):
+    from importlib import import_module
+    from specify_cli.integrations import installer
+    from specify_cli._file_handles import _OwnedDirectory
+    from specify_cli.workflows._source_read import SourceDir
+    from specify_cli.workflows._source_import import _Namespace
+
+    project = tmp_path / "project"
+    project.mkdir()
+    record = _attempt41_trusted_adapter(
+        project,
+        import_body="raise RuntimeError('trusted import failed')\n"
+        if damage == "import-error"
+        else "",
+    )
+    package = project / installer._PACKAGES / KEY
+    closed = []
+    original_close = _Namespace.close
+
+    def close(namespace):
+        original_close(namespace)
+        closed.append(namespace)
+
+    monkeypatch.setattr(_Namespace, "close", close)
+    if damage == "bytes-after-hash":
+        original = installer._VerifiedSourceLoader.get_code
+
+        def mutate(loader, fullname):
+            (package / "__init__.py").write_text(
+                "raise AssertionError('unverified ran')", encoding="utf-8"
+            )
+            return original(loader, fullname)
+
+        monkeypatch.setattr(installer._VerifiedSourceLoader, "get_code", mutate)
+    with (
+        _OwnedDirectory(project) as root,
+        SourceDir.from_handle(root.handle, root.path) as reader,
+    ):
+        if damage in {"bytes-after-hash", "import-error"}:
+            with pytest.raises(
+                IntegrationInstallError, match="modified|trusted import failed"
+            ):
+                installer.load_installed_integrations(project, _reader=reader)
+            assert closed and all(n.closed and not n.dirs for n in closed)
+        else:
+            installer.load_installed_integrations(project, _reader=reader)
+            module = type(INTEGRATION_REGISTRY[KEY]).__module__
+            if damage == "unrecorded-import":
+                (package / "rogue.py").write_text(
+                    "raise AssertionError('unrecorded ran')", encoding="utf-8"
+                )
+                with pytest.raises(ModuleNotFoundError, match="recorded Python"):
+                    import_module(module + ".rogue")
+            else:
+                path = installer._trust_store(project)
+                data = installer._read_trust_state(path)
+                data["grants"].remove(
+                    installer._trust_identity(project, KEY, record["files"])
+                )
+                installer._write_trust_state(path, data)
+                with pytest.raises(IntegrationInstallError, match="no local trust"):
+                    installer.load_installed_integrations(project, _reader=reader)
+            installer.unload_installed_integrations()
+            assert closed and all(n.closed and not n.dirs for n in closed)
+    assert not installer._source_packages and not installer._pinned_names
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX simultaneous same-path retained projects"
+)
+def test_attempt41_same_path_distinct_reader_cache_identity(tmp_path):
+    from specify_cli.integrations import installer
+    from specify_cli._file_handles import _OwnedDirectory
+    from specify_cli.workflows._source_read import SourceDir
+
+    project = tmp_path / "project"
+    project.mkdir()
+    _attempt41_trusted_adapter(project)
+    with (
+        _OwnedDirectory(project) as root,
+        SourceDir.from_handle(root.handle, root.path) as first,
+    ):
+        with installer.project_integrations(project, _reader=first):
+            first_type = type(INTEGRATION_REGISTRY[KEY])
+            project.rename(tmp_path / "original")
+            shutil.copytree(tmp_path / "original", project)
+            with (
+                _OwnedDirectory(project) as other,
+                SourceDir.from_handle(other.handle, other.path) as second,
+            ):
+                installer.load_installed_integrations(project, _reader=second)
+                assert type(INTEGRATION_REGISTRY[KEY]) is not first_type
+                assert first_type().build_exec_args("first")[1:] == [
+                    "original",
+                    "original",
+                ]
+            installer.unload_installed_integrations()
+        assert not installer._source_packages

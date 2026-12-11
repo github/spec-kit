@@ -153,3 +153,45 @@ Cover valid and invalid inputs, gate verdicts and rejection policies, step failu
 - [Expressions and shell safety](expressions.md)
 - [Publishing workflows](publishing.md)
 - [Developing custom step packages](../workflow-steps/developing.md)
+
+## Testing isolated child workflows
+
+Use an installed source workflow and a precreated execution directory with
+`execution.mode: subprocess`. Keep companion-file references rooted in
+`context.workflow_dir`; the worker cwd is the execution project. Map every
+input explicitly, including verdict inputs needed for resume. Resume the
+parent run and verify that completed effects, scaffold contents and timestamps
+do not change when a new worker continues after a gate.
+
+Use real installed step/function fixture packages for subprocess tests.
+Parent-process monkeypatches and registry objects do not cross the boundary.
+Exercise successful work, invalid roots, worker exceptions, checkpoint failure,
+worker loss, stdin EOF and scoped cancellation. Run a concurrent two-project
+bootstrap with the built-in init offline to check process isolation. Test
+native Windows job/startup behavior on Windows; POSIX results do not establish
+native parity. Keep homes, credentials and temporary paths isolated in test
+launchers; production workers inherit ordinary tool configuration.
+
+For lifecycle regressions, exchange a selected directory at a synchronized
+selection/launch boundary, and rename/recreate a paused execution root. Verify
+refusal before resume artifact changes. Exercise descriptor cancellation with
+an acquisition barrier and an unrelated sentinel, partial thread construction,
+and a non-detached diagnostic helper whose heartbeat must stop before return.
+Historical fixtures must remove root identities, rather than only relabel a v4
+checkpoint. Keep completed replay and optional declared verdict controls.
+
+Source exchange tests distinguish framework reads from trusted pathname I/O.
+Definitions, manifests, owned Python imports and read-only resource APIs read
+through retained source directories. Logical `workflow_dir`, `__file__`,
+`resource_path` and `as_file` paths remain writable at the source. Reads through
+those returned paths, and explicit resource write/update operations, are trusted
+workload I/O outside the anchored-read guarantee. Verify both anchored lazy reads
+and persistent file creation/atomic replacement; no source copies are made.
+
+Native extension discovery uses the runtime's extension suffix order within the
+owned package. The primary binary loads through CPython's standard
+`ExtensionFileLoader` from its logical pathname, outside the replacement
+protection above. Native dependencies follow normal OS loading rules. Framework
+resource reads remain anchored, including resources in native subpackages.
+Removing Python registrations does not unload native libraries, reverse native
+initialization effects or reset static state; native hot reload is not promised.

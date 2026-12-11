@@ -6,6 +6,33 @@ import os
 from pathlib import Path
 
 
+def _prepare_registry_owner(prepared, scope, resolve_owner):
+    """Retain CLI authorization ownership through plugin loading and continuation."""
+    from specify_cli._file_handles import _directory_identity
+    from ._source_read import SourceDir
+
+    state = prepared.state
+    if state.installed_workflow_id is None and state.installed_origin_tracked:
+        return
+    root = resolve_owner(state.installed_registry_root, prepared.engine.project_root)
+    artifacts = state._artifacts
+    if root in (prepared.engine.project_root, artifacts.project_path):
+        source = prepared.read_source
+    else:
+        lease = state._root_owners.acquire(str(root.absolute()))
+        try:
+            # A lexical spelling with '..' can select this same project. It
+            # must pass strict traversal and match the artifact object before
+            # its registry can authorize continuation.
+            if lease.path == artifacts.project_path:
+                _directory_identity(lease.handle, _directory_identity(artifacts.project_handle))
+            source = scope.enter_context(SourceDir.from_lease(lease))
+        finally:
+            lease.close()
+    prepared.registry_root = source.path
+    prepared.registry_source = source
+
+
 def _path_has_symlink_component(path: Path) -> bool:
     """Return whether any component of an absolute path is a symlink."""
     absolute = Path(os.path.abspath(path))

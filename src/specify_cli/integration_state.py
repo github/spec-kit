@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +35,8 @@ class IntegrationReadError:
 
 def _read_integration_json_data(
     project_root: Path,
+    *,
+    _reader=None,
 ) -> tuple[dict[str, Any] | None, IntegrationReadError | None]:
     """Read raw integration state without normalizing or raising.
 
@@ -42,14 +45,17 @@ def _read_integration_json_data(
     schema, encoding, or filesystem failures.
     """
     path = project_root / INTEGRATION_JSON
-    try:
-        files = FileHelper(project_root)
-    except FileNotFoundError:
-        return None, None
-    except (OSError, FileHelperError, RuntimeError) as exc:
-        return None, IntegrationReadError(
-            kind="os", detail=f"Cannot establish project root for {INTEGRATION_JSON}: {exc}"
-        )
+    files = None
+    if _reader is None:
+        try:
+            files = FileHelper(project_root)
+        except FileNotFoundError:
+            return None, None
+        except (OSError, FileHelperError, RuntimeError) as exc:
+            return None, IntegrationReadError(
+                kind="os",
+                detail=f"Cannot establish project root for {INTEGRATION_JSON}: {exc}",
+            )
     # Avoid Path.exists() / Path.is_file() as a pre-check: both return False
     # on some OSErrors (e.g. permission errors during stat), which would
     # silently treat an unreadable-but-present file as missing. Attempt the
@@ -57,8 +63,13 @@ def _read_integration_json_data(
     # other OSErrors (which become loud errors via the IntegrationReadError
     # path).
     try:
-        with files:
-            raw = files.read_text(INTEGRATION_JSON, encoding="utf-8")
+        if _reader is not None:
+            raw = _reader.read_text(
+                tuple(INTEGRATION_JSON.split("/")), encoding="utf-8"
+            )
+        else:
+            with files:
+                raw = files.read_text(INTEGRATION_JSON, encoding="utf-8")
     except FileNotFoundError:
         return None, None
     except IsADirectoryError as exc:
@@ -71,7 +82,12 @@ def _read_integration_json_data(
     except SymlinkDeniedError:
         return None, IntegrationReadError(kind="os", detail=_SYMLINK_STATE_ERROR)
     except (OSError, FileHelperError) as exc:
-        return None, IntegrationReadError(kind="os", detail=str(exc))
+        detail = (
+            _SYMLINK_STATE_ERROR
+            if getattr(exc, "errno", None) == errno.ELOOP
+            else str(exc)
+        )
+        return None, IntegrationReadError(kind="os", detail=detail)
     try:
         # Ignore one leading UTF-8 BOM (for example files saved on Windows).
         data = json.loads(raw.removeprefix("\ufeff"))
@@ -91,6 +107,8 @@ def _read_integration_json_data(
 
 def try_read_integration_json(
     project_root: Path,
+    *,
+    _reader=None,
 ) -> tuple[dict[str, Any] | None, IntegrationReadError | None]:
     """Parse ``.specify/integration.json`` without raising.
 
@@ -100,7 +118,9 @@ def try_read_integration_json(
     ``_read_integration_json_data`` so callers that need raw state can share
     the same low-level reader instead of duplicating parse logic.
     """
-    data, error = _read_integration_json_data(project_root)
+    data, error = _read_integration_json_data(
+        project_root, **({"_reader": _reader} if _reader is not None else {})
+    )
     if data is None:
         return None, error
     return normalize_integration_state(data), None

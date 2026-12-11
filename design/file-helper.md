@@ -400,6 +400,93 @@ delete includes the entire selected tree; there is no exclusion filter in this
 foundation. Future operations with exclusions must inspect only included
 entries, not reject a whole project for excluded/unrelated links.
 
+## Runtime root and native-resource boundaries
+
+`_file_policy.own_nofollow_directory` establishes an existing execution root
+before a project policy exists. It walks opened directory objects without
+following links, including components before `..`, and retains their native
+references through the operation. There is no later pathname resolution.
+`resolve_nofollow_directory` is the closing Path-returning compatibility wrapper.
+Neither reads project configuration nor prepares an init target. This stricter operation is
+separate from the trusted root aliases accepted by `FileHelper`; it does not
+change `allow_symlinks` or existing configuration/bootstrap APIs.
+
+`_file_handles.installation_directory_exists` and `same_installation_directory`
+inspect trusted interpreter/package metadata. They follow ordinary installation
+aliases and compare OS directory identities, including on Windows. They are not
+project-file access APIs and do not bypass project policy.
+
+`_file_handles.worker_stdio` owns duplicated, non-inheritable binary control
+streams and UTF-8 workload wrappers. It supplies stdin EOF and separates workload
+diagnostics from control output, releasing owned resources on exit and failed
+setup. Standard descriptors remain borrowed; control fd1 is never restored for
+workload output. The standalone bootstrap loads this adjacent stdlib-only helper
+from its selected absolute script location before application/dependency/plugin
+imports. Process launch, framing, groups/jobs, captures, cancellation and workflow
+state remain with their existing owners.
+
+`_file_handles.borrowed_text_writer` owns a text wrapper over a caller-owned
+descriptor using `os.fdopen(..., closefd=False)`. This stdlib-only boundary
+does not reopen a path or create temporary storage. The caller establishes
+its raw-descriptor `finally` before entering the helper, including for partial
+`io.open` construction failures; wrapper exit flushes/closes the wrapper and
+propagates errors without closing the borrowed descriptor.
+
+Standalone `RunState._atomic_write_json` uses a pathname and the existing
+same-directory `mkstemp` permissions and replacement protocol. It closes the raw
+descriptor once before replacement, preserving indented UTF-8 JSON with
+`backslashreplace` for lone surrogates. Failure attempts to unlink only its owned
+temporary name and propagates with normal exception chaining. Raw close errors
+are not retried against a potentially reused descriptor; failed close or unlink
+syscalls do not guarantee complete cleanup.
+
+During engine execution and resume, `RunState.save` instead supplies an
+`_OwnedJSONWriteTarget` that delegates state and input writes to retained
+`RunArtifacts.write_text`. Snapshot replacement and log append use that same
+selected run owner. Initial project-root and storage-prefix aliases are trusted;
+the final run-ID directory is acquired without following links and validated on
+the opened object. This does not promise lexical confinement of storage prefixes.
+POSIX operations stay on retained objects after rename; Windows handles pin the
+selected directories. Temporary cleanup acts only on owned names in the selected
+directory and can fail; neither ownership nor atomic replacement freezes contents
+against in-place edits.
+
+Invocation cleanup revokes all retained mutable authority, including when closing
+resources fails. Later `RunState.load_definition` / `RunArtifacts.read_snapshot`
+inspection reacquires read-only authority and verifies captured tagged project
+and run identities on the acquired objects, without reviving writes. Identity
+values can be reused after close, restart or remount; these tickets are not a
+persistent namespace or immutable-content guarantee. Both writers provide per-file
+replacement, without crash durability or a multi-file transaction.
+`RunState.save` controls checkpoint poisoning; the controller acknowledges each
+transition only after persistence succeeds.
+
+## Isolated execution root ownership
+
+Installed integration cache equality uses the logical trust namespace, native
+project/package identities and verified registry/content metadata. The current
+cache owns a detached project-directory witness, including for an empty registry;
+import namespaces retain their packages independently. Fresh readers of that
+same directory can reuse registrations only after current trust and integrity
+checks. Retiring the cache clears its identity before closing the witness;
+existing dispatch pins retain old package namespaces until their final exit.
+
+Anchored Python loaders use retained source bytes for imports and the
+`get_code`/`get_source` protocols used by `runpy`, with Python source encodings
+and logical diagnostic filenames. Closed namespaces refuse reads; namespace
+packages have no executable source. This does not extend confinement to native
+loading or to the documented path-returning and explicit-write interfaces.
+
+Workflow subprocess roots use a separate private `_OwnedDirectory` boundary,
+not FileHelper's trusted alias contract. A strict native no-follow walk retains
+opened objects and derives spelling without a later `resolve()` lookup. Saved
+tagged identities are distinct from paths. Operation owners retain references
+through binding, parent verification and launch; compatibility Path-returning
+policy calls close their temporary owner. Unsupported traversal or identity
+capabilities fail explicitly for isolation. This does not migrate other
+FileHelper consumers or expand its public API. Persistent identity and namespace
+limits are documented in the [isolated-call reference](../docs/workflow-steps/types.md#isolated-workflow-calls).
+
 ## Safety limits and migration
 
 POSIX reads, exclusive file creation, and text overwrites share one parent

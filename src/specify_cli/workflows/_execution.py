@@ -7,6 +7,7 @@ in an expression context; tree positions distinguish repeated executions.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
 import threading
@@ -14,12 +15,13 @@ from typing import Any
 
 import yaml
 
-from specify_cli.integrations._capture import cancel_captures
+from ._subprocess import cancel_captures, execution_scope
 
 from .base import StepContext, StepResult, StepStatus
 from .composition import (
     CallError,
     bind_inputs,
+    check_bound_execution,
     evaluate_outputs,
     resolve_target,
     validate_runtime_call,
@@ -28,6 +30,9 @@ from .expressions import evaluate_condition, evaluate_expression
 
 HALTING = {"paused", "failed", "aborted"}
 EXECUTION_VERSION = 2
+ISOLATED_EXECUTION_VERSION = 4
+LEGACY_ISOLATED_VERSION = 3
+
 
 def unknown_step_error(kind):
     return f"Unknown step type: {kind!r}"
@@ -54,11 +59,118 @@ def new_execution(
 ) -> dict[str, Any]:
     """Create the persisted root execution tree."""
     return {
-        "version": EXECUTION_VERSION,
+        "version": ISOLATED_EXECUTION_VERSION
+        if contains_isolation(steps)
+        else EXECUTION_VERSION,
         "sequence": sequence(steps),
         "offset": max(0, offset),
         "initial": deepcopy(initial),
     }
+
+
+def contains_isolation(value, *, role="steps"):
+    """Scan executable positions once per container and semantic role."""
+    pending, seen = [(value, role)], set()
+    while pending:
+        item, role = pending.pop()
+        if not isinstance(item, (dict, list)) or (id(item), role) in seen:
+            continue
+        seen.add((id(item), role))
+        if role == "definition":
+            if isinstance(item, dict):
+                pending.append((item.get("steps"), "steps"))
+        elif role == "cases":
+            if isinstance(item, dict):
+                pending.extend((child, "steps") for child in item.values())
+        elif isinstance(item, list):
+            pending.extend((child, "step") for child in item)
+        elif role in {"step", "steps"}:
+            kind = item.get("type", "command")
+            if kind == "workflow":
+                if (
+                    isinstance(item.get("execution"), dict)
+                    and item["execution"].get("mode") == "subprocess"
+                ):
+                    return True
+            elif kind == "if":
+                pending.extend((item.get(key), "steps") for key in ("then", "else"))
+            elif kind == "switch":
+                pending.extend((
+                    (item.get("cases"), "cases"),
+                    (item.get("default"), "steps"),
+                ))
+            elif kind in {"while", "do-while"}:
+                pending.append((item.get("steps"), "steps"))
+            elif kind == "fan-out":
+                pending.append((item.get("step"), "step"))
+    return False
+
+
+def same_snapshot(left, right):
+    """Compare parsed YAML graphs without recursively expanding alias paths.
+
+    State is bounded by the reached pairs of containers (at most Vleft*Vright),
+    distinct from the single-graph isolation scan's linear bound.
+    """
+    pending, seen = [(left, right)], set()
+    while pending:
+        a, b = pending.pop()
+        # Match container equality's identity shortcut, including YAML's
+        # shared native NaN singleton; distinct NaNs remain unequal.
+        if a is b:
+            continue
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, (dict, list)):
+            pair = id(a), id(b)
+            if pair in seen:
+                continue
+            seen.add(pair)
+            if len(a) != len(b):
+                return False
+            if isinstance(a, dict):
+                if a.keys() != b.keys():
+                    return False
+                pending.extend((a[k], b[k]) for k in a)
+            else:
+                pending.extend(zip(a, b))
+        elif a != b:
+            return False
+    return True
+
+
+def stored_isolation(node):
+    """Read only actual executable storage, never a step's opaque string fields."""
+    binding = node.get("binding")
+    if binding is not None:
+        if binding.get("execution", {}).get("mode") == "subprocess":
+            return True
+        if contains_isolation(
+            yaml.safe_load(binding["definition"]), role="definition"
+        ):
+            return True
+    if "template" in node and contains_isolation(
+        yaml.safe_load(node["template"]), role="step"
+    ):
+        return True
+    for child in node.get("children", []):
+        if "source" in child and contains_isolation(steps_of(child)):
+            return True
+        if any(stored_isolation(nested) for nested in child["nodes"]):
+            return True
+    return False
+
+
+def promote_execution(tree, content=None, *, loading=False):
+    """Promote in memory; the normal parent checkpoint remains the only writer."""
+    if tree.get("version") in (
+        {EXECUTION_VERSION} if loading else {EXECUTION_VERSION, LEGACY_ISOLATED_VERSION}
+    ) and stored_isolation(
+        {"children": [tree["sequence"]]} if content is None else content
+    ):
+        tree["version"] = (
+            LEGACY_ISOLATED_VERSION if loading else ISOLATED_EXECUTION_VERSION
+        )
 
 
 def steps_of(seq: dict[str, Any]) -> Any:
@@ -150,7 +262,9 @@ def walk_execution(
 
 def check_sequence(seq, steps=None, *, shared=False):
     """Walk a stored sequence, checking every occurrence and its descendants."""
-    if not isinstance(seq, dict) or (shared and "source" in seq):
+    if not isinstance(seq, dict) or set(seq) != (
+        {"nodes"} if shared else {"source", "nodes"}
+    ):
         raise ValueError("Invalid execution sequence")
     if shared:
         if not isinstance(steps, list):
@@ -186,6 +300,18 @@ def check_node(step, node, *, changed=None, new_children=()):
         "ready", "children", "outputs", "blocked", "done",
     }:
         raise ValueError("Invalid execution phase")
+    if node.keys() - {
+        "phase",
+        "active",
+        "result",
+        "children",
+        "binding",
+        "template",
+        "outcome",
+        "error",
+        "fan_results",
+    }:
+        raise ValueError("Unknown execution node fields")
     result = node.get("result")
     if result is not None and (
         not isinstance(result, dict)
@@ -240,6 +366,24 @@ def check_node(step, node, *, changed=None, new_children=()):
                 or not isinstance(bound_definition.get("steps"), list)
             ):
                 raise ValueError("Invalid bound workflow definition or inputs")
+            authored_mode = step.get("execution", {}).get("mode", "in-process")
+            if (authored_mode == "subprocess") != ("execution" in binding):
+                raise ValueError("Bound execution mode differs from authored execution")
+            if "execution" in binding:
+                check_bound_execution(binding["execution"])
+                from pathlib import Path
+
+                if set(binding) != {
+                    "workflow",
+                    "definition",
+                    "inputs",
+                    "workflow_dir",
+                    "execution",
+                } or (
+                    binding["workflow_dir"] is not None
+                    and not Path(binding["workflow_dir"]).is_absolute()
+                ):
+                    raise ValueError("Invalid isolated workflow binding")
     elif kind == "workflow" and children:
         raise ValueError("Workflow children require a binding")
     if kind == "fan-out" and children and (changed is None or "template" in changed):
@@ -269,6 +413,10 @@ def check_node(step, node, *, changed=None, new_children=()):
                 raise ValueError("Completed execution has unfinished children")
     if node["phase"] == "outputs" and binding is None:
         raise ValueError("Output finalization requires a workflow binding")
+    if node["phase"] == "outputs" and any(
+        nested["phase"] != "done" for child in children for nested in child["nodes"]
+    ):
+        raise ValueError("Output finalization has unfinished children")
     if node["phase"] == "children" and (
         not children or (binding is None and result is None)
     ):
@@ -283,7 +431,9 @@ def check_node(step, node, *, changed=None, new_children=()):
 
 def check_sequence_shape(seq, steps=None, *, shared=False):
     """Check a newly attached child sequence without visiting its nodes' descendants."""
-    if not isinstance(seq, dict) or (shared and "source" in seq):
+    if not isinstance(seq, dict) or set(seq) != (
+        {"nodes"} if shared else {"source", "nodes"}
+    ):
         raise ValueError("Invalid execution sequence")
     if shared:
         if not isinstance(steps, list):
@@ -304,7 +454,16 @@ def validate_execution(tree: Any, *, workflow_steps=None, current_step_index=Non
     """Validate stored structure without importing a project's custom steps."""
 
     try:
-        if not isinstance(tree, dict) or tree.get("version") != EXECUTION_VERSION:
+        if (
+            not isinstance(tree, dict)
+            or type(tree.get("version")) is not int
+            or tree.get("version")
+            not in {
+                EXECUTION_VERSION,
+                LEGACY_ISOLATED_VERSION,
+                ISOLATED_EXECUTION_VERSION,
+            }
+        ):
             raise ValueError("Unsupported execution version")
         offset = tree.get("offset", 0)
         if (
@@ -314,13 +473,155 @@ def validate_execution(tree: Any, *, workflow_steps=None, current_step_index=Non
         ):
             raise ValueError("Invalid execution offset or initial aliases")
         check_sequence(tree["sequence"])
+        if tree["version"] == ISOLATED_EXECUTION_VERSION:
+            for binding in continuing_bindings(tree):
+                if "execution" in binding:
+                    check_bound_execution(binding["execution"], require_identity=True)
         if workflow_steps is not None:
             if offset >= len(workflow_steps) or offset > current_step_index:
                 raise ValueError("Invalid execution offset for workflow position")
-            if steps_of(tree["sequence"]) != workflow_steps[offset:]:
+            if not same_snapshot(steps_of(tree["sequence"]), workflow_steps[offset:]):
                 raise ValueError("Invalid execution state: root sequence differs from workflow snapshot")
     except (KeyError, TypeError, yaml.YAMLError, RecursionError) as exc:
         raise ValueError(f"Invalid execution state: {exc}") from exc
+
+
+def continuing_nodes(tree):
+    """Completed workflow calls replay without entering retained descendants."""
+    pending = list(reversed(tree["sequence"]["nodes"]))
+    while pending:
+        node = pending.pop()
+        if "binding" in node:
+            if node["phase"] == "done":
+                continue
+            yield node
+        for child in reversed(node.get("children", [])):
+            pending.extend(reversed(child["nodes"]))
+
+
+def continuing_bindings(tree):
+    for node in continuing_nodes(tree):
+        yield node["binding"]
+
+
+def continuing_source_required(tree):
+    """Inspect executable continuation, including frozen and future expansions.
+
+    The tree has already passed validate_execution. Completed occurrences only
+    replay results; their authored alternatives and frozen children cannot run.
+    Parse each saved source once and never descend through opaque result data.
+    """
+    parsed, seen = {}, set()
+
+    def read(source):
+        if source not in parsed:
+            parsed[source] = yaml.safe_load(source)
+        return parsed[source]
+
+    pending = [(tree["sequence"], read(tree["sequence"]["source"]))]
+    while pending:
+        seq, steps = pending.pop()
+        if id(seq) in seen:
+            continue
+        seen.add(id(seq))
+        for config, node in zip(steps, seq["nodes"]):
+            if node["phase"] == "done":
+                continue
+            binding = node.get("binding")
+            if binding is not None and "execution" in binding:
+                return True
+            children = node.get("children", [])
+            kind = config.get("type", "command")
+            if (
+                not children and binding is None
+                and not (kind == "fan-out" and "template" in node)
+                and contains_isolation(config, role="step")
+            ):
+                return True
+            # New iterations reuse the first frozen expansion, not today's
+            # authored body. Finished children are executable templates only
+            # while another iteration can still be created.
+            if kind in LOOP_TYPES and children:
+                limit = config.get("max_iterations", 10)
+                if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+                    limit = 10
+                condition = config.get("condition", False)
+                static_false = condition is False or (
+                    type(condition) is str
+                    and (condition == "" or condition.strip().lower() == "false")
+                )
+                body_done = all(
+                    child_node["phase"] == "done"
+                    for child in children for child_node in child["nodes"]
+                )
+                if (
+                    len(children) < limit and not (body_done and static_false)
+                    and contains_isolation(read(children[0]["source"]))
+                ):
+                    return True
+            for index, child in enumerate(children):
+                if kind == "workflow":
+                    child_source = read(binding["definition"])["steps"]
+                elif kind == "fan-out":
+                    child_source = [{"id": "item", **read(node["template"])}]
+                elif kind in LOOP_TYPES and index > 0:
+                    child_source = read(children[0]["source"])
+                else:
+                    child_source = read(child["source"])
+                pending.append((child, child_source))
+    return False
+
+
+def preflight_execution(tree):
+    """All continuing roots before any resume mutation; no historical enrollment."""
+    from .composition import RootLeases
+
+    owners = RootLeases()
+    try:
+        for node in continuing_nodes(tree):
+            if "execution" in node["binding"]:
+                owners.bind(node, node["binding"]["execution"])
+        return owners
+    except BaseException:
+        owners.close()
+        raise
+
+
+def guard_transition(node, operation, changes):
+    """Common immutable-metadata guard, including peers omitting children."""
+    phases, fields = TRANSITIONS[operation]
+    if node["phase"] not in phases:
+        raise ValueError(f"Invalid {operation} transition from {node['phase']}")
+    if changes.keys() - fields:
+        raise ValueError(f"Invalid fields for {operation} transition")
+    if operation in {"bind", "expand"}:
+        if any(key in node for key in ("binding", "template", "children")):
+            raise ValueError("Transition rewrites frozen binding or expansion")
+        required = (
+            {"binding", "children"} if operation == "bind" else {"result", "children"}
+        )
+        if not required <= changes.keys():
+            raise ValueError("Incomplete first attachment")
+    if operation == "rebind":
+        previous, proposed = node.get("binding"), changes.get("binding")
+        if (
+            not isinstance(previous, dict)
+            or not isinstance(proposed, dict)
+            or not same_snapshot(
+                {k: v for k, v in previous.items() if k != "inputs"},
+                {k: v for k, v in proposed.items() if k != "inputs"},
+            )
+        ):
+            raise ValueError("Rebind changes frozen workflow metadata")
+    if "children" in changes:
+        children, old = changes["children"], node.get("children", [])
+        if not isinstance(children, list):
+            raise ValueError("Invalid transition children")
+        if operation == "iterate":
+            if len(children) != len(old) + 1 or not same_snapshot(children[:-1], old):
+                raise ValueError("Iteration rewrites acknowledged children")
+        elif operation not in {"bind", "expand"}:
+            raise ValueError("Transition rewrites existing children")
 
 
 def active_step(tree):
@@ -374,7 +675,9 @@ def child_context_for_call(parent, binding, definition):
     """Create the private context for one bound workflow call."""
     return StepContext(
         inputs=binding["inputs"],
-        project_root=parent.project_root,
+        project_root=binding.get("execution", {}).get(
+            "project_root", parent.project_root
+        ),
         run_id=parent.run_id,
         is_resume=parent.is_resume,
         inside_fan_out=parent.inside_fan_out,
@@ -457,9 +760,36 @@ class MissingImplementation:
 
 
 class Execution:
-    def __init__(self, engine, state, registry, *, rebind=False):
+    def __init__(
+        self,
+        engine,
+        state,
+        registry,
+        *,
+        rebind=False,
+        transition_sink=None,
+        source_root=None,
+        isolated=False,
+        source_reader=None,
+    ):
         self.engine, self.state, self.registry = engine, state, registry
         self.rebind = rebind
+        self.transition_sink = transition_sink
+        self.source_root = source_root or state.project_root
+        self.isolated = isolated
+        self.decision_inputs = {}
+        self.call_decisions = {}
+        from .composition import RootLeases
+
+        self.source_reader = source_reader or getattr(state, "_source_reader", None)
+        # Worker handoff is source authority independently of its execution cwd.
+        # Controller reads do not themselves enroll strict isolation.
+        self.read_source = source_reader or getattr(state, "_read_source", None)
+        self.integration_reader = engine._execution_project_reader()
+        self.root_stack = getattr(state, "_root_stack", None) or ExitStack()
+        self.owners = getattr(state, "_root_owners", None) or RootLeases()
+        if not hasattr(state, "_root_owners"):
+            self.root_stack.callback(self.owners.close)
 
     def project(self, context, name, result, *, public, qualified):
         """Apply an occurrence result to its local and public views."""
@@ -482,6 +812,7 @@ class Execution:
         *,
         publish=False,
         announce=True,
+        input_update=None,
     ):
         """The only writer of occurrence progress and its checkpointed views.
 
@@ -493,11 +824,7 @@ class Execution:
         with self.state._lock:
             if self.state._checkpoint_failed:
                 raise CheckpointError("A previous checkpoint failed")
-            phases, fields = TRANSITIONS[operation]
-            if node["phase"] not in phases:
-                raise ValueError(f"Invalid {operation} transition from {node['phase']}")
-            if set(changes or {}) - fields:
-                raise ValueError(f"Invalid fields for {operation} transition")
+            guard_transition(node, operation, changes or {})
             candidate = {**node, **(changes or {})}
             if operation in {"expand", "bind"}:
                 candidate["phase"] = "children"
@@ -537,8 +864,39 @@ class Execution:
             # The same node rules are checked when a checkpoint is loaded.
             check_node(occurrence.config, candidate, changed=set(changes or ()),
                        new_children=new_children)
+            if operation == "bind" and "execution" in candidate["binding"]:
+                self.owners.bind(node, candidate["binding"]["execution"])
+            if input_update is not None:
+                from .composition import require_json
+
+                require_json(input_update[1])
+            if self.transition_sink is not None:
+                self.transition_sink(
+                    operation,
+                    occurrence,
+                    changes or {},
+                    publish,
+                    announce,
+                    input_update,
+                )
+            if input_update is not None:
+                owner, inputs = input_update
+                owner["inputs"].clear()
+                owner["inputs"].update(inputs)
             node.clear()
             node.update(candidate)
+            promote_execution(
+                self.state.execution,
+                {
+                    "phase": candidate["phase"],
+                    "children": list(new_children),
+                    **{
+                        key: changes[key]
+                        for key in ("binding", "template")
+                        if changes and key in changes
+                    },
+                },
+            )
             if operation == "begin":
                 self.state.current_step_id = occurrence.qualified
             if publish and "result" in node:
@@ -608,6 +966,10 @@ class Execution:
         steps=None,
     ):
         steps = steps_of(seq) if steps is None else steps
+        if root:
+            self.decision_inputs[id(context.inputs)] = set(
+                getattr(self.state, "_declared_inputs", context.inputs)
+            )
         for index, (config, node) in enumerate(zip(steps, seq["nodes"])):
             config = {"id": f"step-{index}", **config}
             name = config["id"]
@@ -618,15 +980,23 @@ class Execution:
                     self.state.current_step_index = index + self.state.execution.get(
                         "offset", 0
                     )
-            outcome = self.step(
-                config,
-                node,
-                context,
-                ancestry,
-                occurrence,
-                public,
-                qualified,
-            )
+            from ..integrations.installer import _execution_project
+
+            # fan-out threads establish their own execution authority explicitly.
+            with (
+                self.engine._state_scope(self.state),
+                execution_scope(self),
+                _execution_project(self.integration_reader),
+            ):
+                outcome = self.step(
+                    config,
+                    node,
+                    context,
+                    ancestry,
+                    occurrence,
+                    public,
+                    qualified,
+                )
             if outcome in HALTING:
                 return outcome, node.get("error")
         return "completed", None
@@ -689,7 +1059,10 @@ class Execution:
                 announce=node["phase"] in {"ready", "blocked"} or calls,
             )
             result = self.workflow(occurrence) if calls else self.execute_step(occurrence)
-            return self.finish(occurrence, result)
+            outcome = self.finish(occurrence, result)
+            if calls and outcome == "completed":
+                self.owners.release(node)
+            return outcome
         except BaseException:
             if node.get("active"):
                 try:
@@ -711,6 +1084,22 @@ class Execution:
                 # The node keeps its result so resume can retry after reinstalling.
                 error = unknown_step_error(kind)
                 return MissingImplementation(error)
+            if self.isolated:
+                errors = impl.validate(config)
+                if errors:
+                    return StepResult(StepStatus.FAILED, error="; ".join(errors))
+            if self.isolated and kind == "gate":
+                from .composition import isolated_gate_error
+
+                error = isolated_gate_error(
+                    config,
+                    set(context.inputs),
+                    self.decision_inputs.get(id(context.inputs), set()),
+                    context.inputs,
+                    context.inside_fan_out,
+                )
+                if error:
+                    return StepResult(StepStatus.FAILED, error=error)
             result = impl.execute(config, context)
             expansion = {}
             if kind == "fan-out":
@@ -833,24 +1222,71 @@ class Execution:
         )
         return outcome
 
+    @contextmanager
+    def _input_engine(self, node, metadata):
+        if metadata is None:
+            with self.engine._state_scope(self.state):
+                yield self.engine
+            return
+        from .engine import WorkflowEngine
+        from ._source_read import SourceDir
+
+        # integration:auto belongs to execution, independently of child source.
+        with SourceDir.from_lease(self.owners.calls[id(node)]["project"]) as reader:
+            engine = WorkflowEngine(reader.path)
+            engine._integration_reader = reader
+            yield engine
+
     def workflow(self, occurrence):
         from .engine import WorkflowDefinition, workflow_dir_for
 
         config, node, context = occurrence.config, occurrence.node, occurrence.context
-        ancestry, path = occurrence.ancestry, occurrence.path
+        ancestry = occurrence.ancestry
         binding = node.get("binding")
+        continuing = binding is not None
         target = binding["workflow"] if binding else config.get("workflow")
         if binding is None:
             try:
                 validate_runtime_call(config)
                 target = evaluate_expression(target, context)
-                definition = resolve_target(self.state.project_root, target, ancestry)
-                binding = {
-                    "workflow": target,
-                    "definition": yaml.safe_dump(definition.data, sort_keys=False),
-                    "inputs": bind_inputs(self.engine, definition, config, context),
-                    "workflow_dir": workflow_dir_for(definition),
-                }
+                if self.source_reader is None:
+                    self.source_reader = getattr(self.state, "_source_reader", None)
+                if self.source_reader is None and contains_isolation(config, role="step"):
+                    self.source_reader = self.engine._retain_source(self.state)
+                metadata = self.owners.select(node, config, context, self.source_root, self.source_reader)
+                with ExitStack() as reads:
+                    reader = self.read_source or self.source_reader
+                    if metadata is not None:
+                        from ._source_read import SourceDir
+
+                        reader = reads.enter_context(SourceDir.from_lease(self.owners.calls[id(node)]["source"]))
+                    definition = resolve_target(
+                        self.source_root, target, ancestry,
+                        **({"_structural_only": True} if metadata is not None else {}),
+                        **({"_source": reader} if reader is not None else {}),
+                    )
+                    if self.source_reader is None and contains_isolation(definition.steps):
+                        # The selected owned definition can reveal isolation.
+                        # Enroll the original strict selector before freezing it;
+                        # the read authority already selected this exact object.
+                        self.source_reader = self.engine._retain_source(self.state)
+                with self._input_engine(node, metadata) as input_engine:
+                    binding = {
+                        "workflow": target,
+                        "definition": yaml.safe_dump(definition.data, sort_keys=False),
+                        "inputs": bind_inputs(
+                            input_engine, definition, config, context
+                        ),
+                        "workflow_dir": (
+                            str(definition.source_path.parent)
+                            if (
+                                (self.source_reader is not None or metadata is not None)
+                                and definition.source_path is not None
+                            )
+                            else workflow_dir_for(definition)
+                        ),
+                        **({"execution": metadata} if metadata is not None else {}),
+                    }
                 self.transition(
                     "bind", occurrence,
                     {
@@ -867,13 +1303,53 @@ class Execution:
                 )
         else:
             definition = WorkflowDefinition(yaml.safe_load(binding["definition"]))
+            metadata = binding.get("execution")
+            if metadata is not None:
+                self.owners.bind(node, metadata)
             if self.rebind:
-                inputs = bind_inputs(
-                    self.engine, definition, config, context, binding["inputs"]
-                )
+                with self._input_engine(node, metadata) as input_engine:
+                    inputs = bind_inputs(
+                        input_engine, definition, config, context, binding["inputs"]
+                    )
                 binding = {**binding, "inputs": inputs}
                 self.transition("rebind", occurrence, {"binding": binding})
+        from .composition import mapped_decision_inputs, check_isolated_gates
+
+        reachable = mapped_decision_inputs(
+            config, self.decision_inputs.get(id(context.inputs), set())
+        )
+        self.call_decisions[id(node)] = reachable
+        if "execution" in binding:
+            from ._subprocess import isolated_call
+
+            try:
+                check_isolated_gates(
+                    definition.steps,
+                    definition.inputs,
+                    reachable,
+                    binding["inputs"],
+                    context.inside_fan_out,
+                    node["children"][0]["nodes"],
+                )
+            except CallError as exc:
+                return StepResult(
+                    StepStatus.FAILED,
+                    output={"workflow": target, "status": "failed", "error": str(exc)},
+                    error=str(exc),
+                )
+            return isolated_call(self, occurrence, continuing=continuing)
+        return self.bound_workflow(occurrence, definition)
+
+    def bound_workflow(self, occurrence, definition):
+        """Run a frozen child tree; also used by the isolated worker."""
+        config, node, context = occurrence.config, occurrence.node, occurrence.context
+        ancestry, path = occurrence.ancestry, occurrence.path
+        binding = node["binding"]
+        target = binding["workflow"]
         child_context = child_context_for_call(context, binding, definition)
+        self.decision_inputs[id(child_context.inputs)] = self.call_decisions.get(
+            id(node), set()
+        )
         outcome, error = self.run(
             node["children"][0],
             child_context,
@@ -1001,3 +1477,23 @@ class Execution:
         finally:
             _shutdown_workers(pool, futures.values(), interrupted=interrupted)
         return "completed", None, results
+
+
+def durable_sequence_outcome(seq):
+    """Reduce the first unfinished frontier, never an arbitrary stale failure."""
+    for node in seq["nodes"]:
+        if node["phase"] == "done":
+            continue
+        if node.get("active"):
+            return None, None
+        if node["phase"] == "blocked":
+            return node.get("outcome"), node.get("error")
+        if node["phase"] == "children":
+            for child in node.get("children", []):
+                outcome, error = durable_sequence_outcome(child)
+                if outcome != "completed":
+                    if outcome in HALTING and node.get("outcome") == outcome and node.get("error") == error:
+                        return outcome, error
+                    return None, None
+        return None, None
+    return "completed", None

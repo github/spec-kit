@@ -39,7 +39,7 @@ class StepListComposer:
             return None, []
 
         # Read the base workflow definition from disk.
-        base_definition = WorkflowDefinition.from_yaml(base_layer.path)
+        base_definition = base_layer.definition or WorkflowDefinition.from_yaml(base_layer.path)
         base_steps = base_definition.data.get("steps", [])
         if not isinstance(base_steps, list):
             # Preserve the invalid definition intact so validate_workflow can

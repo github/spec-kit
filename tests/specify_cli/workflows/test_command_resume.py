@@ -10,6 +10,119 @@ from pathlib import Path
 import pytest
 
 
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize("failure", ["missing-run", "missing-definition", "unreadable", "invalid", "unexpected"])
+def test_coder45_preparation_diagnostic_contract(project_dir, monkeypatch, json_output, failure):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows import _commands
+    from specify_cli.workflows.engine import RunState, WorkflowDefinition, WorkflowEngine, _diagnostic_capture
+
+    engine = WorkflowEngine(project_dir)
+    state = engine.execute(WorkflowDefinition({
+        "workflow": {"id": "diagnostic", "name": "Diagnostic"},
+        "steps": [{"id": "review", "type": "gate", "message": "Review", "mode": "manual"}],
+    }))
+    if failure == "missing-definition":
+        state.definition_path.rename(state.runs_dir / "unavailable-snapshot")
+    elif failure != "missing-run":
+        error_type = {"unreadable": OSError, "invalid": ValueError, "unexpected": RuntimeError}[failure]
+
+        def fail(*args, **kwargs):
+            raise error_type("diagnostic snapshot failure")
+
+        monkeypatch.setattr(RunState, "load_definition", fail)
+    before = {path.name: path.read_bytes() for path in state.runs_dir.iterdir()}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("preparation failure reached plugin loading")
+
+    monkeypatch.setattr(_commands, "_load_project_workflow_plugins_or_exit", forbidden)
+    monkeypatch.chdir(project_dir)
+    run_id = "absent" if failure == "missing-run" else state.run_id
+    result = CliRunner().invoke(app, ["workflow", "resume", run_id, *(["--json"] if json_output else [])])
+    assert result.exit_code == 1, result.output
+    message = {
+        "missing-run": "Run not found: absent",
+        "missing-definition": "Workflow not found: diagnostic",
+    }.get(failure, "diagnostic snapshot failure")
+    if json_output and failure in {"missing-run", "missing-definition", "unreadable"}:
+        payload = json.loads(result.stdout)
+        assert payload["status"] == "failed" and payload["error"] == message
+        assert payload["run_id"] == run_id
+        assert payload["workflow_id"] == (None if failure == "missing-run" else "diagnostic")
+        assert result.stderr == ""
+    elif json_output:
+        assert result.stdout == "" and message in result.stderr
+        assert ("Error:" if failure == "invalid" else "Resume failed:") in result.stderr
+    else:
+        assert message in result.stdout
+        assert ("Error:" if failure in {"missing-run", "invalid"} else "Resume failed:") in result.stdout
+    assert {path.name: path.read_bytes() for path in state.runs_dir.iterdir()} == before
+    assert engine._execution_state.get() is None and _diagnostic_capture.get() is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX exchange; Windows selected owners are pinned")
+@pytest.mark.parametrize("origin", ["explicit", "legacy", "separate"])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_prepared_registry_authorization_keeps_its_selected_owner(tmp_path, monkeypatch, origin, enabled):
+    from typer.testing import CliRunner
+    from specify_cli import app, workflows
+    from specify_cli.workflows.base import RunStatus
+    from specify_cli.workflows.engine import RunState, WorkflowDefinition, WorkflowEngine
+
+    root = tmp_path / "source"
+    root.mkdir()
+    owner = tmp_path / "owner" if origin == "separate" else root
+    registry = owner / ".specify/workflows/workflow-registry.json"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text(json.dumps({"workflows": {"sample": {"enabled": enabled}}}))
+    state = RunState(run_id="selected-run", workflow_id="sample", project_root=root,
+                     installed_workflow_id="sample",
+                     installed_registry_root=str(owner) if origin == "separate" else None)
+    state.status = RunStatus.PAUSED
+    state.save()
+    definition = WorkflowDefinition({
+        "workflow": {"id": "sample", "name": "Sample"},
+        "steps": [{"id": "call", "type": "workflow", "workflow": "child",
+                   "execution": {"mode": "subprocess", "project_root": str(root)}}],
+    })
+    import yaml
+    state.definition_path.write_text(yaml.safe_dump(definition.data))
+    if origin == "legacy":
+        path = state.runs_dir / "state.json"
+        data = json.loads(path.read_text())
+        data.pop("installed_workflow_id")
+        data.pop("installed_registry_root")
+        path.write_text(json.dumps(data))
+    before = {p.name: p.read_bytes() for p in state.runs_dir.iterdir()}
+    selected = owner.with_name("retained-owner")
+    calls = []
+
+    def exchange(*args, **kwargs):
+        owner.rename(selected)
+        registry.parent.mkdir(parents=True)
+        registry.write_text(json.dumps({"workflows": {"sample": {"enabled": True}}}))
+        return []
+
+    def continued(engine, prepared, inputs=None):
+        calls.append(prepared)
+        assert prepared.registry_source.read_text((".specify", "workflows", "workflow-registry.json")) == (selected / ".specify/workflows/workflow-registry.json").read_text()
+        return prepared.state
+
+    monkeypatch.setattr(workflows, "load_custom_steps", exchange)
+    monkeypatch.setattr(WorkflowEngine, "_load_integrations", lambda *a: None)
+    monkeypatch.setattr(WorkflowEngine, "_resume_prepared", continued)
+    monkeypatch.setenv("SPECIFY_INIT_DIR", str(root))
+    result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json", "--input", "value=changed"])
+    assert bool(calls) is enabled, result.output
+    if not enabled:
+        assert result.exit_code == 1 and "disabled" in result.output
+        selected_run = root / ".specify/workflows/runs" / state.run_id if origin == "separate" else selected / ".specify/workflows/runs" / state.run_id
+        assert {p.name: p.read_bytes() for p in selected_run.iterdir()} == before
+        assert not (root / ".specify/workflows/runs").exists() if origin != "separate" else True
+
+
 
 class TestWorkflowJsonOutput:
     """Test the --json machine-readable output for run/resume/status."""
@@ -396,6 +509,7 @@ steps:
         from specify_cli.workflows.engine import RunState
 
         monkeypatch.chdir(project_dir)
+        (project_dir / ".specify/workflows/runs/unreadable-run").mkdir(parents=True)
         with patch.object(
             RunState, "load", side_effect=OSError("permission [denied]")
         ):
@@ -787,3 +901,759 @@ steps:
 
         result = runner.invoke(app, ["workflow", "resume", run_id, "--json"])
         assert result.exit_code == 0, result.output
+
+
+def test_review9_prepared_resume_import_uses_selected_source(tmp_path, monkeypatch):
+    import json
+    import os
+    import pytest
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli import workflows
+    from specify_cli.workflows.base import RunStatus
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+    if os.name == 'nt':
+        pytest.skip('POSIX source exchange; Windows selected roots are pinned')
+    root = tmp_path / 'source'
+    root.mkdir()
+    package = root / '.specify/workflows/steps/identity'
+    package.mkdir(parents=True)
+    (package / 'step.yml').write_text('step:\n  type_key: identity\n')
+    code = ('from specify_cli.workflows.base import StepBase, StepResult\n'
+            'class Identity(StepBase):\n'
+            "    type_key = 'identity'\n"
+            "    origin = 'selected'\n"
+            '    def execute(self, config, context): return StepResult()\n')
+    (package / '__init__.py').write_text(code)
+    state = RunState(run_id='sample-run', workflow_id='sample', project_root=root)
+    state.status = RunStatus.PAUSED
+    state.save()
+    state.definition_path.write_text('workflow:\n  id: sample\n  name: sample\nsteps:\n  - id: pending\n    type: workflow\n    workflow: child\n    execution:\n      mode: subprocess\n      project_root: .\n')
+    sentinel = tmp_path / 'replacement-imported'
+    loader = workflows.load_custom_steps
+    observed = []
+
+    def exchange(project_root, **kwargs):
+        root.rename(tmp_path / 'selected')
+        package.mkdir(parents=True)
+        (package / 'step.yml').write_text('step:\n  type_key: identity\n')
+        (package / '__init__.py').write_text(f'from pathlib import Path\nPath({str(sentinel)!r}).touch()\n' + code.replace("'selected'", "'replacement'"))
+        result = loader(project_root, **kwargs)
+        observed.append(workflows.STEP_REGISTRY['identity'].origin)
+        return result
+
+    def barrier(engine):
+        raise OSError('after plugin loading barrier')
+
+    monkeypatch.setattr(workflows, 'load_custom_steps', exchange)
+    monkeypatch.setattr(WorkflowEngine, '_load_integrations', barrier)
+    monkeypatch.setenv('SPECIFY_INIT_DIR', str(root))
+    try:
+        result = CliRunner().invoke(app, ['workflow', 'resume', 'sample-run', '--json'])
+        assert result.exit_code == 1
+        assert 'after plugin loading barrier' in json.loads(result.stdout)['error']
+        assert observed == ['selected']
+        assert not sentinel.exists()
+    finally:
+        workflows._unload_custom_steps()
+
+
+def test_round3_missing_registry_refuses_cli_before_effects(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows import _commands as cli
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+    from specify_cli.workflows.base import RunStatus
+
+    state = RunState(run_id="missing-owner", workflow_id="sample", project_root=tmp_path,
+                     installed_workflow_id="sample", installed_registry_root=str(tmp_path / "absent"))
+    state.status = RunStatus.PAUSED
+    state.save()
+    state.definition_path.write_text("workflow: {id: sample, name: Sample}\nsteps: [{id: gate, type: gate, message: Review}]\n")
+    before = {p.name: p.read_bytes() for p in state.runs_dir.iterdir()}
+    monkeypatch.setattr(cli, "_require_specify_project", lambda **kwargs: tmp_path)
+    calls = []
+    original = cli._resolve_run_owner_root
+
+    def resolve(*args):
+        calls.append(args)
+        return original(*args)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("missing owner reached plugin, input, log or persistence effects")
+
+    monkeypatch.setattr(cli, "_resolve_run_owner_root", resolve)
+    monkeypatch.setattr(cli, "_load_project_workflow_plugins_or_exit", forbidden)
+    monkeypatch.setattr(WorkflowEngine, "_merge_inputs", forbidden)
+    monkeypatch.setattr(RunState, "save", forbidden)
+    monkeypatch.setattr(RunState, "append_log", forbidden)
+    result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json", "--input", "value=changed"])
+    assert result.exit_code == 1 and "owner is unavailable" in result.output
+    assert calls == [(str(tmp_path / "absent"), tmp_path)]
+    assert {p.name: p.read_bytes() for p in state.runs_dir.iterdir()} == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX same-project registry replacement")
+@pytest.mark.parametrize("owner_spelling", ["absolute", "parents"])
+def test_round3_explicit_same_project_registry_matches_artifacts(tmp_path, monkeypatch, owner_spelling):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli._file_handles import RunArtifacts
+    from specify_cli.workflows import _commands as cli
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+    from specify_cli.workflows.base import RunStatus
+
+    source = tmp_path / "source"
+    (source / "existing").mkdir(parents=True)
+    owner = source if owner_spelling == "absolute" else source / "existing" / ".."
+    registry = source / ".specify/workflows/workflow-registry.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text(json.dumps({"workflows": {"sample": {"enabled": False}}}))
+    state = RunState(run_id="same-owner", workflow_id="sample", project_root=source,
+                     installed_workflow_id="sample", installed_registry_root=str(owner))
+    state.status = RunStatus.PAUSED
+    state.save()
+    state.definition_path.write_text("workflow: {id: sample, name: Sample}\nsteps: [{id: gate, type: gate, message: Review}]\n")
+    before = {p.name: p.read_bytes() for p in state.runs_dir.iterdir()}
+    moved = tmp_path / "original"
+    original = RunArtifacts.__init__
+
+    def acquire(artifacts, *args, **kwargs):
+        original(artifacts, *args, **kwargs)
+        if not moved.exists():
+            source.rename(moved)
+            shutil.copytree(moved, source)
+            registry.write_text(json.dumps({"workflows": {"sample": {"enabled": True}}}))
+
+    continued = []
+
+    def resume(engine, prepared, inputs=None):
+        continued.append(True)
+        return prepared.state
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_require_specify_project", lambda **kw: Path("source"))
+    monkeypatch.setattr(RunArtifacts, "__init__", acquire)
+    monkeypatch.setattr(cli, "_load_project_workflow_plugins_or_exit", lambda *a, **kw: None)
+    monkeypatch.setattr(WorkflowEngine, "_load_integrations", lambda *a: None)
+    monkeypatch.setattr(WorkflowEngine, "_resume_prepared", resume)
+    result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+    assert not continued, result.output
+    assert result.exit_code == 1
+    assert {p.name: p.read_bytes() for p in (moved / ".specify/workflows/runs/same-owner").iterdir()} == before
+
+
+@pytest.mark.parametrize("entry", ["cli", "domain"])
+@pytest.mark.parametrize("change", ["shorter", "saved-tree-change", "legacy-no-tree", "unchanged"])
+def test_redesign_fallback_validation_precedes_effects(tmp_path, monkeypatch, entry, change):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows import _commands as cli
+    from specify_cli.workflows._execution import new_execution
+    from specify_cli.workflows.base import RunStatus
+    from specify_cli.workflows.engine import RunState, WorkflowEngine
+    from tests.workflows.test_composition_execution import definition, install
+
+    root = tmp_path / "source"
+    root.mkdir()
+    marker = tmp_path / "imported"
+    package = root / ".specify/workflows/steps/marker"
+    package.mkdir(parents=True)
+    (package / "step.yml").write_text("step: {type_key: marker}\n")
+    (package / "__init__.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n"
+        "from specify_cli.workflows.base import StepBase, StepResult\n"
+        "class Marker(StepBase):\n    type_key = 'marker'\n"
+        "    def execute(self, config, context): return StepResult()\n"
+    )
+    original = definition("parent", [{"id": "original", "type": "gate", "message": "Review"}])
+    steps = [] if change == "shorter" else [{"id": "changed", "type": "gate", "message": "Review"}]
+    install(root, definition("parent", original.steps if change == "unchanged" else steps))
+    state = RunState(run_id="fallback-validation", workflow_id="parent", project_root=root)
+    state.status = RunStatus.PAUSED
+    if change != "legacy-no-tree":
+        state.execution = new_execution(original.steps, 0, {})
+    state.save()
+    checkpoint = state.runs_dir / "state.json"
+    data = json.loads(checkpoint.read_text(encoding="utf-8"))
+    data.pop("installed_workflow_id")
+    data.pop("installed_registry_root")
+    checkpoint.write_text(json.dumps(data), encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in state.runs_dir.iterdir()}
+    invalid = change in {"shorter", "saved-tree-change"}
+    try:
+        if entry == "cli":
+            monkeypatch.setattr(cli, "_require_specify_project", lambda **kw: root)
+            result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+            assert result.exit_code == (1 if invalid else 0), result.output
+        elif invalid:
+            with pytest.raises(ValueError, match="Invalid|match|range"):
+                WorkflowEngine(root).resume(state.run_id)
+        else:
+            assert WorkflowEngine(root).resume(state.run_id).status == RunStatus.PAUSED
+        if invalid:
+            assert not marker.exists()
+            assert {p.name: p.read_bytes() for p in state.runs_dir.iterdir()} == before
+        else:
+            persisted = json.loads((state.runs_dir / "state.json").read_text(encoding="utf-8"))
+            assert "installed_workflow_id" in persisted
+    finally:
+        from specify_cli.workflows import _unload_custom_steps
+        _unload_custom_steps()
+
+
+def _attempt42_legacy_run(tmp_path, *, registered=True):
+    from specify_cli.workflows.base import RunStatus
+    from specify_cli.workflows.engine import RunState, WorkflowDefinition
+    import yaml
+
+    root = tmp_path / "source"
+    root.mkdir()
+    if registered:
+        registry = root / ".specify/workflows/workflow-registry.json"
+        registry.parent.mkdir(parents=True)
+        registry.write_text(
+            json.dumps({"workflows": {"sample": {"enabled": True}}}), encoding="utf-8"
+        )
+    definition = WorkflowDefinition(
+        {
+            "workflow": {"id": "sample", "name": "Sample"},
+            "inputs": {"verdict": {"type": "string", "default": ""}},
+            "steps": [{"id": "review", "type": "gate", "verdict_input": "verdict"}],
+        }
+    )
+    state = RunState(run_id="legacy-handoff", workflow_id="sample", project_root=root)
+    state.status = RunStatus.PAUSED
+    state.inputs = {"verdict": ""}
+    state.save()
+    state.definition_path.write_text(yaml.safe_dump(definition.data), encoding="utf-8")
+    path = state.runs_dir / "state.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.pop("installed_workflow_id")
+    data.pop("installed_registry_root")
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return root, state
+
+
+def _attempt42_artifacts(root, run_id):
+    directory = root / ".specify/workflows/runs" / run_id
+    return {path.name: path.read_bytes() for path in directory.iterdir()}
+
+
+def _attempt42_evidence(path, **values):
+    import hashlib
+
+    def encode(value):
+        if isinstance(value, bytes):
+            return {"sha256": hashlib.sha256(value).hexdigest(), "size": len(value)}
+        raise TypeError(type(value).__name__)
+
+    path.write_text(json.dumps(values, default=encode, indent=2), encoding="utf-8")
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX execution pathname exchange; Windows pins roots"
+)
+@pytest.mark.parametrize("json_output", [False, True])
+def test_attempt42_legacy_exchange_after_authorization_is_readonly(
+    tmp_path, monkeypatch, json_output
+):
+    from contextlib import contextmanager
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows import _commands as cli
+    from specify_cli.workflows.engine import WorkflowEngine, RunState
+    from specify_cli.workflows.step.gate import GateStep
+
+    root, state = _attempt42_legacy_run(tmp_path)
+    before = _attempt42_artifacts(root, state.run_id)
+    moved = tmp_path / "retained-original"
+    events, prepared_values, replacement_before = [], [], []
+    authorize = cli._require_enabled_workflow
+    prepare = WorkflowEngine._prepare_resume
+    check = WorkflowEngine._check_execution_handoff
+    save = RunState.save
+    merge = WorkflowEngine._merge_inputs
+    execute = GateStep.execute
+
+    @contextmanager
+    def capture(engine, run_id):
+        with prepare(engine, run_id) as prepared:
+            prepared_values.append(prepared)
+            yield prepared
+
+    def authorized(*args, **kwargs):
+        result = authorize(*args, **kwargs)
+        assert result is True
+        events.append("authorize")
+        root.rename(moved)
+        shutil.copytree(moved, root)
+        replacement_before.append(_attempt42_artifacts(root, state.run_id))
+        return result
+
+    def checked(engine, value):
+        events.append("check")
+        return check(engine, value)
+
+    def saving(value):
+        events.append("save")
+        return save(value)
+
+    def merging(*args, **kwargs):
+        events.append("merge")
+        return merge(*args, **kwargs)
+
+    def executing(*args, **kwargs):
+        events.append("step")
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(WorkflowEngine, "_prepare_resume", capture)
+    monkeypatch.setattr(cli, "_require_enabled_workflow", authorized)
+    monkeypatch.setattr(WorkflowEngine, "_check_execution_handoff", checked)
+    monkeypatch.setattr(RunState, "save", saving)
+    monkeypatch.setattr(WorkflowEngine, "_merge_inputs", merging)
+    monkeypatch.setattr(GateStep, "execute", executing)
+    monkeypatch.setenv("SPECIFY_INIT_DIR", str(root))
+    args = ["workflow", "resume", state.run_id, "--input", "verdict=approve"]
+    result = CliRunner().invoke(app, args + (["--json"] if json_output else []))
+    original_after = _attempt42_artifacts(moved, state.run_id)
+    replacement_after = _attempt42_artifacts(root, state.run_id)
+    prepared = prepared_values[0]
+    _attempt42_evidence(
+        tmp_path / "exchange-evidence.json",
+        before=before,
+        original_after=original_after,
+        replacement_before=replacement_before[0],
+        replacement_after=replacement_after,
+        events=events,
+        stdout=result.stdout,
+        stderr=result.stderr,
+    )
+    assert result.exit_code == 1 and "identity changed" in result.output
+    assert original_after == before
+    assert replacement_after == replacement_before[0] == before
+    assert prepared.state.inputs == {"verdict": ""}
+    assert prepared.state.installed_workflow_id is None
+    assert prepared.state.installed_origin_tracked is False
+    assert events == ["authorize", "check"]
+    assert prepared.active is False
+    with pytest.raises(ValueError, match="closed"):
+        prepared.read_source.read_text(
+            (".specify", "workflows", "workflow-registry.json")
+        )
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_attempt42_legacy_inspection_does_not_persist_origin(
+    tmp_path, monkeypatch, registered
+):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows.engine import WorkflowEngine, RunState
+
+    root, state = _attempt42_legacy_run(tmp_path, registered=registered)
+    before = _attempt42_artifacts(root, state.run_id)
+    inspections, saves = [], []
+    save = RunState.save
+
+    def inspection(engine, prepared, inputs=None):
+        inspections.append(prepared)
+        assert prepared.active
+        return prepared.state
+
+    def saving(value):
+        saves.append(value)
+        return save(value)
+
+    monkeypatch.setattr(WorkflowEngine, "_resume_prepared", inspection)
+    monkeypatch.setattr(RunState, "save", saving)
+    monkeypatch.setenv("SPECIFY_INIT_DIR", str(root))
+    result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--json"])
+    after = _attempt42_artifacts(root, state.run_id)
+    _attempt42_evidence(
+        tmp_path / "inspection-evidence.json",
+        before=before,
+        after=after,
+        saves=len(saves),
+    )
+    assert result.exit_code == 0, result.output
+    assert after == before
+    assert saves == []
+    prepared = inspections[0]
+    assert prepared.state.installed_origin_tracked is False
+    assert prepared.state.installed_workflow_id is None
+    assert prepared._pending_origin == ("sample" if registered else None, True)
+    assert prepared.active is False
+
+
+def _attempt42_capture_preparation(monkeypatch):
+    from contextlib import contextmanager
+    from specify_cli.workflows.engine import WorkflowEngine
+
+    values = []
+    original = WorkflowEngine._prepare_resume
+
+    @contextmanager
+    def capture(engine, run_id):
+        with original(engine, run_id) as prepared:
+            values.append(prepared)
+            yield prepared
+
+    monkeypatch.setattr(WorkflowEngine, "_prepare_resume", capture)
+    return values
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX separate registry exchange; Windows pins owners"
+)
+@pytest.mark.parametrize("enabled", [False, True])
+def test_attempt42_real_separate_owner_authorization(tmp_path, monkeypatch, enabled):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows import _commands as cli
+    from specify_cli.workflows.engine import WorkflowEngine
+    from specify_cli.workflows.step.gate import GateStep
+
+    root, state = _attempt42_legacy_run(tmp_path, registered=False)
+    owner = tmp_path / "registry-owner"
+    registry = owner / ".specify/workflows/workflow-registry.json"
+    registry.parent.mkdir(parents=True)
+    registry.write_text(
+        json.dumps({"workflows": {"sample": {"enabled": enabled}}}), encoding="utf-8"
+    )
+    path = state.runs_dir / "state.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.update(installed_workflow_id="sample", installed_registry_root=str(owner))
+    path.write_text(json.dumps(data), encoding="utf-8")
+    before = _attempt42_artifacts(root, state.run_id)
+    values = _attempt42_capture_preparation(monkeypatch)
+    events = []
+    plugins = cli._load_project_workflow_plugins_or_exit
+    authorize = cli._require_enabled_workflow
+    check = WorkflowEngine._check_execution_handoff
+    execute = GateStep.execute
+
+    def loading(*args, **kwargs):
+        result = plugins(*args, **kwargs)
+        owner.rename(tmp_path / "retained-registry")
+        registry.parent.mkdir(parents=True)
+        registry.write_text(
+            json.dumps({"workflows": {"sample": {"enabled": not enabled}}}),
+            encoding="utf-8",
+        )
+        return result
+
+    def authorized(*args, **kwargs):
+        events.append("authorize")
+        return authorize(*args, **kwargs)
+
+    def checked(engine, value):
+        events.append("check")
+        return check(engine, value)
+
+    def executing(*args, **kwargs):
+        events.append("step")
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_load_project_workflow_plugins_or_exit", loading)
+    monkeypatch.setattr(cli, "_require_enabled_workflow", authorized)
+    monkeypatch.setattr(WorkflowEngine, "_check_execution_handoff", checked)
+    monkeypatch.setattr(GateStep, "execute", executing)
+    monkeypatch.setenv("SPECIFY_INIT_DIR", str(root))
+    result = CliRunner().invoke(
+        app,
+        ["workflow", "resume", state.run_id, "--json", "--input", "verdict=approve"],
+    )
+    if enabled:
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["status"] == "completed"
+        assert events == ["authorize", "check", "step"]
+    else:
+        assert result.exit_code == 1 and "disabled" in result.output
+        assert events == ["authorize"]
+        assert _attempt42_artifacts(root, state.run_id) == before
+    assert values[0]._pending_origin is None
+    assert values[0]._continuation_ready is False
+    assert values[0].active is False
+    with pytest.raises(ValueError, match="closed"):
+        values[0].registry_source.read_text(
+            (".specify", "workflows", "workflow-registry.json")
+        )
+
+
+@pytest.mark.parametrize("registered", [False, True])
+@pytest.mark.parametrize("invalid_input", [False, True])
+def test_attempt42_real_migration_precedes_typed_inputs(
+    tmp_path, monkeypatch, registered, invalid_input
+):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows.engine import WorkflowEngine, RunState
+    from specify_cli.workflows.step.gate import GateStep
+    import yaml
+
+    root, state = _attempt42_legacy_run(tmp_path, registered=registered)
+    definition = yaml.safe_load(state.definition_path.read_text(encoding="utf-8"))
+    definition["inputs"]["count"] = {"type": "number", "default": 1}
+    state.definition_path.write_text(yaml.safe_dump(definition), encoding="utf-8")
+    values = _attempt42_capture_preparation(monkeypatch)
+    events, snapshots = [], []
+    check = WorkflowEngine._check_execution_handoff
+    save = RunState.save
+    merge = WorkflowEngine._merge_inputs
+    execute = GateStep.execute
+
+    def checked(engine, value):
+        events.append("check")
+        assert value.installed_origin_tracked is False
+        return check(engine, value)
+
+    def saving(value):
+        events.append("save")
+        snapshots.append(
+            (
+                value.status.value,
+                value.installed_workflow_id,
+                value.installed_origin_tracked,
+                dict(value.inputs),
+            )
+        )
+        return save(value)
+
+    def merging(*args, **kwargs):
+        events.append("merge")
+        return merge(*args, **kwargs)
+
+    def executing(*args, **kwargs):
+        events.append("step")
+        assert values[0]._continuation_ready is False
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(WorkflowEngine, "_check_execution_handoff", checked)
+    monkeypatch.setattr(RunState, "save", saving)
+    monkeypatch.setattr(WorkflowEngine, "_merge_inputs", merging)
+    monkeypatch.setattr(GateStep, "execute", executing)
+    monkeypatch.setenv("SPECIFY_INIT_DIR", str(root))
+    args = ["workflow", "resume", state.run_id, "--json", "--input", "verdict=approve"]
+    if invalid_input:
+        args += ["--input", "count=not-a-number"]
+    result = CliRunner().invoke(app, args)
+    assert events[:3] == ["check", "save", "merge"]
+    assert snapshots[0] == (
+        "paused",
+        "sample" if registered else None,
+        True,
+        {"verdict": ""},
+    )
+    stored = RunState.load(state.run_id, root)
+    assert stored.installed_origin_tracked is True
+    assert stored.installed_workflow_id == ("sample" if registered else None)
+    assert stored.installed_registry_root is None
+    if invalid_input:
+        assert result.exit_code == 1 and "count" in result.output
+        assert events == ["check", "save", "merge"]
+        assert stored.inputs == {"verdict": ""}
+        assert stored.status.value == "paused"
+    else:
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["status"] == "completed"
+        assert events.count("step") == 1
+        assert stored.inputs == {"verdict": "approve", "count": 1}
+    assert values[0]._continuation_ready is False
+    assert values[0].active is False
+
+
+@pytest.mark.parametrize("failure", ["checkpoint", "os"])
+@pytest.mark.parametrize("json_output", [False, True])
+def test_attempt42_migration_failure_keeps_cli_diagnostics(
+    tmp_path, monkeypatch, failure, json_output
+):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows.engine import WorkflowEngine, RunState
+    from specify_cli.workflows._execution import CheckpointError
+
+    root, state = _attempt42_legacy_run(tmp_path)
+    before = _attempt42_artifacts(root, state.run_id)
+    values = _attempt42_capture_preparation(monkeypatch)
+    events, caught = [], []
+    fault = (CheckpointError if failure == "checkpoint" else OSError)(
+        "bounded origin migration failure"
+    )
+    check = WorkflowEngine._check_execution_handoff
+    resume = WorkflowEngine._resume_prepared
+
+    def checked(engine, value):
+        events.append("check")
+        return check(engine, value)
+
+    def saving(value):
+        events.append("save")
+        assert value.installed_origin_tracked is True
+        assert value.status.value == "paused"
+        raise fault
+
+    def entry(engine, prepared, inputs=None):
+        try:
+            return resume(engine, prepared, inputs)
+        except BaseException as exc:
+            caught.append(exc)
+            raise
+
+    monkeypatch.setattr(WorkflowEngine, "_check_execution_handoff", checked)
+    monkeypatch.setattr(WorkflowEngine, "_resume_prepared", entry)
+    monkeypatch.setattr(RunState, "save", saving)
+    monkeypatch.setenv("SPECIFY_INIT_DIR", str(root))
+    args = ["workflow", "resume", state.run_id, "--input", "verdict=approve"]
+    result = CliRunner().invoke(app, args + (["--json"] if json_output else []))
+    assert result.exit_code == 1
+    assert (
+        "Resume failed" in result.output
+        and "bounded origin migration failure" in result.output
+    )
+    if json_output:
+        assert result.stdout == ""
+        assert "Resume failed" in result.stderr
+    assert events == ["check", "save"]
+    assert len(caught) == 1 and isinstance(caught[0], CheckpointError)
+    assert (caught[0].__cause__ is fault) if failure == "os" else (caught[0] is fault)
+    assert _attempt42_artifacts(root, state.run_id) == before
+    assert values[0].state._recorded_exception is None
+    assert values[0]._continuation_ready is False
+    assert values[0].active is False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX domain execution pathname exchange")
+def test_attempt42_domain_handoff_exchange_has_no_migration(tmp_path, monkeypatch):
+    from specify_cli.workflows.engine import WorkflowEngine, RunState
+
+    root, state = _attempt42_legacy_run(tmp_path, registered=False)
+    before = _attempt42_artifacts(root, state.run_id)
+    moved = tmp_path / "domain-original"
+    values = _attempt42_capture_preparation(monkeypatch)
+    events, replacement_before = [], []
+    load = WorkflowEngine._load_integrations
+    check = WorkflowEngine._check_execution_handoff
+    merge = WorkflowEngine._merge_inputs
+    save = RunState.save
+
+    def loading(engine):
+        load(engine)
+        root.rename(moved)
+        shutil.copytree(moved, root)
+        replacement_before.append(_attempt42_artifacts(root, state.run_id))
+
+    def checked(engine, value):
+        events.append("check")
+        return check(engine, value)
+
+    def merging(*args, **kwargs):
+        events.append("merge")
+        return merge(*args, **kwargs)
+
+    def saving(value):
+        events.append("save")
+        return save(value)
+
+    monkeypatch.setattr(WorkflowEngine, "_load_integrations", loading)
+    monkeypatch.setattr(WorkflowEngine, "_check_execution_handoff", checked)
+    monkeypatch.setattr(WorkflowEngine, "_merge_inputs", merging)
+    monkeypatch.setattr(RunState, "save", saving)
+    with pytest.raises(ValueError, match="identity changed"):
+        WorkflowEngine(root).resume(state.run_id, {"verdict": "approve"})
+    original_after = _attempt42_artifacts(moved, state.run_id)
+    replacement_after = _attempt42_artifacts(root, state.run_id)
+    _attempt42_evidence(
+        tmp_path / "domain-evidence.json",
+        before=before,
+        original_after=original_after,
+        replacement_before=replacement_before[0],
+        replacement_after=replacement_after,
+        events=events,
+    )
+    assert original_after == replacement_after == replacement_before[0] == before
+    assert values[0].state.installed_origin_tracked is False
+    assert values[0].state.inputs == {"verdict": ""}
+    assert events == ["check"]
+    assert values[0]._continuation_ready is False
+    assert values[0].active is False
+
+
+@pytest.mark.parametrize("failure", [None, "error", "interrupt"])
+def test_attempt42_private_continuation_readiness_is_one_use(
+    tmp_path, monkeypatch, failure
+):
+    from specify_cli.workflows.engine import WorkflowEngine
+    from specify_cli.workflows.step.gate import GateStep
+
+    root, state = _attempt42_legacy_run(tmp_path, registered=False)
+    engine, other = WorkflowEngine(root), WorkflowEngine(root)
+    before = _attempt42_artifacts(root, state.run_id)
+    checks, steps, ready_values = [], [], []
+    check = WorkflowEngine._check_execution_handoff
+    continuation = WorkflowEngine._continue_resume
+    execute = GateStep.execute
+
+    def checked(value, run):
+        checks.append(run)
+        return check(value, run)
+
+    def executing(*args, **kwargs):
+        steps.append(True)
+        assert prepared._continuation_ready is False
+        with pytest.raises(ValueError, match="continuation"):
+            continuation(engine, prepared)
+        return execute(*args, **kwargs)
+
+    def continuing(value, prepared, inputs=None):
+        ready_values.append(prepared._continuation_ready)
+        with pytest.raises(ValueError, match="another engine"):
+            continuation(other, prepared, inputs)
+        assert prepared._continuation_ready is True
+        if failure is not None:
+            raise (
+                ValueError("bounded continuation failure")
+                if failure == "error"
+                else KeyboardInterrupt()
+            )
+        result = continuation(value, prepared, inputs)
+        with pytest.raises(ValueError, match="continuation"):
+            continuation(value, prepared, inputs)
+        return result
+
+    monkeypatch.setattr(WorkflowEngine, "_check_execution_handoff", checked)
+    monkeypatch.setattr(WorkflowEngine, "_continue_resume", continuing)
+    monkeypatch.setattr(GateStep, "execute", executing)
+    with engine._prepare_resume(state.run_id) as unused:
+        pass
+    with pytest.raises(ValueError, match="closed"):
+        continuation(engine, unused)
+    with pytest.raises(ValueError, match="closed"):
+        engine._resume_prepared(unused)
+    with engine._prepare_resume(state.run_id) as prepared:
+        assert prepared._continuation_ready is False
+        with pytest.raises(ValueError, match="continuation"):
+            continuation(engine, prepared)
+        with pytest.raises(ValueError, match="another engine"):
+            other._resume_prepared(prepared)
+        assert checks == [] and prepared.consumed is False
+        if failure is None:
+            result = engine._resume_prepared(prepared, {"verdict": "approve"})
+            assert result.status.value == "completed"
+            assert steps == [True]
+        else:
+            with pytest.raises(ValueError if failure == "error" else KeyboardInterrupt):
+                engine._resume_prepared(prepared, {"verdict": "approve"})
+            assert steps == []
+            assert _attempt42_artifacts(root, state.run_id) == before
+        assert ready_values == [True]
+        assert len(checks) == 1
+        assert prepared._continuation_ready is False
+        with pytest.raises(ValueError, match="consumed"):
+            engine._resume_prepared(prepared)
+        with pytest.raises(ValueError, match="continuation"):
+            continuation(engine, prepared)
+    assert prepared.active is False and prepared._continuation_ready is False
+    with pytest.raises(ValueError, match="closed"):
+        continuation(engine, prepared)

@@ -12,8 +12,12 @@ Provides:
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
+import stat
 from typing import TYPE_CHECKING
+
+from ._source_read import _descriptor_exhausted
 
 if TYPE_CHECKING:
     from .base import StepBase
@@ -87,11 +91,36 @@ BUILTIN_STEP_TYPES: frozenset[str] = frozenset(STEP_REGISTRY)
 _CUSTOM_STEP_MODULES: set[str] = set()
 
 
-def _import_package(module_name: str, package_dir: Path):
+def _discovery_mode(path):
+    """Keep ordinary missing entries distinct from metadata resource failure."""
+    import errno
+    from specify_cli._file_handles import workflow_discovery_mode
+
+    try:
+        return workflow_discovery_mode(path)
+    except (OSError, ValueError) as exc:
+        if _descriptor_exhausted(exc):
+            raise
+        # Preserve the pre-3.14 predicates' absence/invalid-path tolerance,
+        # without inheriting 3.14's blanket OSError suppression.
+        if (
+            isinstance(exc, ValueError)
+            or getattr(exc, "errno", None) in {errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP}
+            or getattr(exc, "winerror", None) in {21, 123, 1921}
+        ):
+            return 0
+        raise
+
+
+def _import_package(module_name: str, package_dir: Path, *, _source=None):
     """Import an installed package under an isolated synthetic module name."""
     import importlib.util
     import sys
 
+    if _source is not None:
+        from ._source_import import import_package
+
+        return import_package(module_name, _source)
     init_py = Path(package_dir) / "__init__.py"
     spec = importlib.util.spec_from_file_location(
         module_name,
@@ -120,6 +149,9 @@ def _drop_modules(module_names: set[str] | list[str] | tuple[str, ...]) -> None:
         prefix = module_name + "."
         for loaded_name in [name for name in sys.modules if name.startswith(prefix)]:
             sys.modules.pop(loaded_name, None)
+        from ._source_import import drop_namespace
+
+        drop_namespace(module_name)
 
 
 def _unload_custom_steps() -> None:
@@ -131,7 +163,7 @@ def _unload_custom_steps() -> None:
     _CUSTOM_STEP_MODULES.clear()
 
 
-def load_custom_steps(project_root: Path) -> list[str]:
+def load_custom_steps(project_root: Path, *, _source=None) -> list[str]:
     """Load community-installed custom step types into STEP_REGISTRY.
 
     Scans ``.specify/workflows/steps/`` for installed step packages.
@@ -141,112 +173,143 @@ def load_custom_steps(project_root: Path) -> list[str]:
     Returns a list of type_keys that were successfully loaded.
     Silently skips packages that fail to import or validate.
     """
-    import hashlib as _hashlib
-    import re as _re
-
     _unload_custom_steps()
     steps_dir = Path(project_root) / ".specify" / "workflows" / "steps"
 
     # Defense-in-depth: refuse to execute step code from a symlinked
     # parent directory under .specify/workflows/steps, which could redirect
     # the import outside the project root and bypass the install-time
-    # symlink guard.  Check symlinks *before* is_dir() since the latter
-    # follows symlinks and would stat an external target.
+    # symlink guard. No-follow metadata classifies links without probing their
+    # external targets or suppressing resource errors through Path predicates.
+    if _source is not None:
+        with ExitStack() as readers:
+            try:
+                source = readers.enter_context(_source.descend((".specify", "workflows", "steps")))
+            except (FileNotFoundError, NotADirectoryError) as exc:
+                if _descriptor_exhausted(exc):
+                    raise
+                return []
+            entries = [steps_dir / name for name in source.entries()]
+            return _load_step_entries(entries, source)
+
     _current = Path(project_root)
     for _part in (".specify", "workflows", "steps"):
         _current = _current / _part
-        if _current.is_symlink():
+        if not stat.S_ISDIR(_discovery_mode(_current)):
             return []
-
-    if not steps_dir.is_dir():
-        return []
 
     loaded: list[str] = []
     for step_dir in steps_dir.iterdir():
-        # Check symlinks before is_dir() since the latter follows symlinks
-        # and would stat an external target through a symlinked directory.
-        if step_dir.is_symlink():
-            continue
-        if not step_dir.is_dir():
-            continue
-        step_yml = step_dir / "step.yml"
-        init_py = step_dir / "__init__.py"
-        if step_yml.is_symlink() or init_py.is_symlink():
-            continue
-        if not step_yml.is_file() or not init_py.is_file():
-            continue
+        loaded.extend(_load_step_entries((step_dir,), None))
+    return loaded
 
-        try:
-            import yaml as _yaml
 
-            meta = _yaml.safe_load(step_yml.read_text(encoding="utf-8")) or {}
-            step_meta = meta.get("step", {})
-            type_key = step_meta.get("type_key", "")
-            if not type_key:
-                continue
+def _load_step_entries(entries, source):
+    import hashlib as _hashlib
+    import re as _re
 
-            # Skip if already registered (e.g. built-in or previously loaded)
-            if type_key in STEP_REGISTRY:
-                continue
-
-            # Sanitize type_key so the synthetic module name is a valid identifier
-            # (e.g. "test-custom" → "_speckit_custom_step_test_custom_<hash>").
-            # The 8-char SHA-256 hash of the original type_key makes the name
-            # collision-resistant when different type_keys produce the same
-            # sanitized form (e.g. "a-b" and "a_b" both sanitize to "a_b" but
-            # have different hashes).
-            safe_key = _re.sub(r"[^A-Za-z0-9_]", "_", type_key)
-            key_hash = _hashlib.sha256(type_key.encode()).hexdigest()[:8]
-            module_name = f"_speckit_custom_step_{safe_key}_{key_hash}"
-
-            # Treat the step directory as a proper package so that relative
-            # imports inside the step (e.g. ``from .helpers import …``) work.
-            module = _import_package(module_name, step_dir)
-            registered = False
-            try:
-                # Find the StepBase subclass in the module
-                from .base import StepBase as _StepBase
-
-                step_class = None
-                for attr_name in dir(module):
-                    attr = getattr(module, attr_name)
-                    try:
-                        if (
-                            isinstance(attr, type)
-                            and issubclass(attr, _StepBase)
-                            and attr is not _StepBase
-                            and getattr(attr, "type_key", "") == type_key
-                        ):
-                            step_class = attr
-                            break
-                    except TypeError:
+    loaded: list[str] = []
+    for step_dir in entries:
+        with ExitStack() as readers:
+            package_source = None
+            step_yml = step_dir / "step.yml"
+            init_py = step_dir / "__init__.py"
+            if source is not None:
+                from ._source_read import components
+                try:
+                    components((step_dir.name,))
+                except ValueError:
+                    continue
+                try:
+                    if source.kind(step_dir.name) != "directory":
                         continue
+                    package_source = readers.enter_context(source.child(step_dir.name))
+                    if package_source.kind("step.yml") != "file" or package_source.kind("__init__.py") != "file":
+                        continue
+                except OSError as exc:
+                    if _descriptor_exhausted(exc):
+                        raise
+                    continue
+            elif (not stat.S_ISDIR(_discovery_mode(step_dir))
+                  or not stat.S_ISREG(_discovery_mode(step_yml))
+                  or not stat.S_ISREG(_discovery_mode(init_py))):
+                continue
 
-                if step_class is None:
+            try:
+                import yaml as _yaml
+
+                meta = _yaml.safe_load(package_source.read_text("step.yml") if package_source is not None else step_yml.read_text(encoding="utf-8")) or {}
+                step_meta = meta.get("step", {})
+                type_key = step_meta.get("type_key", "")
+                if not type_key:
                     continue
 
-                _register_step(step_class())
-                loaded.append(type_key)
-                registered = True
-                _CUSTOM_STEP_MODULES.add(module_name)
-            finally:
-                # If the step wasn't successfully registered (failed import,
-                # no matching StepBase subclass, or registration error), remove
-                # the synthetic module — and any submodules loaded via relative
-                # imports (e.g. ``from .helpers import …``) — from sys.modules so
-                # a broken/skipped step package leaves no lingering import state
-                # behind.
-                if not registered:
-                    _drop_modules({module_name})
-        except Exception:  # noqa: BLE001, S112
-            # Silently skip broken step packages at load time
-            continue
+                # Skip if already registered (e.g. built-in or previously loaded)
+                if type_key in STEP_REGISTRY:
+                    continue
+
+                # Sanitize type_key so the synthetic module name is a valid identifier
+                # (e.g. "test-custom" → "_speckit_custom_step_test_custom_<hash>").
+                # The 8-char SHA-256 hash of the original type_key makes the name
+                # collision-resistant when different type_keys produce the same
+                # sanitized form (e.g. "a-b" and "a_b" both sanitize to "a_b" but
+                # have different hashes).
+                safe_key = _re.sub(r"[^A-Za-z0-9_]", "_", type_key)
+                key_hash = _hashlib.sha256(type_key.encode()).hexdigest()[:8]
+                module_name = f"_speckit_custom_step_{safe_key}_{key_hash}"
+
+                # Treat the step directory as a proper package so that relative
+                # imports inside the step (e.g. ``from .helpers import …``) work.
+                module = _import_package(module_name, step_dir, **({"_source": package_source} if package_source is not None else {}))
+                registered = False
+                try:
+                    # Find the StepBase subclass in the module
+                    from .base import StepBase as _StepBase
+
+                    step_class = None
+                    for attr_name in dir(module):
+                        attr = getattr(module, attr_name)
+                        try:
+                            if (
+                                isinstance(attr, type)
+                                and issubclass(attr, _StepBase)
+                                and attr is not _StepBase
+                                and getattr(attr, "type_key", "") == type_key
+                            ):
+                                step_class = attr
+                                break
+                        except TypeError as exc:
+                            if _descriptor_exhausted(exc):
+                                raise
+                            continue
+
+                    if step_class is None:
+                        continue
+
+                    _register_step(step_class())
+                    loaded.append(type_key)
+                    registered = True
+                    _CUSTOM_STEP_MODULES.add(module_name)
+                finally:
+                    # If the step wasn't successfully registered (failed import,
+                    # no matching StepBase subclass, or registration error), remove
+                    # the synthetic module — and any submodules loaded via relative
+                    # imports (e.g. ``from .helpers import …``) — from sys.modules so
+                    # a broken/skipped step package leaves no lingering import state
+                    # behind.
+                    if not registered:
+                        _drop_modules({module_name})
+            except Exception as exc:  # noqa: BLE001, S112
+                if _descriptor_exhausted(exc):
+                    raise
+                # Silently skip broken step packages at load time
+                continue
 
     return loaded
 
 
-def load_workflow_functions(project_root: Path) -> list[str]:
+def load_workflow_functions(project_root: Path, *, _source=None) -> list[str]:
     """Load project-installed workflow expression functions."""
     from .function.loader import load_workflow_functions as loader
 
-    return loader(project_root)
+    return loader(project_root, **({"_source": _source} if _source is not None else {}))

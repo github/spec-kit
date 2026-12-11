@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
+import math
+import os
 from pathlib import Path
 from typing import Any
+
+from specify_cli._file_policy import ProjectPolicyError, own_nofollow_directory
 
 from .base import StepContext
 from .expressions import evaluate_expression
@@ -58,7 +63,85 @@ def validate_call(config: dict[str, Any]) -> list[str]:
             require_json(mapping)
         except ValueError as exc:
             errors.append(str(exc))
+    errors.extend(validate_execution_config(config))
     return errors
+
+
+def validate_execution_config(config):
+    """The execution boundary is opt-in and has no implicit launch defaults."""
+    if "execution" not in config:
+        return []
+    value = config["execution"]
+    if not isinstance(value, dict):
+        return ["'execution' must be a mapping"]
+    mode = value.get("mode")
+    if not isinstance(mode, str) or mode not in {"in-process", "subprocess"}:
+        return ["'execution.mode' must be literal 'in-process' or 'subprocess'"]
+    if mode == "in-process":
+        return (
+            []
+            if set(value) == {"mode"}
+            else ["In-process execution accepts only 'mode'"]
+        )
+    errors = []
+    if set(value) - {"mode", "project_root", "timeout"}:
+        errors.append("Unknown subprocess execution keys")
+    root = value.get("project_root")
+    if not isinstance(root, str) or not root.strip() or "\x00" in root:
+        errors.append("'execution.project_root' must be a nonempty NUL-free string")
+    if "timeout" in value and not valid_timeout(value["timeout"]):
+        errors.append("'execution.timeout' must be a finite positive number")
+    return errors
+
+
+def valid_timeout(value):
+    try:
+        return type(value) in {int, float} and math.isfinite(value) and value > 0
+    except OverflowError:
+        return False
+
+
+def _root_path(value, base=None):
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
+        raise CallError("Execution root must resolve to a nonempty NUL-free string")
+    path = Path(value)
+    if os.name == "nt" and bool(path.drive) != bool(path.root):
+        raise CallError("Execution root must not be drive-relative or root-relative")
+    if not path.is_absolute():
+        if base is None:
+            raise CallError("Stored execution root must be absolute")
+        path = Path(base).absolute() / path
+    return path
+
+
+def _own_root(value, base=None, expected=None):
+    try:
+        return own_nofollow_directory(_root_path(value, base), expected)
+    except ProjectPolicyError as exc:
+        raise CallError(f"Cannot use bound execution root: {exc}") from exc
+
+
+def check_bound_execution(value, *, require_identity=False):
+    """Structural inspection does not enroll or open historical roots."""
+    from specify_cli._file_handles import _check_directory_identity
+
+    basic = {"mode", "source_root", "project_root", "timeout"}
+    identities = {"source_identity", "project_identity"}
+    if (
+        not isinstance(value, dict)
+        or set(value) not in (basic, basic | identities)
+        or value["mode"] != "subprocess"
+        or (value["timeout"] is not None and not valid_timeout(value["timeout"]))
+    ):
+        raise CallError("Invalid bound execution metadata")
+    if require_identity and not identities <= value.keys():
+        raise CallError(
+            "Unfinished historical isolated binding lacks root identity; cannot resume"
+        )
+    for role in ("source", "project"):
+        _root_path(value[role + "_root"])
+        if role + "_identity" in value:
+            _check_directory_identity(value[role + "_identity"])
 
 
 def validate_runtime_call(config: dict[str, Any]) -> None:
@@ -89,11 +172,17 @@ def validate_outputs(outputs: Any) -> list[str]:
     return errors
 
 
-def resolve_target(project_root: Path, target: Any, ancestry: tuple[str, ...]):
+def resolve_target(
+    project_root: Path, target: Any, ancestry: tuple[str, ...], *,
+    _source=None, _structural_only=False,
+):
     from .catalog import WorkflowRegistry
     from .engine import _ID_PATTERN, validate_workflow
     from .overlay import WorkflowResolver
     from .overlay.schema import _RESERVED_WORKFLOW_IDS
+
+    if _source is not None:
+        project_root = _source.path
 
     try:
         if not isinstance(target, str) or not _ID_PATTERN.fullmatch(target):
@@ -108,17 +197,17 @@ def resolve_target(project_root: Path, target: Any, ancestry: tuple[str, ...]):
             raise CallError(
                 f"Workflow composition exceeds maximum depth {MAX_COMPOSITION_DEPTH}"
             )
-        metadata = WorkflowRegistry(project_root).get(target)
+        metadata = WorkflowRegistry(project_root, **({"_source": _source} if _source is not None else {})).get(target)
         if not isinstance(metadata, dict):
             raise CallError(f"Workflow {target!r} is not installed")
         if not metadata.get("enabled", True):
             raise CallError(f"Workflow {target!r} is disabled")
-        definition = WorkflowResolver(project_root).resolve(target)
+        definition = WorkflowResolver(project_root, **({"_source": _source} if _source is not None else {})).resolve(target)
         if definition.id != target:
             raise CallError(
                 f"Workflow {target!r} resolves to mismatched ID {definition.id!r}"
             )
-        errors = validate_workflow(definition)
+        errors = validate_workflow(definition, _structural_only=_structural_only)
         if errors:
             raise CallError(f"Invalid workflow {target!r}: {'; '.join(errors)}")
         return definition
@@ -174,3 +263,218 @@ def evaluate_outputs(definition, context: StepContext) -> dict[str, Any]:
         return output
     except (TypeError, ValueError, RecursionError) as exc:
         raise CallError(str(exc)) from exc
+
+
+def mapped_decision_inputs(config, reachable):
+    """Names explicitly carried from resumable caller inputs into this scope."""
+    from .expressions import _collect_leaves
+    from .expressions.template import _find_block_close
+
+    names = set()
+    for name, value in config.get("input", {}).items():
+        if not isinstance(value, str):
+            continue
+        start = value.find("{{")
+        while start >= 0:
+            end = _find_block_close(value, start)
+            if end < 0:
+                break
+            leaves = _collect_leaves(value[start + 2 : end])
+            if any(leaf == f"inputs.{key}" for key in reachable for leaf in leaves):
+                names.add(name)
+                break
+            start = value.find("{{", end + 2)
+    return names
+
+
+def isolated_gate_error(config, declared, reachable, values, inside_fan_out):
+    """An isolated gate cannot ask its DEVNULL stdin for a new decision."""
+    verdict = config.get("verdict_input")
+    resumable = isinstance(verdict, str) and verdict in reachable
+    fixed = values.get(verdict) if isinstance(verdict, str) else None
+    options = config.get("options", ["approve", "reject"])
+    valid_options = (
+        isinstance(options, list)
+        and bool(options)
+        and all(isinstance(o, str) for o in options)
+    )
+    choice = (
+        next(
+            (
+                o.lower()
+                for o in options
+                if isinstance(fixed, str) and fixed != "" and o.lower() == fixed.lower()
+            ),
+            None,
+        )
+        if valid_options
+        else None
+    )
+    fixed_can_finish = choice is not None and (
+        choice not in {"reject", "abort"} or config.get("on_reject", "abort") != "retry"
+    )
+    if (
+        inside_fan_out
+        or not isinstance(verdict, str)
+        or verdict not in declared
+        or (not resumable and not fixed_can_finish)
+    ):
+        return (
+            f"Unsupported isolated gate {config.get('id', '?')!r}: declare a verdict_input and map it "
+            "from a root resume input through every workflow call; gates inside fan-out "
+            "must be moved before or after the batch."
+        )
+    return None
+
+
+def check_isolated_gates(
+    steps, declared, reachable, values, inside_fan_out=False, nodes=None
+):
+    """Check direct pending gates; descendants require occurrence selection."""
+    for index, config in enumerate(steps):
+        node = nodes[index] if nodes is not None else {}
+        if node.get("phase") == "done":
+            continue
+        if config.get("type") == "gate":
+            error = isolated_gate_error(
+                config, declared, reachable, values, inside_fan_out
+            )
+            if error:
+                raise CallError(error)
+
+
+class _RootLease:
+    """One reference to a selected native root in an invocation table."""
+
+    def __init__(self, table, key, owner):
+        self.table, self.key, self.owner = table, key, owner
+
+    def __getattr__(self, name):
+        return getattr(self.owner, name)
+
+    def borrow(self):
+        with self.table.lock:
+            if self.owner is None:
+                raise ValueError("Root lease is closed")
+            self.table.entries[self.key][1] += 1
+            return _RootLease(self.table, self.key, self.owner)
+
+    def close(self):
+        with self.table.lock:
+            if self.owner is not None:
+                entry = self.table.entries[self.key]
+                self.owner = None
+                entry[1] -= 1
+                if not entry[1]:
+                    del self.table.entries[self.key]
+                    entry[0].close()
+
+
+class RootLeases:
+    """Live occurrences and resume reservations, never completed-call history."""
+
+    def __init__(self):
+        import threading
+
+        self.lock = threading.RLock()
+        self.entries = {}
+        self.calls = {}
+        self.stack = ExitStack()
+        self.closed = False
+
+    def acquire(self, value, base=None, expected=None):
+        path = _root_path(value, base)
+        key = (str(path), json.dumps(expected, sort_keys=True))
+        with self.lock:
+            if self.closed:
+                raise ValueError("Root reservations are closed")
+            if expected is not None and key in self.entries:
+                owner, count = self.entries[key]
+                self.entries[key][1] = count + 1
+                return _RootLease(self, key, owner)
+            owner = _own_root(str(path), expected=expected)
+            key = (str(owner.path), json.dumps(owner.identity, sort_keys=True))
+            if key in self.entries:
+                owner.close()
+                owner = self.entries[key][0]
+                self.entries[key][1] += 1
+            else:
+                self.entries[key] = [owner, 1]
+            return _RootLease(self, key, owner)
+
+    def bind(self, node, metadata):
+        check_bound_execution(metadata, require_identity=True)
+        with self.lock:
+            existing = self.calls.get(id(node))
+            if existing is not None:
+                for role, lease in existing.items():
+                    if (
+                        str(lease.path) != metadata[role + "_root"]
+                        or lease.identity != metadata[role + "_identity"]
+                    ):
+                        raise CallError("Bound execution root changed")
+                return existing
+            roots = {}
+            try:
+                for role in ("source", "project"):
+                    roots[role] = self.acquire(
+                        metadata[role + "_root"], expected=metadata[role + "_identity"]
+                    )
+                self.calls[id(node)] = roots
+                return roots
+            except BaseException:
+                for lease in roots.values():
+                    lease.close()
+                raise
+
+    def select(self, node, config, context, source_root, source_reader=None):
+        value = config.get("execution", {"mode": "in-process"})
+        if value["mode"] == "in-process":
+            return None
+        roots = {}
+        try:
+            roots["source"] = (
+                source_reader.fork()
+                if source_reader is not None
+                else self.acquire(os.fspath(source_root), os.getcwd())
+            )
+            roots["project"] = self.acquire(
+                evaluate_expression(value["project_root"], context),
+                context.project_root or os.getcwd(),
+            )
+            metadata = {"mode": "subprocess", "timeout": value.get("timeout")}
+            for role, lease in roots.items():
+                metadata[role + "_root"] = str(lease.path)
+                metadata[role + "_identity"] = lease.identity
+            with self.lock:
+                self.calls[id(node)] = roots
+            return metadata
+        except BaseException:
+            for lease in roots.values():
+                lease.close()
+            raise
+
+    def release(self, node):
+        with self.lock:
+            pending = [node]
+            while pending:
+                current = pending.pop()
+                for lease in self.calls.pop(id(current), {}).values():
+                    lease.close()
+                for child in current.get("children", []):
+                    pending.extend(child["nodes"])
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            for roots in self.calls.values():
+                for lease in roots.values():
+                    lease.close()
+            self.calls.clear()
+            self.stack.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()

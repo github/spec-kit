@@ -38,3 +38,23 @@ class TestWorkflowCliAlignment:
 
         with pytest.raises(ValueError, match="unavailable"):
             _resolve_run_owner_root(str(parent_link / "owner"), project_dir)
+
+
+def test_round2_direct_resume_does_not_require_cli_registry(tmp_path):
+    from specify_cli.workflows.engine import RunState, WorkflowDefinition, WorkflowEngine
+    from specify_cli.workflows.base import RunStatus
+    import yaml
+
+    state = RunState(run_id="direct", workflow_id="sample", project_root=tmp_path,
+                     installed_workflow_id="sample",
+                     installed_registry_root=str(tmp_path / "missing-owner"))
+    state.status = RunStatus.PAUSED
+    state.save()
+    state.definition_path.write_text(yaml.safe_dump(WorkflowDefinition({
+        "workflow": {"id": "sample", "name": "Sample"},
+        "steps": [{"id": "done", "type": "gate", "message": "Review",
+                   "verdict_input": "decision"}],
+        "inputs": {"decision": {"type": "string", "default": "approve"}},
+    }).data))
+    resumed = WorkflowEngine(tmp_path).resume(state.run_id, {"decision": "approve"})
+    assert resumed.status == RunStatus.COMPLETED

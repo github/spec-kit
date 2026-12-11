@@ -160,11 +160,11 @@ _register_builtins()
 BUILTIN_INTEGRATION_KEYS: frozenset[str] = frozenset(INTEGRATION_REGISTRY)
 
 
-def load_installed_integrations(project_root: Path) -> list[str]:
+def load_installed_integrations(project_root: Path, *, _reader=None) -> list[str]:
     """Load trusted project adapters, refreshing derived agent configuration."""
     from .installer import load_installed_integrations as load
 
-    return load(project_root)
+    return load(project_root, **({"_reader": _reader} if _reader is not None else {}))
 
 
 # ---------------------------------------------------------------------------
@@ -853,16 +853,20 @@ class IntegrationDescriptor:
     SCHEMA_VERSION = "1.0"
     REQUIRED_TOP_LEVEL = ["schema_version", "integration", "requires"]
 
-    def __init__(self, descriptor_path: Path) -> None:
+    def __init__(self, descriptor_path: Path, *, _reader=None) -> None:
         self.path = descriptor_path
-        self.data = self._load(descriptor_path)
+        self.data = self._load(descriptor_path, _reader=_reader)
         self._validate()
 
     # -- Loading ----------------------------------------------------------
 
     @staticmethod
-    def _load(path: Path) -> dict:
+    def _load(path: Path, *, _reader=None) -> dict:
         try:
+            if _reader is not None:
+                return IntegrationDescriptor._parse(
+                    _reader.read_text("integration.yml", encoding="utf-8"), path
+                )
             text = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             raise IntegrationDescriptorError(f"Descriptor not found: {path}")
@@ -870,6 +874,10 @@ class IntegrationDescriptor:
             raise IntegrationDescriptorError(
                 f"Unable to read descriptor {path}: {exc}"
             )
+        return IntegrationDescriptor._parse(text, path)
+
+    @staticmethod
+    def _parse(text: str, path: Path) -> dict:
         try:
             # ``safe_load`` returns None for BOTH an empty document and an
             # explicit null scalar (``null``, ``~``, ``Null``, ``NULL``), so it

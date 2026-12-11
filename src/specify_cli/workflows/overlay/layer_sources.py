@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
+from .._source_read import _descriptor_exhausted
 from .schema import Overlay, _RESERVED_WORKFLOW_IDS, _SAFE_ID_PATTERN, validate_overlay_yaml
 
 
@@ -19,6 +21,7 @@ class Layer:
     tier: str
     priority: int
     path: Path | None = None
+    definition: object = None
 
 
 class OverlayLoadError(ValueError):
@@ -120,7 +123,8 @@ class ProjectOverlaySource:
 
     tier = "project-overlay"
 
-    def __init__(self, project_root: Path) -> None:
+    def __init__(self, project_root: Path, *, _source=None) -> None:
+        self._source = _source
         self.project_root = project_root
         self.overlays_dir = project_root / ".specify" / "workflows" / "overlays"
 
@@ -132,27 +136,58 @@ class ProjectOverlaySource:
             include_disabled: When True, return disabled overlays for
                 management/list views. Resolution paths keep the default False.
         """
+        if self._source is not None:
+            _validate_workflow_id(workflow_id, self.overlays_dir)
+            with ExitStack() as reads:
+                try:
+                    reader = reads.enter_context(self._source.descend((".specify", "workflows", "overlays", workflow_id)))
+                except FileNotFoundError as exc:
+                    if _descriptor_exhausted(exc):
+                        raise
+                    return []
+                except OSError as exc:
+                    if _descriptor_exhausted(exc):
+                        raise
+                    raise OverlayLoadError(
+                        self.overlays_dir / workflow_id, [f"Cannot open overlays: {exc}"]
+                    ) from exc
+                return self._collect(workflow_id, self.overlays_dir / workflow_id, reader, include_disabled)
         self.overlays_dir = _resolve_project_overlay_root(self.project_root)
         _validate_workflow_id(workflow_id, self.overlays_dir)
         workflow_overlay_dir = self.overlays_dir / workflow_id
         _ensure_contained_dir(workflow_overlay_dir, self.overlays_dir)
         if not workflow_overlay_dir.is_dir():
             return []
+        return self._collect(workflow_id, workflow_overlay_dir, None, include_disabled)
+
+    def _collect(self, workflow_id, workflow_overlay_dir, reader, include_disabled):
         layers: list[Layer] = []
         overlay_paths_by_id: dict[str, Path] = {}
         try:
-            entries = sorted(workflow_overlay_dir.iterdir())
+            entries = sorted(workflow_overlay_dir / name for name in reader.entries()) if reader is not None else sorted(workflow_overlay_dir.iterdir())
         except OSError as exc:
+            if _descriptor_exhausted(exc):
+                raise
             raise OverlayLoadError(
                 workflow_overlay_dir, [f"Cannot enumerate overlays: {exc}"]
             ) from exc
         for path in entries:
-            if not path.is_file() or path.suffix not in (".yml", ".yaml"):
+            if path.suffix not in (".yml", ".yaml"):
                 continue
-            if path.is_symlink():
+            if reader is not None:
+                try:
+                    if reader.leaf_kind(path.name) != "file":
+                        continue
+                except OSError as exc:
+                    if _descriptor_exhausted(exc):
+                        raise
+                    raise OverlayLoadError(path, [f"Cannot classify overlay: {exc}"]) from exc
+            elif not path.is_file():
+                continue
+            if reader is None and path.is_symlink():
                 raise OverlayLoadError(path, ["Symlinked overlay files are not allowed"])
             try:
-                text = path.read_text(encoding="utf-8")
+                text = reader.read_leaf_text(path.name) if reader is not None else path.read_text(encoding="utf-8")
                 # ``safe_load`` returns None for BOTH an empty document and an
                 # explicit null scalar (``null``, ``~``, ``Null``, ``NULL``), so
                 # it cannot tell them apart on its own. ``compose`` yields no
@@ -162,6 +197,8 @@ class ProjectOverlaySource:
             except yaml.YAMLError as exc:
                 raise OverlayLoadError(path, [f"Invalid YAML: {exc}"]) from exc
             except (OSError, UnicodeDecodeError) as exc:
+                if _descriptor_exhausted(exc):
+                    raise
                 raise OverlayLoadError(path, [f"Cannot load overlay: {exc}"]) from exc
             # Only a genuinely EMPTY document becomes an empty mapping, so its
             # missing-field errors are reported. Every non-mapping document --
@@ -217,21 +254,41 @@ class BaseWorkflowSource:
 
     tier = "base"
 
-    def __init__(self, project_root: Path) -> None:
+    def __init__(self, project_root: Path, *, _source=None) -> None:
+        self._source = _source
         self.project_root = project_root
         self.workflows_dir = project_root / ".specify" / "workflows"
 
     def collect(self, workflow_id: str, *, include_disabled: bool = False) -> list[Layer]:
         """Return the base workflow as a single layer if it exists."""
+        if self._source is not None:
+            from ..engine import WorkflowDefinition
+            _validate_workflow_id(workflow_id, self.workflows_dir)
+            path = self.workflows_dir / workflow_id / "workflow.yml"
+            try:
+                with self._source.descend((".specify", "workflows", workflow_id)) as reader:
+                    definition = WorkflowDefinition.from_yaml(path, _source=reader)
+            except FileNotFoundError as exc:
+                if _descriptor_exhausted(exc):
+                    raise
+                return []
+            except (OSError, UnicodeDecodeError) as exc:
+                if _descriptor_exhausted(exc):
+                    raise
+                raise OverlayLoadError(path, [f"Cannot load workflow: {exc}"]) from exc
+            return self._layer(workflow_id, path, definition)
         self.workflows_dir = _resolve_workflows_root(self.project_root)
         _validate_workflow_id(workflow_id, self.workflows_dir)
         workflow_dir = self.workflows_dir / workflow_id
-        _ensure_contained_dir(workflow_dir, self.workflows_dir)
         path = workflow_dir / "workflow.yml"
+        _ensure_contained_dir(workflow_dir, self.workflows_dir)
         if path.is_symlink():
             raise OverlayLoadError(path, ["Symlinked workflow files are not allowed"])
         if not path.is_file():
             return []
+        return self._layer(workflow_id, path, None)
+
+    def _layer(self, workflow_id, path, definition):
         # The base layer is represented by an Overlay with empty edits.
         overlay = Overlay(
             id=workflow_id,
@@ -242,6 +299,7 @@ class BaseWorkflowSource:
         return [
             Layer(
                 content=overlay,
+                definition=definition,
                 source="base",
                 tier=self.tier,
                 priority=0,
