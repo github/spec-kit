@@ -1592,7 +1592,9 @@ def test_windows_open_rewrite_refuses_in_place_reparse_leaf(tmp_path, monkeypatc
     root.mkdir()
     root = root.resolve()
     selected = root / "file"
-    selected.write_bytes(b"inside")
+    # Empty: NTFS refuses a symlink reparse point on a file with data
+    # (ERROR_INVALID_REPARSE_DATA), so the swap below would never happen.
+    selected.write_bytes(b"")
     outside = tmp_path / "outside"
     outside.write_bytes(b"outside")
     changed = False
