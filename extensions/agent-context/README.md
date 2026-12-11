@@ -48,7 +48,7 @@ All configuration flows through the extension's own config file at `.specify/ext
 
 ## Requirements
 
-The bundled update scripts require **Python 3** with **PyYAML** for YAML/upsert processing (PowerShell can also use `ConvertFrom-Yaml` when available). To set `alwaysApply: true` in the frontmatter of a `.mdc` file, every script needs Python 3 with PyYAML, also the PowerShell script.
+The bundled update scripts require **Python 3** with **PyYAML** for YAML/upsert processing (PowerShell can also use `ConvertFrom-Yaml` when available). To set `alwaysApply: true` in an existing frontmatter of a `.mdc` file, every script needs Python 3 with PyYAML, also the PowerShell script. For a `.mdc` file without frontmatter, the PowerShell script adds `alwaysApply: true` without Python.
 
 PyYAML ships with the `specify` CLI and is normally available via the same `python3` interpreter. If a hook reports _"PyYAML is required … not available in the current Python environment"_, it means the system `python3` differs from the one used to install Spec Kit. To resolve, run:
 
