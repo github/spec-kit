@@ -66,6 +66,25 @@ def test_build_produces_artifact(project: Path):
     assert len(artifacts) == 1
 
 
+@pytest.mark.parametrize("name", ["README.md", "bundle.yml"])
+def test_build_rejects_directory_in_place_of_required_file(project: Path, name: str):
+    # A directory satisfies the existence check but is never a usable manifest
+    # or README, so the build must fail instead of packaging a bundle without it.
+    (project / "bundle.yml").write_text(
+        yaml.safe_dump(valid_manifest_dict()), encoding="utf-8"
+    )
+    (project / "README.md").write_text("# Demo", encoding="utf-8")
+    required = project / name
+    required.unlink()
+    required.mkdir()
+
+    result = runner.invoke(app, ["bundle", "build", "--output", str(project / "dist")])
+
+    assert result.exit_code == 1
+    assert f"'{name}' must be a regular file" in result.output
+    assert not list((project / "dist").glob("*.zip"))
+
+
 def test_build_escapes_markup_in_output_path(project: Path):
     """The build success line echoes a caller-supplied ``--output`` path.
 
