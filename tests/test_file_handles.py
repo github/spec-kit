@@ -708,6 +708,26 @@ def test_read_handle_retains_existing_access_and_sharing(kernel, directory):
     assert closed == [123]
 
 
+def test_add_file_handle_also_requests_file_add_file(kernel):
+    state, calls, closed = kernel
+    state.attributes = 0x10
+    with _file_handles._windows_handle(Path("path"), directory=True, add_file=True) as handle:
+        assert handle == 123
+        assert closed == []
+        # FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | FILE_ADD_FILE.
+        assert calls == [("path", 0x83, 0x3, None, 3, 0x02200000, None)]
+    assert closed == [123]
+
+
+@pytest.mark.parametrize("options", [{"directory": False}, {"directory": True, "pin": False}])
+def test_add_file_handle_requires_a_pinned_directory(kernel, options):
+    _, calls, closed = kernel
+    with pytest.raises(ValueError, match="add-file access"):
+        with _file_handles._windows_handle(Path("path"), add_file=True, **options):
+            pytest.fail("An unsupported add-file open must not yield a handle")
+    assert calls == [] and closed == []
+
+
 @pytest.mark.parametrize("options", [{"overwrite": True}, {"create_attributes": 0}])
 def test_relative_read_handles_reject_mutating_modes(options):
     with pytest.raises(ValueError, match="Relative Windows handle opens"):

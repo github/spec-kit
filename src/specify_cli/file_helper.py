@@ -402,6 +402,17 @@ class FileHelper:
         self._require_directory(directory)
         return True
 
+    def file_mode(self, path: Path | str) -> int:
+        """Return an existing regular file's permission bits under the link policy.
+
+        Callers use it to keep a file's mode across an atomic ``write_bytes``.
+        A missing file raises ``FileNotFoundError``; other entry types raise
+        ``UnsupportedPathError``.
+        """
+        destination = self._path(path)
+        self._require_file(destination)
+        return stat.S_IMODE(destination.stat().st_mode)
+
     def mkdir(
         self, path: Path | str, *, parents: bool = False, exist_ok: bool = False
     ) -> None:
@@ -563,8 +574,7 @@ class FileHelper:
         ) as parent:
             yield parent
 
-    def create_bytes(self, path: Path | str, content: bytes, *, mode: int = 0o644) -> None:
-        """Exclusively create a file; never overwrite an existing entry."""
+    def _creation_destination(self, path: Path | str) -> Path:
         destination = self._path(path, allow_missing=True, follow_leaf=False)
         try:
             self._entry_mode(destination)
@@ -572,6 +582,11 @@ class FileHelper:
             pass
         else:
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination))
+        return destination
+
+    def create_bytes(self, path: Path | str, content: bytes, *, mode: int = 0o644) -> None:
+        """Exclusively create a file; never overwrite an existing entry."""
+        destination = self._creation_destination(path)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         flags |= getattr(os, "O_NOFOLLOW", 0)
         with self._creation_directory(destination.parent) as directory:
@@ -622,6 +637,47 @@ class FileHelper:
             finally:
                 if not published:
                     self._unlink_atomic_stage(stage, parent_fd)
+
+    def check_atomic_write(self, path: Path | str) -> None:
+        """Check that ``write_bytes`` could replace *path*, writing nothing to it.
+
+        The destination gets the same validation, and a staging file is opened
+        and removed through the same primitives, so the check never needs
+        more access than the write it predicts.
+        """
+        destination = self._path(path, allow_missing=True)
+        if destination.exists():
+            self._require_file(destination)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        with ExitStack() as staging:
+            fd, stage, parent_fd = self._open_atomic_stage(destination, flags, 0o600, staging)
+            try:
+                os.close(fd)
+            finally:
+                self._unlink_atomic_stage(stage, parent_fd)
+
+    def check_create(self, path: Path | str) -> None:
+        """Check that ``create_bytes`` could create *path*, creating nothing.
+
+        The destination gets the same validation and its parent is anchored
+        the way creation anchors it, which on Windows needs directory-list
+        access that ``write_bytes`` does not. The anchored parent is then
+        asked for the one right creation still needs: adding an entry. No
+        probe file is created, because removing one needs delete access that
+        exclusive creation never does.
+        """
+        destination = self._creation_destination(path)
+        with self._creation_directory(destination.parent) as directory:
+            if isinstance(directory, Path):
+                with _windows_handle(directory, directory=True, add_file=True):
+                    return
+            if not {os.access} <= os.supports_dir_fd & os.supports_effective_ids:
+                raise OSError(errno.ENOTSUP, "Anchored access checks are unsupported on this platform")
+            if not os.access(".", os.W_OK | os.X_OK, dir_fd=directory, effective_ids=True):
+                raise PermissionError(
+                    errno.EACCES, os.strerror(errno.EACCES), str(destination.parent)
+                )
 
     def _open_atomic_stage(
         self, destination: Path, flags: int, mode: int, staging: ExitStack,

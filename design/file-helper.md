@@ -251,6 +251,11 @@ descriptor-relative or change their documented concurrency limitations.
   not a path. If both the body and cleanup fail, the body exception propagates
   with cleanup details attached as a note. The yielded path uses the same
   spelling rule as `iterdir`; cleanup uses the resolved staging location.
+- `file_mode(path)` returns an existing regular file's permission bits under
+  the helper's link policy, so a caller can keep them across `write_bytes`.
+  A missing file raises `FileNotFoundError`; other entry types raise
+  `UnsupportedPathError`. Like `write_bytes`' own destination check, it is
+  pathname-based rather than descriptor-anchored.
 - `read_bytes(path)` / `read_text(path, encoding="utf-8")` read regular files.
 - `create_bytes(path, content, mode=0o644)` / `create_text(...)` exclusively
   create files with existing parents. A no-follow `lstat` preflight rejects
@@ -274,6 +279,16 @@ descriptor-relative or change their documented concurrency limitations.
   anchoring; they are not banned. Parents must already exist, and the supplied
   mode remains filtered by the process umask. Unsupported anchoring primitives
   fail explicitly rather than falling back to unanchored creation.
+- `check_create(path)` validates a `create_bytes` destination, anchors its
+  parent the same way, and asks the anchored parent for the access a new
+  entry needs: `FILE_ADD_FILE` on Windows, write and search permission for
+  the effective user on POSIX. It creates nothing. Removing a probe file needs
+  delete access that exclusive creation never does, so a probe would refuse
+  directories that permit creation but deny deletion. Callers use it to refuse
+  an operation before destructive work when the later exclusive creation
+  would be denied. On Windows it needs the same directory-list access as
+  `create_bytes`, which `check_atomic_write` does not. It checks access only;
+  it does not detect a full disk or an exhausted quota.
 - `write_bytes(path, content, mode=0o644)` / `write_text(...)` atomically
   create or update files with existing parents. Text variants also accept
   `encoding="utf-8"`. A short, exclusively created sibling stages the write.
@@ -288,6 +303,13 @@ descriptor-relative or change their documented concurrency limitations.
   hard-link identity are not preserved. Atomic means same-filesystem
   replacement with `os.replace`, not crash durability or protection from
   concurrent path changes.
+- `check_atomic_write(path)` validates a `write_bytes` destination and opens
+  and removes a staging file with the same staging and cleanup primitives,
+  writing nothing to the destination. Callers use it to refuse an operation
+  before destructive work when the later atomic write would fail; it never
+  requires more access than `write_bytes`. Both need to remove or rename the
+  stage, so both fail, leaving the stage, where the directory permits
+  creation but denies deletion.
 - `overwrite_text(path, content, encoding="utf-8")` is a **non-atomic** text
   upsert with existing parents, used for configuration compatibility. It uses
   the same accessed-path/link/containment checks as other operations, follows
