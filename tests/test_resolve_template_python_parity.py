@@ -36,6 +36,28 @@ SCRIPT = "resolve-template"
 TEMPLATE = "constitution-template"
 
 
+@requires_bash
+@pytest.mark.parametrize("layer", ["presets", "extensions"])
+def test_bash_honors_registry_priority_with_native_python(tmp_path, layer):
+    repo = make_repo(tmp_path)
+    install_scripts(repo, SCRIPT)
+    registry = repo / ".specify" / layer
+    for layer_id in ("z-preferred", "a-fallback"):
+        templates = registry / layer_id / "templates"
+        templates.mkdir(parents=True)
+        (templates / f"{TEMPLATE}.md").write_bytes(f"{layer_id}\n".encode("ascii"))
+    (registry / ".registry").write_text(
+        json.dumps({layer: {"a-fallback": {"priority": 2}, "z-preferred": {"priority": 1}}}),
+        encoding="utf-8",
+    )
+
+    env = dict(clean_env(), SPECKIT_PYTHON_EXECUTABLE=_bash_posix_path(Path(sys.executable)))
+    result = run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, env, timeout=30)
+
+    assert result.returncode == 0, result.stderr
+    assert json_stdout(result)["TEMPLATE_CONTENT"] == "z-preferred\n"
+
+
 def _legacy_argument_cmd(repo: Path, name: str) -> list[str]:
     exe = ps_cmd(repo, SCRIPT)[0]
     script = repo / ".specify/scripts/powershell/resolve-template.ps1"
