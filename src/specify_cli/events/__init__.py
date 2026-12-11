@@ -1557,6 +1557,39 @@ def _check_executable_path(
     return (ok, ok)
 
 
+def _is_dynamic_proc_path(candidate_path: str | Path) -> bool:
+    """Return True for procfs/fd paths whose target can shift with subprocess cwd."""
+    raw = str(candidate_path).replace("\\", "/")
+    parts = PurePosixPath(raw).parts
+    if len(parts) >= 3 and parts[0] == "/" and parts[1] == "proc":
+        return parts[2] in ("self", "thread-self") or "cwd" in parts[2:] or "fd" in parts[2:]
+    if len(parts) >= 3 and parts[0] == "/" and parts[1] == "dev" and parts[2] == "fd":
+        return True
+    return False
+
+
+def _is_implicitly_probeable_status(
+    status: HookInterpreterStatus, project_root: Path
+) -> bool:
+    """Return True only for standard Python binaries resolved from external PATH.
+
+    Configuration-selected absolute paths, project-local binaries, unfamiliar
+    command names, and procfs/fd cwd-sensitive aliases never qualify for
+    implicit execution probing without explicit ``allow_probe_untrusted=True``.
+    """
+    if status.resolution_kind != "path" or status.resolved_path is None:
+        return False
+    known_python = (
+        status.interpreter == _PY_LAUNCHER_SENTINEL
+        or _is_known_python_command(status.interpreter)
+    )
+    if not known_python:
+        return False
+    if _is_dynamic_proc_path(status.resolved_path):
+        return False
+    return not _is_path_inside_project(status.resolved_path, project_root)
+
+
 def _validate_path_match(
     found: str,
     *,
@@ -1569,7 +1602,7 @@ def _validate_path_match(
     """Validate one PATH-resolved candidate and return ``(available, verified)``."""
     from ..integrations.base import IntegrationBase
 
-    inside_project = _is_path_inside_project(found, project_root)
+    inside_project = _is_path_inside_project(found, project_root) or _is_dynamic_proc_path(found)
     known_python = is_py_launcher or _is_known_python_command(command_name)
     if not allow_probe_untrusted and (inside_project or not known_python):
         candidate_path = Path(found)
@@ -1750,12 +1783,13 @@ def format_unverified_hook_interpreter_message(
     status: HookInterpreterStatus,
     integration_key: str,
 ) -> str:
-    """Build an actionable message for an unverified project-local hook interpreter."""
+    """Build an actionable message for an unverified hook interpreter."""
     return (
         f"Hook interpreter '{status.interpreter}' for '{integration_key}' "
-        "is unverified (project-local binaries are not executed without explicit consent); "
-        "install Python 3 on PATH or verify the project .venv with "
-        f"'specify event check --integration {integration_key}'."
+        "is unverified (project-local and configured hook executables are not executed "
+        "without explicit consent); install Python 3 on PATH, verify it with "
+        f"'specify event check --integration {integration_key} --probe', or rerun the "
+        "workflow with '--allow-project-hooks'."
     )
 
 
@@ -2547,10 +2581,9 @@ def preflight_hook_interpreter(
         required
         and status.available
         and not status.verified
-        and status.resolved_path is not None
-        and status.resolution_kind != "venv"
-        and not _is_path_inside_project(status.resolved_path, project_root)
+        and _is_implicitly_probeable_status(status, project_root)
     ):
+        assert status.resolved_path is not None
         probe_target = _anchor_probe_executable(status.resolved_path, project_root)
         probe_fn = (
             _py_launcher_runs

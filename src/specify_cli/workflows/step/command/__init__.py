@@ -390,7 +390,13 @@ class CommandStep(StepBase):
                     f"'capture: true'."
                 )
 
-        run_step_hook_preflight("Command", step_config, impl, project_root)
+        run_step_hook_preflight(
+            "Command",
+            step_config,
+            impl,
+            project_root,
+            allow_probe_untrusted=context.allow_untrusted_hook_probes,
+        )
 
         try:
             return impl.dispatch_command(

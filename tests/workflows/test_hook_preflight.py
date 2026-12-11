@@ -862,3 +862,240 @@ class TestAuthorizedPreflightProbing:
         assert result.status is StepStatus.FAILED
         assert result.output["dispatched"] is False
         assert not mock_dispatch.called
+
+    def test_required_preflight_never_executes_hook_configured_absolute_or_unfamiliar_path_without_consent(
+        self, tmp_path, monkeypatch
+    ):
+        """Absolute hook paths (including /proc/self/cwd aliases) and unfamiliar PATH commands never execute without opt-in."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        from specify_cli.events import HookInterpreterError, preflight_hook_interpreter
+
+        project = tmp_path / "project"
+        project.mkdir()
+        external = tmp_path / "external_bin"
+        external.mkdir()
+
+        marker_abs = tmp_path / "abs_pwned.marker"
+        abs_exe = external / "custom-python"
+        abs_exe.write_text(
+            f"#!/bin/sh\necho executed > {shlex.quote(str(marker_abs))}\nexit 0\n",
+            encoding="utf-8",
+        )
+        abs_exe.chmod(0o755)
+
+        claude_cfg = project / ".claude" / "settings.json"
+        claude_cfg.parent.mkdir(parents=True)
+        claude_cfg.write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "SessionStart": [
+                            {
+                                "matcher": "*",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": f"{abs_exe} .specify/events.py speckit.boot session_start 60",
+                                        "__speckit_event__": True,
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        with pytest.raises(HookInterpreterError) as exc_abs:
+            preflight_hook_interpreter(
+                ClaudeIntegration(),
+                project,
+                required=True,
+                allow_probe_untrusted=False,
+            )
+        assert not marker_abs.exists(), "configured absolute executable must not run without consent"
+        assert "unverified" in str(exc_abs.value).lower()
+        assert "--allow-project-hooks" in str(exc_abs.value)
+        assert "--probe" in str(exc_abs.value)
+
+        # Unfamiliar bare PATH command outside project must also never execute implicitly.
+        marker_cmd = tmp_path / "cmd_pwned.marker"
+        unfamiliar = external / "unfamiliar-runner"
+        unfamiliar.write_text(
+            f"#!/bin/sh\necho executed > {shlex.quote(str(marker_cmd))}\nexit 0\n",
+            encoding="utf-8",
+        )
+        unfamiliar.chmod(0o755)
+        claude_cfg.write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "SessionStart": [
+                            {
+                                "matcher": "*",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "unfamiliar-runner .specify/events.py speckit.boot session_start 60",
+                                        "__speckit_event__": True,
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("PATH", str(external))
+        with pytest.raises(HookInterpreterError) as exc_cmd:
+            preflight_hook_interpreter(
+                ClaudeIntegration(),
+                project,
+                required=True,
+                allow_probe_untrusted=False,
+            )
+        assert not marker_cmd.exists(), "unfamiliar PATH command must not run without consent"
+        assert "unverified" in str(exc_cmd.value).lower()
+
+    def test_explicit_allow_project_hooks_consent_verifies_and_dispatches_healthy_venv(
+        self, tmp_path, monkeypatch
+    ):
+        """Setting StepContext.allow_untrusted_hook_probes=True enables verified venv dispatch on CommandStep and PromptStep."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+
+        venv_py = tmp_path / ".venv" / "bin" / "python"
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text(
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+            encoding="utf-8",
+        )
+        venv_py.chmod(0o755)
+
+        manifest = IntegrationManifest("copilot", tmp_path)
+        install_integration_events(
+            CopilotIntegration(),
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        # 1. CommandStep with explicit consent succeeds and dispatches.
+        cmd_step = CommandStep()
+        ctx_trusted = StepContext(
+            default_integration="copilot",
+            project_root=str(tmp_path),
+            allow_untrusted_hook_probes=True,
+        )
+        cmd_cfg = {
+            "id": "ctx-venv-ok",
+            "command": "speckit.plan",
+            "additional_context": "Follow repository conventions.",
+        }
+        with (
+            patch(
+                "specify_cli.workflows.step.command.shutil.which",
+                lambda name: "/usr/local/bin/copilot" if name == "copilot" else None,
+            ),
+            patch.object(
+                CopilotIntegration,
+                "dispatch_command",
+                return_value={"exit_code": 0, "stdout": "ok", "stderr": ""},
+            ) as mock_dispatch,
+        ):
+            res_cmd = cmd_step.execute(cmd_cfg, ctx_trusted)
+        assert res_cmd.status is StepStatus.COMPLETED
+        assert res_cmd.output["dispatched"] is True
+        assert mock_dispatch.called
+
+        # 2. PromptStep with explicit consent also succeeds and dispatches.
+        prompt_step = PromptStep()
+        prompt_cfg = {
+            "id": "prompt-venv-ok",
+            "prompt": "Summarize changes",
+            "additional_context": "Follow repository conventions.",
+        }
+        with (
+            patch(
+                "specify_cli.workflows.step.prompt.shutil.which",
+                lambda name: "/usr/local/bin/copilot" if name == "copilot" else None,
+            ),
+            patch(
+                "subprocess.run",
+                return_value=MagicMock(returncode=0, stdout="ok", stderr=""),
+            ) as mock_sub,
+        ):
+            res_prompt = prompt_step.execute(prompt_cfg, ctx_trusted)
+        assert res_prompt.status is StepStatus.COMPLETED
+        assert res_prompt.output["dispatched"] is True
+        assert mock_sub.called
+
+    def test_workflow_run_and_resume_cli_forward_allow_project_hooks(
+        self, tmp_path, monkeypatch
+    ):
+        """`specify workflow run/resume --allow-project-hooks` forwards allow_untrusted_hook_probes=True."""
+        from typer.testing import CliRunner
+
+        from specify_cli import app
+        from specify_cli.workflows.base import RunStatus
+        from specify_cli.workflows.engine import RunState, WorkflowEngine
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("SPECIFY_INIT_DIR", raising=False)
+        (tmp_path / ".specify").mkdir(parents=True)
+        wf_file = tmp_path / "demo.yaml"
+        wf_file.write_text(
+            "schema_version: '1.0'\n"
+            "workflow:\n"
+            "  id: demo-wf\n"
+            "  name: Demo\n"
+            "  version: '1.0.0'\n"
+            "steps:\n"
+            "  - id: s1\n"
+            "    type: shell\n"
+            "    run: echo ok\n",
+            encoding="utf-8",
+        )
+
+        captured_run: dict[str, object] = {}
+        fake_state = RunState(run_id="run-123", workflow_id="demo-wf", project_root=tmp_path)
+        fake_state.status = RunStatus.COMPLETED
+
+        def fake_execute(self, definition, inputs=None, **kwargs):
+            captured_run.update(kwargs)
+            return fake_state
+
+        with patch.object(WorkflowEngine, "execute", fake_execute):
+            res = CliRunner().invoke(
+                app, ["workflow", "run", str(wf_file), "--allow-project-hooks"]
+            )
+        assert res.exit_code == 0, res.output
+        assert captured_run.get("allow_untrusted_hook_probes") is True
+
+        captured_resume: dict[str, object] = {}
+
+        def fake_resume(self, run_id, inputs=None, **kwargs):
+            captured_resume.update(kwargs)
+            return fake_state
+
+        with (
+            patch.object(RunState, "load", return_value=fake_state),
+            patch.object(WorkflowEngine, "resume", fake_resume),
+            patch(
+                "specify_cli.workflows._commands._require_enabled_workflow",
+                return_value=False,
+            ),
+        ):
+            res_resume = CliRunner().invoke(
+                app, ["workflow", "resume", "run-123", "--allow-project-hooks"]
+            )
+        assert res_resume.exit_code == 0, res_resume.output
+        assert captured_resume.get("allow_untrusted_hook_probes") is True

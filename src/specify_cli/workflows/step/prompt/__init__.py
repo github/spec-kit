@@ -334,7 +334,13 @@ class PromptStep(StepBase):
         if fallback_cli_path:
             exec_args = [fallback_cli_path, *exec_args[1:]]
 
-        run_step_hook_preflight("Prompt", step_config, impl, project_root)
+        run_step_hook_preflight(
+            "Prompt",
+            step_config,
+            impl,
+            project_root,
+            allow_probe_untrusted=context.allow_untrusted_hook_probes,
+        )
 
         import subprocess
 

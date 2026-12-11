@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from typer.testing import CliRunner
 
 from specify_cli import app
@@ -351,3 +352,81 @@ def test_event_check_json_handles_invalid_specify_init_dir(tmp_path, monkeypatch
     human_res = CliRunner().invoke(app, ["event", "check"])
     assert human_res.exit_code == 1
     assert "SPECIFY_INIT_DIR" in human_res.stderr
+
+
+def test_event_check_probe_opt_in_verifies_working_and_rejects_broken_venv(
+    tmp_path, monkeypatch
+):
+    """`specify event check --probe` execution-verifies project venvs only when opted in."""
+    import os
+    import shlex
+    import sys
+
+    if os.name == "nt":
+        pytest.skip("POSIX executable shims require a non-Windows host")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SPECIFY_INIT_DIR", raising=False)
+    monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+    monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+
+    (tmp_path / ".specify").mkdir(parents=True)
+    (tmp_path / ".specify" / "events.py").write_text("", encoding="utf-8")
+    venv_py = tmp_path / ".venv" / "bin" / "python"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+        encoding="utf-8",
+    )
+    venv_py.chmod(0o755)
+    claude_cfg = tmp_path / ".claude" / "settings.json"
+    claude_cfg.parent.mkdir(parents=True)
+    claude_cfg.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "matcher": "*",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": ".venv/bin/python .specify/events.py speckit.boot session_start 60",
+                                    "__speckit_event__": True,
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    static_res = CliRunner().invoke(
+        app, ["event", "check", "--integration", "claude", "--json"]
+    )
+    assert static_res.exit_code == 0, static_res.output
+    static_payload = json.loads(static_res.output)
+    assert static_payload["ok"] is True
+    assert static_payload["integrations"][0]["verified"] is False
+
+    probed_res = CliRunner().invoke(
+        app, ["event", "check", "--integration", "claude", "--probe", "--json"]
+    )
+    assert probed_res.exit_code == 0, probed_res.output
+    probed_payload = json.loads(probed_res.output)
+    assert probed_payload["ok"] is True
+    assert probed_payload["integrations"][0]["verified"] is True
+
+    # Broken venv passes static check but fails when explicitly probed.
+    venv_py.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    venv_py.chmod(0o755)
+    broken_res = CliRunner().invoke(
+        app, ["event", "check", "--integration", "claude", "--probe", "--json"]
+    )
+    assert broken_res.exit_code == 1, broken_res.output
+    broken_payload = json.loads(broken_res.output)
+    assert broken_payload["ok"] is False
+    assert broken_payload["integrations"][0]["available"] is False
+    assert broken_payload["integrations"][0]["verified"] is False

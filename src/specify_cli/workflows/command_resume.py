@@ -17,6 +17,11 @@ def workflow_resume(
         "--json",
         help="Emit the resume outcome as a single JSON object instead of formatted text.",
     ),
+    allow_project_hooks: bool = cli.typer.Option(
+        False,
+        "--allow-project-hooks",
+        help="Allow execution-probing project-local and configured hook interpreters during step pre-flight.",
+    ),
 ):
     """Resume a paused or failed workflow run."""
     from ..integrations.installer import IntegrationInstallError
@@ -90,7 +95,11 @@ def workflow_resume(
 
     try:
         with cli._stdout_to_stderr_when(json_output):
-            state = engine.resume(run_id, inputs or None)
+            state = engine.resume(
+                run_id,
+                inputs or None,
+                allow_untrusted_hook_probes=allow_project_hooks,
+            )
     except FileNotFoundError as exc:
         if engine._execution_state.get() is not None:
             cli._fail_workflow_execution(

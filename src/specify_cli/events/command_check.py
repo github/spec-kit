@@ -25,6 +25,11 @@ def event_check(
         "--json",
         help="Emit machine-readable JSON output.",
     ),
+    probe: bool = typer.Option(
+        False,
+        "--probe",
+        help="Execution-probe project-local and configured hook interpreters to verify they run.",
+    ),
 ) -> None:
     """Verify that generated event hooks can resolve a runnable Python interpreter."""
     from .._project import (
@@ -65,7 +70,9 @@ def event_check(
     try:
         with project_integrations(project_root):
             results = check_project_event_interpreters(
-                project_root, integration_key=integration
+                project_root,
+                integration_key=integration,
+                allow_probe_untrusted=probe,
             )
     except (EventCheckError, IntegrationInstallError, OSError, ValueError) as exc:
         if json_output:
