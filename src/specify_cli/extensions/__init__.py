@@ -45,7 +45,11 @@ from .._download_security import (
 )
 from .._init_options import is_ai_skills_enabled
 from .._install_ignore import load_install_ignore
-from .._invocation_style import is_dollar_skills_agent, is_slash_skills_agent
+from .._invocation_style import (
+    get_invocation_prefix,
+    is_dollar_skills_agent,
+    is_slash_skills_agent,
+)
 from .._utils import dump_frontmatter, relative_extension_path_violation, version_satisfies
 from ..catalogs import CatalogEntry as BaseCatalogEntry
 from ..catalogs import CatalogStackBase
@@ -1641,6 +1645,9 @@ class ExtensionManager:
                     match.group(0), agent_config.get("invoke_separator", ".")
                 )
 
+            body = IntegrationBase.resolve_runtime_command_ref(
+                body, get_invocation_prefix(selected_ai, ai_skills_enabled)
+            )
             return re.sub(
                 r"__SPECKIT_COMMAND_([A-Z][A-Z0-9_-]*)__", _replacement, body
             )
@@ -5944,7 +5951,16 @@ class HookExecutor:
         forge_mode = selected_ai == "forge"
         junie_mode = selected_ai == "junie"
 
+        from ..integrations.base import IntegrationBase
+
         skill_name = self._skill_name_from_command(command_id)
+        # The hook command is known only now, so build its marker and resolve it
+        # with the same code as install-time references.
+        marker = IntegrationBase.command_ref_marker(command_id)
+        if marker and (dollar_skill_mode or kimi_skill_mode):
+            return IntegrationBase.resolve_command_refs(
+                marker, "-", get_invocation_prefix(selected_ai, True)
+            )
         if dollar_skill_mode and skill_name:
             return f"${skill_name}"
         if kimi_skill_mode and skill_name:
@@ -5964,6 +5980,8 @@ class HookExecutor:
 
         use_slash = is_slash_skills_agent(selected_ai, ai_skills_enabled)
 
+        if marker and use_slash:
+            return IntegrationBase.resolve_command_refs(marker, "-", "/")
         if skill_name and use_slash:
             return f"/{skill_name}"
 
