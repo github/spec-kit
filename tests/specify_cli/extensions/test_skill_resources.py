@@ -677,7 +677,8 @@ def test_register_commands_for_all_agents_preserves_non_skill_only_registration_
         commands, "ext", ext, project, extension_id="ext", resource_hashes={},
     )
 
-    assert results == {"amp": ["speckit.ext.run"]}
+    # Amp and Code Puppy's commands layout both use .agents/commands.
+    assert results == {"amp": ["speckit.ext.run"], "code-puppy": ["speckit.ext.run"]}
     assert amp_file.read_text(encoding="utf-8") != "existing amp"
 
 

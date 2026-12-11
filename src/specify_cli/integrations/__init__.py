@@ -73,6 +73,7 @@ def _register_builtins() -> None:
     from .bob import BobIntegration
     from .claude import ClaudeIntegration
     from .cline import ClineIntegration
+    from .code_puppy import CodePuppyIntegration
     from .codebuddy import CodebuddyIntegration
     from .codex import CodexIntegration
     from .command_code import CommandCodeIntegration
@@ -118,6 +119,7 @@ def _register_builtins() -> None:
     _register(BobIntegration())
     _register(ClaudeIntegration())
     _register(ClineIntegration())
+    _register(CodePuppyIntegration())
     _register(CodebuddyIntegration())
     _register(CodexIntegration())
     _register(CommandCodeIntegration())

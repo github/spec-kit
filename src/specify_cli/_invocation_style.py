@@ -34,6 +34,7 @@ CONDITIONAL_SLASH_AGENTS: frozenset[str] = frozenset(
         "alquimia",
         "bob",
         "claude",
+        "code-puppy",
         "copilot",
         "cursor-agent",
         "generic",
