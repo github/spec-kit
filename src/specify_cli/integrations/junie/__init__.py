@@ -72,6 +72,18 @@ def _is_segment_char(ch: str) -> bool:
     return ch.isalnum() or ch in _SEGMENT_CHARS
 
 
+def _is_glob_component_before_separator(text: str, sep: int) -> bool:
+    """Whether a ``*``/``?`` immediately before *sep* is a glob directory."""
+    if sep < 1 or text[sep - 1] not in "*?":
+        return False
+    before_glob = sep - 1
+    while before_glob >= 0 and text[before_glob] in "*?":
+        before_glob -= 1
+    return before_glob >= 0 and (
+        _is_path_char(text[before_glob]) or text[before_glob] in "/\\"
+    )
+
+
 def _is_drive_prefix(text: str, sep: int) -> bool:
     """Whether a Windows drive (``C:``) ends right before the separator at *sep*.
 
@@ -551,21 +563,27 @@ def _hyphenate_line(
             if i >= 1:
                 prev = line[i - 1]
                 if (
-                    _is_path_char(prev)
-                    and not (
-                        prev == "_" and _is_emphasis_underline_before_slash(line, i)
+                    (
+                        _is_path_char(prev)
+                        and not (
+                            prev == "_"
+                            and _is_emphasis_underline_before_slash(line, i)
+                        )
                     )
-                ) or _is_drive_prefix(line, i):
-                    is_dir = True
-                elif (
-                    last_closed_bracket_end == i - 1
-                    and (not last_closed_bracket_has_space or last_closed_bracket_has_prefix)
-                ):
-                    is_dir = True
-                elif (
-                    last_env_var_end == i - 1
-                    or last_closed_escaped_space_end == i - 1
-                    or last_closed_quote_end == i - 1
+                    or _is_drive_prefix(line, i)
+                    or _is_glob_component_before_separator(line, i)
+                    or (
+                        last_closed_bracket_end == i - 1
+                        and (
+                            not last_closed_bracket_has_space
+                            or last_closed_bracket_has_prefix
+                        )
+                    )
+                    or (
+                        last_env_var_end == i - 1
+                        or last_closed_escaped_space_end == i - 1
+                        or last_closed_quote_end == i - 1
+                    )
                 ):
                     is_dir = True
             last_sep = i
@@ -615,9 +633,18 @@ def _hyphenate_line(
                         break
                     b_prefix = (i > 0 and _is_segment_char(line[i - 1])) or (
                         last_sep >= 0
-                        and since_sep_valid
-                        and since_sep_len > 0
-                        and last_sep_explicit
+                        and (
+                            (
+                                since_sep_valid
+                                and since_sep_len > 0
+                                and last_sep_explicit
+                            )
+                            or (
+                                i == last_sep + 1
+                                and last_sep_is_dir
+                                and last_sep_explicit
+                            )
+                        )
                         and not (not last_sep_is_dir and between_starts_speckit)
                     )
                     b_space = any(c.isspace() for c in line[i + 1 : b_end])

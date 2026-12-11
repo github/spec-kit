@@ -180,6 +180,32 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         assert "then run /speckit-git-status." in text
         assert "speckit-git-commit-md" not in text
 
+    def test_registered_extension_command_keeps_glob_and_spaced_bracket_paths(
+        self, tmp_path
+    ):
+        """Glob directories and spaced bracket/parenthesis components remain paths."""
+        text = self._register_junie_command(
+            tmp_path,
+            "git",
+            "bash scripts/*/speckit.git.commit.sh and "
+            "commands/?/speckit.git.commit.md, "
+            "open ./[old files]/speckit.git.commit.md and "
+            "/tmp/(old versions)/speckit.git.commit.md, "
+            "then run /speckit.git.status.\n",
+            extension_id="git",
+        )
+        assert "scripts/*/speckit.git.commit.sh" in text
+        assert "commands/?/speckit.git.commit.md" in text
+        assert "./[old files]/speckit.git.commit.md" in text
+        assert "/tmp/(old versions)/speckit.git.commit.md" in text
+        assert "then run /speckit-git-status." in text
+        assert "speckit-git-commit-sh" not in text
+        assert "speckit-git-commit-md" not in text
+
+    def test_asterisk_emphasis_still_normalizes_command_reference(self):
+        """A leading glob-looking emphasis marker is not a directory path."""
+        assert hyphenate_command_refs("*/speckit.plan*") == "*/speckit-plan*"
+
     def test_registered_core_command_is_not_rewritten(self, tmp_path):
         """The rewrite stays limited to extension and preset commands."""
         text = self._register_junie_command(
