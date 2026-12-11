@@ -9,7 +9,7 @@
 - [uv](https://docs.astral.sh/uv/) for package management (recommended) or [pipx](https://pipx.pypa.io/) for persistent installation
 - [Python 3.11+](https://www.python.org/downloads/)
 - [PowerShell 7+](#installing-powershell-7-or-later) when running the PowerShell (`ps`) scripts (the default script type on Windows)
-- [Git](https://git-scm.com/downloads) *(optional — required only when the git extension is enabled)*
+- [Git](https://git-scm.com/downloads) on `PATH` when installing from a `git+https://` URL or using the optional Git extension. The PyPI install does not require Git.
 
 ## Installation
 
