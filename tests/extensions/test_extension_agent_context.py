@@ -1287,12 +1287,8 @@ class TestMdcFrontmatter:
         assert text.startswith(frontmatter + "\nUser notes\n")
         assert "<!-- SPECKIT START -->" in text
 
-    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
-    def test_powershell_script_without_python_leaves_mdc_frontmatter(
-        self, tmp_path
-    ):
-        project = tmp_path / "project"
-        project.mkdir()
+    @staticmethod
+    def _run_powershell_without_python(project: Path) -> subprocess.CompletedProcess:
         config = project / ".specify" / "extensions" / "agent-context"
         config.mkdir(parents=True)
         (config / "agent-context-config.yml").write_text(
@@ -1311,15 +1307,11 @@ class TestMdcFrontmatter:
                 "@echo Python was not found 1>&2\r\n@exit /b 9009\r\n",
                 encoding="utf-8",
             )
-        frontmatter = "---\ndescription: My rules\nalwaysApply: false\n---\n"
-        target = project / _MDC_CONTEXT_FILE
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(frontmatter + "\nUser notes\n", encoding="utf-8")
         env = os.environ.copy()
         env["PATH"] = str(shim_dir) + os.pathsep + env.get("PATH", "")
         env["SPECKIT_PYTHON"] = str(shim_dir / "python3")
 
-        result = subprocess.run(
+        return subprocess.run(
             [
                 PWSH,
                 "-NoProfile",
@@ -1335,10 +1327,50 @@ class TestMdcFrontmatter:
             timeout=30,
         )
 
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    def test_powershell_script_without_python_leaves_mdc_frontmatter(
+        self, tmp_path
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        frontmatter = "---\ndescription: My rules\nalwaysApply: false\n---\n"
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(frontmatter + "\nUser notes\n", encoding="utf-8")
+
+        result = self._run_powershell_without_python(project)
+
         assert result.returncode == 0, result.stderr + result.stdout
         assert "Python 3 with PyYAML is required" in result.stderr
         text = target.read_text(encoding="utf-8")
         assert text.startswith(frontmatter + "\nUser notes\n")
+        assert "<!-- SPECKIT START -->" in text
+
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    @pytest.mark.parametrize(
+        ("existing", "expected_start"),
+        [
+            pytest.param(None, "<!-- SPECKIT START -->", id="new-file"),
+            pytest.param("User notes\n", "User notes\n", id="no-frontmatter"),
+            pytest.param("---\nUser notes\n", "---\nUser notes\n", id="unclosed-frontmatter"),
+        ],
+    )
+    def test_powershell_script_without_python_prepends_mdc_frontmatter(
+        self, tmp_path, existing, expected_start
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        target = project / _MDC_CONTEXT_FILE
+        if existing is not None:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(existing, encoding="utf-8")
+
+        result = self._run_powershell_without_python(project)
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert "Python 3 with PyYAML is required" not in result.stderr
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith("---\nalwaysApply: true\n---\n\n" + expected_start)
         assert "<!-- SPECKIT START -->" in text
 
     @pytest.mark.skipif(PWSH is None, reason="pwsh not available")

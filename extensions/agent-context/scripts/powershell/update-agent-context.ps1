@@ -41,7 +41,7 @@ function Find-YamlPython {
 
 function Repair-MdcFrontmatter {
     <#
-        Ensure the .mdc file has YAML frontmatter with alwaysApply: true.
+        Set alwaysApply: true in the existing YAML frontmatter of the .mdc file.
 
         Cursor only auto-loads .mdc rule files that carry frontmatter with
         alwaysApply: true. The Python port of this script parses the
@@ -503,8 +503,15 @@ foreach ($ContextFile in $ContextFiles) {
     }
 
     $newContent = $newContent.Replace("`r`n", "`n").Replace("`r", "`n")
-    [System.IO.File]::WriteAllText($CtxPath, $newContent, (New-Object System.Text.UTF8Encoding($false)))
+    $hasFrontmatter = $false
     if ($ContextFile -match '\.mdc$') {
+        $hasFrontmatter = [regex]::IsMatch($newContent, '^\s*---[ \t]*\r?\n.*?\r?\n---[ \t]*(\r?\n|$)', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+        if (-not $hasFrontmatter) {
+            $newContent = "---`nalwaysApply: true`n---`n`n" + $newContent
+        }
+    }
+    [System.IO.File]::WriteAllText($CtxPath, $newContent, (New-Object System.Text.UTF8Encoding($false)))
+    if ($hasFrontmatter) {
         if (-not $pythonCmd) {
             $pythonCmd = Find-YamlPython
         }
