@@ -14,6 +14,9 @@ from pathlib import Path
 file_change_observer: ContextVar[Callable[[Path, bool, bool], None] | None] = ContextVar(
     "integration_file_change_observer", default=None
 )
+file_write_validator: ContextVar[Callable[[Path], Path] | None] = ContextVar(
+    "integration_file_write_validator", default=None
+)
 directory_creation_observer: ContextVar[Callable[[Path], None] | None] = ContextVar(
     "integration_directory_creation_observer", default=None
 )
@@ -57,6 +60,13 @@ def before_file_change(path: Path, *, removal: bool = False) -> None:
     observer = file_change_observer.get()
     if observer is not None:
         observer(path, True, removal)
+
+
+def preflight_file_write(path: Path) -> None:
+    """Check the active journal's write-path policy without taking a snapshot."""
+    validator = file_write_validator.get()
+    if validator is not None:
+        validator(path)
 
 
 def after_file_change(path: Path) -> None:

@@ -1891,6 +1891,28 @@ def test_extension_and_preset_contributions_follow_active_external_adapter(
     assert json.loads((project / ".specify/integration.json").read_text())["integration"] == "claude"
 
 
+def test_refresh_preserves_unrelated_adapter_package_when_installed_state_has_drifted(tmp_path, server):
+    publish(server)
+    project = catalog_project(tmp_path, server)
+    result = run(project, ["integration", "install", "claude", "--script", "py"])
+    assert result.exit_code == 0, result.output
+    install(project)
+    state_path = project / ".specify" / "integration.json"
+    state = json.loads(state_path.read_bytes())
+    state["installed_integrations"] = ["claude"]
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    state_before = state_path.read_bytes()
+    records_before = read_records(project)
+    package = project / ".specify" / "integrations" / "packages" / KEY / "__init__.py"
+    package_before = package.read_bytes()
+
+    result = run(project, ["integration", "refresh", "claude"])
+    assert result.exit_code == 0, result.output
+    assert state_path.read_bytes() == state_before
+    assert read_records(project) == records_before
+    assert package.read_bytes() == package_before
+
+
 def test_uninstall_cleans_up_contributions_of_stale_adapter_record(tmp_path, server):
     publish(server)
     project = catalog_project(tmp_path, server)

@@ -23,7 +23,7 @@ from ._invocation_style import get_invocation_prefix
 from ._toml_string import escape_toml_basic as _escape_toml_basic
 from ._toml_string import has_illegal_toml_control as _has_illegal_toml_control
 from ._utils import relative_extension_path_violation
-from .integrations._file_changes import make_directories
+from .integrations._file_changes import make_directories, preflight_file_write
 from .integrations._registration import project_registration
 
 
@@ -1133,7 +1133,9 @@ class CommandRegistrar:
             # The caller records ownership only after this batch returns.
             # Validate every companion before writing any command or alias.
             for name, _, _, _ in copilot_outputs:
-                copilot_files.preflight_write(self._copilot_prompt_path(project_root, name))
+                prompt_rel = self._copilot_prompt_path(project_root, name)
+                copilot_files.preflight_write(prompt_rel)
+                preflight_file_write(project_root / prompt_rel)
             for name, output_name, dest_file, output in copilot_outputs:
                 write_output(output_name, dest_file, output)
                 self.write_copilot_prompt(project_root, name, files=copilot_files)

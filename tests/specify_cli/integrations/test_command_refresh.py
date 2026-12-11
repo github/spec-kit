@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 import yaml
 
+from specify_cli.integrations._lifecycle import _journalled
 from specify_cli.integrations.manifest import IntegrationManifest
 from tests.conftest import strip_ansi
 from tests.specify_cli.integrations._helpers import (
@@ -219,9 +221,12 @@ class TestIntegrationRefresh:
         assert result.exit_code == 0, result.output
         return project
 
-    @pytest.mark.parametrize("blocked_name", ["goodbye", "bye"])
+    @pytest.mark.parametrize(
+        ("blocked_name", "journalled"),
+        [("goodbye", False), ("bye", False), ("bye", True)],
+    )
     def test_refresh_preflights_all_copilot_prompts_before_registering_extension(
-        self, tmp_path: Path, blocked_name: str
+        self, tmp_path: Path, blocked_name: str, journalled: bool
     ) -> None:
         project = self._init_claude_and_command_copilot_with_ext(
             tmp_path,
@@ -239,20 +244,39 @@ class TestIntegrationRefresh:
         agents_dir = project / ".github" / "agents"
         prompts_dir = project / ".github" / "prompts"
         blocked_prompt = prompts_dir / f"speckit.my-ext.{blocked_name}.prompt.md"
-        blocked_prompt.mkdir(parents=True)
+        if journalled:
+            opts_path = project / ".specify" / "init-options.json"
+            opts = json.loads(opts_path.read_bytes())
+            opts_path.write_text(json.dumps({**opts, "allow_symlinks": True}), encoding="utf-8")
+            target = project / "existing-local-prompt.md"
+            target.write_text("keep local target", encoding="utf-8")
+            _symlink_or_skip(blocked_prompt, target)
+            journal = _journalled(project, [], [], {"retained": False})
+            expected_warning = "Symlinked integration path"
+            remove_blocker = blocked_prompt.unlink
+        else:
+            blocked_prompt.mkdir(parents=True)
+            journal = nullcontext()
+            expected_warning = "Expected a regular file"
+            remove_blocker = blocked_prompt.rmdir
         existing_prompt = prompts_dir / "speckit.my-ext.hello.prompt.md"
         existing_prompt.write_text("keep existing prompt", encoding="utf-8")
 
-        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        with journal:
+            result = _run_in_project(project, ["integration", "refresh", "copilot"])
         assert result.exit_code == 0, result.output
-        assert "Expected a regular file" in " ".join(strip_ansi(result.output).split())
+        assert expected_warning in " ".join(strip_ansi(result.output).split())
         assert registry.read_bytes() == registry_before
         assert list(agents_dir.glob("speckit.my-ext.*")) == []
         assert existing_prompt.read_text(encoding="utf-8") == "keep existing prompt"
-        assert blocked_prompt.is_dir()
         assert sorted(prompts_dir.glob("speckit.my-ext.*")) == sorted([existing_prompt, blocked_prompt])
+        if journalled:
+            assert blocked_prompt.is_symlink()
+            assert target.read_text(encoding="utf-8") == "keep local target"
+        else:
+            assert blocked_prompt.is_dir()
 
-        blocked_prompt.rmdir()
+        remove_blocker()
         result = _run_in_project(project, ["integration", "refresh", "copilot"])
         assert result.exit_code == 0, result.output
         names = ["speckit.my-ext.hello", "speckit.my-ext.goodbye", "speckit.my-ext.bye"]
