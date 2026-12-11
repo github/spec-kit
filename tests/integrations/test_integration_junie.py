@@ -1407,6 +1407,44 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         assert "Open \\speckit.git.commit.md and run speckit-plan." in text
         assert "root_path: \\speckit.git.commit.md" in text
 
+    def test_quoted_directory_components_before_slash(self, tmp_path):
+        """Shell quoted directory components before '/' keep script dots while quoted '/speckit.*' still hyphenates."""
+        for preserved in (
+            'bash ".specify/extensions/git/scripts"/speckit.git.commit.sh',
+            "bash '.specify/extensions/git/scripts'/speckit.git.commit.sh",
+            'bash "my speckit.dir"/speckit.git.commit.sh',
+            "bash 'my speckit.dir'/speckit.git.commit.sh",
+            'bash "$REPO_ROOT"/speckit.git.commit.sh',
+            'bash "dir\\"quoted"/speckit.git.commit.sh',
+            'scripts/"sub dir"/speckit.git.commit.sh',
+            'bash ".specify/extensions/git/scripts"/"my speckit.git.commit.sh"',
+            'sh: \'bash ".specify/extensions/git/scripts"/speckit.git.commit.sh\'',
+        ):
+            assert hyphenate_command_refs(preserved) == preserved
+
+        assert (
+            hyphenate_command_refs(
+                'Run "/speckit.plan" and \'/speckit.tasks\' then bash ".specify/extensions/git/scripts"/speckit.git.commit.sh'
+            )
+            == 'Run "/speckit-plan" and \'/speckit-tasks\' then bash ".specify/extensions/git/scripts"/speckit.git.commit.sh'
+        )
+        assert (
+            hyphenate_command_refs("Don't run '/speckit.plan' before '/speckit.tasks'")
+            == "Don't run '/speckit-plan' before '/speckit-tasks'"
+        )
+        assert hyphenate_command_refs('""/speckit.plan') == '""/speckit-plan'
+        assert hyphenate_command_refs('" "/speckit.plan') == '" "/speckit-plan'
+        assert hyphenate_command_refs('echo \\"/speckit.plan') == 'echo \\"/speckit-plan'
+
+        text = self._register_junie_command(
+            tmp_path,
+            "git",
+            'Run "/speckit.plan" then bash ".specify/extensions/git/scripts"/speckit.git.commit.sh.\n',
+        )
+        assert 'Run "/speckit-plan"' in text
+        assert 'bash ".specify/extensions/git/scripts"/speckit.git.commit.sh' in text
+        assert "speckit-git-commit-sh" not in text
+
     def test_junie_hook_instruction_injection(self):
         """Verify junie injects the dot-to-hyphen note for hooks."""
         junie = get_integration("junie")

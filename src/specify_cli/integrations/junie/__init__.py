@@ -104,6 +104,17 @@ def _is_valid_env_var_end(text: str, seg_start: int, seg_end: int) -> bool:
     )
 
 
+def _find_closing_quote(line: str, open_idx: int, limit: int) -> int:
+    """Return the index of the matching closing quote for ``line[open_idx]`` before *limit*, else ``-1``."""
+    quote = line[open_idx]
+    j = open_idx + 1
+    while j < limit:
+        if line[j] == quote and (quote == "'" or not _is_escaped(line, j)):
+            return j
+        j += 1
+    return -1
+
+
 def _find_inline_bracket_end(line: str, open_idx: int) -> int:
     """Return the closing bracket index for a single-line non-path bracket group."""
     open_ch = line[open_idx]
@@ -394,6 +405,11 @@ def _hyphenate_line(
     last_closed_bracket_has_prefix = False
     last_env_var_end = -1
     last_closed_escaped_space_end = -1
+    last_closed_quote_end = -1
+    double_close = -1
+    single_close = -1
+    no_double_before = -1
+    no_single_before = -1
     ref_link_prefix: bool | None = None
     continued_angle = -1
     continuation = ""
@@ -442,8 +458,75 @@ def _hyphenate_line(
                 last_closed_bracket_end = -1
                 last_env_var_end = -1
                 last_closed_escaped_space_end = -1
+                last_closed_quote_end = -1
+                if double_close <= angle_end:
+                    double_close = -1
+                if single_close <= angle_end:
+                    single_close = -1
                 i = angle_end + 1
                 continue
+
+        if (ch == '"' and not _is_escaped(line, i)) or ch == "'":
+            is_double = ch == '"'
+            active_close = double_close if is_double else single_close
+            if i == active_close:
+                if is_double:
+                    double_close = -1
+                else:
+                    single_close = -1
+                since_sep_valid = False
+                last_closed_bracket_end = -1
+                last_env_var_end = -1
+                last_closed_escaped_space_end = -1
+                last_closed_quote_end = -1
+                i += 1
+                continue
+            no_before = no_double_before if is_double else no_single_before
+            can_open = active_close < 0 and i >= no_before and (
+                is_double or i == 0 or not line[i - 1].isalnum()
+            )
+            if can_open:
+                other_close = single_close if is_double else double_close
+                limit = other_close if other_close > i else n
+                q_end = _find_closing_quote(line, i, limit)
+                if q_end < 0:
+                    if is_double:
+                        no_double_before = limit
+                    else:
+                        no_single_before = limit
+                else:
+                    is_non_empty = q_end > i + 1 and not line[i + 1 : q_end].isspace()
+                    if is_non_empty and (
+                        (q_end + 1 < n and line[q_end + 1] in "/\\")
+                        or (
+                            last_sep == i - 1
+                            and last_sep_is_dir
+                            and line[i + 1] not in "/\\"
+                        )
+                    ):
+                        last_sep = -1
+                        last_sep_is_dir = False
+                        last_sep_explicit = False
+                        since_sep_valid = False
+                        since_sep_len = 0
+                        between_starts_speckit = False
+                        last_closed_bracket_end = -1
+                        last_env_var_end = -1
+                        last_closed_escaped_space_end = -1
+                        last_closed_quote_end = q_end
+                        i = q_end + 1
+                        continue
+                    if is_double:
+                        double_close = q_end
+                    else:
+                        single_close = q_end
+                    since_sep_valid = False
+                    last_closed_bracket_end = -1
+                    last_env_var_end = -1
+                    last_closed_escaped_space_end = -1
+                    last_closed_quote_end = -1
+                    i += 1
+                    continue
 
         if ch in "/\\" and not (
             ch == "\\"
@@ -468,7 +551,11 @@ def _hyphenate_line(
                     and (not last_closed_bracket_has_space or last_closed_bracket_has_prefix)
                 ):
                     is_dir = True
-                elif last_env_var_end == i - 1 or last_closed_escaped_space_end == i - 1:
+                elif (
+                    last_env_var_end == i - 1
+                    or last_closed_escaped_space_end == i - 1
+                    or last_closed_quote_end == i - 1
+                ):
                     is_dir = True
             last_sep = i
             last_sep_is_dir = is_dir
@@ -481,6 +568,7 @@ def _hyphenate_line(
             last_closed_bracket_end = -1
             last_env_var_end = -1
             last_closed_escaped_space_end = -1
+            last_closed_quote_end = -1
             i += 1
             continue
 
@@ -560,6 +648,7 @@ def _hyphenate_line(
                 else -1
             )
             last_closed_escaped_space_end = seg_end - 1 if seg_ended_escaped_space else -1
+            last_closed_quote_end = -1
 
             preceded_by_dir = seg_start >= 1 and line[seg_start - 1] in "/\\" and last_sep_is_dir
             followed_by_dir = False
@@ -591,6 +680,7 @@ def _hyphenate_line(
         last_closed_bracket_end = -1
         last_env_var_end = -1
         last_closed_escaped_space_end = -1
+        last_closed_quote_end = -1
         i += 1
 
     if out is None:
