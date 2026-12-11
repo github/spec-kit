@@ -3,14 +3,14 @@ schema_version: "1.0"
 extension:
   id: bug
   name: "Bug Triage Workflow"
-  version: "1.0.2"
+  version: "1.0.3"
   description: "Assess, fix, and validate bug reports against the codebase with per-bug reports stored under .specify/bugs/<slug>/"
   author: spec-kit-core
   repository: https://github.com/github/spec-kit
   license: MIT
 
 requires:
-  speckit_version: ">=0.9.0"
+  speckit_version: ">=1.5.1.dev0"
 
 provides:
   commands:
