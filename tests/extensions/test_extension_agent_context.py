@@ -934,6 +934,16 @@ _MDC_ROOT_KEY_CASES = [
         "---\nrule: {<<: 1}\nalwaysApply: true\n---\n",
         id="merge-key-scalar-value",
     ),
+    pytest.param(
+        "---\n!!merge alwaysApply: {alwaysApply: false}\n---\n\nUser notes\n",
+        "---\n!!merge alwaysApply: {alwaysApply: false}\nalwaysApply: true\n---\n",
+        id="merge-tag-on-always-apply-key",
+    ),
+    pytest.param(
+        "---\n=: 1\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\n=: 1\nalwaysApply: true\n---\n",
+        id="value-key",
+    ),
 ]
 
 _MDC_UNREPAIRABLE_WARNING = "agent-context: unable to set alwaysApply: true"

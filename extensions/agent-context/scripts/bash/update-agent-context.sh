@@ -433,7 +433,9 @@ def ensure_mdc_frontmatter(content):
         keys = [
             (key, value)
             for key, value in root.value
-            if isinstance(key, yaml.ScalarNode) and key.value == "alwaysApply"
+            if isinstance(key, yaml.ScalarNode)
+            and key.tag != "tag:yaml.org,2002:merge"
+            and key.value == "alwaysApply"
         ]
         if len({id(key) for key, _ in keys}) < len(keys):
             print(warning, file=sys.stderr)
