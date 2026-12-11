@@ -366,16 +366,20 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         """Capture clean tracked files before a preset replaces or restores them."""
         from ..integrations import get_integration
         from ..integrations._helpers import _snapshot_manifest_before_registration
+        from ..integrations.installer import project_integrations
 
         active = resolve_active_agent_for_registration(self.project_root)
         agents = {active} if isinstance(active, str) else set()
         for registration in registrations:
             if isinstance(registration, dict):
                 agents.update(registration)
-        return {
-            agent: _snapshot_manifest_before_registration(self.project_root, agent)
-            for agent in agents if get_integration(agent) is not None
-        }
+        if not agents:
+            return {}
+        with project_integrations(self.project_root):
+            return {
+                agent: _snapshot_manifest_before_registration(self.project_root, agent)
+                for agent in agents if get_integration(agent) is not None
+            }
 
     @staticmethod
     def _resync_integrations(snapshots):
@@ -437,13 +441,13 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         try:
             if installed:
                 self.remove(manifest.id)
+            # A forced removal may have saved the restored base hashes.
+            snapshots = self._snapshot_integrations()
             if dest_dir.exists():
                 shutil.rmtree(dest_dir)
             shutil.copytree(source_dir, dest_dir, ignore=ignore_fn)
         finally:
             after_file_change(dest_dir)
-
-        snapshots = self._snapshot_integrations()
 
         # Pre-register the preset so that composition resolution can see it
         # in the priority stack when resolving composed command content.

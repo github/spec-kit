@@ -1820,6 +1820,26 @@ def test_uninstalling_reinitialized_default_falls_back_to_external_adapter(tmp_p
     assert KEY in read_records(project) and KEY in INTEGRATION_REGISTRY
 
 
+def test_fresh_preset_process_resyncs_external_manifest(tmp_path, server, tasks_preset_src):
+    from specify_cli.integrations.manifest import IntegrationManifest
+
+    publish(server)
+    project = catalog_project(tmp_path, server)
+    install(project)
+    executable = Path(sys.executable).parent / ("specify.exe" if os.name == "nt" else "specify")
+    rel = ".sample-agent/skills/speckit-tasks/SKILL.md"
+    for args in (["add", "--dev", str(tasks_preset_src)], ["remove", "tasks-preset"]):
+        result = subprocess.run(
+            [str(executable), "preset", *args], cwd=project, capture_output=True,
+            text=True, encoding="utf-8", timeout=30, check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        content = (project / rel).read_bytes()
+        assert (b"Preset tasks body" in content) == (args[0] == "add")
+        manifest = IntegrationManifest.load(KEY, project)
+        assert manifest.files[rel] == hashlib.sha256(content).hexdigest()
+
+
 @pytest.mark.parametrize("damaged_uninstall", [False, True])
 @pytest.mark.parametrize("failed_commit", [False, True])
 def test_extension_and_preset_contributions_follow_active_external_adapter(

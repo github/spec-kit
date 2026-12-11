@@ -4487,19 +4487,26 @@ class ExtensionManager:
                 from .. import _print_cli_warning
                 from ..agents import PartialCommandRegistrationError
 
-                if isinstance(ext_err, PartialCommandRegistrationError):
+                retained = False
+                if generic_snapshot is None and isinstance(ext_err, PartialCommandRegistrationError):
                     previous = metadata.get("registered_commands")
                     commands = dict(previous) if isinstance(previous, dict) else {}
                     owned = self._valid_name_list(commands.get(agent_name))
                     commands[agent_name] = list(dict.fromkeys(owned + ext_err.names))
                     try:
-                        self.registry.update(ext_id, {"registered_commands": commands})
+                        # The registrar delivers resources only after publishing
+                        # and recording each command. Keep both together.
+                        partial = {"registered_commands": commands}
+                        if resource_hashes != previous_resource_hashes:
+                            partial["skill_resource_hashes"] = resource_hashes
+                        self.registry.update(ext_id, partial)
+                        retained = True
                     except Exception as error:
                         ext_err = ExtensionError(
                             f"{ext_err}; failed to record partial registration: {error}"
                         )
 
-                if generic_snapshot is None:
+                if generic_snapshot is None and not retained:
                     # No snapshot to restore: remove the resource copies this
                     # attempt created, or the next refresh would skip them as
                     # unowned and removal could never clean them up.
