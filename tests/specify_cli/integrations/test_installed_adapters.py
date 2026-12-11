@@ -5246,3 +5246,28 @@ def test_installed_adapter_receives_no_dispatch_settings_when_unset(tmp_path, se
     assert dispatch_outputs(project, report["run_id"]) == {
         "plan": (None, None), "review": (None, None),
     }
+
+
+def test_forge_migration_check_renders_beside_a_trusted_adapter(tmp_path, server, monkeypatch):
+    """The dotted-name check renders in the project, where the adapter is trusted."""
+    from specify_cli.integrations.base import MarkdownIntegration
+    from specify_cli.integrations.forge import ForgeIntegration
+
+    publish(server)
+    project = catalog_project(tmp_path, server)
+    init = ["init", "--here", "--force", "--integration", "forge", "--script", "py", "--ignore-agent-tools"]
+    with monkeypatch.context() as patch:
+        patch.setattr(ForgeIntegration, "command_filename", MarkdownIntegration.command_filename)
+        result = run(project, init)
+    assert result.exit_code == 0, result.output
+    for arguments in (
+        ["preset", "add", "lean"],
+        ["integration", "install", KEY, "--trust-integration", "--script", "py", "--force"],
+    ):
+        result = run(project, arguments)
+        assert result.exit_code == 0, result.output
+
+    result = run(project, ["integration", "upgrade", "forge", "--script", "py"])
+
+    assert result.exit_code == 0, result.output
+    assert not list((project / ".forge" / "commands").glob("speckit.*"))

@@ -19,11 +19,16 @@ See [integration management](cli.md) for activation, upgrades, and removal.
 
 ## Installed Commands
 
-Markdown commands are installed under `.forge/commands/`, using dotted
-filenames such as `speckit.specify.md`. Their frontmatter command names are
-hyphenated, such as `speckit-specify`; filenames and invocation names differ.
+Markdown commands are installed under `.forge/commands/`, using hyphenated
+filenames such as `speckit-specify.md`.
 Invoke them in the agent's chat as `/speckit-specify` or
 `/speckit-bug-assess` for the installed bug extension, not dotted commands.
+
+Projects set up when core commands had dotted filenames, such as
+`speckit.specify.md`, are renamed by `specify integration upgrade forge`. The
+upgrade stops if a hyphenated file already exists that Spec Kit did not generate
+or that was edited; move the file or use `--force` to overwrite it.
+`specify init --here --force` stops until that upgrade has run.
 
 Forge templates use `{{parameters}}` for arguments. Spec Kit strips incompatible
 `handoffs` frontmatter during core setup.
