@@ -398,14 +398,18 @@ descriptor-relative or change their documented concurrency limitations.
   and holding no `DELETE` itself, it does not conflict with `FileHelper`'s own
   opens. If reading the identity or reopening fails, the new directory is
   removed if it is still the one created, and the error notes any directory
-  left. On POSIX the checks above already rule out renames. `release()` lets
-  the directory go, leaving it on disk. `remove()` removes the directory, which
-  must be empty: on Windows it releases the pin, reopens the name with
-  `DELETE` and removes it only if the identity still matches; on POSIX it
-  removes it by path. `remove_tree()` first empties the directory, making
-  read-only entries writable without following links, then calls `remove()`.
-  On Windows it refuses once the pin has been released, since the name may
-  then lead to another directory.
+  left. On POSIX the checks above already rule out renames by other users; a
+  descriptor on the new directory is held until release, so even after the
+  directory is removed its inode cannot be reused by one made at the name.
+  `release()` lets the directory go, leaving it on disk. `remove()` removes
+  the directory, which must be empty: on Windows it releases the pin, reopens
+  the name with `DELETE` and removes it only if the identity still matches; on
+  POSIX it removes it by path only while the name still has the device and
+  inode of the directory created. `remove_tree()` first empties the directory,
+  making read-only entries writable without following links, then calls
+  `remove()`; on POSIX each of its walks starts only if the name still leads to
+  the directory created. On Windows it refuses once the pin has been released,
+  since the name may then lead to another directory.
 - `write_bytes(path, content, mode=0o644)` / `write_text(...)` atomically
   create or update files with existing parents. Text variants also accept
   `encoding="utf-8"`. A short, exclusively created sibling stages the write.

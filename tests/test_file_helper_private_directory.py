@@ -627,18 +627,21 @@ def test_private_mkdtemp_reads_an_unopenable_ancestor_by_path_without_search_onl
     monkeypatch.setattr(file_helper, "_has_search_only_open", lambda: False)
     real_open = os.open
     unopenable = os.stat(ancestor)
+    refused = []
 
     def refuse_ancestor(path, flags, *args, **kwargs):
         try:
-            target = os.stat(path) if kwargs.get("dir_fd") is None else None
+            target = os.stat(path, dir_fd=kwargs.get("dir_fd"))
         except OSError:
             target = None
         if target is not None and os.path.samestat(target, unopenable):
+            refused.append(path)
             raise PermissionError(errno.EACCES, "read permission denied", str(path))
         return real_open(path, flags, *args, **kwargs)
 
     monkeypatch.setattr(file_helper.os, "open", refuse_ancestor)
     assert private_mkdtemp(prefix="speckit-test-").parent == temp.resolve()
+    assert refused, "the walk never tried to open the unopenable ancestor"
     ancestor.chmod(0o777)
     with pytest.raises(PermissionError, match="writable by others"):
         private_mkdtemp(prefix="speckit-test-")
@@ -741,6 +744,9 @@ def test_pinned_private_mkdtemp_remove_tree_removes_read_only_entries(tmp_path, 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX directory names")
 def test_pinned_remove_tree_leaves_a_directory_created_at_the_vacated_name(tmp_path, monkeypatch):
+    # On Linux the replacement made right after the first walk would usually
+    # get the freed inode, and so the created directory's device and inode,
+    # unless the pin keeps that inode allocated.
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     pin = pinned_private_mkdtemp(prefix="speckit-test-")
     real_rmtree = file_helper.shutil.rmtree
@@ -753,6 +759,28 @@ def test_pinned_remove_tree_leaves_a_directory_created_at_the_vacated_name(tmp_p
     monkeypatch.setattr(file_helper.shutil, "rmtree", rmtree_then_race)
     pin.remove_tree()
     assert (pin.path / "unrelated").read_bytes() == b"keep"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows pins hold the name")
+def test_pinned_remove_tree_leaves_a_directory_swapped_in_before_the_first_walk(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    pin = pinned_private_mkdtemp(prefix="speckit-test-")
+    pin.path.rename(tmp_path / "moved")
+    pin.path.mkdir()
+    (pin.path / "unrelated").write_bytes(b"keep")
+    pin.remove_tree()
+    assert (pin.path / "unrelated").read_bytes() == b"keep"
+    assert (tmp_path / "moved").is_dir()
+
+
+def test_pinned_directory_release_closes_its_descriptor(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    pin = pinned_private_mkdtemp(prefix="speckit-test-")
+    pin.release()
+    assert pin._fd is None and pin._handle is None
+    pin.release()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX temp ancestors")

@@ -66,7 +66,9 @@ def pinned_private_mkdtemp(*, prefix: str) -> "PinnedDirectory":
 
     On Windows the checked directory's handle is held, without delete sharing,
     so nothing can rename or replace it while paths inside it are used. On
-    POSIX the temp parent is already one where no other user can replace it.
+    POSIX the temp parent is already one where no other user can replace it,
+    and a descriptor on the directory is held so that, once it is removed, its
+    inode cannot be reused by a directory later made at the name.
     """
     return _private_mkdtemp(prefix, hold=True)
 
@@ -79,11 +81,20 @@ class PinnedDirectory:
     _handle: int | None = field(default=None, repr=False)
     _identity: _WindowsFileIdentity | None = field(default=None, repr=False)
     _created: os.stat_result | None = field(default=None, repr=False)
+    _fd: int | None = field(default=None, repr=False)
 
     def _is_created_directory(self) -> bool:
-        """Whether the name still leads to the POSIX directory created, not a later one."""
+        """Whether the name still leads to the POSIX directory created, not a later one.
+
+        The descriptor held from creation keeps the created inode allocated
+        even after its name is removed, so a directory made at the name later
+        cannot share its device and inode numbers. Once released, nothing at
+        the name counts as the directory created.
+        """
         if self._created is None:
             return os.path.lexists(self.path)
+        if self._fd is None:
+            return False
         try:
             return os.path.samestat(self._created, os.lstat(self.path))
         except OSError:
@@ -97,6 +108,9 @@ class PinnedDirectory:
         handle, self._handle = self._handle, None
         if handle is not None:
             _close_windows_handle(handle)
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            os.close(fd)
 
     def remove(self) -> None:
         """Remove the directory, which must be empty by now, then release it.
@@ -148,6 +162,8 @@ class PinnedDirectory:
 
         try:
             try:
+                if self._identity is None and not self._is_created_directory():
+                    raise FileNotFoundError(errno.ENOENT, "Private directory was replaced", str(root))
                 shutil.rmtree(root, onerror=writable_and_retry)
                 # A directory rmtree could not open was made readable above; a
                 # second pass removes what the first had to leave. On Windows
@@ -185,9 +201,14 @@ def _private_mkdtemp(prefix: str, *, hold: bool) -> PinnedDirectory:
             # be repointed later, while the canonical path cannot.
             handle, identity = created if created is not None else (None, None)
             path = files.canonical_root / name
-            return PinnedDirectory(
-                path, handle, identity, os.lstat(path) if identity is None else None
-            )
+            if identity is not None or not hold:
+                return PinnedDirectory(path, handle, identity)
+            fd = os.open(path, FileHelper._directory_flags())
+            try:
+                return PinnedDirectory(path, None, None, os.fstat(fd), fd)
+            except BaseException:
+                os.close(fd)
+                raise
     raise FileExistsError(errno.EEXIST, "No usable temporary directory name found", str(parent))
 
 
