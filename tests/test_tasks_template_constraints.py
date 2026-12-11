@@ -11,6 +11,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).parent.parent
 TASKS_TEMPLATE = REPO_ROOT / "templates" / "commands" / "tasks.md"
+TASKS_OUTPUT_TEMPLATE = REPO_ROOT / "templates" / "tasks-template.md"
 ANALYZE_TEMPLATE = REPO_ROOT / "templates" / "commands" / "analyze.md"
 
 
@@ -38,6 +39,23 @@ def test_task_generation_requires_canonical_field_citations_not_verbatim_copies(
     ):
         assert clause in section, f"Missing task-generation guidance: {clause}"
     assert "quote the constraint verbatim in the task description" not in section
+
+
+def test_task_generation_honors_constitution_test_first_principles():
+    rules = _section(
+        TASKS_TEMPLATE, "## Task Generation Rules", "### Checklist Format (REQUIRED)"
+    )
+    assert "constitution requires test-first development" in rules
+    assert "failing-test task before each implementation task" in rules
+    assert "Tests stay optional only for projects whose constitution does not require them" in rules
+    assert "Only generate test tasks if explicitly requested in the feature specification or if user requests TDD approach." not in rules
+
+
+def test_tasks_output_template_marks_constitution_mandated_tests_required():
+    text = " ".join(TASKS_OUTPUT_TEMPLATE.read_text(encoding="utf-8").split())
+    assert "or required by the project constitution" in text
+    assert text.count("(OPTIONAL - only if requested by spec or constitution)") == 3
+    assert "(OPTIONAL - only if tests requested)" not in text
 
 
 def test_task_generation_checks_field_citation_completeness():
