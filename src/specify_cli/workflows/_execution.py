@@ -24,7 +24,8 @@ from .composition import (
     resolve_target,
     validate_runtime_call,
 )
-from .expressions import evaluate_condition, evaluate_expression
+from .expressions import ExpressionEvaluationError, evaluate_condition, evaluate_expression
+from .expressions.filters import FromJsonError
 
 HALTING = {"paused", "failed", "aborted"}
 EXECUTION_VERSION = 2
@@ -75,7 +76,10 @@ TRANSITIONS = {
     "iterate": (frozenset({"children"}), frozenset({"children"})),
     "outputs": (frozenset({"children", "blocked", "outputs"}), frozenset()),
     "finish": (frozenset({"ready", "blocked", "children", "outputs"}), frozenset({"result", "outcome", "error"})),
-    "settle": (frozenset({"children"}), frozenset({"outcome", "error", "fan_results"})),
+    "settle": (
+        frozenset({"children"}),
+        frozenset({"outcome", "error", "fan_results", "loop_condition_failed"}),
+    ),
     "leave": (frozenset({"ready", "blocked", "children", "outputs", "done"}), frozenset()),
 }
 
@@ -212,6 +216,15 @@ def check_node(step, node, *, changed=None, new_children=()):
     if not isinstance(children, list):
         raise ValueError("Invalid execution children")
     kind = step.get("type")
+    if "loop_condition_failed" in node and (
+        kind not in LOOP_TYPES
+        or type(node["loop_condition_failed"]) is not bool
+        or (
+            node["loop_condition_failed"]
+            and (result is None or not isinstance(node.get("error"), str))
+        )
+    ):
+        raise ValueError("Invalid loop condition failure")
     if "fan_results" in node and (
         kind != "fan-out" or not isinstance(node["fan_results"], list)
     ):
@@ -402,6 +415,8 @@ def loop_alias_for(kind, qualified, iteration):
 def result_view(node):
     """Public result, distinct from the frozen result used to execute children."""
     result = node["result"]
+    if node.get("loop_condition_failed"):
+        return {**result, "status": "failed", "error": node["error"]}
     if "fan_results" in node:
         return {**result, "output": {**result["output"], "results": node["fan_results"]}}
     return result
@@ -449,6 +464,15 @@ class SubtreeResult:
     outcome: str
     error: str | None
     outputs: list | None = None
+    loop_condition_failed: bool = False
+
+
+def expression_error_message(error: FromJsonError | ExpressionEvaluationError) -> str:
+    return (
+        "from_json: invalid JSON input"
+        if isinstance(error, FromJsonError)
+        else "Expression evaluation failed: check the workflow inputs."
+    )
 
 
 @dataclass(frozen=True)
@@ -565,8 +589,10 @@ class Execution:
         if operation == "begin":
             label = kind if kind == "workflow" else config.get("command", "") or kind
             self.emit("step_started", *args, type=kind, callback_label=label)
-        elif operation in {"expand", "finish"}:
-            result = node["result"]
+        elif operation in {"expand", "finish"} or (
+            operation == "settle" and node.get("loop_condition_failed")
+        ):
+            result = result_view(node)
             if publish:
                 self.emit("step_completed", *args, status=result["status"])
             if result["status"] == "failed":
@@ -711,7 +737,11 @@ class Execution:
                 # The node keeps its result so resume can retry after reinstalling.
                 error = unknown_step_error(kind)
                 return MissingImplementation(error)
-            result = impl.execute(config, context)
+            try:
+                result = impl.execute(config, context)
+            except (FromJsonError, ExpressionEvaluationError) as exc:
+                # Evaluated inputs can appear in exception details.
+                return StepResult(StepStatus.FAILED, error=expression_error_message(exc))
             expansion = {}
             if kind == "fan-out":
                 # Definitions belong to the tree, never to JSON result records.
@@ -740,7 +770,11 @@ class Execution:
             )
         else:
             self.project(
-                context, name, result_view(node), public=public, qualified=qualified
+                context,
+                name,
+                node["result"] if node.get("loop_condition_failed") else result_view(node),
+                public=public,
+                qualified=qualified,
             )
 
         if kind == "fan-out":
@@ -755,9 +789,16 @@ class Execution:
                 limit = config.get("max_iterations", 10)
                 if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
                     limit = 10
-                while len(node["children"]) < limit and evaluate_condition(
-                    config.get("condition", False), context
-                ):
+                while len(node["children"]) < limit:
+                    try:
+                        if not evaluate_condition(config.get("condition", False), context):
+                            break
+                    except (FromJsonError, ExpressionEvaluationError) as exc:
+                        return SubtreeResult(
+                            "completed" if config.get("continue_on_error") is True else "failed",
+                            expression_error_message(exc),
+                            loop_condition_failed=True,
+                        )
                     child = occurrences(steps_of(node["children"][0]))
                     self.transition("iterate", occurrence, {"children": [*node["children"], child]})
                     outcome, error = self.run(
@@ -805,11 +846,18 @@ class Execution:
     def finish(self, occurrence, result):
         config, context = occurrence.config, occurrence.context
         if isinstance(result, SubtreeResult):
+            changes = {"outcome": result.outcome, "error": result.error}
+            if result.outputs is not None:
+                changes["fan_results"] = result.outputs
+            condition_changed = result.loop_condition_failed or occurrence.node.get(
+                "loop_condition_failed", False
+            )
+            if condition_changed:
+                changes["loop_condition_failed"] = result.loop_condition_failed
             self.transition(
                 "settle", occurrence,
-                {"outcome": result.outcome, "error": result.error,
-                 **({"fan_results": result.outputs} if result.outputs is not None else {})},
-                publish=result.outputs is not None,
+                changes,
+                publish=result.outputs is not None or condition_changed,
             )
             return result.outcome
         missing = isinstance(result, MissingImplementation)

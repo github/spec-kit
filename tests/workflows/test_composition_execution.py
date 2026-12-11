@@ -16,6 +16,7 @@ from specify_cli.workflows.engine import (
     WorkflowEngine,
     validate_workflow,
 )
+from specify_cli.workflows.expressions import ExpressionEvaluationError
 
 
 def definition(name, steps, **fields):
@@ -62,6 +63,162 @@ def probe(monkeypatch):
 
     monkeypatch.setitem(STEP_REGISTRY, "probe", Probe())
     return counts
+
+
+@pytest.mark.parametrize("continue_on_error", [False, True])
+@pytest.mark.parametrize(
+    ("payload", "succeeds"),
+    [("not-json", False), ('{"value": 1}', True)],
+)
+def test_expression_failure_is_a_step_result(
+    tmp_path, probe, continue_on_error, payload, succeeds
+):
+    state = WorkflowEngine(tmp_path).execute(
+        definition(
+            "expression-errors",
+            [
+                {
+                    "id": "parse",
+                    "type": "probe",
+                    "value": "{{ inputs.payload | from_json }}",
+                    "continue_on_error": continue_on_error,
+                },
+                {"id": "after", "type": "probe", "value": "continued"},
+            ],
+            inputs={"payload": {"type": "string"}},
+        ),
+        inputs={"payload": payload},
+    )
+    assert state.step_results["parse"]["status"] == (
+        "completed" if succeeds else "failed"
+    )
+    assert state.status == (
+        RunStatus.COMPLETED if succeeds or continue_on_error else RunStatus.FAILED
+    )
+    assert probe["after"] == int(succeeds or continue_on_error)
+    if succeeds:
+        assert state.step_results["parse"]["output"]["value"] == {"value": 1}
+    else:
+        assert state.step_results["parse"]["error"] == "from_json: invalid JSON input"
+        assert "workflow_failed" not in _logged_events(state)
+
+
+@pytest.mark.parametrize("continue_on_error", [False, True])
+def test_non_json_expression_failure_is_contained(tmp_path, probe, continue_on_error):
+    state = WorkflowEngine(tmp_path).execute(
+        definition(
+            "non-json-expression-error",
+            [
+                {"id": "emit", "type": "probe", "value": 12},
+                {
+                    "id": "invalid",
+                    "type": "probe",
+                    "value": "{{ steps.emit.output.value | length }}",
+                    "continue_on_error": continue_on_error,
+                },
+                {"id": "after", "type": "probe", "value": "continued"},
+            ],
+        )
+    )
+
+    assert state.step_results["invalid"]["status"] == "failed"
+    assert state.status == (
+        RunStatus.COMPLETED if continue_on_error else RunStatus.FAILED
+    )
+    assert probe["after"] == int(continue_on_error)
+
+
+@pytest.mark.parametrize("continue_on_error", [False, True])
+def test_expression_error_keeps_exception_contents_out_of_storage(
+    tmp_path, monkeypatch, continue_on_error
+):
+    private_marker = "fixture-value-outside-workflow-inputs"
+
+    class InvalidExpressionStep(StepBase):
+        type_key = "invalid-expression"
+
+        def execute(self, config, context):
+            raise ExpressionEvaluationError(private_marker)
+
+    monkeypatch.setitem(STEP_REGISTRY, "invalid-expression", InvalidExpressionStep())
+    state = WorkflowEngine(tmp_path).execute(
+        definition(
+            "private-expression-error",
+            [
+                {
+                    "id": "invalid",
+                    "type": "invalid-expression",
+                    "continue_on_error": continue_on_error,
+                },
+            ],
+        )
+    )
+    assert state.step_results["invalid"]["status"] == "failed"
+    for name in ("state.json", "log.jsonl"):
+        assert private_marker not in (state.runs_dir / name).read_text(encoding="utf-8")
+
+
+def test_unrelated_step_value_error_preserves_exception_handling(tmp_path, monkeypatch):
+    class InvalidStep(StepBase):
+        type_key = "invalid"
+
+        def execute(self, config, context):
+            raise ValueError("adapter failure")
+
+    monkeypatch.setitem(STEP_REGISTRY, "invalid", InvalidStep())
+    with pytest.raises(ValueError, match="adapter failure"):
+        WorkflowEngine(tmp_path).execute(
+            definition("adapter-errors", [{"id": "invalid", "type": "invalid"}])
+        )
+
+
+@pytest.mark.parametrize("kind", ["while", "do-while"])
+@pytest.mark.parametrize("continue_on_error", [False, True])
+def test_loop_condition_failure_preserves_completed_children(
+    tmp_path, monkeypatch, probe, kind, continue_on_error
+):
+    from specify_cli.workflows import _execution
+
+    private_marker = "private-loop-evaluation-details"
+
+    def fail_condition(condition, context):
+        raise ExpressionEvaluationError(private_marker)
+
+    monkeypatch.setattr(_execution, "evaluate_condition", fail_condition)
+    engine = WorkflowEngine(tmp_path)
+    state = engine.execute(
+        definition(
+            "loop-expression-error",
+            [
+                {
+                    "id": "loop",
+                    "type": kind,
+                    "condition": True,
+                    "continue_on_error": continue_on_error,
+                    "steps": [{"id": "work", "type": "probe"}],
+                },
+                {"id": "after", "type": "probe"},
+            ],
+        ),
+    )
+    assert state.step_results["loop"]["status"] == "failed"
+    assert state.step_results["loop"]["error"] == (
+        "Expression evaluation failed: check the workflow inputs."
+    )
+    assert state.step_results["work"]["status"] == "completed"
+    assert state.status == (RunStatus.COMPLETED if continue_on_error else RunStatus.FAILED)
+    assert probe["work"] == 1
+    assert probe["after"] == int(continue_on_error)
+    assert "workflow_failed" not in _logged_events(state)
+    for name in ("state.json", "log.jsonl"):
+        assert private_marker not in (state.runs_dir / name).read_text(encoding="utf-8")
+
+    if not continue_on_error:
+        monkeypatch.setattr(_execution, "evaluate_condition", lambda *_: False)
+        resumed = engine.resume(state.run_id)
+        assert resumed.status == RunStatus.COMPLETED
+        assert resumed.step_results["loop"]["status"] == "completed"
+        assert probe == {"work": 1, "after": 1}
 
 
 def test_declared_output_and_scope_isolation(tmp_path, probe):
