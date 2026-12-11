@@ -3,7 +3,7 @@
 If you want to try Spec Kit without installing it permanently, use `uvx` to run it in an isolated environment. uv caches this disposable environment for reuse; it does not install a persistent `specify` command on your PATH.
 
 > [!NOTE]
-> The GitHub examples below require **[uv](https://docs.astral.sh/uv/)** and **[Git](https://git-scm.com/downloads)** on `PATH`. If you see `command not found: uvx`, [install uv first](uv.md).
+> All commands below require **[uv](https://docs.astral.sh/uv/)**. The GitHub examples additionally require **[Git](https://git-scm.com/downloads)** on `PATH`. If you see `command not found: uvx`, [install uv first](uv.md).
 
 ## Run Specify CLI
 
