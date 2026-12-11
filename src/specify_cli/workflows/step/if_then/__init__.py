@@ -25,7 +25,16 @@ class IfThenStep(StepBase):
 
     def execute(self, config: dict[str, Any], context: StepContext) -> StepResult:
         condition = config.get("condition", False)
-        result = evaluate_condition(condition, context)
+        try:
+            result = evaluate_condition(condition, context)
+        except (ValueError, IndexError, TypeError) as exc:
+            return StepResult(
+                status=StepStatus.FAILED,
+                error=(
+                    f"If step {config.get('id', '?')!r}: condition "
+                    f"{condition!r}: {exc}"
+                ),
+            )
 
         if result:
             branch_name = "then"

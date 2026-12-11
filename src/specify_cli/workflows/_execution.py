@@ -525,6 +525,19 @@ class Execution:
                     candidate["phase"] = (
                         "children" if candidate.get("binding") else "ready"
                     )
+                elif (
+                    node["phase"] == "blocked"
+                    and occurrence.config.get("type") in LOOP_TYPES
+                    and node.get("children")
+                ):
+                    # A loop condition can fail after its body completed. Resume
+                    # at that condition, never expand and repeat the saved body.
+                    candidate["result"] = {
+                        **candidate["result"], "status": "completed", "error": None,
+                    }
+                    for key in ("outcome", "error"):
+                        candidate.pop(key, None)
+                    candidate["phase"] = "children"
             elif operation in {"finish", "settle", "leave"}:
                 candidate["active"] = False
             previous = node.get("children", [])
@@ -755,9 +768,21 @@ class Execution:
                 limit = config.get("max_iterations", 10)
                 if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
                     limit = 10
-                while len(node["children"]) < limit and evaluate_condition(
-                    config.get("condition", False), context
-                ):
+                while len(node["children"]) < limit:
+                    condition = config.get("condition", False)
+                    try:
+                        repeat = evaluate_condition(condition, context)
+                    except (ValueError, IndexError, TypeError) as exc:
+                        return StepResult(
+                            StepStatus.FAILED,
+                            output=dict(node["result"]["output"]),
+                            error=(
+                                f"{kind.capitalize()} step {name!r}: condition "
+                                f"{condition!r}: {exc}"
+                            ),
+                        )
+                    if not repeat:
+                        break
                     child = occurrences(steps_of(node["children"][0]))
                     self.transition("iterate", occurrence, {"children": [*node["children"], child]})
                     outcome, error = self.run(
