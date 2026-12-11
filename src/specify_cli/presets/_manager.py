@@ -362,6 +362,32 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
 
         return unmet
 
+    def _snapshot_integrations(self, *registrations):
+        """Capture clean tracked files before a preset replaces or restores them."""
+        from ..integrations import get_integration
+        from ..integrations._helpers import _snapshot_manifest_before_registration
+
+        active = resolve_active_agent_for_registration(self.project_root)
+        agents = {active} if isinstance(active, str) else set()
+        for registration in registrations:
+            if isinstance(registration, dict):
+                agents.update(registration)
+        return {
+            agent: _snapshot_manifest_before_registration(self.project_root, agent)
+            for agent in agents if get_integration(agent) is not None
+        }
+
+    @staticmethod
+    def _resync_integrations(snapshots):
+        from ..integrations._helpers import _resync_manifest_after_registration
+
+        for agent, (manifest, clean) in snapshots.items():
+            if manifest is not None:
+                _resync_manifest_after_registration(
+                    manifest, agent, unmodified_files=clean,
+                    continuing="Continuing without refreshing manifest hashes.",
+                )
+
     def install_from_directory(
         self,
         source_dir: Path,
@@ -416,6 +442,8 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             shutil.copytree(source_dir, dest_dir, ignore=ignore_fn)
         finally:
             after_file_change(dest_dir)
+
+        snapshots = self._snapshot_integrations()
 
         # Pre-register the preset so that composition resolution can see it
         # in the priority stack when resolving composed command content.
@@ -495,6 +523,8 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                     f"Agent command files may not reflect the current priority stack.",
                     stacklevel=2,
                 )
+
+        self._resync_integrations(snapshots)
 
         # TODO: constitution-sync is a named preset with core-owned side effects.
         # Give synchronization an explicit owner without changing its opt-in
@@ -712,6 +742,8 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         registered_commands = metadata.get("registered_commands", {}) if metadata else {}
         pack_dir = self.presets_dir / pack_id
 
+        snapshots = self._snapshot_integrations(registered_commands, registered_skills)
+
         # Record which historical agents this preset's registered_commands
         # actually targeted, *before* any filtering below, so post-removal
         # reconciliation can restore a surviving lower-priority preset's
@@ -923,6 +955,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                     stacklevel=2,
                 )
 
+        self._resync_integrations(snapshots)
         if removed_constitution:
             try:
                 self._reconcile_constitution()

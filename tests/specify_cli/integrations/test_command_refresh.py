@@ -190,6 +190,55 @@ class TestIntegrationRefresh:
         assert manifest.files[edited_rel] == before_plan_hash
         assert edited_rel in manifest.check_modified()
 
+    def test_refresh_accepts_active_preset_override(self, tmp_path, tasks_preset_src):
+        project = _init_project(tmp_path, "codex")
+        result = _run_in_project(project, ["preset", "add", "--dev", str(tasks_preset_src)])
+        assert result.exit_code == 0, result.output
+        tasks = project / ".agents/skills/speckit-tasks/SKILL.md"
+        assert b"Preset tasks body" in tasks.read_bytes()
+
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert result.exit_code == 0, result.output
+        tasks.write_bytes(b"local tasks edits")
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert result.exit_code == 1, result.output
+        assert tasks.read_bytes() == b"local tasks edits"
+
+    def test_preset_removal_resyncs_restored_skill(self, tmp_path, tasks_preset_src):
+        project = _init_project(tmp_path, "codex")
+        rel = ".agents/skills/speckit-tasks/SKILL.md"
+        for args in (["preset", "add", "--dev", str(tasks_preset_src)],
+                     ["preset", "remove", "tasks-preset"]):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+            manifest = IntegrationManifest.load("codex", project)
+            assert manifest.files[rel] == hashlib.sha256((project / rel).read_bytes()).hexdigest()
+
+    def test_refresh_tracks_partial_preset_batch(self, tmp_path, tasks_preset_src):
+        project = _init_project(tmp_path, "claude")
+        config = tasks_preset_src / "preset.yml"
+        data = yaml.safe_load(config.read_bytes())
+        data["provides"]["templates"].append(
+            {"type": "command", "name": "speckit.plan", "file": "commands/speckit.plan.md"}
+        )
+        config.write_text(yaml.safe_dump(data), encoding="utf-8")
+        (tasks_preset_src / "commands/speckit.plan.md").write_bytes(b"Preset plan body")
+        for args in (["integration", "install", "codex", "--script", "sh"],
+                     ["preset", "add", "--dev", str(tasks_preset_src)]):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+
+        skills = project / ".agents/skills"
+        plan = skills / "speckit-plan/SKILL.md"
+        plan.write_bytes(b"local plan edits")
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert result.exit_code == 1, result.output
+        assert plan.read_bytes() == b"local plan edits"
+        assert b"Preset tasks body" in (skills / "speckit-tasks/SKILL.md").read_bytes()
+        registry = json.loads((project / ".specify/presets/.registry").read_bytes())
+        commands = registry["presets"]["tasks-preset"]["registered_commands"]
+        assert commands["codex"] == ["speckit.tasks"]
+
     def test_refresh_preserves_edited_preset_destination(self, tmp_path, tasks_preset_src):
         project = _init_project(tmp_path, "claude")
         for args in (["integration", "install", "codex", "--script", "sh"],

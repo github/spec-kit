@@ -43,7 +43,7 @@ def _build_agent_configs() -> dict[str, Any]:
 
 
 class PartialCommandRegistrationError(Exception):
-    """A failed Copilot batch with agent files already published."""
+    """A failed command batch with agent files already published."""
 
     def __init__(self, names: list[str], cause: Exception):
         self.names = names
@@ -776,26 +776,37 @@ class CommandRegistrar:
                 copilot_files = registration_stack.enter_context(
                     project_files(project_root)
                 )
-            return self._register_commands_with_files(
-                agent_name,
-                commands,
-                source_id,
-                source_dir,
-                project_root,
-                commands_dir,
-                agent_config,
-                resolved_resources,
-                source_root,
-                context_note=context_note,
-                link_outputs=link_outputs,
-                extension_id=extension_id,
-                author=author,
-                version=version,
-                previous_resource_hashes=previous_resource_hashes,
-                resource_hashes=resource_hashes,
-                overwrite_modified=overwrite_modified,
-                copilot_files=copilot_files,
-            )
+            registered: list[str] = []
+            try:
+                self._register_commands_with_files(
+                    agent_name,
+                    commands,
+                    source_id,
+                    source_dir,
+                    project_root,
+                    commands_dir,
+                    agent_config,
+                    resolved_resources,
+                    source_root,
+                    registered=registered,
+                    context_note=context_note,
+                    link_outputs=link_outputs,
+                    extension_id=extension_id,
+                    author=author,
+                    version=version,
+                    previous_resource_hashes=previous_resource_hashes,
+                    resource_hashes=resource_hashes,
+                    overwrite_modified=overwrite_modified,
+                    copilot_files=copilot_files,
+                )
+            except Exception as exc:
+                if not registered or not refresh_active():
+                    raise
+                # Preserve ownership of earlier writes if a later output fails.
+                if extension_id:
+                    raise PartialCommandRegistrationError(registered, exc) from exc
+                report_registration_error(agent_name, exc)
+            return registered
 
     def _register_commands_with_files(
         self,
@@ -809,6 +820,7 @@ class CommandRegistrar:
         resolved_resources: dict[str, list[str]],
         source_root: Path,
         *,
+        registered: list[str],
         context_note: Optional[str] = None,
         link_outputs: bool = False,
         extension_id: Optional[str] = None,
@@ -818,8 +830,7 @@ class CommandRegistrar:
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
         copilot_files: FileHelper | None = None,
-    ) -> List[str]:
-        registered: list[str] = []
+    ) -> None:
         copilot_outputs: list[tuple[str, str, Path, str]] = []
 
         def write_output(output_name: str, dest_file: Path, output: str) -> None:
@@ -1147,17 +1158,10 @@ class CommandRegistrar:
                     prompt_rel, validate_destination=check_refresh_destination
                 )
                 preflight_file_write(project_root / prompt_rel)
-            try:
-                for name, output_name, dest_file, output in copilot_outputs:
-                    write_output(output_name, dest_file, output)
-                    registered.append(name)
-                    self.write_copilot_prompt(project_root, name, files=copilot_files)
-            except Exception as exc:
-                if registered and extension_id and refresh_active():
-                    raise PartialCommandRegistrationError(registered, exc) from exc
-                raise
-
-        return registered
+            for name, output_name, dest_file, output in copilot_outputs:
+                write_output(output_name, dest_file, output)
+                registered.append(name)
+                self.write_copilot_prompt(project_root, name, files=copilot_files)
 
     @staticmethod
     def _write_registered_output(
