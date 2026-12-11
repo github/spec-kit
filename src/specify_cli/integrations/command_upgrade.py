@@ -44,6 +44,7 @@ def integration_upgrade(
     from . import get_integration
     from .manifest import IntegrationManifest
     from .. import _require_specify_project, _install_shared_infra_or_exit, _install_shared_infra
+    from ..events import EVENTS_DISPATCHER_REL, dispatcher_matches_managed_copy
 
     project_root = _require_specify_project()
     current = _read_integration_json(project_root)
@@ -80,6 +81,12 @@ def integration_upgrade(
 
     # Detect modified files via manifest hashes
     modified = old_manifest.check_modified()
+    if (
+        not force
+        and EVENTS_DISPATCHER_REL in modified
+        and dispatcher_matches_managed_copy(project_root, old_manifest)
+    ):
+        modified.remove(EVENTS_DISPATCHER_REL)
     if modified and not force:
         console.print(f"[yellow]⚠[/yellow]  {len(modified)} file(s) have been modified since installation:")
         for rel in modified:
