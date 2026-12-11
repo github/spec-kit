@@ -10,6 +10,58 @@ from pathlib import Path
 import pytest
 
 
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize("failure", ["missing-run", "missing-definition", "unreadable", "invalid", "unexpected"])
+def test_coder45_preparation_diagnostic_contract(project_dir, monkeypatch, json_output, failure):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows import _commands
+    from specify_cli.workflows.engine import RunState, WorkflowDefinition, WorkflowEngine, _diagnostic_capture
+
+    engine = WorkflowEngine(project_dir)
+    state = engine.execute(WorkflowDefinition({
+        "workflow": {"id": "diagnostic", "name": "Diagnostic"},
+        "steps": [{"id": "review", "type": "gate", "message": "Review", "mode": "manual"}],
+    }))
+    if failure == "missing-definition":
+        state.definition_path.rename(state.runs_dir / "unavailable-snapshot")
+    elif failure != "missing-run":
+        error_type = {"unreadable": OSError, "invalid": ValueError, "unexpected": RuntimeError}[failure]
+
+        def fail(*args, **kwargs):
+            raise error_type("diagnostic snapshot failure")
+
+        monkeypatch.setattr(RunState, "load_definition", fail)
+    before = {path.name: path.read_bytes() for path in state.runs_dir.iterdir()}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("preparation failure reached plugin loading")
+
+    monkeypatch.setattr(_commands, "_load_project_workflow_plugins_or_exit", forbidden)
+    monkeypatch.chdir(project_dir)
+    run_id = "absent" if failure == "missing-run" else state.run_id
+    result = CliRunner().invoke(app, ["workflow", "resume", run_id, *(["--json"] if json_output else [])])
+    assert result.exit_code == 1, result.output
+    message = {
+        "missing-run": "Run not found: absent",
+        "missing-definition": "Workflow not found: diagnostic",
+    }.get(failure, "diagnostic snapshot failure")
+    if json_output and failure in {"missing-run", "missing-definition", "unreadable"}:
+        payload = json.loads(result.stdout)
+        assert payload["status"] == "failed" and payload["error"] == message
+        assert payload["run_id"] == run_id
+        assert payload["workflow_id"] == (None if failure == "missing-run" else "diagnostic")
+        assert result.stderr == ""
+    elif json_output:
+        assert result.stdout == "" and message in result.stderr
+        assert ("Error:" if failure == "invalid" else "Resume failed:") in result.stderr
+    else:
+        assert message in result.stdout
+        assert ("Error:" if failure in {"missing-run", "invalid"} else "Resume failed:") in result.stdout
+    assert {path.name: path.read_bytes() for path in state.runs_dir.iterdir()} == before
+    assert engine._execution_state.get() is None and _diagnostic_capture.get() is None
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX exchange; Windows selected owners are pinned")
 @pytest.mark.parametrize("origin", ["explicit", "legacy", "separate"])
 @pytest.mark.parametrize("enabled", [False, True])

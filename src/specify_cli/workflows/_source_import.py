@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import sys
 import threading
+import tokenize
+import io
 
 from ._source_read import _descriptor_exhausted, components, filesystem_components
 
@@ -155,19 +157,53 @@ class _Resources(importlib.resources.abc.TraversableResources):
 
 
 class _Loader(importlib.abc.Loader):
-    def __init__(self, namespace, parts, filename, package):
+    def __init__(self, namespace, parts, filename, package, fullname):
         self.namespace, self.parts = namespace, parts
         self.filename, self.package = filename, package
+        self.fullname = fullname
 
     def create_module(self, spec):
         return None
 
     def exec_module(self, module):
-        if self.filename is not None:
-            with self.namespace.directory(self.parts) as directory:
-                source = directory.read_bytes(self.filename)
-            filename = str(self.namespace.path.joinpath(*self.parts, self.filename))
-            exec(compile(source, filename, "exec", dont_inherit=True), module.__dict__)
+        code = self.get_code(module.__spec__.name)
+        if code is not None:
+            exec(code, module.__dict__)
+
+    def _check_name(self, fullname):
+        if fullname != self.fullname:
+            raise ImportError(f"Loader for {self.fullname!r} cannot load {fullname!r}")
+        if self.namespace.closed:
+            raise ImportError("Source namespace is closed")
+
+    def _source_bytes(self, fullname):
+        self._check_name(fullname)
+        with self.namespace.directory(self.parts) as directory:
+            return directory.read_bytes(self.filename) if self.filename is not None else None
+
+    def get_code(self, fullname):
+        source = self._source_bytes(fullname)
+        return (
+            compile(source, self.get_filename(fullname), "exec", dont_inherit=True)
+            if source is not None else None
+        )
+
+    def get_source(self, fullname):
+        source = self._source_bytes(fullname)
+        if source is None:
+            return None
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
+        return source.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+
+    def get_filename(self, fullname):
+        self._check_name(fullname)
+        return str(self.namespace.path.joinpath(
+            *self.parts, *((self.filename,) if self.filename is not None else ())
+        ))
+
+    def is_package(self, fullname):
+        self._check_name(fullname)
+        return self.package
 
     def get_data(self, path):
         parts = Path(path).relative_to(self.namespace.path).parts
@@ -250,11 +286,14 @@ class _Finder(importlib.abc.MetaPathFinder):
                     package,
                 )
             else:
-                loader = _Loader(namespace, directory_parts, filename, package)
+                loader = _Loader(namespace, directory_parts, filename, package, fullname)
             spec = importlib.util.spec_from_loader(fullname, loader, is_package=package)
             if filename is not None:
                 spec.origin = str(namespace.path.joinpath(*directory_parts, filename))
                 spec.has_location = True
+            else:
+                spec.origin = None
+                spec.has_location = False
             if package:
                 spec.submodule_search_locations = [
                     str(namespace.path.joinpath(*directory_parts))

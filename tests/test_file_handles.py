@@ -598,6 +598,15 @@ def test_native_windows_snapshot_denial_has_no_later_effects(tmp_path, monkeypat
     from specify_cli.workflows.engine import RunState, WorkflowDefinition, WorkflowEngine
 
     workflow = WorkflowEngine(tmp_path)
+    observed = []
+    enter = handles.RunArtifacts.__enter__
+
+    def entered(owner):
+        result = enter(owner)
+        observed.append(owner)
+        return result
+
+    monkeypatch.setattr(handles.RunArtifacts, "__enter__", entered)
     definition = WorkflowDefinition({"workflow": {"id": "native", "name": "Original"}, "steps": []})
     workflow.execute(definition, run_id="native")
     with native_snapshot_security(tmp_path, "native") as (owner, leaf, control):
@@ -621,7 +630,8 @@ def test_native_windows_snapshot_denial_has_no_later_effects(tmp_path, monkeypat
             workflow.execute(definition, run_id="native")
         assert {p.name: p.read_bytes() for p in owner.path.iterdir()} == before
         assert _native_snapshot_security(control)[:3] == security[:3]
-        assert workflow._execution_state.get()._artifacts.handle is None
+        assert observed[-1].handle is None
+        assert workflow._execution_state.get() is None
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Native Windows fresh snapshot inheritance")

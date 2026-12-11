@@ -187,10 +187,15 @@ verifies owned source/execution directory identities and actual cwd, then
 separates framed control descriptors from native/Python workload streams and
 replaces workload stdin with a closed-writer EOF pipe. Fresh source-project step/function
 registries and execution-project integration trust checks run in the worker.
-Fresh definitions retain strict implementation validation; validated frozen resume
-permits absent implementations to reach the common runner, which replays completed
-occurrences and reports unavailable unfinished implementations without repeating
-completed effects. Available implementations still validate their configuration.
+The controller validates isolated child structure without consulting its step
+registry or invoking plugin validators. The worker repeats structural validation
+before loading plugins, then fully validates fresh definitions with its own
+implementations. Continuing workers validate only selected unfinished
+implementations immediately before execution. Completed occurrences and frozen
+unselected branches do not require an implementation; expanded parents replay
+their saved children. Public workflow validation still performs full validation
+by default. Engine state and integration authority are scoped explicitly in
+every executing thread and restored when execution or resume preparation exits.
 Isolated gates require an explicit resumable verdict mapping when they can pause;
 The EOF pipe is not an interactive decision channel. Live workload bytes flow to
 controller stderr separately from control and JSON, with no implicit retention.

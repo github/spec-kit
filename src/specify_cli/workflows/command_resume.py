@@ -21,7 +21,7 @@ def workflow_resume(
 ):
     """Resume a paused or failed workflow run."""
     from ..integrations.installer import IntegrationInstallError
-    from .engine import WorkflowEngine
+    from .engine import WorkflowEngine, _capture_diagnostics, _diagnostic_view
     from ._command_resume_state import _prepare_registry_owner
 
     project_root = cli._require_specify_project(load_integrations=False)
@@ -31,17 +31,22 @@ def workflow_resume(
     # Domain preparation owns the loaded snapshot and live root references.
     # Keep them through package loading, origin checks and continuation.
     engine = WorkflowEngine(project_root)
-    with ExitStack() as resume_scope:
+    with _capture_diagnostics() as diagnostics, ExitStack() as resume_scope:
+        prepared = None
         try:
             prepared = resume_scope.enter_context(engine._prepare_resume(run_id))
             _prepare_registry_owner(prepared, resume_scope, cli._resolve_run_owner_root)
             pre_state = prepared.state
         except FileNotFoundError as exc:
-            if engine._execution_state.get() is not None:
+            execution_state = (
+                _diagnostic_view(prepared.state, exc) if prepared is not None
+                else diagnostics.consume(exc)
+            )
+            if execution_state is not None:
                 cli._fail_workflow_execution(
                     exc,
                     json_output=json_output,
-                    state=engine._execution_state.get(),
+                    state=execution_state,
                     resume=True,
                 )
             if json_output:
@@ -49,19 +54,25 @@ def workflow_resume(
             err.print(f"[red]Error:[/red] Run not found: {run_id}")
             raise cli.typer.Exit(1)
         except ValueError as exc:
+            diagnostics.consume(exc)
             err.print(f"[red]Error:[/red] {cli._escape_markup(str(exc))}")
             raise cli.typer.Exit(1)
         except OSError as exc:
-            if engine._execution_state.get() is not None:
+            execution_state = (
+                _diagnostic_view(prepared.state, exc) if prepared is not None
+                else diagnostics.consume(exc)
+            )
+            if execution_state is not None:
                 cli._fail_workflow_execution(
                     exc,
                     json_output=json_output,
-                    state=engine._execution_state.get(),
+                    state=execution_state,
                     resume=True,
                 )
             err.print(f"[red]Resume failed:[/red] {cli._escape_markup(str(exc))}")
             raise cli.typer.Exit(1)
         except Exception as exc:
+            diagnostics.consume(exc)
             err.print(f"[red]Resume failed:[/red] {cli._escape_markup(str(exc))}")
             raise cli.typer.Exit(1)
 
@@ -111,11 +122,12 @@ def workflow_resume(
             with cli._stdout_to_stderr_when(json_output):
                 state = engine._resume_prepared(prepared, inputs or None)
         except FileNotFoundError as exc:
-            if engine._execution_state.get() is not None:
+            execution_state = _diagnostic_view(prepared.state, exc)
+            if execution_state is not None:
                 cli._fail_workflow_execution(
                     exc,
                     json_output=json_output,
-                    state=engine._execution_state.get(),
+                    state=execution_state,
                     resume=True,
                 )
             cli._fail_integration_load(
@@ -124,7 +136,7 @@ def workflow_resume(
                 run_id=run_id,
             )
         except IntegrationInstallError as exc:
-            execution_state = engine._execution_state.get()
+            execution_state = _diagnostic_view(prepared.state, exc)
             if execution_state is None:
                 cli._fail_integration_load(exc, json_output=json_output, run_id=run_id)
             cli._fail_workflow_execution(
@@ -137,14 +149,14 @@ def workflow_resume(
             cli._fail_workflow_execution(
                 exc,
                 json_output=json_output,
-                state=engine._execution_state.get(),
+                state=_diagnostic_view(prepared.state, exc),
                 resume=True,
             )
         except ValueError as exc:
             cli._fail_recorded_run(
                 exc,
                 json_output=json_output,
-                state=engine._execution_state.get(),
+                state=_diagnostic_view(prepared.state, exc),
                 resume=True,
             )
             err.print(f"[red]Error:[/red] {cli._escape_markup(str(exc))}")
@@ -153,7 +165,7 @@ def workflow_resume(
             cli._fail_recorded_run(
                 exc,
                 json_output=json_output,
-                state=engine._execution_state.get(),
+                state=_diagnostic_view(prepared.state, exc),
                 resume=True,
             )
             err.print(f"[red]Resume failed:[/red] {cli._escape_markup(str(exc))}")

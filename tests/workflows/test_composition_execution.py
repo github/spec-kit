@@ -41,6 +41,328 @@ def call(target="child", **extra):
     return {"id": "call", "type": "workflow", "workflow": target, **extra}
 
 
+def _coder45_failure():
+    return definition("diagnostic", [{
+        "id": "fail", "type": "if", "condition": "{{ 'invalid' | from_json }}", "then": [],
+    }])
+
+
+@pytest.mark.parametrize("consume", ["match", "mismatch", "scope-exit"])
+def test_coder45_capture_exact_exception_and_clear(tmp_path, consume):
+    from specify_cli.workflows.engine import _capture_diagnostics, _diagnostic_capture
+    from specify_cli.workflows._commands import _fail_recorded_run
+
+    engine = WorkflowEngine(tmp_path)
+    with _capture_diagnostics() as capture:
+        with pytest.raises(ValueError) as caught:
+            engine.execute(_coder45_failure())
+        assert engine._execution_state.get() is None
+        assert capture.view.recorded_for_exception
+        other = ValueError(str(caught.value))
+        # Even an explicitly retained view cannot mark a same-message exception.
+        assert _fail_recorded_run(other, json_output=True, state=capture.view) is None
+        if consume == "match":
+            view = capture.consume(caught.value)
+            assert view.exception_id == id(caught.value)
+            assert view.workflow_id == "diagnostic" and view.status == "failed"
+            assert capture.consume(caught.value) is None
+        elif consume == "mismatch":
+            assert capture.consume(other) is None
+            assert capture.consume(caught.value) is None
+        else:
+            assert capture.view is not None
+    assert capture.view is None and _diagnostic_capture.get() is None
+
+
+@pytest.mark.parametrize("previous", ["success", "failure"])
+def test_coder45_prestate_failure_never_reuses_diagnostics(tmp_path, previous):
+    from specify_cli.workflows.engine import _capture_diagnostics
+
+    engine = WorkflowEngine(tmp_path)
+    with _capture_diagnostics() as capture:
+        if previous == "failure":
+            with pytest.raises(ValueError):
+                engine.execute(_coder45_failure())
+            assert capture.view is not None
+        else:
+            assert engine.execute(definition("empty", [])).status == RunStatus.COMPLETED
+        with pytest.raises(ValueError) as caught:
+            engine.execute(definition("empty", []), run_id="../invalid")
+        assert capture.consume(caught.value) is None
+        assert engine._execution_state.get() is None
+
+
+@pytest.mark.parametrize("nested_capture", [False, True])
+def test_coder45_nested_domain_call_cannot_publish_outer(tmp_path, monkeypatch, nested_capture):
+    from specify_cli.workflows.engine import _capture_diagnostics, _diagnostic_capture
+
+    engine = WorkflowEngine(tmp_path)
+    observed = []
+
+    class Nested(StepBase):
+        type_key = "diagnostic-nested"
+
+        def execute(self, config, context):
+            outer_state = engine._execution_state.get()
+            assert _diagnostic_capture.get() is None
+            if nested_capture:
+                with _capture_diagnostics() as inner:
+                    with pytest.raises(ValueError) as caught:
+                        engine.execute(_coder45_failure(), run_id="inner")
+                    observed.append(inner.consume(caught.value).run_id)
+                assert inner.view is None
+            else:
+                with pytest.raises(ValueError):
+                    engine.execute(_coder45_failure(), run_id="inner")
+            assert engine._execution_state.get() is outer_state
+            assert outer.view is None
+            return StepResult(StepStatus.COMPLETED)
+
+    monkeypatch.setitem(STEP_REGISTRY, Nested.type_key, Nested())
+    workflow = _coder45_failure()
+    workflow.steps.insert(0, {"id": "nested", "type": Nested.type_key})
+    with _capture_diagnostics() as outer:
+        with pytest.raises(ValueError) as caught:
+            engine.execute(workflow, run_id="outer")
+        assert outer.consume(caught.value).run_id == "outer"
+    assert observed == (["inner"] if nested_capture else [])
+    assert engine._execution_state.get() is None and _diagnostic_capture.get() is None
+
+
+def test_coder45_concurrent_same_engine_capture(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from specify_cli.workflows.engine import _capture_diagnostics, _diagnostic_capture
+
+    engine = WorkflowEngine(tmp_path)
+    barrier = threading.Barrier(2)
+
+    class Failing(StepBase):
+        type_key = "diagnostic-concurrent"
+
+        def execute(self, config, context):
+            assert _diagnostic_capture.get() is None
+            barrier.wait(timeout=10)
+            raise ValueError(context.run_id)
+
+    monkeypatch.setitem(STEP_REGISTRY, Failing.type_key, Failing())
+
+    def run(name):
+        with _capture_diagnostics() as capture:
+            with pytest.raises(ValueError) as caught:
+                engine.execute(definition("parallel", [{"id": "fail", "type": Failing.type_key}]), run_id=name)
+            view = capture.consume(caught.value)
+            assert view.run_id == view.error == name and view.recorded_for_exception
+            assert engine._execution_state.get() is None
+        assert capture.view is None
+        return view.run_id
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(run, ["first", "second"])) == ["first", "second"]
+    assert engine._execution_state.get() is None and _diagnostic_capture.get() is None
+
+
+def test_coder45_detached_view_after_owner_close_has_no_io(tmp_path, monkeypatch, probe):
+    from dataclasses import fields
+    from specify_cli.workflows import engine as module
+    from specify_cli.workflows._commands import _workflow_run_payload
+    from specify_cli.workflows._source_read import SourceDir
+    from specify_cli import _file_handles
+
+    engine = WorkflowEngine(tmp_path)
+    observed = []
+    project = module._diagnostic_view
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("diagnostics attempted filesystem access")
+
+    def capture_after_close(state, exc):
+        assert state._artifacts.handle is None and state._read_source._shared is None
+        assert engine._execution_state.get() is None
+        observed.append(state)
+        with monkeypatch.context() as patch:
+            patch.setattr(RunState, "load", forbidden)
+            patch.setattr(RunState, "load_definition", forbidden)
+            patch.setattr(RunState, "save", forbidden)
+            patch.setattr(SourceDir, "from_handle", forbidden)
+            patch.setattr(SourceDir, "read_text", forbidden)
+            patch.setattr(_file_handles, "_OwnedDirectory", forbidden)
+            view = project(state, exc)
+            assert _workflow_run_payload(view)["status"] == "failed"
+            return view
+
+    monkeypatch.setattr(module, "_diagnostic_view", capture_after_close)
+    workflow = _coder45_failure()
+    workflow.steps.insert(0, {"id": "before", "type": "probe", "output": {"nested": [{"value": "original"}]}})
+    with module._capture_diagnostics() as capture:
+        with pytest.raises(ValueError) as caught:
+            engine.execute(workflow)
+        view = capture.consume(caught.value)
+    state = observed[0]
+    expected = json.dumps(view.step_results, sort_keys=True), json.dumps(view.execution, sort_keys=True)
+    state.step_results["before"]["output"]["nested"][0]["value"] = "changed"
+    state.execution["sequence"]["nodes"].clear()
+    assert (json.dumps(view.step_results, sort_keys=True), json.dumps(view.execution, sort_keys=True)) == expected
+
+    def plain(value):
+        assert type(value) in (str, int, float, bool, type(None), dict, list)
+        if type(value) is dict:
+            for key, item in value.items():
+                plain(key)
+                plain(item)
+        elif type(value) is list:
+            for item in value:
+                plain(item)
+
+    for field in fields(view):
+        plain(getattr(view, field.name))
+    for name in ("save", "load_definition", "project_root", "_artifacts", "_read_source", "_lock", "_recorded_exception"):
+        assert not hasattr(view, name)
+
+
+def test_coder45_checkpoint_failure_is_not_recorded(tmp_path, monkeypatch):
+    from specify_cli.workflows.engine import _capture_diagnostics
+    from specify_cli.workflows._execution import CheckpointError
+    from specify_cli.workflows._commands import _fail_recorded_run
+
+    fault = OSError("checkpoint refused")
+
+    def fail(*args, **kwargs):
+        raise fault
+
+    monkeypatch.setattr(RunState, "_atomic_write_json", fail)
+    engine = WorkflowEngine(tmp_path)
+    with _capture_diagnostics() as capture:
+        with pytest.raises(CheckpointError) as caught:
+            engine.execute(_coder45_failure())
+        assert caught.value.__cause__ is fault
+        view = capture.consume(caught.value)
+        assert view is not None and not view.recorded_for_exception
+        assert view.current_step_id is None and view.step_results == {}
+        assert _fail_recorded_run(caught.value, json_output=True, state=view) is None
+    assert engine._execution_state.get() is None
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, KeyboardInterrupt])
+def test_coder45_projection_failure_preserves_original(tmp_path, monkeypatch, failure):
+    from specify_cli.workflows import engine as module
+
+    def fail(value):
+        raise failure("diagnostic copy failed")
+
+    monkeypatch.setattr(module, "_diagnostic_data", fail)
+    engine = WorkflowEngine(tmp_path)
+    with module._capture_diagnostics() as capture:
+        with pytest.raises(ValueError, match="from_json") as caught:
+            engine.execute(_coder45_failure())
+        assert capture.consume(caught.value) is None
+    assert engine._execution_state.get() is None
+
+
+def test_coder45_projection_rejects_capabilities_without_hooks():
+    from specify_cli.workflows.engine import _diagnostic_view
+
+    calls = []
+
+    class Capability:
+        def __deepcopy__(self, memo):
+            calls.append("copy")
+            return self
+
+        def __str__(self):
+            calls.append("str")
+            return "capability"
+
+    state = RunState(run_id="data")
+    state.step_results = {"unsafe": {"output": Capability()}}
+    assert _diagnostic_view(state, ValueError("original")) is None
+    assert calls == []
+
+
+def test_coder45_detached_gate_scope_payload(tmp_path):
+    from specify_cli.workflows.engine import _diagnostic_view
+    from specify_cli.workflows._commands import _workflow_run_payload
+
+    install(tmp_path, definition("child", [{
+        "id": "review", "type": "gate", "message": "Approve", "mode": "manual",
+    }]))
+    state = WorkflowEngine(tmp_path).execute(definition("parent", [call()]))
+    assert state.status == RunStatus.PAUSED
+    view = _diagnostic_view(state, ValueError("preparation failure"))
+    payload = _workflow_run_payload(view)
+    assert payload == _workflow_run_payload(state)
+    assert payload["gate"]["scope_path"] == ["call"]
+    assert payload["workflow_scopes"][0]["status"] == "paused"
+    state.execution["sequence"]["nodes"].clear()
+    assert _workflow_run_payload(view) == payload
+
+
+def test_coder45_capture_scope_exception_restores_caller(tmp_path):
+    from specify_cli.workflows.engine import _capture_diagnostics, _diagnostic_capture
+
+    with _capture_diagnostics() as outer:
+        with pytest.raises(RuntimeError, match="handler failure"):
+            with _capture_diagnostics() as inner:
+                with pytest.raises(ValueError):
+                    WorkflowEngine(tmp_path).execute(_coder45_failure())
+                assert inner.view is not None and outer.view is None
+                raise RuntimeError("handler failure")
+        assert inner.view is None and _diagnostic_capture.get() is outer
+    assert _diagnostic_capture.get() is None
+
+
+@pytest.mark.parametrize("failure", ["none", "load", "inputs", "checkpoint"])
+def test_coder44_engine_state_restored(tmp_path, monkeypatch, failure):
+    engine = WorkflowEngine(tmp_path)
+    previous = object()
+    token = engine._execution_state.set(previous)
+    child = definition("parent", [{"id": "wait", "type": "gate", "message": "wait"}],
+                       inputs={"required": {"required": True}} if failure == "inputs" else {})
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("injected boundary failure")
+
+    if failure == "load":
+        monkeypatch.setattr(engine, "_load_integrations", fail)
+    elif failure == "checkpoint":
+        monkeypatch.setattr(RunState, "save", fail)
+    try:
+        if failure == "none":
+            state = engine.execute(child)
+            assert state.status == RunStatus.PAUSED
+        else:
+            with pytest.raises((ValueError, RuntimeError)):
+                engine.execute(child)
+        assert engine._execution_state.get() is previous
+        if failure == "none":
+            with pytest.raises(RuntimeError, match="handoff"):
+                with engine._prepare_resume(state.run_id) as prepared:
+                    assert engine._execution_state.get() is prepared.state
+                    raise RuntimeError("handoff")
+            assert engine._execution_state.get() is previous
+    finally:
+        engine._execution_state.reset(token)
+
+
+def test_coder44_structural_validation_ignores_controller_plugins(monkeypatch):
+    class Hostile(StepBase):
+        type_key = "gate"
+
+        def validate(self, config):
+            pytest.fail("controller plugin validator executed")
+
+        def execute(self, config, context):
+            pytest.fail("controller plugin executed")
+
+    monkeypatch.setitem(STEP_REGISTRY, "gate", Hostile())
+    child = definition("child", [{"id": "wait", "type": "gate", "message": "review",
+                                  "verdict_input": "undeclared"}])
+    errors = validate_workflow(child, _structural_only=True)
+    assert any("undeclared input" in error for error in errors)
+    child = definition("child", [{"id": "custom", "type": "worker-only"}])
+    assert validate_workflow(child, _structural_only=True) == []
+    assert any("invalid type" in error for error in validate_workflow(child))
+
+
 @pytest.fixture
 def probe(monkeypatch):
     counts = Counter()

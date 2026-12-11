@@ -12,8 +12,25 @@ from specify_cli.workflows import engine
 from specify_cli.workflows.engine import RunState
 
 
+@pytest.fixture
+def invocation_artifacts(monkeypatch):
+    """Observe owners before invocation context tokens are restored."""
+    from specify_cli._file_handles import RunArtifacts
+
+    owners = []
+    enter = RunArtifacts.__enter__
+
+    def entered(owner):
+        result = enter(owner)
+        owners.append(owner)
+        return result
+
+    monkeypatch.setattr(RunArtifacts, "__enter__", entered)
+    return owners
+
+
 @pytest.mark.parametrize("serialization_failure", [False, True])
-def test_engine_serializes_before_explicit_snapshot_operation(tmp_path, monkeypatch, serialization_failure):
+def test_engine_serializes_before_explicit_snapshot_operation(tmp_path, monkeypatch, serialization_failure, invocation_artifacts):
     from specify_cli import _file_handles as handles
     from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
 
@@ -49,7 +66,8 @@ def test_engine_serializes_before_explicit_snapshot_operation(tmp_path, monkeypa
         state = workflow.execute(definition, run_id="snapshot")
         assert state.load_definition().name == "审阅"
         assert checkpoints and set(checkpoints) == {"state.json", "inputs.json"}
-    owner = workflow._execution_state.get()._artifacts
+    owner = invocation_artifacts[-1]
+    assert workflow._execution_state.get() is None
     assert owner.handle is None
     assert not list(owner.path.glob(".*.tmp"))
 
@@ -102,7 +120,7 @@ def test_fresh_snapshot_retains_umask_semantics(tmp_path, mask):
 @pytest.mark.parametrize("mode", [0o600, 0o640])
 @pytest.mark.skipif(os.name == "nt", reason="POSIX snapshot access-mode failure contract")
 @pytest.mark.parametrize("failure", ["serialize", "write", "mode", "replace"])
-def test_reused_snapshot_failure_preserves_bytes_and_mode(tmp_path, monkeypatch, mode, failure):
+def test_reused_snapshot_failure_preserves_bytes_and_mode(tmp_path, monkeypatch, mode, failure, invocation_artifacts):
     from contextlib import contextmanager
     from specify_cli import _file_handles as handles
     from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
@@ -143,7 +161,8 @@ def test_reused_snapshot_failure_preserves_bytes_and_mode(tmp_path, monkeypatch,
     with pytest.raises(expected):
         workflow.execute(replacement, run_id="reused")
     assert {p.name: (p.read_bytes(), stat.S_IMODE(p.stat().st_mode)) for p in state.runs_dir.iterdir()} == before
-    assert workflow._execution_state.get()._artifacts.handle is None
+    assert invocation_artifacts[-1].handle is None
+    assert workflow._execution_state.get() is None
     assert not list(state.runs_dir.glob(".*.tmp"))
 
 
@@ -420,9 +439,11 @@ def snapshot_run(tmp_path, monkeypatch):
             "steps": [{"id": "review", "type": "gate", "message": "Review"}],
         })
         workflow = WorkflowEngine(project)
+        observed = []
 
         def step(*args):
             active = workflow._execution_state.get()
+            observed.append(active)
             assert active._artifacts.handle is not None
             assert active.load_definition().data == definition.data
             if outcome == "interrupted":
@@ -435,11 +456,12 @@ def snapshot_run(tmp_path, monkeypatch):
         if outcome == "failed":
             with pytest.raises(RuntimeError, match="fixture failed"):
                 workflow.execute(definition)
-            state = workflow._execution_state.get()
+            state = observed[-1]
         else:
             state = workflow.execute(definition)
         assert state.status.value == ("paused" if outcome == "interrupted" else outcome)
         assert state._artifacts.handle is None
+        assert workflow._execution_state.get() is None
         return state, definition
 
     return start

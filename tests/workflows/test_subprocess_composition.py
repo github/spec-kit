@@ -23,6 +23,246 @@ from tests.workflows.subprocess_support import (
 FIXTURES = Path(__file__).parent / "fixtures/subprocess"
 
 
+@pytest.mark.parametrize("invalid", ["none", "structure", "implementation"])
+def test_coder44_worker_only_validation(tmp_path, invalid):
+    from specify_cli.workflows import STEP_REGISTRY
+    from specify_cli.workflows._subprocess import RemoteWorkflowError
+
+    source, target = tmp_path / "source", tmp_path / "execution"
+    source.mkdir()
+    target.mkdir()
+    package = source / ".specify/workflows/steps/worker-only"
+    package.mkdir(parents=True)
+    (package / "step.yml").write_text(
+        "schema_version: '1.0'\nstep:\n  id: worker-only\n  name: Worker Only\n"
+        "  version: 1.0.0\n  description: Worker validation fixture\n  type_key: worker-only\n"
+        "requires:\n  speckit_version: '>=0.6.0'\n", encoding="utf-8"
+    )
+    (package / "__init__.py").write_text(f'''
+from pathlib import Path
+from specify_cli.workflows.base import StepBase, StepResult, StepStatus
+assert Path.cwd() == Path({str(target)!r}), 'wrong implementation cwd'
+Path('imported').write_text('worker')
+class WorkerOnly(StepBase):
+    type_key = 'worker-only'
+    def validate(self, config):
+        return ['worker-invalid'] if config.get('invalid') else []
+    def execute(self, config, context):
+        Path('effect').write_text('worker')
+        return StepResult(StepStatus.COMPLETED)
+''', encoding="utf-8")
+    assert "worker-only" not in STEP_REGISTRY
+
+    steps = [{"id": "effect", "type": "worker-only", "invalid": invalid == "implementation"}]
+    if invalid == "structure":
+        steps.append({"id": "gate", "type": "gate", "message": "review", "verdict_input": "missing"})
+    install(source, definition("child", steps))
+    engine = WorkflowEngine(source)
+    try:
+        result = engine.execute(definition("parent", [isolated(target)]))
+    except RemoteWorkflowError as exc:
+        assert invalid == "implementation" and "worker-invalid" in str(exc)
+    else:
+        assert result.status == (RunStatus.COMPLETED if invalid == "none" else RunStatus.FAILED), result.error
+        if invalid == "implementation":
+            assert "worker-invalid" in result.error
+    assert (target / "effect").exists() == (invalid == "none")
+    assert (target / "imported").exists() == (invalid != "structure")
+    assert "worker-only" not in STEP_REGISTRY
+
+
+def test_coder44_worker_structure_precedes_imports(tmp_path, monkeypatch):
+    from specify_cli.workflows import _execution
+    from specify_cli.workflows._subprocess import RemoteWorkflowError
+
+    source, target = tmp_path / "source", tmp_path / "execution"
+    source.mkdir()
+    target.mkdir()
+    package = source / ".specify/workflows/steps/import-sentinel"
+    package.mkdir(parents=True)
+    (package / "step.yml").write_text("step: {type_key: import-sentinel}\n")
+    (package / "__init__.py").write_text(
+        "from pathlib import Path\nPath('forbidden-import').write_text('imported')\n"
+        "raise RuntimeError('plugin imported before structure checked')\n"
+    )
+    install(source, definition("child", [lifecycle_gate()], inputs={"verdict": {"default": ""}}))
+    resolve = _execution.resolve_target
+
+    def malformed_handoff(*args, **kwargs):
+        # Simulate a malformed frozen envelope after controller validation;
+        # the production worker must defend its own pre-import boundary.
+        child = resolve(*args, **kwargs)
+        child.steps[0]["options"] = []
+        return child
+
+    monkeypatch.setattr(_execution, "resolve_target", malformed_handoff)
+    with pytest.raises(RemoteWorkflowError, match="options.*non-empty list"):
+        WorkflowEngine(source).execute(definition(
+            "parent", [isolated(target, input={"verdict": "{{ inputs.verdict }}"})],
+            inputs={"verdict": {"default": ""}},
+        ))
+    assert not (target / "forbidden-import").exists()
+
+
+@pytest.mark.parametrize("concurrency", [1, 2])
+@pytest.mark.parametrize("exchange", [False, True])
+def test_coder44_ordinary_child_thread_authority(tmp_path, monkeypatch, concurrency, exchange):
+    from specify_cli.integrations import installer
+    from tests.specify_cli.integrations.test_installed_adapters import _attempt41_trusted_adapter, KEY
+
+    if exchange and os.name == "nt":
+        pytest.skip("POSIX selected-root exchange; Windows pins directory handles")
+    source, target = tmp_path / "source", tmp_path / "unused-execution"
+    source.mkdir()
+    target.mkdir()
+    home = tmp_path / "trust-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    _attempt41_trusted_adapter(source, native_command=True)
+    (source / ".specify/integration.json").write_text(json.dumps({"integration": KEY}))
+    child = definition("child", [{"id": "ask", "type": "prompt", "prompt": "probe",
+                                  "integration": "{{ inputs.integration }}", "capture": True}],
+                       inputs={"integration": {"type": "string", "default": "auto"}},
+                       outputs={"answer": {"value": "{{ steps.ask.output.stdout }}"}})
+    install(source, child)
+    parent = definition("parent", [
+        {"id": "batch", "type": "fan-out", "items": [1, 2], "max_concurrency": concurrency,
+         "step": call()},
+        {"id": "unused", "type": "if", "condition": False, "then": [isolated(target)]},
+    ])
+    engine = WorkflowEngine(source)
+    moved = tmp_path / "retained"
+
+    def exchange_root(step_id, label):
+        if exchange and step_id == "batch":
+            source.rename(moved)
+            shutil.copytree(moved, source)
+            (source / ".specify/integration.json").write_text('{"integration": "claude"}')
+            (source / installer._RECORD).write_text("{replacement corrupt")
+
+    engine.on_step_start = exchange_root
+    try:
+        state = engine.execute(parent)
+        assert state.status == RunStatus.COMPLETED, state.error
+        results = state.step_results["batch"]["output"]["results"]
+        assert len(results) == 2
+        assert all(item["answer"] == "original:original\n" for item in results)
+        assert engine._execution_state.get() is None
+    finally:
+        installer.unload_installed_integrations()
+
+
+@pytest.mark.parametrize("position", ["completed", "unselected", "unfinished"])
+def test_coder44_worker_continuation_validates_only_selected(tmp_path, position):
+    from specify_cli.workflows import STEP_REGISTRY
+
+    source, target = tmp_path / "source", tmp_path / "execution"
+    source.mkdir()
+    target.mkdir()
+    package = source / ".specify/workflows/steps/continuation"
+    package.mkdir(parents=True)
+    (package / "step.yml").write_text("step: {type_key: continuation-probe}\n")
+    module = package / "__init__.py"
+    implementation = '''
+from pathlib import Path
+from specify_cli.workflows.base import StepBase, StepResult, StepStatus
+class Continuation(StepBase):
+    type_key = 'continuation-probe'
+    def validate(self, config):
+        return []
+    def execute(self, config, context):
+        with Path('effect').open('a') as f: f.write('once\\n')
+        return StepResult(StepStatus.COMPLETED)
+'''
+    module.write_text(implementation, encoding="utf-8")
+    effect = {"id": "effect", "type": "continuation-probe"}
+    steps = [effect, lifecycle_gate()] if position == "completed" else [lifecycle_gate(), effect]
+    if position == "unselected":
+        steps = [{"id": "choice", "type": "if", "condition": False, "then": [effect]}, lifecycle_gate()]
+    install(source, definition("child", steps, inputs={"verdict": {"default": ""}}))
+    parent = definition("parent", [isolated(target, input={"verdict": "{{ inputs.verdict }}"})],
+                        inputs={"verdict": {"default": ""}})
+    assert "continuation-probe" not in STEP_REGISTRY
+    engine = WorkflowEngine(source)
+    paused = engine.execute(parent)
+    assert paused.status == RunStatus.PAUSED, paused.error
+    module.write_text(implementation.replace("return []", "return ['selected validation refused']"), encoding="utf-8")
+    resumed = engine.resume(paused.run_id, {"verdict": "approve"})
+    assert resumed.status == (RunStatus.FAILED if position == "unfinished" else RunStatus.COMPLETED), resumed.error
+    if position == "unfinished":
+        assert "selected validation refused" in resumed.error
+    if position == "completed":
+        assert (target / "effect").read_text() == "once\n"
+    else:
+        assert not (target / "effect").exists()
+    assert "continuation-probe" not in STEP_REGISTRY
+
+
+@pytest.mark.parametrize("entry", ["helper", "package"])
+def test_coder44_runpy_real_worker_and_cli_resume(tmp_path, monkeypatch, entry):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows.function.loader import _unload_custom_functions
+
+    source, target = tmp_path / "source", tmp_path / "execution"
+    source.mkdir()
+    target.mkdir()
+    steps = source / ".specify/workflows/steps/runpy-probe"
+    functions = source / ".specify/workflows/functions/runpy-functions"
+    steps.mkdir(parents=True)
+    functions.mkdir(parents=True)
+    (steps / "step.yml").write_text("step: {type_key: runpy-probe}\n")
+    (functions / "function.yml").write_text("id: runpy-functions\nfunctions:\n  - name: runpy_value\n    handler: value\n")
+    suffix = ".helper" if entry == "helper" else ""
+    (steps / "__init__.py").write_text(f'''
+import runpy
+from pathlib import Path
+from specify_cli.workflows.base import StepBase, StepResult, StepStatus
+from specify_cli.workflows.expressions import evaluate_expression
+class Probe(StepBase):
+    type_key = 'runpy-probe'
+    def execute(self, config, context):
+        result = runpy.run_module(__package__ + {suffix!r})['RESULT']
+        value = evaluate_expression("{{{{ 'x' | runpy_value }}}}", context)
+        Path(config['id']).write_text(result + ':' + value, encoding='utf-8')
+        return StepResult(StepStatus.COMPLETED)
+''', encoding="utf-8")
+    (functions / "__init__.py").write_text(f'''
+import runpy
+def value(text):
+    return runpy.run_module(__package__ + {suffix!r})['RESULT']
+''', encoding="utf-8")
+    for package in (steps, functions):
+        (package / "value.py").write_text("VALUE = 'relative'\n")
+        (package / "asset").write_text("resource")
+        (package / ("helper.py" if entry == "helper" else "__main__.py")).write_bytes(
+            b"# coding: latin-1\nfrom .value import VALUE\nfrom importlib.resources import files\n"
+            b"RESULT = 'caf\xe9-' + VALUE + '-' + files(__package__).joinpath('asset').read_text()\n"
+        )
+    child = definition("child", [{"id": "before", "type": "runpy-probe"}, lifecycle_gate(),
+                                  {"id": "after", "type": "runpy-probe"}],
+                       inputs={"verdict": {"default": ""}})
+    install(source, child)
+    parent = definition("parent", [isolated(target, input={"verdict": "{{ inputs.verdict }}"})],
+                        inputs={"verdict": {"default": ""}})
+    state = WorkflowEngine(source).execute(parent)
+    assert state.status == RunStatus.PAUSED, state.error
+    assert not (target / "after").exists()
+    monkeypatch.setenv("SPECIFY_INIT_DIR", str(source))
+    try:
+        result = CliRunner().invoke(app, ["workflow", "resume", state.run_id, "--input", "verdict=approve", "--json"])
+        assert result.exit_code == 0, result.output
+        assert RunState.load(state.run_id, source).status == RunStatus.COMPLETED
+        expected = "café-relative-resource:café-relative-resource"
+        assert (target / "before").read_text(encoding="utf-8") == expected
+        assert (target / "after").read_text(encoding="utf-8") == expected
+        assert not list(source.rglob("*.pyc"))
+    finally:
+        _unload_custom_steps()
+        _unload_custom_functions()
+
+
 def test_ordinary_execute_still_bootstraps_project(tmp_path, monkeypatch):
     from specify_cli.workflows import _subprocess
 

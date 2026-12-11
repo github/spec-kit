@@ -20,7 +20,7 @@ def workflow_run(
 ):
     """Run a workflow from an installed ID or local YAML path."""
     from ..integrations.installer import IntegrationInstallError
-    from .engine import WorkflowEngine
+    from .engine import WorkflowEngine, _capture_diagnostics
 
     source_path = cli.Path(source).expanduser()
     is_file_source = (
@@ -130,45 +130,46 @@ def workflow_run(
             f"[dim]Version: {cli._escape_markup(definition.version)}[/dim]\n"
         )
 
-    try:
-        with cli._stdout_to_stderr_when(json_output):
-            state = engine.execute(
-                definition,
-                inputs,
-                installed_workflow_id=registered_id,
-                # Only persist an explicit root when the installed workflow
-                # genuinely belongs to a *different* project than the one
-                # whose runs/ directory holds this run's own state (a
-                # direct external workflow-file invocation) -- the common
-                # case (an installed workflow run from its own project)
-                # leaves this None so resume re-derives the owning root
-                # from wherever the project currently is, transparently
-                # surviving a project rename/move instead of baking in a
-                # stale absolute path at run start.
-                installed_registry_root=(
-                    registry_root.resolve(strict=True)
-                    if registered_id
-                    and not run_ownership._same_existing_path(
-                        registry_root, project_root
-                    )
-                    else None
-                ),
-            )
-    except IntegrationInstallError as exc:
-        execution_state = engine._execution_state.get()
-        if execution_state is None:
-            cli._fail_integration_load(exc, json_output=json_output)
-        cli._fail_workflow_execution(exc, json_output=json_output, state=execution_state)
-    except OSError as exc:
-        cli._fail_workflow_execution(exc, json_output=json_output, state=engine._execution_state.get())
-    except ValueError as exc:
-        cli._fail_recorded_run(exc, json_output=json_output, state=engine._execution_state.get())
-        err.print(f"[red]Error:[/red] {cli._escape_markup(str(exc))}")
-        raise cli.typer.Exit(1)
-    except Exception as exc:
-        cli._fail_recorded_run(exc, json_output=json_output, state=engine._execution_state.get())
-        err.print(f"[red]Workflow failed:[/red] {cli._escape_markup(str(exc))}")
-        raise cli.typer.Exit(1)
+    with _capture_diagnostics() as diagnostics:
+        try:
+            with cli._stdout_to_stderr_when(json_output):
+                state = engine.execute(
+                    definition,
+                    inputs,
+                    installed_workflow_id=registered_id,
+                    # Only persist an explicit root when the installed workflow
+                    # genuinely belongs to a *different* project than the one
+                    # whose runs/ directory holds this run's own state (a
+                    # direct external workflow-file invocation) -- the common
+                    # case (an installed workflow run from its own project)
+                    # leaves this None so resume re-derives the owning root
+                    # from wherever the project currently is, transparently
+                    # surviving a project rename/move instead of baking in a
+                    # stale absolute path at run start.
+                    installed_registry_root=(
+                        registry_root.resolve(strict=True)
+                        if registered_id
+                        and not run_ownership._same_existing_path(
+                            registry_root, project_root
+                        )
+                        else None
+                    ),
+                )
+        except IntegrationInstallError as exc:
+            execution_state = diagnostics.consume(exc)
+            if execution_state is None:
+                cli._fail_integration_load(exc, json_output=json_output)
+            cli._fail_workflow_execution(exc, json_output=json_output, state=execution_state)
+        except OSError as exc:
+            cli._fail_workflow_execution(exc, json_output=json_output, state=diagnostics.consume(exc))
+        except ValueError as exc:
+            cli._fail_recorded_run(exc, json_output=json_output, state=diagnostics.consume(exc))
+            err.print(f"[red]Error:[/red] {cli._escape_markup(str(exc))}")
+            raise cli.typer.Exit(1)
+        except Exception as exc:
+            cli._fail_recorded_run(exc, json_output=json_output, state=diagnostics.consume(exc))
+            err.print(f"[red]Workflow failed:[/red] {cli._escape_markup(str(exc))}")
+            raise cli.typer.Exit(1)
 
     if json_output:
         cli._emit_workflow_json(cli._workflow_run_payload(state))

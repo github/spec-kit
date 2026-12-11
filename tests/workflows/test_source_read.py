@@ -11,6 +11,91 @@ import pytest
 from tests.workflows.subprocess_support import selected
 
 
+@pytest.mark.parametrize("entry", ["helper", "package"])
+@pytest.mark.parametrize("encoding", ["latin-1", "utf-8-sig"])
+def test_coder44_anchored_runpy_source_protocol(tmp_path, entry, encoding):
+    import runpy
+    from specify_cli.workflows import _import_package, _drop_modules
+
+    (tmp_path / "__init__.py").write_text("")
+    (tmp_path / "value.py").write_text("VALUE = 7\n")
+    (tmp_path / "asset").write_text("retained", encoding="utf-8")
+    filename = "helper.py" if entry == "helper" else "__main__.py"
+    source = ("# coding: " + ("latin-1" if encoding == "latin-1" else "utf-8") + "\n"
+              "from .value import VALUE\nfrom importlib.resources import files\n"
+              "RESULT = (VALUE, 'café', files(__package__).joinpath('asset').read_text())\n")
+    (tmp_path / filename).write_bytes(source.encode(encoding))
+    names = {"_coder44_normal", "_coder44_owned"}
+    try:
+        _import_package("_coder44_normal", tmp_path)
+        with selected(tmp_path) as reader:
+            _import_package("_coder44_owned", tmp_path, _source=reader)
+        suffix = ".helper" if entry == "helper" else ""
+        expected = runpy.run_module("_coder44_normal" + suffix)["RESULT"]
+        actual = runpy.run_module("_coder44_owned" + suffix)["RESULT"]
+        assert actual == expected == (7, "café", "retained")
+        name = "_coder44_owned." + ("helper" if entry == "helper" else "__main__")
+        spec = importlib.util.find_spec(name)
+        assert spec.loader.get_source(name) == source
+        assert spec.loader.get_filename(name) == str(tmp_path / filename)
+        assert spec.loader.is_package(name) is False
+        _drop_modules({"_coder44_owned"})
+        with pytest.raises(ImportError, match="closed"):
+            spec.loader.get_code(name)
+    finally:
+        _drop_modules(names)
+
+
+@pytest.mark.parametrize("failure", ["syntax", "missing-main", "namespace"])
+def test_coder44_loader_failure_contract(tmp_path, failure):
+    import runpy
+    from specify_cli.workflows import _import_package, _drop_modules
+
+    (tmp_path / "__init__.py").write_text("")
+    name = "_coder44_failure"
+    if failure == "syntax":
+        (tmp_path / "helper.py").write_text("invalid syntax !")
+    elif failure == "namespace":
+        (tmp_path / "namespace").mkdir()
+    try:
+        with selected(tmp_path) as reader:
+            _import_package(name, tmp_path, _source=reader)
+        if failure == "namespace":
+            module = importlib.import_module(name + ".namespace")
+            assert module.__loader__.get_code(module.__name__) is None
+            assert module.__loader__.get_source(module.__name__) is None
+        with pytest.raises(SyntaxError if failure == "syntax" else ImportError):
+            runpy.run_module(name + (".helper" if failure == "syntax" else ".namespace" if failure == "namespace" else ""))
+        assert not list(tmp_path.rglob("*.pyc"))
+    finally:
+        _drop_modules({name})
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX source replacement; Windows pins source")
+def test_coder44_runpy_retains_replaced_source(tmp_path):
+    import runpy
+    import shutil
+    from specify_cli.workflows import _import_package, _drop_modules
+
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "helper.py").write_text("from importlib.resources import files\nRESULT = files(__package__).joinpath('asset').read_text()\n")
+    (package / "asset").write_text("retained")
+    name = "_coder44_replaced"
+    try:
+        with selected(package) as reader:
+            _import_package(name, package, _source=reader)
+        package.rename(tmp_path / "retained")
+        shutil.copytree(tmp_path / "retained", package)
+        (package / "helper.py").write_text("raise AssertionError('replacement executed')")
+        (package / "asset").write_text("replacement")
+        assert runpy.run_module(name + ".helper")["RESULT"] == "retained"
+        assert not list(tmp_path.rglob("*.pyc"))
+    finally:
+        _drop_modules({name})
+
+
 @pytest.fixture
 def streaming_resource(tmp_path):
     from specify_cli.workflows import _import_package, _drop_modules

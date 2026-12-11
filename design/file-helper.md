@@ -463,6 +463,20 @@ transition only after persistence succeeds.
 
 ## Isolated execution root ownership
 
+Installed integration cache equality uses the logical trust namespace, native
+project/package identities and verified registry/content metadata. The current
+cache owns a detached project-directory witness, including for an empty registry;
+import namespaces retain their packages independently. Fresh readers of that
+same directory can reuse registrations only after current trust and integrity
+checks. Retiring the cache clears its identity before closing the witness;
+existing dispatch pins retain old package namespaces until their final exit.
+
+Anchored Python loaders use retained source bytes for imports and the
+`get_code`/`get_source` protocols used by `runpy`, with Python source encodings
+and logical diagnostic filenames. Closed namespaces refuse reads; namespace
+packages have no executable source. This does not extend confinement to native
+loading or to the documented path-returning and explicit-write interfaces.
+
 Workflow subprocess roots use a separate private `_OwnedDirectory` boundary,
 not FileHelper's trusted alias contract. A strict native no-follow walk retains
 opened objects and derives spelling without a later `resolve()` lookup. Saved

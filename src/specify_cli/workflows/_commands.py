@@ -122,7 +122,14 @@ def _fail_recorded_run(
     resume, are not marked even when a loaded failed run carries the same
     message, so this returns and the caller reports them as before.
     """
-    if state is not None and getattr(state, "_recorded_exception", None) is exc:
+    from .engine import _DiagnosticView
+
+    recorded = (
+        state.exception_id == id(exc) and state.recorded_for_exception
+        if isinstance(state, _DiagnosticView)
+        else state is not None and getattr(state, "_recorded_exception", None) is exc
+    )
+    if recorded:
         _fail_workflow_execution(
             exc, json_output=json_output, state=state, resume=resume
         )
@@ -993,10 +1000,11 @@ def _failed_step_error(state: Any) -> str | None:
 
 def _workflow_run_payload(state: Any) -> dict[str, Any]:
     """Machine-readable summary of a run/resume outcome."""
+    status = getattr(state.status, "value", state.status)
     payload = {
         "run_id": state.run_id,
         "workflow_id": state.workflow_id,
-        "status": state.status.value,
+        "status": status,
         "current_step_id": state.current_step_id,
         "current_step_index": state.current_step_index,
     }
@@ -1009,7 +1017,7 @@ def _workflow_run_payload(state: Any) -> dict[str, Any]:
     if getattr(state, "execution", None):
         from ._execution import scope_summaries
 
-        scopes = scope_summaries(state.execution, state.status.value)
+        scopes = scope_summaries(state.execution, status)
         if scopes:
             payload["workflow_scopes"] = scopes
     return payload

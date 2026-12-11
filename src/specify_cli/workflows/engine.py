@@ -238,7 +238,7 @@ def _dispatch_default_errors(definition: WorkflowDefinition) -> list[str]:
 
 
 def validate_workflow(
-    definition: WorkflowDefinition, *, _allow_missing_steps=False
+    definition: WorkflowDefinition, *, _allow_missing_steps=False, _structural_only=False
 ) -> list[str]:
     """Validate a workflow definition and return a list of error messages.
 
@@ -429,9 +429,29 @@ def validate_workflow(
         errors,
         input_defs,
         allow_missing_steps=_allow_missing_steps,
+        structural_only=_structural_only,
     )
 
     return errors
+
+
+def _structural_step_validators():
+    # Fixed language rules, independent of project registry overrides. These
+    # validators inspect configuration only; no plugin implementation is loaded.
+    from .step.do_while import DoWhileStep
+    from .step.fan_in import FanInStep
+    from .step.fan_out import FanOutStep
+    from .step.gate import GateStep
+    from .step.if_then import IfThenStep
+    from .step.slot import SlotStep
+    from .step.switch import SwitchStep
+    from .step.while_loop import WhileStep
+    from .step.workflow import WorkflowStep
+
+    return {cls.type_key: cls() for cls in (
+        DoWhileStep, FanInStep, FanOutStep, GateStep, IfThenStep,
+        SlotStep, SwitchStep, WhileStep, WorkflowStep,
+    )}
 
 
 def _validate_steps(
@@ -441,6 +461,7 @@ def _validate_steps(
     input_defs: dict[str, Any] | None = None,
     inside_fan_out: bool = False,
     allow_missing_steps: bool = False,
+    structural_only: bool = False,
 ) -> None:
     """Recursively validate a list of steps.
 
@@ -449,7 +470,9 @@ def _validate_steps(
     threaded through nested control-flow steps so gate verdict bindings can be
     rejected anywhere inside a fan-out template.
     """
-    from . import STEP_REGISTRY
+    structural = _structural_step_validators()
+    if not structural_only:
+        from . import STEP_REGISTRY
 
     for step_config in steps:
         if not isinstance(step_config, dict):
@@ -490,17 +513,25 @@ def _validate_steps(
                 f"{type(step_type).__name__} ({step_type!r})."
             )
             continue
-        if step_type not in _get_valid_step_types() and not allow_missing_steps:
+        if not step_type.strip():
+            errors.append(f"Step {step_id!r}: 'type' must be a non-empty string.")
+            continue
+        if not structural_only and step_type not in _get_valid_step_types() and not allow_missing_steps:
             errors.append(
                 f"Step {step_id!r} has invalid type {step_type!r}."
             )
             continue
 
-        # Delegate to step-specific validation
-        step_impl = STEP_REGISTRY.get(step_type)
-        if step_impl:
-            step_errors = step_impl.validate(step_config)
-            errors.extend(step_errors)
+        fixed = structural.get(step_type)
+        structural_errors = fixed.validate(step_config) if fixed is not None else []
+        errors.extend(structural_errors)
+        if not structural_only:
+            step_impl = STEP_REGISTRY.get(step_type)
+            if step_impl is not None:
+                errors.extend(
+                    error for error in step_impl.validate(step_config)
+                    if error not in structural_errors
+                )
 
         if step_type == "slot" and inside_fan_out:
             errors.append(
@@ -617,6 +648,7 @@ def _validate_steps(
                     input_defs,
                     inside_fan_out=inside_fan_out,
                     allow_missing_steps=allow_missing_steps,
+                    structural_only=structural_only,
                 )
 
         # Validate switch cases
@@ -631,6 +663,7 @@ def _validate_steps(
                         input_defs,
                         inside_fan_out=inside_fan_out,
                         allow_missing_steps=allow_missing_steps,
+                        structural_only=structural_only,
                     )
 
         # Validate switch default
@@ -643,6 +676,7 @@ def _validate_steps(
                 input_defs,
                 inside_fan_out=inside_fan_out,
                 allow_missing_steps=allow_missing_steps,
+                structural_only=structural_only,
             )
 
         # Validate fan-out nested step (template — not added to seen_ids
@@ -657,6 +691,7 @@ def _validate_steps(
                 input_defs,
                 inside_fan_out=True,
                 allow_missing_steps=allow_missing_steps,
+                structural_only=structural_only,
             )
             errors.extend(fan_errors)
 
@@ -1165,6 +1200,87 @@ def _capture_source_selector(project_root):
     return selector, None
 
 
+@dataclass(frozen=True, slots=True)
+class _DiagnosticView:
+    """Detached reporting data, never an execution or filesystem capability."""
+
+    run_id: str
+    workflow_id: str
+    status: str
+    current_step_id: str | None
+    current_step_index: int
+    error: str | None
+    step_results: dict
+    execution: dict | None
+    exception_id: int
+    recorded_for_exception: bool
+
+
+def _diagnostic_data(value):
+    """Copy only plain data without invoking plugin copy/serialization hooks."""
+    if type(value) in (str, int, float, bool, type(None)):
+        return value
+    if type(value) in (list, tuple):
+        return [_diagnostic_data(item) for item in value]
+    if type(value) is dict:
+        return {_diagnostic_data(key): _diagnostic_data(item) for key, item in value.items()}
+    raise TypeError("Unsupported workflow diagnostic data")
+
+
+def _diagnostic_view(state, exc):
+    """Project under the state lock, without I/O or retaining the exception.
+
+    Reporting must not replace an escaping exception, even if its state cannot
+    be projected. In particular, never deepcopy RunState or reopen artifacts.
+    """
+    if state is None:
+        return None
+    try:
+        with state._lock:
+            return _DiagnosticView(
+                **_diagnostic_data({
+                    "run_id": state.run_id,
+                    "workflow_id": state.workflow_id,
+                    "status": state.status.value,
+                    "current_step_id": state.current_step_id,
+                    "current_step_index": state.current_step_index,
+                    "error": state.error,
+                    "step_results": state.step_results,
+                    "execution": state.execution,
+                }),
+                exception_id=id(exc),
+                recorded_for_exception=state._recorded_exception is exc,
+            )
+    except BaseException:
+        return None
+
+
+@dataclass(slots=True)
+class _DiagnosticCapture:
+    view: _DiagnosticView | None = None
+
+    def consume(self, exc):
+        view, self.view = self.view, None
+        return view if view is not None and view.exception_id == id(exc) else None
+
+
+_diagnostic_capture: ContextVar[_DiagnosticCapture | None] = ContextVar(
+    "workflow_diagnostic_capture", default=None
+)
+
+
+@contextmanager
+def _capture_diagnostics():
+    """One caller's single-use handoff, cleared even when its handler raises."""
+    capture = _DiagnosticCapture()
+    token = _diagnostic_capture.set(capture)
+    try:
+        yield capture
+    finally:
+        capture.view = None
+        _diagnostic_capture.reset(token)
+
+
 class WorkflowEngine:
     """Orchestrator that loads, validates, and executes workflow definitions."""
 
@@ -1178,6 +1294,15 @@ class WorkflowEngine:
         self._execution_state: ContextVar[RunState | None] = ContextVar(
             "workflow_execution_state", default=None
         )
+
+    @contextmanager
+    def _state_scope(self, state):
+        """Borrow invocation authority in this thread and restore its caller."""
+        token = self._execution_state.set(state)
+        try:
+            yield
+        finally:
+            self._execution_state.reset(token)
 
     def _execution_project_reader(self):
         reader = getattr(self, "_integration_reader", None)
@@ -1212,9 +1337,7 @@ class WorkflowEngine:
                     )
                 load_installed_integrations(reader.path, _reader=reader)
         except OSError as exc:
-            raise IntegrationInstallError(
-                f"Cannot load installed integrations: {exc}"
-            ) from exc
+            raise IntegrationInstallError(f"Cannot load installed integrations: {exc}") from exc
 
     def load_workflow(self, source: str | Path, *, _source=None) -> WorkflowDefinition:
         """Load a workflow from an installed ID or a local YAML path.
@@ -1343,110 +1466,121 @@ class WorkflowEngine:
         -------
         The final ``RunState`` after execution completes (or pauses).
         """
-        self._execution_state.set(None)
-        source_selector, selector_error = _capture_source_selector(self.project_root)
-        self._load_integrations()
-        dispatch_default_errors = _dispatch_default_errors(definition)
-        if dispatch_default_errors:
-            raise ValueError(" ".join(dispatch_default_errors))
+        capture = _diagnostic_capture.get()
+        diagnostic_token = _diagnostic_capture.set(None)
+        state = None
+        try:
+            with self._state_scope(None), ExitStack() as invocation:
+                source_selector, selector_error = _capture_source_selector(self.project_root)
+                self._load_integrations()
+                dispatch_default_errors = _dispatch_default_errors(definition)
+                if dispatch_default_errors:
+                    raise ValueError(" ".join(dispatch_default_errors))
 
-        from . import STEP_REGISTRY
+                from . import STEP_REGISTRY
 
-        effective_run_id = run_id
-        if effective_run_id is None:
-            env_run_id = os.environ.get("SPECKIT_WORKFLOW_RUN_ID", "").strip()
-            if env_run_id:
-                effective_run_id = env_run_id
+                effective_run_id = run_id
+                if effective_run_id is None:
+                    env_run_id = os.environ.get("SPECKIT_WORKFLOW_RUN_ID", "").strip()
+                    if env_run_id:
+                        effective_run_id = env_run_id
 
-        state = RunState(
-            run_id=effective_run_id,
-            workflow_id=definition.id,
-            project_root=self.project_root,
-            installed_workflow_id=installed_workflow_id,
-            installed_registry_root=(
-                str(installed_registry_root)
-                if installed_registry_root is not None
-                else None
-            ),
-        )
-        self._execution_state.set(state)
-        state._source_selector = source_selector
-        state._source_selector_error = selector_error
+                state = RunState(
+                    run_id=effective_run_id,
+                    workflow_id=definition.id,
+                    project_root=self.project_root,
+                    installed_workflow_id=installed_workflow_id,
+                    installed_registry_root=(
+                        str(installed_registry_root)
+                        if installed_registry_root is not None
+                        else None
+                    ),
+                )
+                invocation.enter_context(self._state_scope(state))
+                state._source_selector = source_selector
+                state._source_selector_error = selector_error
 
-        # Validate inputs before creating or replacing any run artifacts.
-        resolved_inputs = self._resolve_inputs(definition, inputs or {})
+                # Validate inputs before creating or replacing any run artifacts.
+                resolved_inputs = self._resolve_inputs(definition, inputs or {})
 
-        from ._execution import contains_isolation, new_execution
-        from .composition import RootLeases
-        from ._source_read import SourceDir
+                from ._execution import contains_isolation, new_execution
+                from .composition import RootLeases
+                from ._source_read import SourceDir
 
-        has_isolation = contains_isolation(definition.steps)
-        with ExitStack() as roots:
-            state._artifacts = roots.enter_context(RunArtifacts(
-                self.project_root, state.run_id, create=True,
-                bootstrap_project=not has_isolation,
-            ))
-            state._root_stack = roots
-            state._root_owners = roots.enter_context(RootLeases())
-            state._read_source = roots.enter_context(SourceDir.from_handle(
-                state._artifacts.project_handle, state._artifacts.project_path,
-            ))
-            if has_isolation:
-                self._retain_source(state)
-            # Persist the definition the run was started with. Storage contract
-            # (see RunState.definition_path): read by resume and by
-            # `specify workflow definition`; do not change location or content.
-            snapshot = yaml.safe_dump(definition.data, sort_keys=False, allow_unicode=True)
-            state._artifacts.write_snapshot(snapshot)
+                has_isolation = contains_isolation(definition.steps)
+                with ExitStack() as roots:
+                    state._artifacts = roots.enter_context(RunArtifacts(
+                        self.project_root, state.run_id, create=True,
+                        bootstrap_project=not has_isolation,
+                    ))
+                    state._root_stack = roots
+                    state._root_owners = roots.enter_context(RootLeases())
+                    state._read_source = roots.enter_context(SourceDir.from_handle(
+                        state._artifacts.project_handle, state._artifacts.project_path,
+                    ))
+                    if has_isolation:
+                        self._retain_source(state)
+                    # Persist the definition the run was started with. Storage contract
+                    # (see RunState.definition_path): read by resume and by
+                    # `specify workflow definition`; do not change location or content.
+                    snapshot = yaml.safe_dump(definition.data, sort_keys=False, allow_unicode=True)
+                    state._artifacts.write_snapshot(snapshot)
 
-            state.inputs = resolved_inputs
-            state._declared_inputs = (
-                set(definition.inputs) if isinstance(definition.inputs, dict) else set()
-            )
-            workflow_dir = workflow_dir_for(definition)
-            state.workflow_dir = workflow_dir
-            state.status = RunStatus.RUNNING
-            # Even an interruption before traversal must reject older readers
-            # that would otherwise run isolated calls in the source project.
-            if has_isolation:
-                state.execution = new_execution(definition.steps, 0, {})
-            state.save()
+                    state.inputs = resolved_inputs
+                    state._declared_inputs = (
+                        set(definition.inputs) if isinstance(definition.inputs, dict) else set()
+                    )
+                    workflow_dir = workflow_dir_for(definition)
+                    state.workflow_dir = workflow_dir
+                    state.status = RunStatus.RUNNING
+                    # Even an interruption before traversal must reject older readers
+                    # that would otherwise run isolated calls in the source project.
+                    if has_isolation:
+                        state.execution = new_execution(definition.steps, 0, {})
+                    state.save()
 
-            context = StepContext(
-                inputs=resolved_inputs,
-                default_integration=definition.default_integration,
-                default_model=definition.default_model,
-                default_options=definition.default_options,
-                project_root=str(self.project_root),
-                run_id=state.run_id,
-                workflow_dir=workflow_dir,
-                default_reasoning_effort=definition.default_reasoning_effort,
-                default_context_size=definition.default_context_size,
-            )
+                    context = StepContext(
+                        inputs=resolved_inputs,
+                        default_integration=definition.default_integration,
+                        default_model=definition.default_model,
+                        default_options=definition.default_options,
+                        project_root=str(self.project_root),
+                        run_id=state.run_id,
+                        workflow_dir=workflow_dir,
+                        default_reasoning_effort=definition.default_reasoning_effort,
+                        default_context_size=definition.default_context_size,
+                    )
 
-            # Execute steps
-            try:
-                self._execute_steps(definition.steps, context, state, STEP_REGISTRY)
-            except KeyboardInterrupt:
-                state.status = RunStatus.PAUSED
-                state.append_log({"event": "workflow_interrupted"})
-                state.save()
-                return state
-            except Exception as exc:
-                if state._checkpoint_failed:
-                    raise
-                state.status = RunStatus.FAILED
-                state.error = str(exc)
-                state._recorded_exception = exc
-                state.append_log({"event": "workflow_failed", "error": str(exc)})
-                state.save()
-                raise
+                    # Execute steps
+                    try:
+                        self._execute_steps(definition.steps, context, state, STEP_REGISTRY)
+                    except KeyboardInterrupt:
+                        state.status = RunStatus.PAUSED
+                        state.append_log({"event": "workflow_interrupted"})
+                        state.save()
+                        return state
+                    except Exception as exc:
+                        if state._checkpoint_failed:
+                            raise
+                        state.status = RunStatus.FAILED
+                        state.error = str(exc)
+                        state._recorded_exception = exc
+                        state.append_log({"event": "workflow_failed", "error": str(exc)})
+                        state.save()
+                        raise
 
-            if state.status == RunStatus.RUNNING:
-                state.status = RunStatus.COMPLETED
-            state.append_log({"event": "workflow_finished", "status": state.status.value})
-            state.save()
-            return state
+                    if state.status == RunStatus.RUNNING:
+                        state.status = RunStatus.COMPLETED
+                    state.append_log({"event": "workflow_finished", "status": state.status.value})
+                    state.save()
+                    return state
+        except BaseException as exc:
+            # Invocation resources and worker scopes have already unwound.
+            if capture is not None:
+                capture.view = _diagnostic_view(state, exc)
+            raise
+        finally:
+            _diagnostic_capture.reset(diagnostic_token)
 
     def resume(
         self,
@@ -1481,74 +1615,85 @@ class WorkflowEngine:
         from .composition import RootLeases
         from ._source_read import SourceDir
 
-        self._execution_state.set(None)
-        source_selector, selector_error = _capture_source_selector(self.project_root)
-        RunState._validate_run_id(run_id)
-        with RunArtifacts(self.project_root, run_id) as artifacts:
-            state = RunState.load(run_id, self.project_root, _artifacts=artifacts)
-            state._source_selector = source_selector
-            state._source_selector_error = selector_error
-            self._execution_state.set(state)
-            if state.status not in (RunStatus.PAUSED, RunStatus.FAILED):
-                msg = f"Cannot resume run {run_id!r} with status {state.status.value!r}."
-                raise ValueError(msg)
+        capture = _diagnostic_capture.get()
+        diagnostic_token = _diagnostic_capture.set(None)
+        state = None
+        try:
+            with self._state_scope(None), ExitStack() as invocation:
+                source_selector, selector_error = _capture_source_selector(self.project_root)
+                RunState._validate_run_id(run_id)
+                with RunArtifacts(self.project_root, run_id) as artifacts:
+                    state = RunState.load(run_id, self.project_root, _artifacts=artifacts)
+                    state._source_selector = source_selector
+                    state._source_selector_error = selector_error
+                    invocation.enter_context(self._state_scope(state))
+                    if state.status not in (RunStatus.PAUSED, RunStatus.FAILED):
+                        msg = f"Cannot resume run {run_id!r} with status {state.status.value!r}."
+                        raise ValueError(msg)
 
-            # Historical roots are checked before fallback resolution or imports.
-            # Refusal remains outside the resume failure handler and writes nothing.
-            with (
-                preflight_execution(state.execution)
-                if state.execution is not None else RootLeases()
-            ) as owners, ExitStack() as reads:
-                reserved = set()
-                for roots in owners.calls.values():
-                    for lease in roots.values():
-                        if id(lease.owner) not in reserved:
-                            reserved.add(id(lease.owner))
-                            reads.callback(lease.borrow().close)
-                state._root_owners = owners
-                state._root_stack = reads
-                state._read_source = reads.enter_context(SourceDir.from_handle(
-                    artifacts.project_handle, artifacts.project_path,
-                ))
-                if state.execution is not None and continuing_source_required(state.execution):
-                    self._retain_source(state)
+                    # Historical roots are checked before fallback resolution or imports.
+                    # Refusal remains outside the resume failure handler and writes nothing.
+                    with (
+                        preflight_execution(state.execution)
+                        if state.execution is not None else RootLeases()
+                    ) as owners, ExitStack() as reads:
+                        reserved = set()
+                        for roots in owners.calls.values():
+                            for lease in roots.values():
+                                if id(lease.owner) not in reserved:
+                                    reserved.add(id(lease.owner))
+                                    reads.callback(lease.borrow().close)
+                        state._root_owners = owners
+                        state._root_stack = reads
+                        state._read_source = reads.enter_context(SourceDir.from_handle(
+                            artifacts.project_handle, artifacts.project_path,
+                        ))
+                        if state.execution is not None and continuing_source_required(state.execution):
+                            self._retain_source(state)
 
-                try:
-                    definition = state.load_definition()
-                except FileNotFoundError:
-                    # Ordinary fallback preserves trusted root aliases, but every
-                    # project read still refers to the selected artifact project.
-                    definition = self.load_workflow(state.workflow_id, _source=state._read_source)
+                        try:
+                            definition = state.load_definition()
+                        except FileNotFoundError:
+                            # Ordinary fallback preserves trusted root aliases, but every
+                            # project read still refers to the selected artifact project.
+                            definition = self.load_workflow(state.workflow_id, _source=state._read_source)
 
-                if state.current_step_index >= len(definition.steps):
-                    msg = (
-                        "Invalid run state: 'current_step_index' "
-                        f"({state.current_step_index}) is out of range for "
-                        f"workflow {state.workflow_id!r} with {len(definition.steps)} "
-                        "step(s)."
-                    )
-                    raise ValueError(msg)
-                if state.execution is not None:
-                    validate_execution(
-                        state.execution, workflow_steps=definition.steps,
-                        current_step_index=state.current_step_index,
-                    )
-                required = (
-                    continuing_source_required(state.execution)
-                    if state.execution is not None
-                    else contains_isolation(definition.steps[state.current_step_index:])
-                )
-                if required:
-                    self._retain_source(state)
-                prepared = _PreparedResume(
-                    self, state, definition, source=getattr(state, "_source_reader", None),
-                    read_source=state._read_source,
-                )
-                try:
-                    yield prepared
-                finally:
-                    prepared._continuation_ready = False
-                    prepared.active = False
+                        if state.current_step_index >= len(definition.steps):
+                            msg = (
+                                "Invalid run state: 'current_step_index' "
+                                f"({state.current_step_index}) is out of range for "
+                                f"workflow {state.workflow_id!r} with {len(definition.steps)} "
+                                "step(s)."
+                            )
+                            raise ValueError(msg)
+                        if state.execution is not None:
+                            validate_execution(
+                                state.execution, workflow_steps=definition.steps,
+                                current_step_index=state.current_step_index,
+                            )
+                        required = (
+                            continuing_source_required(state.execution)
+                            if state.execution is not None
+                            else contains_isolation(definition.steps[state.current_step_index:])
+                        )
+                        if required:
+                            self._retain_source(state)
+                        prepared = _PreparedResume(
+                            self, state, definition, source=getattr(state, "_source_reader", None),
+                            read_source=state._read_source,
+                        )
+                        try:
+                            yield prepared
+                        finally:
+                            prepared._continuation_ready = False
+                            prepared.active = False
+        except BaseException as exc:
+            # Invocation resources and worker scopes have already unwound.
+            if capture is not None:
+                capture.view = _diagnostic_view(state, exc)
+            raise
+        finally:
+            _diagnostic_capture.reset(diagnostic_token)
 
     def _resume_prepared(
         self, prepared: _PreparedResume, inputs: dict[str, Any] | None = None

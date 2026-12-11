@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib.abc
 import importlib.machinery
@@ -65,7 +66,16 @@ _event_recovery_updates: ContextVar[list[_EventRecoveryUpdate] | None] = Context
 )
 
 _MODULE_PREFIX = "_speckit_installed_integration_"
-_loaded_identity: tuple[Any, ...] | None = None
+
+
+@dataclass(frozen=True)
+class _RegistrationCache:
+    identity: tuple[Any, ...]
+    witness: Any
+    registrations: dict[str, IntegrationBase]
+
+
+_loaded_cache: _RegistrationCache | None = None
 _loading: ContextVar[bool] = ContextVar("integration_loading", default=False)
 _registry_lock = threading.RLock()
 _module_sequence = itertools.count()
@@ -402,7 +412,13 @@ def _read_records_data(root: Path, *, _reader=None):
             return json.loads(
                 _reader.read_text(tuple(_RECORD.split("/")), encoding="utf-8")
             )
-        with FileHelper(root) as files:
+        try:
+            files = FileHelper(root)
+        except RuntimeError as exc:
+            raise IntegrationInstallError(
+                f"Cannot read installed integration packages: {exc}"
+            ) from exc
+        with files:
             data = json.loads(files.read_text(_RECORD, encoding="utf-8"))
     except FileNotFoundError:
         return {"schema_version": "1.0", "packages": {}}
@@ -751,13 +767,19 @@ def _refresh_configs() -> None:
 
 @registry_synchronized
 def unload_installed_integrations() -> None:
-    global _loaded_identity
+    _retire_cache()
     for key in tuple(INTEGRATION_REGISTRY):
         if type(INTEGRATION_REGISTRY[key]).__module__.startswith(_MODULE_PREFIX):
             del INTEGRATION_REGISTRY[key]
     _discard_unused_imports()
-    _loaded_identity = None
     _refresh_configs()
+
+
+def _retire_cache():
+    global _loaded_cache
+    retired, _loaded_cache = _loaded_cache, None
+    if retired is not None:
+        retired.witness.close()
 
 
 def _descriptor(
@@ -990,12 +1012,29 @@ def load_installed_integrations(project_root: Path, *, _reader=None) -> list[str
         return []
     if _reader is not None:
         return _load_selected_integrations(_reader.path, _reader=_reader)
+    from .._file_handles import _OwnedDirectory
+    from ..workflows._source_read import SourceDir
+
     root = Path(project_root).resolve()
-    return _load_selected_integrations(root)
+    with ExitStack() as acquisition:
+        try:
+            try:
+                acquisition.enter_context(FileHelper(root))
+            except FileNotFoundError:
+                # Ordinary bootstrap/dispatch historically permits an absent
+                # project. Do not retain an unwitnessed empty cache for it.
+                unload_installed_integrations()
+                return []
+            owner = acquisition.enter_context(_OwnedDirectory(root))
+            reader = acquisition.enter_context(SourceDir.from_handle(owner.handle, root))
+        except (OSError, RuntimeError) as exc:
+            unload_installed_integrations()
+            raise IntegrationInstallError(f"Cannot load installed integrations: {exc}") from exc
+        return _load_selected_integrations(root, _reader=reader)
 
 
 def _load_selected_integrations(root: Path, *, _reader=None):
-    global _loaded_identity
+    global _loaded_cache
     if _pending_root is not None:
         if root != _pending_root:
             raise IntegrationInstallError("Cannot change projects during integration installation")
@@ -1015,11 +1054,21 @@ def _load_selected_integrations(root: Path, *, _reader=None):
         package_readers = {}
         if _reader is not None:
             try:
-                base_reader = owned.enter_context(
-                    _reader.descend(tuple(_PACKAGES.split("/")))
-                )
+                base_reader = _reader.descend(tuple(_PACKAGES.split("/")))
             except FileNotFoundError:
                 base_reader = None
+            except OSError as exc:
+                if (
+                    not isinstance(exc, NotADirectoryError)
+                    and exc.errno != errno.ELOOP
+                    and getattr(exc, "winerror", None) != 4395
+                ):
+                    raise
+                raise IntegrationInstallError(
+                    f"Invalid installed integration packages directory: {exc}"
+                ) from exc
+            if base_reader is not None:
+                owned.enter_context(base_reader)
             children = base_reader.entries() if base_reader is not None else ()
         else:
             base = safe_project_path(root, _PACKAGES)
@@ -1032,9 +1081,9 @@ def _load_selected_integrations(root: Path, *, _reader=None):
                     f"Unregistered integration package: {name}"
                 )
         identity: list[Any] = [
-            str(root),
+            os.path.normcase(str(root)),
             excluded,
-            (_reader.identity, _reader._shared) if _reader is not None else None,
+            tuple(sorted(_reader.identity.items())),
         ]
         descriptors = {}
         grants = (
@@ -1050,9 +1099,19 @@ def _load_selected_integrations(root: Path, *, _reader=None):
             )
             package_reader = None
             if _reader is not None:
-                package_reader = owned.enter_context(
-                    _reader.descend((*_PACKAGES.split("/"), key))
-                )
+                try:
+                    package_reader = _reader.descend((*_PACKAGES.split("/"), key))
+                except OSError as exc:
+                    if (
+                        not isinstance(exc, (FileNotFoundError, NotADirectoryError))
+                        and exc.errno != errno.ELOOP
+                        and getattr(exc, "winerror", None) != 4395
+                    ):
+                        raise
+                    raise IntegrationInstallError(
+                        f"Integration '{key}' package is missing or not a directory: {exc}"
+                    ) from exc
+                owned.enter_context(package_reader)
                 package_readers[key] = package_reader
             kwargs = {"_reader": package_reader} if package_reader is not None else {}
             hashes = package_hashes(package, **kwargs)
@@ -1068,9 +1127,14 @@ def _load_selected_integrations(root: Path, *, _reader=None):
                     "from an install-enabled catalog to authorize it."
                 )
             descriptors[key] = _descriptor(package, key, info, **kwargs)
-            identity.append((key, tuple(sorted(hashes.items()))))
-        if tuple(identity) == _loaded_identity and all(
-            key in INTEGRATION_REGISTRY for key in selected
+            identity.append((
+                key, json.dumps(info, sort_keys=True), tuple(sorted(hashes.items())),
+                tuple(sorted(package_reader.identity.items())),
+            ))
+        if _loaded_cache is not None and tuple(identity) == _loaded_cache.identity and all(
+            INTEGRATION_REGISTRY.get(key) is _loaded_cache.registrations[key]
+            and _namespace(INTEGRATION_REGISTRY[key]) in _source_packages
+            for key in selected
         ):
             for key in selected:
                 _validate_output_paths(INTEGRATION_REGISTRY[key], root, _reader=_reader)
@@ -1095,7 +1159,10 @@ def _load_selected_integrations(root: Path, *, _reader=None):
                 INTEGRATION_REGISTRY[key].config["folder"].rstrip("/"),
                 _reader=_reader,
             )
-        _loaded_identity = tuple(identity)
+        _loaded_cache = _RegistrationCache(
+            tuple(identity), _reader.detach(),
+            {key: INTEGRATION_REGISTRY[key] for key in selected},
+        )
         _refresh_configs()
         if excluded is not None and excluded in records:
             binding = recovery_metadata(root, excluded, records[excluded])
@@ -1272,9 +1339,9 @@ def remove_package(root: Path, key: str) -> None:
 @contextmanager
 def prepared_adapter(root: Path, key: str, package: Path, record: dict[str, Any]):
     """Expose a trusted candidate only for its project's lifecycle transaction."""
-    global _pending_root, _loaded_identity
+    global _pending_root
     _read_trust_state(_trust_store(root))
-    _loaded_identity = None
+    _retire_cache()
     INTEGRATION_REGISTRY.pop(key, None)
     descriptor = _descriptor(package, key, record)
     integration = _import_package(package, descriptor, record["files"], root)

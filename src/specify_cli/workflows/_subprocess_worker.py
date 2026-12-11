@@ -99,6 +99,9 @@ def run(incoming, outgoing, verify_packages, *, handoff=None):
         source_reader = root_owners.enter_context(SourceDir.from_handle(handoff["source"], source))
         definition = WorkflowDefinition(yaml.safe_load(binding["definition"]))
         check_sequence(node["children"][0], definition.steps, shared=True)
+        errors = validate_workflow(definition, _structural_only=True)
+        if errors:
+            raise ProtocolError("Invalid frozen worker workflow: " + "; ".join(errors))
         load_custom_steps(source, **({"_source": source_reader} if source_reader is not None else {}))
         load_workflow_functions(source, **({"_source": source_reader} if source_reader is not None else {}))
         engine = WorkflowEngine(root)
@@ -106,9 +109,7 @@ def run(incoming, outgoing, verify_packages, *, handoff=None):
             SourceDir.from_handle(handoff["project"], root)
         )
         engine._load_integrations()
-        errors = validate_workflow(
-            definition, _allow_missing_steps=payload["continuing"]
-        )
+        errors = validate_workflow(definition) if not payload["continuing"] else []
         if errors:
             raise ProtocolError("Invalid frozen worker workflow: " + "; ".join(errors))
         verify_packages()

@@ -983,7 +983,11 @@ class Execution:
             from ..integrations.installer import _execution_project
 
             # fan-out threads establish their own execution authority explicitly.
-            with execution_scope(self), _execution_project(self.integration_reader):
+            with (
+                self.engine._state_scope(self.state),
+                execution_scope(self),
+                _execution_project(self.integration_reader),
+            ):
                 outcome = self.step(
                     config,
                     node,
@@ -1080,6 +1084,10 @@ class Execution:
                 # The node keeps its result so resume can retry after reinstalling.
                 error = unknown_step_error(kind)
                 return MissingImplementation(error)
+            if self.isolated:
+                errors = impl.validate(config)
+                if errors:
+                    return StepResult(StepStatus.FAILED, error="; ".join(errors))
             if self.isolated and kind == "gate":
                 from .composition import isolated_gate_error
 
@@ -1217,7 +1225,8 @@ class Execution:
     @contextmanager
     def _input_engine(self, node, metadata):
         if metadata is None:
-            yield self.engine
+            with self.engine._state_scope(self.state):
+                yield self.engine
             return
         from .engine import WorkflowEngine
         from ._source_read import SourceDir
@@ -1251,7 +1260,11 @@ class Execution:
                         from ._source_read import SourceDir
 
                         reader = reads.enter_context(SourceDir.from_lease(self.owners.calls[id(node)]["source"]))
-                    definition = resolve_target(self.source_root, target, ancestry, **({"_source": reader} if reader is not None else {}))
+                    definition = resolve_target(
+                        self.source_root, target, ancestry,
+                        **({"_structural_only": True} if metadata is not None else {}),
+                        **({"_source": reader} if reader is not None else {}),
+                    )
                     if self.source_reader is None and contains_isolation(definition.steps):
                         # The selected owned definition can reveal isolation.
                         # Enroll the original strict selector before freezing it;

@@ -16,6 +16,50 @@ from tests.specify_cli.workflows.helpers import force_gate_stdin as _force_gate_
 
 
 @pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize("failure", ["os", "integration"])
+def test_coder45_real_run_failure_capture(project_dir, monkeypatch, json_output, failure):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.integrations.installer import IntegrationInstallError
+    from specify_cli.workflows import STEP_REGISTRY
+    from specify_cli.workflows.engine import RunState, WorkflowEngine, _diagnostic_capture
+
+    fault = (OSError if failure == "os" else IntegrationInstallError)("actual step failure")
+    engines = []
+    execute = WorkflowEngine.execute
+
+    def observed(engine, *args, **kwargs):
+        engines.append(engine)
+        return execute(engine, *args, **kwargs)
+
+    def fail(self, config, context):
+        assert _diagnostic_capture.get() is None
+        raise fault
+
+    monkeypatch.setattr(WorkflowEngine, "execute", observed)
+    monkeypatch.setattr(type(STEP_REGISTRY["shell"]), "execute", fail)
+    monkeypatch.chdir(project_dir)
+    monkeypatch.setenv("SPECKIT_WORKFLOW_RUN_ID", "diagnostic-run")
+    workflow = project_dir / "diagnostic.yml"
+    workflow.write_text(yaml.safe_dump({
+        "workflow": {"id": "diagnostic", "name": "Diagnostic"},
+        "steps": [{"id": "fail", "type": "shell", "run": "echo unused"}],
+    }))
+    result = CliRunner().invoke(app, ["workflow", "run", str(workflow), *(["--json"] if json_output else [])])
+    assert result.exit_code == 1, result.output
+    if json_output:
+        payload = json.loads(result.stdout)
+        assert payload["run_id"] == "diagnostic-run" and payload["workflow_id"] == "diagnostic"
+        assert payload["status"] == "failed" and payload["current_step_id"] == "fail"
+        assert payload["error"] == "actual step failure" and result.stderr == ""
+    else:
+        assert "Workflow failed: actual step failure" in result.stdout
+    assert RunState.load("diagnostic-run", project_dir).error == "actual step failure"
+    assert len(engines) == 1 and engines[0]._execution_state.get() is None
+    assert _diagnostic_capture.get() is None
+
+
+@pytest.mark.parametrize("json_output", [False, True])
 @pytest.mark.parametrize(
     ("script", "variants", "integration", "exit_code", "notice_expected"),
     [

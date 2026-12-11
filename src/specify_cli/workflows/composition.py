@@ -172,7 +172,10 @@ def validate_outputs(outputs: Any) -> list[str]:
     return errors
 
 
-def resolve_target(project_root: Path, target: Any, ancestry: tuple[str, ...], *, _source=None):
+def resolve_target(
+    project_root: Path, target: Any, ancestry: tuple[str, ...], *,
+    _source=None, _structural_only=False,
+):
     from .catalog import WorkflowRegistry
     from .engine import _ID_PATTERN, validate_workflow
     from .overlay import WorkflowResolver
@@ -204,7 +207,7 @@ def resolve_target(project_root: Path, target: Any, ancestry: tuple[str, ...], *
             raise CallError(
                 f"Workflow {target!r} resolves to mismatched ID {definition.id!r}"
             )
-        errors = validate_workflow(definition)
+        errors = validate_workflow(definition, _structural_only=_structural_only)
         if errors:
             raise CallError(f"Invalid workflow {target!r}: {'; '.join(errors)}")
         return definition
