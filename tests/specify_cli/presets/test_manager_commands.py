@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from specify_cli.presets import PresetManager
+from tests.specify_cli.integrations._helpers import _integration_mode_cases
 from tests.specify_cli.presets._helpers import (
     PresetArtifactTestHelpers,
     install_self_test_preset,
@@ -3193,3 +3194,290 @@ class TestRemoveReconciliation:
         assert ".specify/extensions/fakeext/agents/control/commander.md" in content
         assert "Read agents/control" not in content
         assert "## Extra" in content
+
+
+class TestPlannedUnregisterAgentArtifacts(PresetArtifactTestHelpers):
+    """Direct contract tests for ``PresetManager.planned_unregister_agent_artifacts()``."""
+
+    @staticmethod
+    def _snapshot_project(project_dir: Path) -> dict[Path, tuple[bytes, int]]:
+        return {
+            path.relative_to(project_dir): (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in project_dir.rglob("*")
+            if path.is_file()
+        }
+
+    def _assert_plan_matches_cleanup(
+        self,
+        manager: PresetManager,
+        project_dir: Path,
+        agent_name: str,
+        expected_removed: set[Path],
+    ) -> None:
+        before = self._snapshot_project(project_dir)
+
+        planned = manager.planned_unregister_agent_artifacts(agent_name)
+
+        assert self._snapshot_project(project_dir) == before, (
+            "planned_unregister_agent_artifacts() must not modify any project file or registry"
+        )
+        planned_rel = {path.relative_to(project_dir) for path in planned}
+
+        manager.unregister_agent_artifacts(agent_name)
+
+        after_files = {
+            path.relative_to(project_dir)
+            for path in project_dir.rglob("*")
+            if path.is_file()
+        }
+        removed = set(before) - after_files
+        assert planned_rel == removed
+        assert removed == expected_removed
+
+    def test_plan_matches_cleanup_native_skills_agent(self, project_dir, temp_dir):
+        """Native /SKILL.md agent: planned paths equal the SKILL.md files cleanup unlinks."""
+        self._write_init_options(project_dir, ai="codex", ai_skills=True)
+        (project_dir / ".agents" / "skills").mkdir(parents=True)
+        preset_dir = self._create_multi_command_preset(
+            temp_dir, "plan-native-preset", ["speckit.specify", "speckit.plan"]
+        )
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(preset_dir, "0.1.5")
+
+        self._assert_plan_matches_cleanup(
+            manager,
+            project_dir,
+            "codex",
+            {
+                Path(".agents/skills/speckit-specify/SKILL.md"),
+                Path(".agents/skills/speckit-plan/SKILL.md"),
+            },
+        )
+
+    def test_plan_matches_cleanup_shared_native_skills_directory(
+        self, project_dir, temp_dir
+    ):
+        """Shared native skills dir: names kept by another agent are excluded from plan and cleanup."""
+        self._write_init_options(project_dir, ai="codex", ai_skills=True)
+        (project_dir / ".agents" / "skills").mkdir(parents=True)
+        preset_dir = self._create_multi_command_preset(
+            temp_dir, "plan-shared-native-preset", ["speckit.specify", "speckit.plan"]
+        )
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(preset_dir, "0.1.5")
+
+        # Simulate agy also owning speckit.plan in the shared .agents/skills dir.
+        metadata = manager.registry.get("plan-shared-native-preset")
+        registered_commands = dict(metadata["registered_commands"])
+        registered_commands["agy"] = ["speckit.plan"]
+        manager.registry.update(
+            "plan-shared-native-preset", {"registered_commands": registered_commands}
+        )
+
+        self._assert_plan_matches_cleanup(
+            manager,
+            project_dir,
+            "codex",
+            {Path(".agents/skills/speckit-specify/SKILL.md")},
+        )
+        assert (project_dir / ".agents/skills/speckit-plan/SKILL.md").is_file()
+
+    def test_plan_matches_cleanup_legacy_flat_list_registered_skills(
+        self, project_dir, temp_dir
+    ):
+        """Legacy flat-list registered_skills: plan infers ownership without migrating disk."""
+        self._write_init_options(project_dir, ai="copilot", ai_skills=True)
+        copilot_skills_dir = project_dir / ".github" / "skills"
+        claude_skills_dir = project_dir / ".claude" / "skills"
+        self._create_skill(copilot_skills_dir, "speckit-specify")
+        self._create_skill(claude_skills_dir, "speckit-specify")
+        preset_dir = self._create_command_preset(
+            temp_dir,
+            "plan-legacy-list-preset",
+            "speckit.specify",
+            "Legacy list plan test",
+            "preset body",
+        )
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(preset_dir, "0.1.5")
+
+        claude_skill = claude_skills_dir / "speckit-specify" / "SKILL.md"
+        claude_skill.write_text(
+            "---\nname: speckit-specify\nmetadata:\n"
+            "  source: preset:plan-legacy-list-preset\n---\n\npreset body\n",
+            encoding="utf-8",
+        )
+        manager.registry.update(
+            "plan-legacy-list-preset", {"registered_skills": ["speckit-specify"]}
+        )
+
+        self._assert_plan_matches_cleanup(
+            manager,
+            project_dir,
+            "copilot",
+            {Path(".github/skills/speckit-specify/SKILL.md")},
+        )
+        assert claude_skill.is_file()
+
+    def test_plan_matches_cleanup_excludes_user_replaced_skill(
+        self, project_dir, temp_dir
+    ):
+        """User-replaced preset skill without metadata.source is excluded from plan and kept."""
+        self._write_init_options(project_dir, ai="copilot", ai_skills=True)
+        skills_dir = project_dir / ".github" / "skills"
+        self._create_skill(skills_dir, "speckit-specify")
+        self._create_skill(skills_dir, "speckit-plan")
+        preset_dir = self._create_multi_command_preset(
+            temp_dir, "plan-replaced-preset", ["speckit.specify", "speckit.plan"]
+        )
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(preset_dir, "0.1.5")
+
+        replaced_skill = skills_dir / "speckit-plan" / "SKILL.md"
+        personal_text = "# Personal planning skill\nDo not remove.\n"
+        replaced_skill.write_text(personal_text, encoding="utf-8")
+
+        self._assert_plan_matches_cleanup(
+            manager,
+            project_dir,
+            "copilot",
+            {Path(".github/skills/speckit-specify/SKILL.md")},
+        )
+        assert replaced_skill.read_text(encoding="utf-8") == personal_text
+
+    def test_plan_matches_cleanup_copilot_commands_and_prompts(
+        self, project_dir, temp_dir
+    ):
+        """Copilot commands mode: planned paths include both .agent.md and .prompt.md companions."""
+        self._write_init_options(project_dir, ai="copilot", ai_skills=False)
+        (project_dir / ".github" / "agents").mkdir(parents=True)
+        preset_dir = self._create_multi_command_preset(
+            temp_dir, "plan-copilot-cmds-preset", ["speckit.specify", "speckit.plan"]
+        )
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(preset_dir, "0.1.5")
+
+        self._assert_plan_matches_cleanup(
+            manager,
+            project_dir,
+            "copilot",
+            {
+                Path(".github/agents/speckit.specify.agent.md"),
+                Path(".github/prompts/speckit.specify.prompt.md"),
+                Path(".github/agents/speckit.plan.agent.md"),
+                Path(".github/prompts/speckit.plan.prompt.md"),
+            },
+        )
+
+
+class TestPlannedRegisterAgentOutputs(PresetArtifactTestHelpers):
+    """Contract tests for ``PresetManager.planned_register_agent_outputs()``."""
+
+    @pytest.mark.parametrize("declared", ["manifest", "frontmatter", "replace"])
+    def test_plan_covers_composed_command_files(self, tmp_path, monkeypatch, declared):
+        """Composition rewrites .composed/<command>.md in place; the plan lists it only for a composed command."""
+        from specify_cli.presets import _manager_commands
+        from tests.specify_cli.integrations._helpers import _init_project
+
+        project = _init_project(tmp_path, "codex")
+        preset_dir = self._create_command_preset(
+            tmp_path, "compose-preset", "speckit.plan", "Plan", "{CORE_TEMPLATE}\n\nTeam notes"
+        )
+        if declared == "manifest":
+            manifest = yaml.safe_load((preset_dir / "preset.yml").read_text())
+            manifest["provides"]["templates"][0]["strategy"] = "wrap"
+            (preset_dir / "preset.yml").write_text(yaml.dump(manifest))
+        elif declared == "frontmatter":
+            (preset_dir / "commands" / "speckit.plan.md").write_text(
+                "---\ndescription: Plan\nstrategy: wrap\n---\n\n{CORE_TEMPLATE}\n\nTeam notes\n"
+            )
+        manager = PresetManager(project)
+        manager.install_from_directory(preset_dir, "0.1.5")
+        written = []
+        write_text = _manager_commands._write_text
+
+        def record(path, *args, **kwargs):
+            written.append(Path(path))
+            return write_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(_manager_commands, "_write_text", record)
+        planned = set(manager.planned_register_agent_outputs("codex", skills_mode=False))
+
+        manager.register_enabled_presets_for_agent("codex")
+
+        composed = manager.presets_dir / "compose-preset" / ".composed" / "speckit.plan.md"
+        planned_composed = {path for path in planned if ".composed" in path.parts}
+        assert set(written) <= planned
+        if declared == "replace":
+            assert composed not in written
+            assert not planned_composed
+        else:
+            assert composed in written
+            assert planned_composed == {composed}
+
+    @pytest.mark.parametrize(("key", "options"), _integration_mode_cases())
+    def test_plan_covers_every_file_registration_writes(
+        self, tmp_path, monkeypatch, key, options
+    ):
+        """Every file registration writes is planned; no planned path hits a file spec-kit didn't write."""
+        import json
+
+        from specify_cli.integrations import get_integration
+        from tests.specify_cli.integrations._helpers import _init_project
+
+        home = tmp_path / "home"
+        monkeypatch.setattr(Path, "home", lambda: home)
+        project = _init_project(tmp_path, key, options)
+        state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+        parsed = state.get("integration_settings", {}).get(key, {}).get("parsed_options")
+        manifest_files = set(
+            json.loads(
+                (project / f".specify/integrations/{key}.manifest.json").read_text(encoding="utf-8")
+            )["files"]
+        )
+
+        def outputs():
+            return {
+                path: path.read_bytes()
+                for path in tmp_path.rglob("*")
+                if path.is_file() and not path.is_relative_to(project / ".specify")
+            }
+
+        manager = PresetManager(project)
+        skills_mode = get_integration(key).is_skills_mode(parsed, project)
+        agent_config = manager._command_registrar().AGENT_CONFIGS.get(key) or {}
+        legacy_skill = None
+        if key != "generic" and (skills_mode or agent_config.get("extension") == "/SKILL.md"):
+            # A legacy dotted skill directory, which _register_skills() rewrites too.
+            legacy_skill = manager._resolve_agent_skills_dir(key) / "speckit.specify" / "SKILL.md"
+            legacy_skill.parent.mkdir(parents=True, exist_ok=True)
+        before = outputs()
+        preset_dir = self._create_multi_command_preset_with_aliases(
+            tmp_path, "plan-register-preset",
+            [
+                ("speckit.specify", []),
+                ("speckit.team-review", ["speckit.team-check"]),
+                ("speckit.myext.run", ["speckit.myext.go"]),
+            ],
+        )
+        before = {path: data for path, data in before.items() if not path.is_relative_to(preset_dir)}
+        manager.install_from_directory(preset_dir, "0.1.5")
+        after = {path: data for path, data in outputs().items() if not path.is_relative_to(preset_dir)}
+
+        planned = set(manager.planned_register_agent_outputs(key, skills_mode=skills_mode))
+        assert {
+            path: data for path, data in outputs().items() if not path.is_relative_to(preset_dir)
+        } == after, "planning must not change any file"
+        written = {path for path, data in after.items() if before.get(path) != data}
+        # generic has no preset delivery; Hermes writes under the home directory.
+        assert written or key == "generic"
+        assert legacy_skill is None or legacy_skill in written
+        assert written <= planned
+        existing = {
+            path for path in planned if path.is_file() and path.is_relative_to(project)
+        }
+        assert {
+            path for path in existing
+            if path not in written
+            and path.relative_to(project).as_posix() not in manifest_files
+        } == set()

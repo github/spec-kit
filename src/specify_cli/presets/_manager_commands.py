@@ -16,7 +16,7 @@ from .._init_options import (
 )
 from ..extensions import ExtensionRegistry
 from ..integrations._file_changes import write_text as _write_text
-from ._manifest import PresetManifest
+from ._manifest import PresetManifest, PresetSectionValidationError
 from ._resolver import PresetResolver
 
 
@@ -671,6 +671,259 @@ class _PresetCommandMethods:
                 pack_id, {"registered_skills": merged_skills}
             )
 
+    def _plan_pack_agent_cleanup(
+        self,
+        registrar: "CommandRegistrar",
+        agent_name: str,
+        agent_config: Dict[str, Any],
+        pack_id: str,
+        metadata: Dict[str, Any],
+    ) -> tuple[list[str], list[str], Dict[str, Any]]:
+        """Decide command removals, skill deletions, and registry updates for one preset.
+
+        Side-effect-free: reads metadata and probes legacy on-disk provenance
+        without deleting files or mutating the registry.
+        """
+        updates: Dict[str, Any] = {}
+
+        raw_skills = metadata.get("registered_skills", [])
+        if isinstance(raw_skills, list) and raw_skills:
+            # Legacy flat-list value predating per-agent provenance:
+            # infer real ownership from on-disk markers before removing
+            # anything, so only agent_name's actual share is unregistered
+            # and the rest migrates to per-agent form instead of either
+            # guessing every name belongs to agent_name or blindly
+            # leaving other agents' shares unrecoverable (#2948).
+            registered_skills_all = self._infer_legacy_skill_provenance(
+                [n for n in raw_skills if isinstance(n, str)],
+                pack_id,
+                fallback_agent=agent_name,
+            )
+            skills_migrated = True
+        elif isinstance(raw_skills, dict):
+            registered_skills_all = copy.deepcopy(raw_skills)
+            skills_migrated = False
+        else:
+            registered_skills_all = {}
+            skills_migrated = False
+
+        registered_commands = metadata.get("registered_commands", {})
+        if not isinstance(registered_commands, dict):
+            registered_commands = {}
+
+        agent_command_names = [
+            n for n in registered_commands.get(agent_name, []) if isinstance(n, str)
+        ]
+
+        # Native SKILL.md agents (claude/codex/agy/…) materialize their
+        # preset override in _register_commands(), tracked under
+        # registered_commands, not registered_skills — see
+        # _register_skills()'s own docstring ("Native skill agents …
+        # materialize brand-new preset skills in _register_commands()").
+        # A legacy flat-list registered_skills value predating that
+        # split can still attribute the very same on-disk file to this
+        # agent via provenance inference; unregistering through both
+        # paths would double-process the identical directory (delete
+        # via the commands path, then no-op "restore" via the skills
+        # path since the directory is already gone). Mirror remove()'s
+        # own coordination: whenever this agent's artifact is already
+        # handled via registered_commands, never additionally treat it
+        # as a registered_skills entry for the same agent.
+        native_skills_entry_removed = False
+        if agent_command_names and agent_config.get("extension") == "/SKILL.md":
+            native_skills_entry_removed = agent_name in registered_skills_all
+            registered_skills_all.pop(agent_name, None)
+
+        command_names_to_unregister: list[str] = []
+        if agent_command_names:
+            command_names_to_unregister = agent_command_names
+            if agent_config.get("extension") == "/SKILL.md":
+                agent_output = registrar._resolve_agent_dir(
+                    agent_name, agent_config, self.project_root
+                )
+                shared_names: set[str] = set()
+                for other_agent, other_names in registered_commands.items():
+                    if (
+                        other_agent == agent_name
+                        or not isinstance(other_names, list)
+                    ):
+                        continue
+                    other_config = registrar.AGENT_CONFIGS.get(other_agent)
+                    if (
+                        not other_config
+                        or other_config.get("extension") != "/SKILL.md"
+                    ):
+                        continue
+                    other_output = registrar._resolve_agent_dir(
+                        other_agent, other_config, self.project_root
+                    )
+                    if other_output == agent_output:
+                        shared_names.update(
+                            name
+                            for name in other_names
+                            if isinstance(name, str)
+                        )
+                command_names_to_unregister = [
+                    name
+                    for name in agent_command_names
+                    if name not in shared_names
+                ]
+            new_registered_commands = copy.deepcopy(registered_commands)
+            new_registered_commands.pop(agent_name, None)
+            updates["registered_commands"] = new_registered_commands
+
+        agent_skill_names = registered_skills_all.get(agent_name) or []
+        if (
+            agent_skill_names
+            or skills_migrated
+            or native_skills_entry_removed
+        ):
+            remaining = {
+                other_agent: names
+                for other_agent, names in registered_skills_all.items()
+                if other_agent != agent_name
+            }
+            updates["registered_skills"] = remaining
+
+        return command_names_to_unregister, agent_skill_names, updates
+
+    def planned_unregister_agent_artifacts(self, agent_name: str) -> list[Path]:
+        """Return the exact file paths ``unregister_agent_artifacts()`` will unlink.
+
+        Side-effect-free: performs no file removals or registry updates.
+        """
+        if not agent_name:
+            return []
+
+        packs = self.registry.list()
+        if not packs:
+            return []
+
+        try:
+            registrar = self._command_registrar()
+            agent_config = registrar.AGENT_CONFIGS.get(agent_name)
+        except ImportError:
+            registrar = None
+            agent_config = None
+        if agent_config is None or registrar is None:
+            return []
+
+        planned: list[Path] = []
+        for pack_id, metadata in packs.items():
+            command_names, skill_names, _updates = self._plan_pack_agent_cleanup(
+                registrar, agent_name, agent_config, pack_id, metadata
+            )
+            if command_names:
+                planned.extend(
+                    path
+                    for path, _target_dir in registrar._iter_unregister_targets(
+                        {agent_name: command_names}, self.project_root
+                    )
+                )
+            if skill_names:
+                planned.extend(
+                    skill_file
+                    for skill_file, _root in self._planned_agent_preset_skill_deletions(
+                        agent_name, skill_names, pack_id, registrar=registrar
+                    )
+                )
+        return planned
+
+    def planned_register_agent_outputs(
+        self, agent_name: str, *, skills_mode: bool
+    ) -> list[Path]:
+        """Return the paths ``register_enabled_presets_for_agent()`` may write.
+
+        ``integration switch`` calls this before teardown, while
+        ``agent_name`` is not the active integration yet, so the caller
+        passes its skills mode. Covers every enabled preset's commands
+        (core overrides and custom commands) with the registrar's naming:
+        ``_register_commands()`` writes each command and its aliases (plus
+        Copilot prompts), and ``_register_skills()`` writes the modern and
+        any existing legacy ``speckit.<command>`` skill directory (no
+        aliases). It also lists, for any agent, the ``.composed/<command>.md``
+        files that composition rewrites in place for a command whose top
+        layer composes. Side-effect-free.
+        """
+        if not agent_name:
+            return []
+
+        resolver = PresetResolver(self.project_root)
+        commands: list[Dict[str, Any]] = []
+        declaring_pack: Dict[str, Path] = {}
+        for pack_id, _metadata in self.registry.list_by_priority():
+            pack_dir = self.presets_dir / pack_id
+            manifest = resolver._get_manifest(pack_dir)
+            if manifest is None:
+                continue
+            pack_commands = [
+                template
+                for template in manifest.templates
+                if template.get("type") == "command"
+                and isinstance(template.get("name"), str)
+            ]
+            commands.extend(pack_commands)
+            for template in pack_commands:
+                declaring_pack.setdefault(template["name"], pack_dir)
+        if not commands:
+            return []
+        names = list(dict.fromkeys(command["name"] for command in commands))
+
+        # Both writers compose a command only when the top layer of its stack
+        # has a composing strategy, from preset.yml or the command file's
+        # frontmatter. _register_commands() writes to that layer's pack, and
+        # _reconcile_composed_commands() to the first pack that declares the
+        # command (its shared .composed fallback is for undeclared commands,
+        # which re-registration doesn't reconcile).
+        composed: list[Path] = []
+        for name in names:
+            try:
+                layers = resolver.collect_all_layers(name, "command")
+            except PresetSectionValidationError:
+                # Registration fails on this command before writing it.
+                continue
+            if not layers or layers[0]["strategy"] == "replace":
+                continue
+            composed_name = Path(".composed") / f"{name}.md"
+            composed.append(self.presets_dir / layers[0]["preset_id"] / composed_name)
+            composed.append(declaring_pack[name] / composed_name)
+
+        try:
+            registrar = self._command_registrar()
+        except ImportError:
+            return composed
+        agent_config = registrar.AGENT_CONFIGS.get(agent_name)
+        if agent_config is None:
+            return composed
+
+        def skill_files(skills_dir: Path) -> list[Path]:
+            # Legacy directories are rewritten only when present; a path
+            # with no file there never matches a tracked file.
+            return [
+                skills_dir / skill_name / "SKILL.md"
+                for name in names
+                for skill_name in dict.fromkeys(self._skill_names_for_command(name))
+            ]
+
+        if skills_mode and agent_config["extension"] != "/SKILL.md":
+            return composed + skill_files(self._resolve_agent_skills_dir(agent_name))
+        planned = composed + registrar.planned_command_outputs(
+            agent_name, commands, self.project_root
+        )
+        if agent_config["extension"] == "/SKILL.md":
+            # setup() creates the canonical directory before registration
+            # runs, so registration never falls back to a legacy_dir there.
+            planned.extend(
+                skill_files(
+                    registrar._resolve_agent_dir(
+                        agent_name,
+                        {**agent_config, "legacy_dir": None},
+                        self.project_root,
+                    )
+                )
+            )
+        return planned
+
     def unregister_agent_artifacts(self, agent_name: str) -> None:
         """Remove ``agent_name``'s tracked preset command/skill artifacts.
 
@@ -691,6 +944,10 @@ class _PresetCommandMethods:
         if not agent_name:
             return
 
+        packs = self.registry.list()
+        if not packs:
+            return
+
         try:
             registrar = self._command_registrar()
             agent_config = registrar.AGENT_CONFIGS.get(agent_name)
@@ -700,115 +957,14 @@ class _PresetCommandMethods:
         if agent_config is None or registrar is None:
             return
 
-        for pack_id, metadata in list(self.registry.list().items()):
-            updates: Dict[str, Any] = {}
-
-            raw_skills = metadata.get("registered_skills", [])
-            if isinstance(raw_skills, list) and raw_skills:
-                # Legacy flat-list value predating per-agent provenance:
-                # infer real ownership from on-disk markers before removing
-                # anything, so only agent_name's actual share is unregistered
-                # and the rest migrates to per-agent form instead of either
-                # guessing every name belongs to agent_name or blindly
-                # leaving other agents' shares unrecoverable (#2948).
-                registered_skills_all = self._infer_legacy_skill_provenance(
-                    [n for n in raw_skills if isinstance(n, str)],
-                    pack_id,
-                    fallback_agent=agent_name,
-                )
-                skills_migrated = True
-            elif isinstance(raw_skills, dict):
-                registered_skills_all = copy.deepcopy(raw_skills)
-                skills_migrated = False
-            else:
-                registered_skills_all = {}
-                skills_migrated = False
-
-            registered_commands = metadata.get("registered_commands", {})
-            if not isinstance(registered_commands, dict):
-                registered_commands = {}
-
-            agent_command_names = [
-                n for n in registered_commands.get(agent_name, []) if isinstance(n, str)
-            ]
-
-            # Native SKILL.md agents (claude/codex/agy/…) materialize their
-            # preset override in _register_commands(), tracked under
-            # registered_commands, not registered_skills — see
-            # _register_skills()'s own docstring ("Native skill agents …
-            # materialize brand-new preset skills in _register_commands()").
-            # A legacy flat-list registered_skills value predating that
-            # split can still attribute the very same on-disk file to this
-            # agent via provenance inference; unregistering through both
-            # paths would double-process the identical directory (delete
-            # via the commands path, then no-op "restore" via the skills
-            # path since the directory is already gone). Mirror remove()'s
-            # own coordination: whenever this agent's artifact is already
-            # handled via registered_commands, never additionally treat it
-            # as a registered_skills entry for the same agent.
-            native_skills_entry_removed = False
-            if agent_command_names and agent_config.get("extension") == "/SKILL.md":
-                native_skills_entry_removed = agent_name in registered_skills_all
-                registered_skills_all.pop(agent_name, None)
-
-            if agent_command_names:
-                command_names_to_unregister = agent_command_names
-                if agent_config.get("extension") == "/SKILL.md":
-                    agent_output = registrar._resolve_agent_dir(
-                        agent_name, agent_config, self.project_root
-                    )
-                    shared_names: set[str] = set()
-                    for other_agent, other_names in registered_commands.items():
-                        if (
-                            other_agent == agent_name
-                            or not isinstance(other_names, list)
-                        ):
-                            continue
-                        other_config = registrar.AGENT_CONFIGS.get(other_agent)
-                        if (
-                            not other_config
-                            or other_config.get("extension") != "/SKILL.md"
-                        ):
-                            continue
-                        other_output = registrar._resolve_agent_dir(
-                            other_agent, other_config, self.project_root
-                        )
-                        if other_output == agent_output:
-                            shared_names.update(
-                                name
-                                for name in other_names
-                                if isinstance(name, str)
-                            )
-                    command_names_to_unregister = [
-                        name
-                        for name in agent_command_names
-                        if name not in shared_names
-                    ]
-                if command_names_to_unregister:
-                    self._unregister_commands(
-                        {agent_name: command_names_to_unregister}
-                    )
-                new_registered_commands = copy.deepcopy(registered_commands)
-                new_registered_commands.pop(agent_name, None)
-                updates["registered_commands"] = new_registered_commands
-
-            agent_skill_names = registered_skills_all.get(agent_name) or []
-            if (
-                agent_skill_names
-                or skills_migrated
-                or native_skills_entry_removed
-            ):
-                if agent_skill_names:
-                    self._delete_agent_preset_skills(
-                        agent_name, agent_skill_names, pack_id
-                    )
-                remaining = {
-                    other_agent: names
-                    for other_agent, names in registered_skills_all.items()
-                    if other_agent != agent_name
-                }
-                updates["registered_skills"] = remaining
-
+        for pack_id, metadata in list(packs.items()):
+            command_names, skill_names, updates = self._plan_pack_agent_cleanup(
+                registrar, agent_name, agent_config, pack_id, metadata
+            )
+            if command_names:
+                self._unregister_commands({agent_name: command_names})
+            if skill_names:
+                self._delete_agent_preset_skills(agent_name, skill_names, pack_id)
             if updates:
                 self.registry.update(pack_id, updates)
 
