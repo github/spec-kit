@@ -1412,6 +1412,8 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         for preserved in (
             'bash ".specify/extensions/git/scripts"/speckit.git.commit.sh',
             "bash '.specify/extensions/git/scripts'/speckit.git.commit.sh",
+            'bash ".specify/extensions/git/scripts/"speckit.git.commit.sh',
+            "bash '.specify/extensions/git/scripts/'speckit.git.commit.sh",
             'bash "my speckit.dir"/speckit.git.commit.sh',
             "bash 'my speckit.dir'/speckit.git.commit.sh",
             'bash "$REPO_ROOT"/speckit.git.commit.sh',
@@ -1439,10 +1441,14 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         text = self._register_junie_command(
             tmp_path,
             "git",
-            'Run "/speckit.plan" then bash ".specify/extensions/git/scripts"/speckit.git.commit.sh.\n',
+            'Run "/speckit.plan" then bash ".specify/extensions/git/scripts"/speckit.git.commit.sh '
+            'and bash ".specify/extensions/git/scripts/"speckit.git.commit.sh '
+            "and bash '.specify/extensions/git/scripts/'speckit.git.commit.sh.\n",
         )
         assert 'Run "/speckit-plan"' in text
         assert 'bash ".specify/extensions/git/scripts"/speckit.git.commit.sh' in text
+        assert 'bash ".specify/extensions/git/scripts/"speckit.git.commit.sh' in text
+        assert "bash '.specify/extensions/git/scripts/'speckit.git.commit.sh" in text
         assert "speckit-git-commit-sh" not in text
 
     def test_junie_hook_instruction_injection(self):

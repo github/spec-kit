@@ -496,18 +496,29 @@ def _hyphenate_line(
                         no_single_before = limit
                 else:
                     is_non_empty = q_end > i + 1 and not line[i + 1 : q_end].isspace()
+                    ends_with_dir_sep = (
+                        is_non_empty
+                        and q_end > i + 2
+                        and line[q_end - 1] in "/\\"
+                        and q_end + 1 < n
+                        and (
+                            _is_segment_char(line[q_end + 1])
+                            or line[q_end + 1] in "\"'([\\"
+                        )
+                    )
                     if is_non_empty and (
                         (q_end + 1 < n and line[q_end + 1] in "/\\")
+                        or ends_with_dir_sep
                         or (
                             last_sep == i - 1
                             and last_sep_is_dir
                             and line[i + 1] not in "/\\"
                         )
                     ):
-                        last_sep = -1
-                        last_sep_is_dir = False
-                        last_sep_explicit = False
-                        since_sep_valid = False
+                        last_sep = q_end if ends_with_dir_sep else -1
+                        last_sep_is_dir = ends_with_dir_sep
+                        last_sep_explicit = ends_with_dir_sep
+                        since_sep_valid = ends_with_dir_sep
                         since_sep_len = 0
                         between_starts_speckit = False
                         last_closed_bracket_end = -1
@@ -650,7 +661,7 @@ def _hyphenate_line(
             last_closed_escaped_space_end = seg_end - 1 if seg_ended_escaped_space else -1
             last_closed_quote_end = -1
 
-            preceded_by_dir = seg_start >= 1 and line[seg_start - 1] in "/\\" and last_sep_is_dir
+            preceded_by_dir = seg_start >= 1 and last_sep == seg_start - 1 and last_sep_is_dir
             followed_by_dir = False
             if seg_end < n and line[seg_end] in "/\\":
                 end_ch = line[seg_end - 1]
