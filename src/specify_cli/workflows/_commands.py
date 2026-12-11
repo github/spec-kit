@@ -18,6 +18,9 @@ import typer
 import yaml
 from rich.markup import escape as _escape_markup
 
+from .._assets import get_speckit_version
+from .._catalog_compatibility import catalog_release_metadata, matches_legacy_catalog_cap
+from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
 from .._console import console, err_console
 from .._download_security import (
     archive_format_from_content_type,
@@ -824,12 +827,20 @@ def _install_workflow_package(
             f"version ({_escape_markup(expected_version)})."
         )
         raise typer.Exit(1)
-    if expected_requires is not None and definition.requires != expected_requires:
+    if (
+        expected_requires is not None
+        and definition.requires != expected_requires
+        and not matches_legacy_catalog_cap(expected_requires, definition.requires, get_speckit_version())
+    ):
         console.print(
             "[red]Error:[/red] Downloaded workflow requirements do not match "
             "the selected catalog release."
         )
         raise typer.Exit(1)
+    if catalog_info is not None:
+        render_compatibility_warnings(catalog_warnings(
+            catalog_info, definition.requires.get("speckit_version", ""),
+        ))
 
     dest_dir = _safe_workflow_id_dir(workflows_dir, definition.id)
     staged_dir = Path(
@@ -905,6 +916,7 @@ def _install_workflow_package(
                     {
                         "source": "catalog",
                         "catalog_name": catalog_info.get("_catalog_name", ""),
+                        **catalog_release_metadata(catalog_info),
                         "url": catalog_info.get("url", ""),
                     }
                 )
@@ -1646,6 +1658,7 @@ def _install_workflow_from_catalog(
         requested_version is not None
         and "requires" in info
         and definition.requires != info["requires"]
+        and not matches_legacy_catalog_cap(info["requires"], definition.requires, get_speckit_version())
     ):
         _safe_discard_staged_workflow_file(
             staged_file, workflow_dir, existed_before
@@ -1655,6 +1668,9 @@ def _install_workflow_from_catalog(
             "the selected catalog release."
         )
         raise typer.Exit(1)
+    render_compatibility_warnings(catalog_warnings(
+        info, definition.requires.get("speckit_version", ""),
+    ))
 
     try:
         transaction = _workflow_install_transaction(project_root)
@@ -1701,6 +1717,7 @@ def _install_workflow_from_catalog(
                 or info.get("description", ""),
                 "source": "catalog",
                 "catalog_name": info.get("_catalog_name", ""),
+                **catalog_release_metadata(info),
                 "url": workflow_url,
             }
             # Preserve a prior disabled state across updates/reinstalls.

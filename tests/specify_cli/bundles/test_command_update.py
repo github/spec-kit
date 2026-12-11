@@ -115,12 +115,12 @@ def test_update_refresh_removes_dropped_referenced_component(
     child = BundleManifest.from_dict(child_data)
     selected = {
         "parent": SimpleNamespace(
-            entry=SimpleNamespace(id="parent", verified=True),
+            entry=SimpleNamespace(id="parent", verified=True, requires_speckit_version=">=1,<2"),
             source=SimpleNamespace(id="test-catalog"),
             install_allowed=True,
         ),
         "child": SimpleNamespace(
-            entry=SimpleNamespace(id="child", verified=True),
+            entry=SimpleNamespace(id="child", verified=True, requires_speckit_version=">=1,<2"),
             source=SimpleNamespace(id="test-catalog"),
             install_allowed=True,
         ),
@@ -177,8 +177,8 @@ def test_update_follows_parent_reference_pin_bump(project: Path, monkeypatch):
     )
     child = BundleManifest.from_dict(child_data)
     selected = {
-        "parent": SimpleNamespace(entry=SimpleNamespace(id="parent", verified=True), source=SimpleNamespace(id="default"), install_allowed=True),
-        "child": SimpleNamespace(entry=SimpleNamespace(id="child", verified=True), source=SimpleNamespace(id="default"), install_allowed=True),
+        "parent": SimpleNamespace(entry=SimpleNamespace(id="parent", verified=True, requires_speckit_version=">=1,<2"), source=SimpleNamespace(id="default"), install_allowed=True),
+        "child": SimpleNamespace(entry=SimpleNamespace(id="child", verified=True, requires_speckit_version=">=9,<10"), source=SimpleNamespace(id="default"), install_allowed=True),
     }
 
     class Stack:
@@ -194,6 +194,8 @@ def test_update_follows_parent_reference_pin_bump(project: Path, monkeypatch):
     )
     result = runner.invoke(app, ["bundle", "update", "parent", "--offline"])
     assert result.exit_code == 0, result.output
+    assert "Bundle 'child'" in result.output
+    assert ">=9,<10" in result.output
     assert installer.refresh_calls == [("extensions", "child-ext")]
     record = load_records(project)[0]
     assert record.bundle_references[0].version == "2.0.0"
@@ -244,8 +246,8 @@ def test_update_escapes_reference_plan_warning_markup(
     )
     child = BundleManifest.from_dict(child_data)
     selected = {
-        "parent": SimpleNamespace(entry=SimpleNamespace(id="parent", verified=True), source=SimpleNamespace(id="default"), install_allowed=True),
-        "child": SimpleNamespace(entry=SimpleNamespace(id="child", verified=True), source=SimpleNamespace(id="default"), install_allowed=True),
+        "parent": SimpleNamespace(entry=SimpleNamespace(id="parent", verified=True, requires_speckit_version=">=1,<2"), source=SimpleNamespace(id="default"), install_allowed=True),
+        "child": SimpleNamespace(entry=SimpleNamespace(id="child", verified=True, requires_speckit_version=">=1,<2"), source=SimpleNamespace(id="default"), install_allowed=True),
     }
 
     class Stack:
@@ -298,8 +300,8 @@ def test_update_rejects_discovery_only_reference(project: Path, monkeypatch):
         provides={"extensions": []},
     ))
     selected = {
-        "parent": SimpleNamespace(entry=SimpleNamespace(id="parent", verified=True), source=SimpleNamespace(id="default"), install_allowed=True),
-        "child": SimpleNamespace(entry=SimpleNamespace(id="child", verified=True), source=SimpleNamespace(id="community"), install_allowed=False),
+        "parent": SimpleNamespace(entry=SimpleNamespace(id="parent", verified=True, requires_speckit_version=">=1,<2"), source=SimpleNamespace(id="default"), install_allowed=True),
+        "child": SimpleNamespace(entry=SimpleNamespace(id="child", verified=True, requires_speckit_version=">=1,<2"), source=SimpleNamespace(id="community"), install_allowed=False),
     }
 
     class Stack:
@@ -329,7 +331,7 @@ def test_update_flat_plan_warnings_keep_existing_output(project: Path, monkeypat
     data["requires"]["tools"] = ["docker"]
     manifest = BundleManifest.from_dict(data)
     selected = SimpleNamespace(
-        entry=SimpleNamespace(id="flat", verified=True), source=SimpleNamespace(id="default"),
+        entry=SimpleNamespace(id="flat", verified=True, requires_speckit_version=">=1,<2"), source=SimpleNamespace(id="default"),
         install_allowed=True,
     )
 

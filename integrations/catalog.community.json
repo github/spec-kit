@@ -14,7 +14,7 @@
       "download_url": "https://github.com/Spafy/speckit-codeneter/releases/download/v1.0.0/speckit-codeneter-v1.0.0.zip",
       "sha256": "4788d92ed5b295ceea3438c44efd6056f3eb54d4f1fb0b5e626083723263674f",
       "requires": {
-        "speckit_version": ">=1.4.9"
+        "speckit_version": ">=1.4.9,<2.0.0"
       },
       "tags": [
         "skills",

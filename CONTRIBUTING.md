@@ -198,6 +198,23 @@ short, descriptive, and kebab-case.
 
 ## Development workflow
 
+### Catalog compatibility
+
+Declare a `requires.speckit_version` range in both the published manifest and
+the catalog entry for a new release. Use identical ranges and cap them before
+the next major version of Spec Kit. For example, use `>=1.2.0,<2.0.0` on 1.x.
+
+After setting up the project environment, check a proposed catalog entry against
+the published manifest before submitting it. Run this command with the relevant
+catalog path, catalog family, entry ID, and local copy of the published manifest:
+
+```bash
+uv run python .github/scripts/check_catalog_submission.py workflows/catalog.community.json workflows example-workflow ./workflow.yml
+```
+
+The checker accepts all six catalog families and can also read the manifest from
+the downloaded release ZIP.
+
 ### Does Spec Kit use Spec Kit?
 
 Yes — we dogfood Spec Kit while developing Spec Kit, especially for substantial

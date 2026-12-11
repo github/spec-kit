@@ -6,6 +6,7 @@ from typing import Annotated
 
 from .. import _commands as cli
 from . import step_app
+from ..._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings, saved_release_warnings
 
 
 def _format_source(installed_meta: dict) -> str:
@@ -88,6 +89,11 @@ def workflow_step_info(
         return
 
     if installed_meta:
+        if installed_meta.get("source") == "catalog":
+            from .installer import installed_step_compatibility
+
+            version, requirement = installed_step_compatibility(project_root, step_id)
+            render_compatibility_warnings(saved_release_warnings(installed_meta, version, requirement))
         name = cli._escape_markup(str(installed_meta.get("name", step_id)))
         version = cli._escape_markup(str(installed_meta.get("version", "?")))
         cli.console.print(f"\n[bold cyan]{name}[/bold cyan] ({safe_step_id})")
@@ -116,6 +122,7 @@ def workflow_step_info(
         raise cli.typer.Exit(1)
 
     if info:
+        render_compatibility_warnings(catalog_warnings(info))
         name = cli._escape_markup(str(info.get("name", step_id)))
         version = cli._escape_markup(str(info.get("version", "?")))
         cli.console.print(f"\n[bold cyan]{name}[/bold cyan] ({safe_step_id})")

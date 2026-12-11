@@ -227,6 +227,17 @@ class TestPresetInfoInstalledMarkup:
         with patch.object(Path, "cwd", return_value=project_dir):
             return CliRunner().invoke(app, args)
 
+    def test_unbounded_manifest_warning_requires_catalog_provenance(self, temp_dir, project_dir):
+        manager = self._install(temp_dir, project_dir)
+        args = ["preset", "info", "markup-pack"]
+        local = self._invoke(project_dir, args)
+        assert local.exit_code == 0, local.output
+        assert "Compatibility warning" not in local.output
+        manager.registry.update("markup-pack", {"source": {"kind": "catalog", "catalog": "default"}})
+        catalog = self._invoke(project_dir, args)
+        assert catalog.exit_code == 0, catalog.output
+        assert "manifest has no upper bound" in " ".join(catalog.output.split())
+
     def test_list_and_info_escape_installed_markup(self, temp_dir, project_dir):
         """Every ``preset.yml`` field must survive verbatim in list/info output."""
         self._install(temp_dir, project_dir, preset_overrides=self.MARKUP_FIELDS)

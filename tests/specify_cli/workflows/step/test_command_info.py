@@ -102,10 +102,17 @@ class TestWorkflowStepRichMarkup:
             },
         )
 
+        package = project_dir / ".specify/workflows/steps/catalog-step"
+        package.mkdir(parents=True)
+        (package / "step.yml").write_text(
+            'step: {type_key: catalog-step}\nrequires: {speckit_version: ">=1"}\n',
+            encoding="utf-8",
+        )
         result = CliRunner().invoke(app, ["workflow", "step", "info", "catalog-step"])
 
         assert result.exit_code == 0, result.output
         assert "catalog (default)" in result.output
+        assert "manifest has no upper bound" in " ".join(result.output.split())
 
 
 def test_info_versions_shows_current_and_history_from_discovery_catalog(

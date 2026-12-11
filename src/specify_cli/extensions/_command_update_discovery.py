@@ -23,6 +23,7 @@ class UpdateCandidate:
     download_url: str | None
     bundled_dir: Path | None
     catalog_name: str | None
+    catalog_metadata: dict[str, Any] | None = None
 
 
 def _bundled_update_source(ext_id: str):
@@ -149,6 +150,7 @@ def discover_updates(
                 download_url=download_url,
                 bundled_dir=bundled_dir,
                 catalog_name=ext_info.get("_catalog_name"),
+                catalog_metadata=ext_info if available_version == catalog_version else None,
             )
         )
 

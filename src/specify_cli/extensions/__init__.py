@@ -33,6 +33,7 @@ from packaging import version as pkg_version
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
 from .._assets import _locate_core_pack, _repo_root
+from .._catalog_compatibility import catalog_install_source
 from .._download_security import (
     archive_format_from_name,
     archive_suffix,
@@ -2482,6 +2483,7 @@ class ExtensionManager:
         force: bool = False,
         *,
         catalog_name: str | None = None,
+        catalog_release: dict[str, str] | None = None,
     ) -> ExtensionManifest:
         """Install extension from a local directory.
 
@@ -3258,14 +3260,7 @@ class ExtensionManager:
                 elif backup_config_dir.exists():
                     backup_config_dir.unlink()
 
-            normalized_catalog_name = (
-                catalog_name.strip() if isinstance(catalog_name, str) else ""
-            )
-            source = (
-                {"kind": "catalog", "catalog": normalized_catalog_name}
-                if normalized_catalog_name
-                else "local"
-            )
+            source = catalog_install_source(catalog_name, catalog_release)
             registry_started = True
             registry_entry = {
                 "version": manifest.version,
@@ -3383,6 +3378,7 @@ class ExtensionManager:
         source_name: str | None = None,
         content_type: str | None = None,
         catalog_name: str | None = None,
+        catalog_release: dict[str, str] | None = None,
         expected_id: str | None = None,
         expected_version: str | None = None,
     ) -> ExtensionManifest:
@@ -3461,6 +3457,7 @@ class ExtensionManager:
                 priority=priority,
                 force=force,
                 catalog_name=catalog_name,
+                catalog_release=catalog_release,
             )
 
     def _config_root_is_contained(self, specify_dir: Path) -> bool:
@@ -3617,6 +3614,7 @@ class ExtensionManager:
         source_name: str | None = None,
         content_type: str | None = None,
         catalog_name: str | None = None,
+        catalog_release: dict[str, str] | None = None,
         expected_id: str | None = None,
         expected_version: str | None = None,
     ) -> ExtensionManifest:
@@ -3630,6 +3628,7 @@ class ExtensionManager:
             source_name=source_name,
             content_type=content_type,
             catalog_name=catalog_name,
+            catalog_release=catalog_release,
             expected_id=expected_id,
             expected_version=expected_version,
         )

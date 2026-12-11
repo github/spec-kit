@@ -682,6 +682,16 @@ class TestIntegrationDescriptor:
         assert len(desc.commands) == 1
         assert desc.scripts == []
 
+    def test_catalog_migration_keeps_a_published_legacy_descriptor_installable(self, tmp_path, monkeypatch):
+        from specify_cli.integrations.installer import IntegrationInstallError, _descriptor
+
+        self._write(tmp_path, VALID_DESCRIPTOR)
+        monkeypatch.setattr("specify_cli._assets.get_speckit_version", lambda: "1.4.8")
+        capped = {"requires": {"speckit_version": ">=0.6.0,<2.0.0"}}
+        assert _descriptor(tmp_path, "my-agent", capped).requires_speckit_version == ">=0.6.0"
+        with pytest.raises(IntegrationInstallError, match="requirements mismatch"):
+            _descriptor(tmp_path, "my-agent", {"requires": {"speckit_version": ">=0.8.0,<2.0.0"}})
+
     def test_missing_schema_version(self, tmp_path):
         data = {**VALID_DESCRIPTOR}
         del data["schema_version"]

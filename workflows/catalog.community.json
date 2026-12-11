@@ -16,7 +16,7 @@
       "changelog": "https://github.com/praveenlavu/spec-kit-ado/blob/v0.4.0/workflows/ado-lifecycle/CHANGELOG.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=1.2.1",
+        "speckit_version": ">=1.2.1,<2.0.0",
         "integrations": {
           "any": [
             "alquimia",
@@ -50,7 +50,7 @@
       "changelog": "https://github.com/praveenlavu/spec-kit-ghp/blob/v0.1.2/workflows/ghp-lifecycle/CHANGELOG.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=1.2.1",
+        "speckit_version": ">=1.2.1,<2.0.0",
         "integrations": {
           "any": [
             "claude",
@@ -81,7 +81,7 @@
       "changelog": "https://github.com/praveenlavu/spec-kit-jira/blob/v0.1.0/workflows/jira-lifecycle/CHANGELOG.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=1.2.1",
+        "speckit_version": ">=1.2.1,<2.0.0",
         "integrations": {
           "any": [
             "alquimia",
@@ -112,7 +112,7 @@
       "repository": "https://github.com/domattioli/spec-kit-workflow-pipeline",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.11.2"
+        "speckit_version": ">=0.11.2,<2.0.0"
       },
       "tags": [
         "sdd",
@@ -134,7 +134,7 @@
       "changelog": "https://github.com/clintcparker/speckit-addons/blob/yolo-v0.1.0/workflows/yolo/CHANGELOG.md",
       "license": "MIT",
       "requires": {
-        "speckit_version": ">=0.8.12"
+        "speckit_version": ">=0.8.12,<2.0.0"
       },
       "tags": [
         "sdd",
