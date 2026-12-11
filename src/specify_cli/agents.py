@@ -159,6 +159,19 @@ class CommandRegistrar:
         )
         return f"---\n{yaml_str}---\n"
 
+    def prepare_registered_frontmatter(
+        self, frontmatter: dict, agent_config: dict, cmd_name: str, *, copy_mode: bool,
+        extension_id: Optional[str] = None,
+    ) -> dict:
+        """Prepare per-agent metadata before the integration transforms the command."""
+        prepared = dict(frontmatter) if copy_mode else self._adjust_script_paths(frontmatter, extension_id)
+        for key in agent_config.get("strip_frontmatter_keys", []):
+            prepared.pop(key, None)
+        if agent_config.get("inject_name") and not prepared.get("name"):
+            format_name = agent_config.get("format_name")
+            prepared["name"] = format_name(cmd_name) if format_name else cmd_name
+        return prepared
+
     def _adjust_script_paths(
         self, frontmatter: dict, extension_id: Optional[str] = None
     ) -> dict:
@@ -845,20 +858,11 @@ class CommandRegistrar:
                 frontmatter.pop("strategy", None)
 
             copy_mode = bool(extension_id and registrar_writes_skills and cmd_info.get("resources"))
-            if not copy_mode:
-                if extension_id:
-                    body = self.rewrite_extension_paths(body, extension_id, source_root)
-                frontmatter = self._adjust_script_paths(
-                    frontmatter, extension_id=extension_id
-                )
-
-            for key in agent_config.get("strip_frontmatter_keys", []):
-                frontmatter.pop(key, None)
-
-            if agent_config.get("inject_name") and not frontmatter.get("name"):
-                # Use custom name formatter if provided (e.g., Forge's hyphenated format)
-                format_name = agent_config.get("format_name")
-                frontmatter["name"] = format_name(cmd_name) if format_name else cmd_name
+            if not copy_mode and extension_id:
+                body = self.rewrite_extension_paths(body, extension_id, source_root)
+            frontmatter = self.prepare_registered_frontmatter(
+                frontmatter, agent_config, cmd_name, copy_mode=copy_mode, extension_id=extension_id
+            )
 
             if _integ is not None:
                 frontmatter, body = _integ.process_registered_command(
