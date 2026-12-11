@@ -209,6 +209,7 @@ _INSTALLER_PATH_PREFIXES: dict[str, list[str]] = {
         "%LOCALAPPDATA%\\pipx\\venvs\\specify-cli\\",
     ],
     "uvx-ephemeral": [
+        "${UV_CACHE_DIR}/archive-v0/",
         "~/.cache/uv/archive-v0/",
         "%LOCALAPPDATA%\\uv\\cache\\archive-v0\\",
     ],
@@ -387,8 +388,8 @@ def _expand_prefix(prefix: str) -> Path | None:
         return None
     try:
         expanded_path = Path(expanded)
-        # uv and pipx resolve their relative tool directories against the working directory.
-        if expanded_path.is_absolute() or prefix.startswith(("${UV_TOOL_DIR}/", "${PIPX_HOME}/")):
+        # uv and pipx resolve their relative directory overrides against the working directory.
+        if expanded_path.is_absolute() or prefix.startswith(("${UV_TOOL_DIR}/", "${UV_CACHE_DIR}/", "${PIPX_HOME}/")):
             return expanded_path.resolve()
         return expanded_path
     except OSError:
@@ -591,6 +592,9 @@ def _detect_install_method(
 
     # --- Tier 1: path prefix match ---
     for method_str, prefixes in _INSTALLER_PATH_PREFIXES.items():
+        # uv consults XDG_CACHE_HOME only on Unix and only without an explicit cache.
+        if method_str == "uvx-ephemeral" and sys.platform != "win32" and not os.environ.get("UV_CACHE_DIR"):
+            prefixes = ["${XDG_CACHE_HOME}/uv/archive-v0/", *prefixes]
         for prefix in prefixes:
             expanded = _expand_prefix(prefix)
             if expanded is None:
