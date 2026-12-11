@@ -404,6 +404,20 @@ def test_extension_info_update_line_has_single_v_prefix(
     assert "vv2.0.0" not in output, output
 
 
+def test_extension_info_update_line_omits_command_for_discovery_only_catalog(
+    extension_dir, project_dir, monkeypatch
+):
+    """`extension update` does not install from discovery-only catalogs, so
+    the newer version is shown without the update command."""
+
+    entry = _catalog_entry("9.9.9")
+    entry["_install_allowed"] = False
+    output = _installed_info_output(extension_dir, project_dir, monkeypatch, entry)
+
+    assert "Update available: v9.9.9" in output, output
+    assert "specify extension update" not in output, output
+
+
 @pytest.mark.parametrize("catalog_version", ["1.0", "1.0.0", "0.9.0"])
 def test_extension_info_omits_update_unless_catalog_is_newer(
     extension_dir, project_dir, monkeypatch, catalog_version
