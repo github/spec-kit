@@ -133,13 +133,19 @@ if $PATHS_ONLY; then
     # back on lstat(2) when -L cannot follow a link (a dangling one, or one
     # whose target it cannot reach), which would hide the very errno we
     # need, while "link/" is always resolved through the link by the kernel.
-    # The C-locale strerror text then decides: Permission denied (an
+    # The C-locale strerror text then decides, with the test inverted like
+    # the Python twin (any OSError other than FileNotFoundError and
+    # NotADirectoryError is access): only "No such file or directory"
+    # (ENOENT) and "Not a directory" (ENOTDIR) are a stale pointer ->
+    # missing; every other failed stat reason means the directory cannot
+    # be probed -> access. The access bucket covers Permission denied (an
     # ancestor denies search permission), File name too long (NAME_MAX is
-    # byte-based, so multibyte names are caught), and Too many levels of
+    # byte-based, so multibyte names are caught), Too many levels of
     # symbolic links (a link loop; the Python twin's stat() raises ELOOP as
-    # a plain OSError, which it also reports as access) mean the directory
-    # cannot be probed -> access; anything else (No such file or directory,
-    # Not a directory) is a stale pointer -> missing. If the stat command is
+    # a plain OSError, which it also reports as access), and the kernel
+    # I/O failures the strerror text carries through (Input/output error,
+    # Stale file handle, ...), which a positive allow-list of strerror
+    # strings used to misclassify as missing. If the stat command is
     # unavailable, fall back to the component walk below: it cannot see
     # errno, so it stays best-effort.
     _specify_classify_dir() {
@@ -167,12 +173,12 @@ if $PATHS_ONLY; then
         # whatever follows the last ": ".
         local reason="${stat_stderr##*: }"
         case $reason in
-            "Permission denied"|"File name too long"|"Too many levels of symbolic links")
-                _specify_dir_state="access"
-                _specify_dir_reason="$reason"
+            "No such file or directory"|"Not a directory")
+                _specify_dir_state="missing"
                 ;;
             *)
-                _specify_dir_state="missing"
+                _specify_dir_state="access"
+                _specify_dir_reason="$reason"
                 ;;
         esac
     }
@@ -239,8 +245,15 @@ if $PATHS_ONLY; then
             echo "ERROR: Cannot access feature directory $FEATURE_DIR: $_specify_dir_reason. Fix the permissions or set SPECIFY_FEATURE_DIRECTORY." >&2
             exit 1
         fi
-        echo "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or run the specify command to create .specify/feature.json." >&2
-        exit 1
+        if [[ "$_specify_dir_state" == "missing" ]]; then
+            echo "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or run the specify command to create .specify/feature.json." >&2
+            exit 1
+        fi
+        # A present verdict means the stat probe inside the classifier
+        # resolved the directory even though the [[ ! -d ]] guard above
+        # ran while it was gone (the directory was recreated between the
+        # two probes, or the walk saw it): like the Python twin, take
+        # stat() as authoritative and fall through to printing the paths.
     fi
     if $JSON_MODE; then
         # Minimal JSON paths payload (no validation performed)

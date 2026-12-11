@@ -519,3 +519,48 @@ def test_traverse_only_feature_dir_still_prints_paths(
     payload = json.loads(result.stdout)
     assert _path(payload["FEATURE_DIR"]) == feature
     assert ACCESS_ERROR_PREFIX not in result.stderr, result.stderr
+
+
+@requires_chmod_inaccessibility
+@pytest.mark.parametrize("port", [
+    pytest.param("bash", marks=requires_bash),
+    pytest.param("pwsh", marks=requires_pwsh),
+    pytest.param("python"),
+])
+def test_symlink_to_traverse_only_target_still_prints_paths(
+    project: Path,
+    port: str,
+) -> None:
+    """A symlink whose target is a mode 0111 (traverse but no listing)
+    directory still resolves: the PowerShell port used to prove reparse
+    targets by enumerating them, which needs the missing read bit on the
+    target and turned the valid link into a spurious
+    UnauthorizedAccessException while bash and python printed paths (#5667).
+    The PowerShell probe now reads the stored target and metadata-probes it,
+    which needs no listing permission. The pwsh parameter runs on the
+    ubuntu/macos CI runners that ship pwsh and self-skips where pwsh is not
+    installed; windows-powershell is not in the matrix because chmod cannot
+    deny directory listing on Windows (same reason as the ordinary
+    traverse-only case above)."""
+    restricted = project / "restricted"
+    target = restricted / "0111-target"
+    target.mkdir(parents=True)
+    (target / "plan.md").write_text("# plan\n", encoding="utf-8")
+    specs = project / "specs"
+    specs.mkdir()  # exists, so the link's parent is there when we point at it
+    link = specs / "001-locked-link"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this platform cannot create a symlink here")
+    _point_at(project, "specs/001-locked-link")
+    os.chmod(target, 0o111)
+    try:
+        result = _paths_only(project, port)
+    finally:
+        os.chmod(target, 0o755)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    payload = json.loads(result.stdout)
+    assert _path(payload["FEATURE_DIR"]) == link
+    assert ACCESS_ERROR_PREFIX not in result.stderr, result.stderr

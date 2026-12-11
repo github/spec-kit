@@ -96,17 +96,34 @@ if ($PathsOnly) {
         # path, and listing it would turn traverse-only permissions (mode 0111,
         # no read bit) into a spurious UnauthorizedAccessException that bash and
         # the Python twin do not share (#5667). Only a reparse point (symlink,
-        # junction) still has to prove that its target resolves, and the probe
-        # for that is a lazy enumeration through the link: GetEnumerator + a
-        # single MoveNext is enough to reach the target itself, and the
-        # enumerator is disposed in the finally, so a large or network-backed
-        # target is never listed just to print paths. Like the Python twin,
-        # failures are three-state (#5667): an inaccessible saved directory must
-        # not be reported as missing. ItemNotFound / DirectoryNotFound mean the
-        # target is gone, and any other unexpected failure still counts as gone
-        # for Get-Item and present for the enumeration (the historical boolean
-        # behaviour); UnauthorizedAccess / IO (PathTooLong derives from IO) mean
-        # the directory cannot be probed and get their own diagnostic.
+        # junction) still has to prove that its target resolves, and the proof
+        # must not enumerate the target: a valid link to a traverse-only target
+        # (mode 0111, no read bit) cannot be listed, so the old lazy
+        # enumeration probe reported such a link as an access error while bash
+        # and the Python twin resolved it (#5667). Instead read the stored
+        # target - .Target is the reparse data itself (an alias of .NET's
+        # LinkTarget on pwsh), which works on a dangling link too, because the
+        # link exists even when its target does not - and probe the target
+        # path with [System.IO.Directory]::GetLastWriteTimeUtc, which follows
+        # the stored pointer like stat() does. Per the .NET documentation it
+        # returns the 1601-01-01T00:00:00Z sentinel for a path that does not
+        # exist and throws UnauthorizedAccessException / IOException for one
+        # it cannot probe, on both Windows PowerShell 5.1 (.NET Framework's
+        # FillAttributeInfo zeroes ftLastWriteTime for
+        # ERROR_FILE_NOT_FOUND/ERROR_PATH_NOT_FOUND and lets FindFirstFile
+        # rethrow anything else, e.g. ERROR_ACCESS_DENIED) and pwsh (.NET's
+        # GetAttributeData does the same; the Unix FileStatus layer returns
+        # DateTime.FromFileTimeUtc(0) when the target stat fails with
+        # ENOENT/ENOTDIR and raises on EACCES). Reading metadata needs no
+        # listing permission, so a mode-0111 target still yields a real
+        # timestamp and resolves, like bash's stat -L. A real timestamp for
+        # something that is not a directory (the target is a file) counts as
+        # gone, matching bash's ENOTDIR for `stat -L dir/`. Like the Python
+        # twin, failures are three-state (#5667): an inaccessible saved
+        # directory must not be reported as missing. Reparse points that
+        # carry no readable target at all (exotic tags such as OneDrive
+        # placeholders leave .Target $null) keep Get-Item's container proof
+        # and report present, the historical boolean behaviour.
         $featureDirItem = $null
         $featureDirState = 'present'
         $featureDirAccessReason = ''
@@ -131,25 +148,41 @@ if ($PathsOnly) {
         }
         if ($featureDirState -eq 'present' -and
             [bool]($featureDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-            $entryEnumerator = $null
-            try {
-                $entryEnumerator = [System.IO.Directory]::EnumerateFileSystemEntries($paths.FEATURE_DIR).GetEnumerator()
-                $null = $entryEnumerator.MoveNext()
-            } catch [System.Management.Automation.ItemNotFoundException] {
-                $featureDirState = 'missing'
-            } catch [System.IO.DirectoryNotFoundException] {
-                $featureDirState = 'missing'
-            } catch [System.UnauthorizedAccessException] {
-                $featureDirState = 'access'
-                $featureDirAccessReason = $_.Exception.Message
-            } catch [System.IO.IOException] {
-                $featureDirState = 'access'
-                $featureDirAccessReason = $_.Exception.Message
-            } catch {
-                $featureDirState = 'present'
-            } finally {
-                if ($null -ne $entryEnumerator) {
-                    $entryEnumerator.Dispose()
+            $linkTarget = $featureDirItem.Target
+            if ($linkTarget) {
+                if (-not [System.IO.Path]::IsPathRooted($linkTarget)) {
+                    # A relative stored target is resolved against the link's
+                    # own directory, the way the kernel resolves it.
+                    $linkTarget = [System.IO.Path]::GetFullPath(
+                        (Join-Path (Split-Path $paths.FEATURE_DIR -Parent) $linkTarget))
+                }
+                try {
+                    $targetStamp = [System.IO.Directory]::GetLastWriteTimeUtc($linkTarget)
+                    if ($targetStamp -eq [DateTime]::FromFileTimeUtc(0)) {
+                        # Documented sentinel: the target does not exist.
+                        $featureDirState = 'missing'
+                    } elseif (-not [System.IO.Directory]::Exists($linkTarget)) {
+                        # The target resolves to a non-directory (a file);
+                        # this metadata check cannot throw, and the
+                        # GetLastWriteTimeUtc above already proved the target
+                        # is probeable.
+                        $featureDirState = 'missing'
+                    }
+                } catch [System.Management.Automation.ItemNotFoundException] {
+                    $featureDirState = 'missing'
+                } catch [System.IO.DirectoryNotFoundException] {
+                    $featureDirState = 'missing'
+                } catch [System.UnauthorizedAccessException] {
+                    $featureDirState = 'access'
+                    $featureDirAccessReason = $_.Exception.Message
+                } catch [System.IO.IOException] {
+                    $featureDirState = 'access'
+                    $featureDirAccessReason = $_.Exception.Message
+                } catch {
+                    # An unexpected failure of the probe itself must not turn
+                    # a reparse point that Get-Item proved into a missing
+                    # pointer (historical boolean behaviour).
+                    $featureDirState = 'present'
                 }
             }
         }
