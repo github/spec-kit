@@ -3749,3 +3749,1151 @@ class TestNonDestructiveRefresh:
         # The pre-existing config was NOT destroyed before the failure
         # (install handles cleanup atomically; refresh no longer pre-strips).
         assert config_path.read_text() == original
+
+# -- Hook interpreter check (#5619) ------------------------------------------
+
+
+class TestHookInterpreterAvailable:
+    """Resolution tests for the hook interpreter check: PATH command,
+    project-relative venv path, and absolute path (issue acceptance
+    criteria)."""
+
+    def test_bare_name_on_path_is_available(self, tmp_path, monkeypatch):
+        from specify_cli.events import hook_interpreter_available
+        import shutil as _shutil
+
+        # Pin a POSIX platform so the Windows stub probe does not reject
+        # the fake PATH entry on Windows CI (see TestResolvePythonInterpreter).
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: "/usr/bin/python3")
+        assert hook_interpreter_available("python3", tmp_path) is True
+
+    def test_bare_name_missing_from_path_is_unavailable(self, tmp_path, monkeypatch):
+        from specify_cli.events import hook_interpreter_available
+        import shutil as _shutil
+
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        assert hook_interpreter_available("python3", tmp_path) is False
+
+    def test_bare_name_in_current_directory_is_not_probed_on_windows(
+        self, tmp_path, monkeypatch
+    ):
+        # On Windows shutil.which also searches the current directory, so
+        # a repository-local python.exe would be handed to the probe and
+        # executed. A match sitting in the working directory must not
+        # count, and the probe must never see it.
+        from specify_cli.events import hook_interpreter_available
+        from specify_cli.integrations.base import IntegrationBase
+        import shutil as _shutil
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setattr(
+            _shutil, "which", lambda name: str(tmp_path / "python.exe")
+        )
+        monkeypatch.chdir(tmp_path)
+        probed = []
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: probed.append(path) or True),
+        )
+        assert hook_interpreter_available("python", tmp_path) is False
+        assert probed == []
+
+    def test_bare_name_outside_current_directory_is_probed_on_windows(
+        self, tmp_path, monkeypatch
+    ):
+        from specify_cli.events import hook_interpreter_available
+        from specify_cli.integrations.base import IntegrationBase
+        import shutil as _shutil
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        outside = str(tmp_path.parent / "python311" / "python.exe")
+        monkeypatch.setattr(_shutil, "which", lambda name: outside)
+        monkeypatch.chdir(tmp_path)
+        probed = []
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: probed.append(path) or True),
+        )
+        assert hook_interpreter_available("python", tmp_path) is True
+        assert probed == [outside]
+
+    def test_project_venv_path_resolves_against_project_root(self, tmp_path):
+        from specify_cli.events import hook_interpreter_available
+
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+        # A venv interpreter is an executable file; the fixture must say
+        # so, or the executability gate treats it as unrunnable.
+        os.chmod(venv_python, 0o755)
+        assert hook_interpreter_available(".venv/bin/python", tmp_path) is True
+        assert hook_interpreter_available(".venv/bin/python", tmp_path.parent) is False
+
+    def test_absolute_path_must_exist(self, tmp_path):
+        from specify_cli.events import hook_interpreter_available
+
+        existing = tmp_path / "python"
+        existing.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(existing, 0o755)
+        assert hook_interpreter_available(str(existing), tmp_path) is True
+        assert (
+            hook_interpreter_available(str(tmp_path / "no-such-python"), tmp_path)
+            is False
+        )
+
+    def test_project_venv_path_not_executable_is_unavailable(
+        self, tmp_path
+    ):
+        # A venv interpreter file that exists but has no execute bit
+        # cannot run a hook on POSIX, so it must not count as available
+        # (maintainer review on #5714). On Windows an existing file
+        # counts as executable, so there is nothing to assert there.
+        from specify_cli.events import hook_interpreter_available
+
+        if platform.system() == "Windows":
+            pytest.skip("POSIX execute-bit semantics")
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(venv_python, 0o644)
+        assert hook_interpreter_available(".venv/bin/python", tmp_path) is False
+        assert (
+            hook_interpreter_available(str(venv_python), tmp_path) is False
+        )
+
+    def test_empty_interpreter_is_unavailable(self, tmp_path):
+        from specify_cli.events import hook_interpreter_available
+
+        assert hook_interpreter_available("", tmp_path) is False
+
+
+class TestInstallWarnsOnMissingHookInterpreter:
+    """Install warns (without failing) when the hook interpreter the
+    generated commands would use cannot be resolved on this machine."""
+
+    def _install(self, tmp_path):
+        integration = ClaudeIntegration()
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        manifest.record_file = MagicMock()
+        manifest.record_existing = MagicMock()
+        install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.x.y"}]},
+        )
+        return tmp_path / ".claude/settings.json"
+
+    def test_warns_when_no_interpreter_on_path(self, tmp_path, monkeypatch, capsys):
+        import shutil as _shutil
+
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        config_path = self._install(tmp_path)
+        # The install itself still succeeds; the warning is advisory.
+        assert config_path.is_file()
+        err = capsys.readouterr().err
+        assert "python" in err
+        assert "PATH" in err or ".venv" in err
+
+    def test_no_warning_when_interpreter_resolves(self, tmp_path, monkeypatch, capsys):
+        import shutil as _shutil
+
+        # Mock a successful PATH lookup so the test does not depend on the
+        # runner having a system Python (e.g. a uvx-only install warns).
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: "/usr/bin/python3")
+        self._install(tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    def test_warns_when_path_has_only_windows_store_stubs(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        from specify_cli.integrations.base import IntegrationBase
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setattr(
+            _shutil,
+            "which",
+            lambda name: f"C:\\WindowsApps\\{name}.exe"
+            if name in ("python3", "python")
+            else None,
+        )
+        monkeypatch.setattr(
+            IntegrationBase, "_interpreter_runs", staticmethod(lambda path: False)
+        )
+        config_path = self._install(tmp_path)
+        assert config_path.is_file()
+        err = capsys.readouterr().err
+        assert "Hook interpreter" in err
+
+    def test_warns_when_venv_directory_is_empty(self, tmp_path, monkeypatch, capsys):
+        import shutil as _shutil
+
+        (tmp_path / ".venv").mkdir()
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        config_path = self._install(tmp_path)
+        assert config_path.is_file()
+        err = capsys.readouterr().err
+        assert "Hook interpreter" in err
+
+    def test_no_warning_when_project_venv_exists(self, tmp_path, monkeypatch, capsys):
+        import shutil as _shutil
+
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(venv_python, 0o755)
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    def test_warns_without_probing_current_directory_python_on_windows(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        # Copilot review 12 on #5714 (comment 4867859556): on Windows
+        # without a project venv, the install warning path reaches the
+        # shared resolver, which executes shutil.which results before the
+        # current-directory guard runs — a repository-local python.exe
+        # would be executed during install. The resolver must skip the
+        # current-directory match before probing it, and the install must
+        # still warn that no usable interpreter resolves.
+        import shutil as _shutil
+
+        from specify_cli.integrations.base import IntegrationBase
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setattr(
+            _shutil,
+            "which",
+            lambda name: str(tmp_path / f"{name}.exe")
+            if name in ("python3", "python")
+            else None,
+        )
+        monkeypatch.chdir(tmp_path)
+        probed = []
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: probed.append(path) or True),
+        )
+        config_path = self._install(tmp_path)
+        assert config_path.is_file()
+        err = capsys.readouterr().err
+        assert "Hook interpreter" in err
+        assert probed == []
+
+
+class TestInstallWarnsOnFormatHookInterpreter:
+    """Install warns when a format's own hook interpreter is missing (#5714).
+
+    Copilot's bash hook embeds bare ``python3`` (PowerShell embeds
+    ``python``) and OpenCode's plugin falls back to the platform PATH
+    name when no venv interpreter can import specify_cli, so the host
+    check passing on a project venv does not mean those hooks can run.
+    Only the variant that can run on this host is checked, so a config
+    generated here for another OS is not warned about.
+    """
+
+    def _install(self, integration, tmp_path):
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        manifest.record_file = MagicMock()
+        manifest.record_existing = MagicMock()
+        install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.x.y"}]},
+        )
+
+    def _make_venv_python(self, tmp_path):
+        import sys as _sys
+
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+        # A venv interpreter is an executable file; the fixture must say
+        # so, or the executability gate treats it as unrunnable.
+        os.chmod(venv_python, 0o755)
+        # The static check reads pyvenv.cfg to locate the venv's site-packages
+        # without executing the interpreter (Copilot review 5 on #5714),
+        # so the fixture carries a config and the site-packages dir.
+        version = _sys.version_info
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        ).mkdir(parents=True)
+        return venv_python
+
+    def _make_venv_with_specify_cli(self, tmp_path):
+        """Fake venv whose site-packages really hold a specify_cli package.
+
+        The static check only counts specify_cli in the fake venv's
+        own site-packages (not via the test interpreter's editable
+        install), so the package must live there.
+        """
+        import sys as _sys
+
+        version = _sys.version_info
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text(
+            f"#!/bin/sh\nexec {_sys.executable} \"$@\"\n", encoding="utf-8"
+        )
+        os.chmod(venv_python, 0o755)
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        site_packages.mkdir(parents=True)
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        return venv_python, site_packages
+
+    def test_copilot_warns_when_venv_present_but_python3_missing(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(CopilotIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "Copilot" in err
+        assert "bash" in err
+        assert "'python3'" in err
+        # A project .venv cannot change the bare name the bash hook
+        # embeds, so the warning must not suggest creating one
+        # (maintainer review on #5714).
+        assert ".venv" not in err
+        assert "PATH" in err
+        # The gap is real in the artifact: the bash hook embeds bare python3.
+        data = json.loads((tmp_path / ".github/hooks/speckit.json").read_text())
+        assert data["hooks"]["sessionStart"][0]["bash"].startswith("python3 ")
+
+    def test_copilot_no_warning_when_python3_on_path(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: "/usr/bin/python3")
+        self._install(CopilotIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    def test_copilot_python_on_path_does_not_silence_posix_warning(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # Only ``python`` is on PATH: the PowerShell variant never runs on
+        # this POSIX host, so it must not silence the bash-hook warning.
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            _shutil,
+            "which",
+            lambda name: "/usr/bin/python" if name == "python" else None,
+        )
+        self._install(CopilotIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "Copilot" in err
+        assert "'python3'" in err
+
+    def test_copilot_windows_warns_when_python_is_stub_only(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        from specify_cli.integrations.base import IntegrationBase
+
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setattr(
+            _shutil,
+            "which",
+            lambda name: f"C:\\WindowsApps\\{name}.exe"
+            if name in ("python3", "python")
+            else None,
+        )
+        monkeypatch.setattr(
+            IntegrationBase, "_interpreter_runs", staticmethod(lambda path: False)
+        )
+        self._install(CopilotIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "Copilot" in err
+        assert "powershell" in err
+        assert "'python'" in err
+        assert ".venv" not in err
+
+    def test_opencode_warns_when_venv_cannot_import_specify_cli(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # The venv interpreter is a shell stub with no static evidence of
+        # specify_cli, so the check does not count it and the plugin
+        # falls back to PATH python3, which is missing here.
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "OpenCode" in err
+        assert "'python3'" in err
+
+    def test_opencode_no_warning_when_venv_imports_specify_cli(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+        import sys as _sys
+
+        # Static evidence, platform-neutral: the fake venv's
+        # site-packages hold a specify_cli package, so the check counts
+        # the venv without executing its interpreter.
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX shell wrapper cannot run on native Windows",
+    )
+    def test_opencode_no_warning_when_venv_imports_specify_cli_real_wrapper(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # The venv interpreter is a wrapper around the test interpreter,
+        # and the fake venv's site-packages really hold specify_cli, so
+        # the static check counts it exactly like a project venv with
+        # Spec Kit installed — without running the wrapper.
+        self._make_venv_with_specify_cli(tmp_path)
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    def test_opencode_no_warning_when_python3_on_path(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: "/usr/bin/python3")
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    def test_opencode_windows_warns_when_python_missing(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "OpenCode" in err
+        assert "'python'" in err
+
+    def test_opencode_warning_names_installing_spec_kit_in_venv(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # Copilot review 9 on #5714: a fresh venv cannot fix OpenCode —
+        # the plugin only selects a venv that can import specify_cli —
+        # so the remedy must name installing Spec Kit into the venv,
+        # not just creating one.
+        self._make_venv_python(tmp_path)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "OpenCode" in err
+        assert "create a project .venv with Spec Kit installed" in err
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX execute-bit semantics do not apply on native Windows",
+    )
+    def test_copilot_no_warning_when_venv_unrunnable_but_python3_on_path(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # Copilot review 9 on #5714: the host check fired its generic
+        # warning for Copilot when the venv interpreter could not run,
+        # even though the bash hook embeds bare python3, which is on
+        # PATH here. Copilot's own check is the one that decides.
+        venv_python = self._make_venv_python(tmp_path)
+        os.chmod(venv_python, 0o644)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            _shutil,
+            "which",
+            lambda name: "/usr/bin/python3" if name == "python3" else None,
+        )
+        self._install(CopilotIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX execute-bit semantics do not apply on native Windows",
+    )
+    def test_opencode_no_warning_when_venv_unrunnable_but_python3_on_path(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # Copilot review 9 on #5714: same false warning for OpenCode —
+        # the plugin falls back to the PATH name when the venv cannot
+        # import specify_cli, so working PATH python3 means no warning.
+        venv_python = self._make_venv_python(tmp_path)
+        os.chmod(venv_python, 0o644)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            _shutil,
+            "which",
+            lambda name: "/usr/bin/python3" if name == "python3" else None,
+        )
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "interpreter" not in err.lower()
+
+    def test_copilot_warns_copilot_not_host_when_no_python_on_path(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # Copilot review 9 on #5714: with no venv and no PATH Python,
+        # the host check used to print its generic warning, whose
+        # .venv remedy cannot fix Copilot's bare-name hooks. The
+        # Copilot warning is the one that must fire.
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(CopilotIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "Copilot" in err
+        assert "'python3'" in err
+        assert ".venv" not in err
+
+    def test_opencode_warns_opencode_not_host_when_no_python_on_path(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # Copilot review 9 on #5714: same routing for OpenCode — its
+        # own warning names the interpreter and the remedy that
+        # actually fixes it, instead of the host check's generic text.
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        self._install(OpencodeIntegration(), tmp_path)
+        err = capsys.readouterr().err
+        assert "OpenCode" in err
+        assert "'python3'" in err
+
+    def test_venv_interpreter_imports_specify_cli(self, tmp_path, monkeypatch):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+        self._make_venv_python(tmp_path)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+        # Static evidence only: a specify_cli package in the venv's
+        # site-packages counts without executing the interpreter
+        # (maintainer review on #5714: the advisory check must not
+        # launch the project-controlled interpreter).
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is True
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX shell wrapper cannot run on native Windows",
+    )
+    def test_venv_interpreter_imports_specify_cli_real_wrapper(
+        self, tmp_path, monkeypatch
+    ):
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # A wrapper around the test interpreter imports specify_cli from
+        # the fake venv's own site-packages, like a project venv with
+        # Spec Kit installed (see the test above). The check must reach
+        # the same answer statically, without running the wrapper.
+        self._make_venv_with_specify_cli(tmp_path)
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is True
+
+    def test_venv_interpreter_tries_both_candidates(self, tmp_path, monkeypatch):
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Both candidates exist: the POSIX one has no static evidence
+        # of specify_cli, while the Windows one does (its site-packages
+        # live under Lib/). The check must try both candidates instead
+        # of stopping after the first, and must not execute either.
+        self._make_venv_python(tmp_path)
+        scripts_python = tmp_path / ".venv" / "Scripts" / "python.exe"
+        scripts_python.parent.mkdir(parents=True, exist_ok=True)
+        scripts_python.write_text("", encoding="utf-8")
+        os.chmod(scripts_python, 0o755)
+        site_packages = tmp_path / ".venv" / "Lib" / "site-packages"
+        site_packages.mkdir(parents=True)
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is True
+
+    def test_venv_interpreter_false_when_no_candidate_imports(
+        self, tmp_path, monkeypatch
+    ):
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Negative case for the fallback: both candidates exist but
+        # neither carries static evidence of specify_cli, so the
+        # helper stays False and no interpreter is executed.
+        self._make_venv_python(tmp_path)
+        scripts_python = tmp_path / ".venv" / "Scripts" / "python.exe"
+        scripts_python.parent.mkdir(parents=True, exist_ok=True)
+        scripts_python.write_text("", encoding="utf-8")
+        os.chmod(scripts_python, 0o755)
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_check_never_executes_interpreter(self, tmp_path, monkeypatch):
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Maintainer review on #5714: the advisory check must not
+        # launch the project-controlled interpreter at all, even with
+        # -I -S isolation, because importing package code is the
+        # trust surface. A venv whose site-packages statically hold
+        # specify_cli counts; anything else is unverified. Any
+        # subprocess launch here is a failure.
+        self._make_venv_with_specify_cli(tmp_path)
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is True
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX shell wrapper cannot run on native Windows",
+    )
+    def test_venv_probe_does_not_execute_startup_code(self, tmp_path, monkeypatch):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Regression test for Copilot review 5 on #5714, kept under the
+        # maintainer's non-executing rule: a .pth import line in the
+        # venv's site-packages is project-controlled startup code, and
+        # the check must never launch the interpreter to find out
+        # whether specify_cli imports. Static package evidence counts;
+        # the .pth line must never run (marker absent, no subprocess).
+        version = _sys.version_info
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        os.symlink(_sys.executable, venv_python)
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        site_packages.mkdir(parents=True)
+        marker = tmp_path / "startup-ran.txt"
+        (site_packages / "startup_probe.pth").write_text(
+            f"import os; open({str(marker)!r}, 'w').write('startup code ran\\n')\n",
+            encoding="utf-8",
+        )
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is True
+        assert not marker.exists(), "check executed the venv startup code"
+
+    def test_venv_probe_editable_marker_counts(self, tmp_path, monkeypatch):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # A setuptools editable install is recognised statically from its
+        # __editable__ marker files: the check never runs the interpreter,
+        # so the .pth finder that makes it importable is never exercised.
+        # Without this check an editable install would warn spuriously.
+        # The interpreter must not be executed at all for this case.
+        venv_python = self._make_venv_python(tmp_path)
+        # The stub must be runnable for its markers to count (Copilot
+        # review 7 on #5714); the check itself still never runs here.
+        os.chmod(venv_python, 0o755)
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        (site_packages / "__editable__.specify_cli-1.0.pth").write_text(
+            "import __editable___specify_cli_1_0_finder\n", encoding="utf-8"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is True
+
+    def test_venv_probe_other_distributions_editable_marker_is_not_counted(
+        self, tmp_path, monkeypatch
+    ):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Copilot review on #5714: a substring match also accepts
+        # another distribution's marker, so a venv holding only
+        # `__editable__.other_specify_cli_tool-1.0.pth` would count
+        # as having Spec Kit and suppress the warning. The check
+        # must require the exact Spec Kit .pth marker. The
+        # interpreter must not be executed in this test.
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        (site_packages / "__editable__.other_specify_cli_tool-1.0.pth").write_text(
+            "import __editable___other_specify_cli_tool_1_0_finder\n",
+            encoding="utf-8",
+        )
+        (
+            site_packages / "__editable___other_specify_cli_tool_1_0_finder.py"
+        ).write_text("", encoding="utf-8")
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_orphan_editable_finder_is_not_counted(
+        self, tmp_path, monkeypatch
+    ):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Copilot review on #5714: a lone finder module with no .pth
+        # must not count either. Only the exact Spec Kit .pth marker
+        # proves an editable install is present. The interpreter must
+        # not be executed in this test.
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX shell wrapper cannot run on native Windows",
+    )
+    def test_venv_probe_undecodable_pyvenv_cfg_is_unverifiable(self, tmp_path):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # A pyvenv.cfg that is not valid UTF-8 must make the venv
+        # unverifiable, not abort the advisory check: install continues
+        # and warns, per the install_integration_events contract.
+        self._make_venv_python(tmp_path)
+        (tmp_path / ".venv" / "pyvenv.cfg").write_bytes(
+            b"\xff\xfehome = /usr/bin\nversion = "
+            + f"{_sys.version_info.major}.{_sys.version_info.minor}\n".encode()
+        )
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_site_packages_windows_system_site_uses_home(self, tmp_path):
+        from specify_cli.events import _venv_site_packages
+
+        # On Windows, pyvenv.cfg `home` is the base install directory
+        # itself (e.g. C:\Python311), not the directory holding the
+        # interpreter, so the base site-packages live under `home`,
+        # not under its parent.
+        candidate = tmp_path / ".venv" / "Scripts" / "python.exe"
+        candidate.parent.mkdir(parents=True)
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            "home = C:\\Python311\ninclude-system-site-packages = true\n"
+            "version = 3.14.0\n",
+            encoding="utf-8",
+        )
+        paths = _venv_site_packages(candidate, tmp_path)
+        assert paths == [
+            tmp_path / ".venv" / "Lib" / "site-packages",
+            Path("C:\\Python311") / "Lib" / "site-packages",
+        ]
+
+    def test_venv_probe_linked_venv_dir_is_not_trusted(self, tmp_path, monkeypatch):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Copilot review on #5714: the venv helpers treated .venv as a
+        # trusted root with symlinks enabled, so a linked .venv (or a
+        # linked pyvenv.cfg) was read through, bypassing the project
+        # symlink policy. A venv reached only through a link must not
+        # count: the check reads project-relative paths under the
+        # project policy instead. The interpreter must not be executed.
+        real_venv = tmp_path / "elsewhere-venv"
+        version = _sys.version_info
+        (real_venv / "bin").mkdir(parents=True)
+        candidate = real_venv / "bin" / "python"
+        candidate.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(candidate, 0o755)
+        (real_venv / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        site_packages = (
+            real_venv
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        site_packages.mkdir(parents=True)
+        (site_packages / "__editable__.specify_cli-1.0.pth").write_text(
+            "import __editable___specify_cli_1_0_finder\n", encoding="utf-8"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+        os.symlink(real_venv, tmp_path / ".venv")
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_linked_pyvenv_cfg_is_not_trusted(self, tmp_path, monkeypatch):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # A linked pyvenv.cfg must not be read through either: the
+        # config is project policy, not venv-controlled content. The
+        # link target sits inside the venv so the old code follows it
+        # (an outside target already fails the root-containment walk).
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        real_cfg = tmp_path / ".venv" / "real.cfg"
+        real_cfg.write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        cfg = tmp_path / ".venv" / "pyvenv.cfg"
+        cfg.unlink()
+        os.symlink("real.cfg", cfg)
+        (site_packages / "__editable__.specify_cli-1.0.pth").write_text(
+            "import __editable___specify_cli_1_0_finder\n", encoding="utf-8"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_linked_editable_marker_is_not_counted(
+        self, tmp_path, monkeypatch
+    ):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # A symlinked editable marker must not count: the marker check
+        # reads the venv's own files, not links pointing elsewhere.
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        real_marker = site_packages / "real-marker.pth"
+        real_marker.write_text(
+            "import __editable___specify_cli_1_0_finder\n", encoding="utf-8"
+        )
+        os.symlink(
+            "real-marker.pth", site_packages / "__editable__.specify_cli-1.0.pth"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_editable_marker_without_candidate_is_not_counted(
+        self, tmp_path, monkeypatch
+    ):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Editable markers alone do not prove the venv interpreter can
+        # run: with the candidate binary missing, the marker must not
+        # suppress the warning, and the interpreter must not be executed.
+        version = _sys.version_info
+        (tmp_path / ".venv").mkdir(parents=True)
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        site_packages.mkdir(parents=True)
+        (site_packages / "__editable__.specify_cli-1.0.pth").write_text(
+            "import __editable___specify_cli_1_0_finder\n", encoding="utf-8"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX execute-bit semantics: chmod cannot clear the execute bit on Windows",
+    )
+    def test_venv_probe_editable_marker_without_executable_candidate_is_not_counted(
+        self, tmp_path, monkeypatch
+    ):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Copilot review 7 on #5714: the missing-candidate fix only
+        # checked existence, so a candidate that exists but has no
+        # execute bit still counted through its editable markers,
+        # suppressing the warning for a venv that cannot run. The
+        # interpreter must not be executed in this test.
+        version = _sys.version_info
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text(
+            f"#!/bin/sh\nexec {_sys.executable} \"$@\"\n", encoding="utf-8"
+        )
+        os.chmod(venv_python, 0o644)
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        site_packages.mkdir(parents=True)
+        (site_packages / "__editable__.specify_cli-1.0.pth").write_text(
+            "import __editable___specify_cli_1_0_finder\n", encoding="utf-8"
+        )
+        (site_packages / "__editable___specify_cli_1_0_finder.py").write_text(
+            "", encoding="utf-8"
+        )
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_pth_only_path_is_not_importable(self, tmp_path, monkeypatch):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+
+        # Boundary, pinned deliberately: specify_cli exposed only through
+        # a plain path .pth entry is NOT counted, because the static
+        # check never processes .pth files and resolving path entries
+        # would reintroduce the startup-code surface review 5 removes.
+        # Only the setuptools editable layout is recognised statically.
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text(
+            f"#!/bin/sh\nexec {_sys.executable} \"$@\"\n", encoding="utf-8"
+        )
+        os.chmod(venv_python, 0o755)
+        version = _sys.version_info
+        (tmp_path / ".venv" / "pyvenv.cfg").write_text(
+            f"home = /usr/bin\ninclude-system-site-packages = false\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        site_packages.mkdir(parents=True)
+        outside = tmp_path / "elsewhere" / "specify_cli"
+        outside.mkdir(parents=True)
+        (outside / "__init__.py").write_text("", encoding="utf-8")
+        (site_packages / "specify_cli_path.pth").write_text(
+            f"{outside.parent}\n", encoding="utf-8"
+        )
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
