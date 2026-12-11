@@ -252,6 +252,11 @@ class FileHelper:
             object.__setattr__(self, "_windows_root_handle", windows_root_handle)
             object.__setattr__(self, "_root_cleanup", finalize(self, resources.pop_all().close))
 
+    @property
+    def canonical_root(self) -> Path:
+        """Return the resolved identity of the trusted operation root."""
+        return self._canonical_root
+
     def close(self) -> None:
         """Release retained root handles; closing more than once is harmless."""
         self._root_cleanup()
@@ -390,6 +395,13 @@ class FileHelper:
     def _require_directory(path: Path) -> None:
         if not stat.S_ISDIR(path.stat().st_mode):
             raise NotADirectoryError(path)
+
+    def directory_path(self, path: Path | str) -> Path:
+        """Resolve a contained directory, including one yet to be created."""
+        destination = self._path(path, allow_missing=True)
+        if destination.exists():
+            self._require_directory(destination)
+        return destination
 
     def directory_exists(self, path: Path | str) -> bool:
         """Return False for absence only; reject wrong types and forbidden paths."""

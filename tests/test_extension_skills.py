@@ -3169,6 +3169,348 @@ class TestRegisterExtensionSkillsForceFlag:
 
 # ===== Extension Skill Unregistration Tests =====
 
+class TestFailedInstallRollsBackNativeOutputs:
+    """A failed ``extension add`` must not strand native skill outputs (#5379).
+
+    When installation fails after command registration (hook registration or
+    the final registry write), the rollback removed the installed package and
+    registry entry but left the native ``<skills dir>/speckit-*/SKILL.md``
+    outputs behind, unrecorded and unowned by any later lifecycle operation.
+    The generic route's ``rollback_generic_registration`` already removes its
+    outputs; these pin the equivalent for the native route.
+    """
+
+    def _install_expecting_failure(self, project_dir, temp_dir):
+        from specify_cli.extensions import ExtensionError
+
+        manager = ExtensionManager(project_dir)
+        with pytest.raises((ExtensionError, RuntimeError)):
+            manager.install_from_directory(
+                _create_extension_dir(temp_dir), "1.0.0", register_commands=True
+            )
+        return manager
+
+    def _assert_no_outputs(self, project_dir, manager):
+        skills_root = project_dir / ".claude" / "skills"
+        for name in ("speckit-test-ext-hello", "speckit-test-ext-world"):
+            assert not (skills_root / name).exists(), (
+                f"failed install must not leave {name} behind (#5379)"
+            )
+        assert not manager.registry.is_installed("test-ext")
+
+    def test_hook_registration_failure_removes_native_skill_outputs(
+        self, project_dir, temp_dir, monkeypatch
+    ):
+        from specify_cli.extensions import HookExecutor
+
+        _create_init_options(project_dir, ai="claude", ai_skills=True)
+
+        def boom(self, manifest):
+            raise RuntimeError("simulated hook-write failure")
+
+        monkeypatch.setattr(HookExecutor, "register_hooks", boom)
+        manager = self._install_expecting_failure(project_dir, temp_dir)
+        self._assert_no_outputs(project_dir, manager)
+
+    def test_copilot_rollback_restores_internal_symlink_outputs(self, project_dir, temp_dir, monkeypatch):
+        from specify_cli.extensions import HookExecutor
+
+        _create_init_options(project_dir, ai="copilot", ai_skills=False)
+        shared = project_dir / "shared"
+        shared.mkdir()
+        link = project_dir / ".github/agents"
+        link.parent.mkdir(exist_ok=True)
+        if not _can_create_symlink(temp_dir):
+            pytest.skip("directory symlinks unavailable")
+        link.symlink_to(shared, target_is_directory=True)
+        existing = shared / "speckit.test-ext.hello.agent.md"
+        existing.write_text("before")
+        def fail(executor, manifest):
+            assert existing.read_text() != "before"
+            raise RuntimeError("hook failure")
+        monkeypatch.setattr(HookExecutor, "register_hooks", fail)
+        manager = ExtensionManager(project_dir)
+        with pytest.raises(RuntimeError, match="hook failure"):
+            manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+        assert link.is_symlink()
+        assert list(shared.iterdir()) == [existing]
+        assert existing.read_text() == "before"
+        assert not (manager.extensions_dir / "test-ext/extension.yml").exists()
+
+    def test_failed_registry_serialization_keeps_existing_bytes(self, project_dir):
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("existing", {"version": "1.0"})
+        registry = manager.registry.registry_path
+        original = registry.read_bytes()
+        with pytest.raises(TypeError):
+            manager.registry.add("invalid", {"version": object()})
+        assert registry.read_bytes() == original
+
+    def test_registry_failure_rolls_back_home_skills_and_project_marker(
+        self, project_dir, temp_dir, monkeypatch
+    ):
+        from specify_cli.extensions import ExtensionRegistry
+
+        home = temp_dir / "home"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", lambda: home)
+        _create_init_options(project_dir, ai="hermes", ai_skills=True)
+        skills = home / ".hermes/skills"
+        existing = skills / "speckit-test-ext-hello/SKILL.md"
+        created = skills / "speckit-test-ext-world"
+        unrelated = skills / "user-skill/SKILL.md"
+        marker = project_dir / ".hermes"
+        original = b"---\nmetadata:\n  source: test-ext:commands/hello.md\n---\nPrior output\n"
+        for path, content in ((existing, original), (unrelated, b"User skill\n")):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(content)
+
+        manager = ExtensionManager(project_dir)
+        source = _create_extension_dir(temp_dir)
+
+        def fail_registry(registry):
+            assert existing.read_bytes() != original
+            assert (created / "SKILL.md").is_file()
+            assert (marker / "skills").is_dir()
+            raise RuntimeError("simulated registry-write failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ExtensionRegistry, "_save", fail_registry)
+            with pytest.raises(RuntimeError, match="simulated registry-write failure"):
+                manager.install_from_directory(source, "1.0.0")
+
+        assert existing.read_bytes() == original
+        assert not created.exists()
+        assert not marker.exists()
+        assert unrelated.read_bytes() == b"User skill\n"
+        assert not manager.registry.is_installed("test-ext")
+        manager.install_from_directory(source, "1.0.0")
+        assert existing.read_bytes() != original
+        assert (created / "SKILL.md").is_file()
+
+    def test_registry_failure_restores_preexisting_native_output(
+        self, project_dir, temp_dir, monkeypatch
+    ):
+        from specify_cli.extensions import ExtensionRegistry
+
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        skill = project_dir / ".claude/skills/speckit-test-ext-hello/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        original = "---\nmetadata:\n  source: test-ext:commands/hello.md\n---\nPrior output\n"
+        skill.write_text(original, encoding="utf-8")
+
+        def fail_registry(self, extension_id, entry):
+            assert skill.read_text(encoding="utf-8") != original
+            raise RuntimeError("simulated registry-write failure")
+
+        monkeypatch.setattr(ExtensionRegistry, "add", fail_registry)
+        manager = self._install_expecting_failure(project_dir, temp_dir)
+        assert skill.read_text(encoding="utf-8") == original
+        assert not (skill.parent.parent / "speckit-test-ext-world").exists()
+        assert not manager.registry.is_installed("test-ext")
+
+    @pytest.mark.parametrize("after_write", [False, True])
+    def test_registry_write_failure_removes_native_skill_outputs(
+        self, project_dir, temp_dir, monkeypatch, after_write
+    ):
+        from specify_cli.extensions import ExtensionRegistry
+
+        _create_init_options(project_dir, ai="claude", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        source = _create_extension_dir(temp_dir)
+        save = ExtensionRegistry._save
+
+        def boom(registry):
+            if after_write:
+                save(registry)
+            raise RuntimeError("simulated registry-write failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ExtensionRegistry, "_save", boom)
+            with pytest.raises(RuntimeError, match="simulated registry-write failure"):
+                manager.install_from_directory(source, "1.0.0")
+
+        self._assert_no_outputs(project_dir, manager)
+        assert not ExtensionManager(project_dir).registry.is_installed("test-ext")
+        manager.install_from_directory(source, "1.0.0")
+        assert manager.registry.is_installed("test-ext")
+        assert (project_dir / ".claude/skills/speckit-test-ext-hello/SKILL.md").is_file()
+
+    def test_plain_retry_preserves_config_after_failed_force_reinstall(
+        self, project_dir, temp_dir, monkeypatch
+    ):
+        from specify_cli.extensions import ExtensionRegistry
+
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        source = _create_extension_dir(temp_dir)
+        config_name = "test-ext-config.yml"
+        (source / config_name).write_text("setting: default\n", encoding="utf-8")
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(source, "1.0.0")
+        config = manager.extensions_dir / "test-ext" / config_name
+        config.write_text("setting: custom\n", encoding="utf-8")
+
+        def fail_registry(self, extension_id, entry):
+            raise RuntimeError("simulated registry-write failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ExtensionRegistry, "add", fail_registry)
+            with pytest.raises(RuntimeError, match="simulated registry-write failure"):
+                manager.install_from_directory(source, "1.0.0", force=True)
+
+        retry = ExtensionManager(project_dir)
+        retry.install_from_directory(source, "1.0.0")
+        assert config.read_text(encoding="utf-8") == "setting: custom\n"
+        assert retry.registry.is_installed("test-ext")
+
+    @pytest.mark.parametrize("relative_root", [False, True])
+    def test_force_reinstall_can_clean_a_linked_directory_in_the_old_package(
+        self, project_dir, temp_dir, monkeypatch, relative_root
+    ):
+        if not _can_create_symlink(temp_dir):
+            pytest.skip("symlinks unavailable")
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        skills_dir = project_dir / ".claude/skills"
+        skills_dir.mkdir(parents=True)
+        source = _create_extension_dir(temp_dir)
+        with monkeypatch.context() as cwd:
+            root = project_dir
+            if relative_root:
+                cwd.chdir(project_dir.parent)
+                root = Path(project_dir.name)
+            manager = ExtensionManager(root)
+            manager.install_from_directory(source, "1.0.0")
+
+            installed_dir = manager.extensions_dir / "test-ext"
+            config = installed_dir / "test-ext-config.yml"
+            config.write_text("setting: custom\n", encoding="utf-8")
+            shared = project_dir / "shared"
+            shared.mkdir()
+            note = shared / "note.txt"
+            note.write_text("shared content\n", encoding="utf-8")
+            link = installed_dir / "linked-directory"
+            link.symlink_to(shared, target_is_directory=True)
+
+            manager.install_from_directory(source, "1.0.0", force=True)
+
+            assert not link.is_symlink()
+            assert note.read_text(encoding="utf-8") == "shared content\n"
+            assert config.read_text(encoding="utf-8") == "setting: custom\n"
+            assert manager.registry.is_installed("test-ext")
+            assert (skills_dir / "speckit-test-ext-hello/SKILL.md").is_file()
+
+    @pytest.mark.parametrize(
+        ("agent", "output_dir"),
+        [("gemini", ".gemini/commands"), ("claude", ".claude/skills")],
+    )
+    @pytest.mark.parametrize("outer_journal", [False, True])
+    def test_blocked_native_destination_cannot_commit_registration(
+        self, project_dir, temp_dir, agent, output_dir, outer_journal
+    ):
+        from contextlib import nullcontext
+
+        from specify_cli.extensions import ExtensionError
+        from specify_cli.integrations._lifecycle import _journalled
+
+        if not _can_create_symlink(temp_dir):
+            pytest.skip("symlinks unavailable")
+        project_dir = project_dir.resolve()
+        _create_init_options(project_dir, ai=agent, ai_skills=False)
+        shared = project_dir / "shared-commands"
+        shared.mkdir()
+        output = project_dir / output_dir
+        output.parent.mkdir()
+        output.symlink_to(shared, target_is_directory=True)
+
+        manager = ExtensionManager(project_dir)
+        source = _create_extension_dir(temp_dir)
+        journal = (
+            _journalled(project_dir, [], [], {"retained": False}, initial={})
+            if outer_journal else nullcontext()
+        )
+        with pytest.raises(ExtensionError, match="Cannot register extension output"), journal:
+            manager.install_from_directory(source, "1.0.0")
+
+        assert not manager.registry.is_installed("test-ext")
+        assert list(shared.iterdir()) == []
+
+    def test_native_registration_can_commit_with_an_outer_journal(self, project_dir, temp_dir):
+        from specify_cli.integrations._lifecycle import _journalled
+
+        project_dir = project_dir.resolve()
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        skills_dir = project_dir / ".claude/skills"
+        skills_dir.mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+
+        with _journalled(project_dir, [], [], {"retained": False}, initial={}):
+            manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+
+        assert manager.registry.is_installed("test-ext")
+        assert (skills_dir / "speckit-test-ext-hello/SKILL.md").is_file()
+
+    @pytest.mark.parametrize("suffix", ["-config.yml", "-config.local.yml"])
+    @pytest.mark.parametrize("relative_root", [False, True])
+    def test_force_reinstall_preflights_config_before_removing_old_install(
+        self, project_dir, temp_dir, monkeypatch, suffix, relative_root
+    ):
+        from specify_cli.extensions import HookExecutor, ValidationError
+
+        if not _can_create_symlink(temp_dir):
+            pytest.skip("symlinks unavailable")
+        _create_init_options(project_dir, ai="claude", ai_skills=False)
+        (project_dir / ".claude/skills").mkdir(parents=True)
+        source = _create_extension_dir(temp_dir)
+        with monkeypatch.context() as cwd:
+            root = project_dir
+            if relative_root:
+                cwd.chdir(project_dir.parent)
+                root = Path(project_dir.name)
+            manager = ExtensionManager(root)
+            manager.install_from_directory(source, "1.0.0")
+
+            config = manager.extensions_dir / "test-ext" / f"test-ext{suffix}"
+            saved_settings = project_dir / "settings.yml"
+            saved_settings.write_text("setting: custom\n", encoding="utf-8")
+            config.symlink_to(saved_settings)
+            original_target = config.readlink()
+            installed = manager.registry.get("test-ext")
+            hooks = HookExecutor(project_dir).get_project_config()
+            skill = project_dir / ".claude/skills/speckit-test-ext-hello/SKILL.md"
+            original = skill.read_bytes()
+
+            with pytest.raises(ValidationError) as failure:
+                manager.install_from_directory(source, "1.0.0", force=True)
+
+            assert manager.registry.get("test-ext") == installed
+            assert HookExecutor(project_dir).get_project_config() == hooks
+            assert skill.read_bytes() == original
+            assert config.is_symlink()
+            assert config.readlink() == original_target
+            assert config.samefile(saved_settings)
+            assert saved_settings.read_text(encoding="utf-8") == "setting: custom\n"
+            assert "Cannot preserve config" in str(failure.value)
+
+    def test_rollback_preserves_preexisting_user_skill_dir(
+        self, project_dir, temp_dir, monkeypatch
+    ):
+        """Rollback only removes what the attempt wrote, not user skills."""
+        from specify_cli.extensions import HookExecutor
+
+        _create_init_options(project_dir, ai="claude", ai_skills=True)
+        user_dir = project_dir / ".claude" / "skills" / "speckit-my-own-skill"
+        user_dir.mkdir(parents=True)
+        (user_dir / "SKILL.md").write_text("user skill", encoding="utf-8")
+
+        def boom(self, manifest):
+            raise RuntimeError("simulated hook-write failure")
+
+        monkeypatch.setattr(HookExecutor, "register_hooks", boom)
+        manager = self._install_expecting_failure(project_dir, temp_dir)
+        self._assert_no_outputs(project_dir, manager)
+        assert (user_dir / "SKILL.md").read_text(encoding="utf-8") == "user skill"
+
+
 class TestExtensionSkillUnregistration:
     """Test _unregister_extension_skills() on ExtensionManager."""
 
@@ -4198,3 +4540,26 @@ def test_remove_supplemental_skill_resources(project_dir, temp_dir):
     (skill / "references/r.md").write_text("modified")
     assert manager.remove("test-ext")
     assert not skill.exists()
+
+
+def test_failed_dev_install_preserves_concurrent_cache_edit(project_dir, temp_dir, monkeypatch):
+    from specify_cli.extensions import HookExecutor
+
+    _create_init_options(project_dir, ai="claude", ai_skills=False)
+    _create_skills_dir(project_dir)
+    ext = _create_extension_dir(temp_dir)
+    manager = ExtensionManager(project_dir)
+    installed = project_dir / ".specify/extensions/test-ext"
+    edited = []
+
+    def fail_after_edit(self, manifest):
+        cache = next((installed / ".specify-dev").rglob("SKILL.md"))
+        cache.write_text("concurrent edit")
+        edited.append(cache)
+        raise RuntimeError("hook failure")
+
+    monkeypatch.setattr(HookExecutor, "register_hooks", fail_after_edit)
+    with pytest.raises(RuntimeError, match="hook failure"):
+        manager.install_from_directory(ext, "0.1.0", link_commands=True)
+    assert edited[0].read_text() == "concurrent edit"
+    assert not (installed / "extension.yml").exists()
