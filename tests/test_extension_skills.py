@@ -3172,6 +3172,590 @@ class TestRegisterExtensionSkillsForceFlag:
 class TestExtensionSkillUnregistration:
     """Test _unregister_extension_skills() on ExtensionManager."""
 
+    def test_remove_preserves_user_files_in_extension_skill_dir(
+        self, project_dir, extension_dir
+    ):
+        """``extension remove`` must not delete the user's own files (#5381).
+
+        Uses the supplemental skills route (``_register_extension_skills``,
+        here via auggie): ownership of such a skill directory is established
+        through the SKILL.md provenance marker alone, so any other file in
+        it — notes, extra references — is the user's. The removal fallback
+        used ``shutil.rmtree`` on the whole directory, deleting them; the
+        generic branch already removes only its hash-verified SKILL.md and
+        then ``rmdir``s. Pin the same per-file discipline for the fallback.
+        """
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(
+            extension_dir, "1.0.0", register_commands=False
+        )
+        manager.register_enabled_extensions_for_agent("auggie")
+
+        skill_dir = project_dir / ".augment" / "skills" / "speckit-test-ext-hello"
+        assert (skill_dir / "SKILL.md").is_file(), (
+            "sanity: registration should write the extension's SKILL.md"
+        )
+        user_notes = skill_dir / "my-notes.md"
+        user_notes.write_text("personal notes", encoding="utf-8")
+
+        assert manager.remove("test-ext") is True
+
+        assert not (skill_dir / "SKILL.md").exists(), (
+            "the extension's own SKILL.md must still be removed"
+        )
+        assert user_notes.is_file() and user_notes.read_text(
+            encoding="utf-8"
+        ) == "personal notes", (
+            "removal must not delete files the user added to the skill "
+            "directory (#5381)"
+        )
+
+    def test_remove_still_deletes_emptied_skill_dir(
+        self, project_dir, extension_dir
+    ):
+        """With no user files, removal still cleans up the directory itself."""
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(
+            extension_dir, "1.0.0", register_commands=False
+        )
+        manager.register_enabled_extensions_for_agent("auggie")
+        skill_dir = project_dir / ".augment" / "skills" / "speckit-test-ext-hello"
+        assert (skill_dir / "SKILL.md").is_file()
+
+        assert manager.remove("test-ext") is True
+
+        assert not skill_dir.exists(), (
+            "an emptied extension skill directory is still removed, as the "
+            "generic branch's rmdir does"
+        )
+
+    def test_force_reinstall_recreates_skill_beside_user_notes(
+        self, project_dir, temp_dir
+    ):
+        """A replacement install recreates the skill the user's files kept alive.
+
+        After the per-file removal (#5381), a skill directory holding user
+        notes survives without its SKILL.md. The force-reinstall (update)
+        path must still recreate the skill there: removal verified the
+        directory's ownership moments earlier, so registration receives
+        those directories as recreatable instead of skipping them as
+        unverifiable pre-existing user directories — and the notes survive.
+        """
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        ext_dir = _create_extension_dir(temp_dir)
+        manager.install_from_directory(ext_dir, "1.0.0", register_commands=False)
+        manager.register_enabled_extensions_for_agent("auggie")
+
+        skill_dir = project_dir / ".augment" / "skills" / "speckit-test-ext-hello"
+        assert (skill_dir / "SKILL.md").is_file()
+        (skill_dir / "my-notes.md").write_text("personal notes", encoding="utf-8")
+
+        manager.install_from_directory(
+            ext_dir, "2.0.0", register_commands=False, force=True
+        )
+
+        assert (skill_dir / "SKILL.md").is_file(), (
+            "the replacement install must recreate the skill in the "
+            "directory the user's files kept alive"
+        )
+        assert (skill_dir / "my-notes.md").read_text(
+            encoding="utf-8"
+        ) == "personal notes"
+
+    def test_cli_update_recreates_skill_beside_user_notes(
+        self, project_dir, temp_dir
+    ):
+        """``specify extension update`` recreates the skill beside user files.
+
+        The CLI update path removes the old version (``remove(...,
+        keep_config=True)``) and installs the new archive *without* force,
+        so nothing is handed from one call to the other and the registry
+        entry is gone in between. The retained-directory record written by
+        removal is what lets the install recreate SKILL.md in the directory
+        the user's notes kept alive.
+        """
+        import zipfile
+        from unittest.mock import patch
+
+        from typer.testing import CliRunner
+
+        from specify_cli import app
+        from specify_cli.extensions import ExtensionCatalog
+
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        ext_dir = _create_extension_dir(temp_dir)
+        manager.install_from_directory(ext_dir, "1.0.0", register_commands=False)
+        manager.register_enabled_extensions_for_agent("auggie")
+
+        skill_dir = project_dir / ".augment" / "skills" / "speckit-test-ext-hello"
+        assert (skill_dir / "SKILL.md").is_file()
+        (skill_dir / "my-notes.md").write_text("personal notes", encoding="utf-8")
+
+        manifest_path = ext_dir / "extension.yml"
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        manifest["extension"]["version"] = "2.0.0"
+        manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+        archive = temp_dir / "test-ext-update.zip"
+        with zipfile.ZipFile(archive, "w") as zip_file:
+            for file in ext_dir.rglob("*"):
+                if file.is_file():
+                    zip_file.write(file, file.relative_to(ext_dir))
+
+        with (
+            patch.object(Path, "cwd", return_value=project_dir),
+            patch.object(ExtensionCatalog, "get_extension_info", return_value={
+                "id": "test-ext",
+                "name": "Test Extension",
+                "version": "2.0.0",
+                "_install_allowed": True,
+            }),
+            patch.object(ExtensionCatalog, "download_extension", return_value=archive),
+        ):
+            result = CliRunner().invoke(
+                app, ["extension", "update", "test-ext"], input="y\n",
+            )
+
+        assert result.exit_code == 0, result.output
+        assert (skill_dir / "SKILL.md").is_file(), (
+            "extension update must recreate the skill in the directory the "
+            "user's files kept alive"
+        )
+        assert (skill_dir / "my-notes.md").read_text(
+            encoding="utf-8"
+        ) == "personal notes"
+        assert not ExtensionManager(project_dir)._retained_skill_dirs_file().exists(), (
+            "the record is dropped once the directory carries its marker again"
+        )
+
+    @pytest.mark.parametrize("birthtime_available", [True, False])
+    def test_switch_round_trip_recreates_skill_and_keeps_user_dir_guard(
+        self, project_dir, temp_dir, monkeypatch, birthtime_available,
+    ):
+        """Deactivating and reactivating an agent keeps the skill and the guard.
+
+        ``unregister_agent_artifacts`` (switching away) and the later
+        ``register_enabled_extensions_for_agent`` (switching back) are
+        separate operations — in practice separate CLI processes, modelled
+        here by a fresh manager. The skill whose directory holds user notes
+        is recreated on return; an unrelated pre-existing user directory of
+        another command's name is still never written to.
+        """
+        if not birthtime_available:
+            monkeypatch.setattr(ExtensionManager, "_retained_birth_time", staticmethod(lambda _: 0))
+
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        skills_root = project_dir / ".augment" / "skills"
+        unrelated = skills_root / "speckit-test-ext-world"
+        unrelated.mkdir(parents=True)
+        (unrelated / "mine.txt").write_text("user", encoding="utf-8")
+
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(
+            _create_extension_dir(temp_dir), "1.0.0", register_commands=False
+        )
+        manager.register_enabled_extensions_for_agent("auggie")
+        skill_dir = skills_root / "speckit-test-ext-hello"
+        assert (skill_dir / "SKILL.md").is_file()
+        assert not (unrelated / "SKILL.md").exists(), (
+            "sanity: the unrelated user directory is skipped on first registration"
+        )
+        (skill_dir / "my-notes.md").write_text("personal notes", encoding="utf-8")
+
+        manager.unregister_agent_artifacts("auggie")
+        assert not (skill_dir / "SKILL.md").exists()
+        assert (skill_dir / "my-notes.md").is_file()
+        if not birthtime_available:
+            assert len(list(skill_dir.glob(".specify-retained-*"))) == 1
+
+        extra_notes = skill_dir / "new-notes.md"
+        extra_notes.write_text("added while switched away", encoding="utf-8")
+
+        ExtensionManager(project_dir).register_enabled_extensions_for_agent("auggie")
+
+        assert (skill_dir / "SKILL.md").is_file(), (
+            "switching back must recreate the skill beside the user's notes"
+        )
+        assert (skill_dir / "my-notes.md").read_text(
+            encoding="utf-8"
+        ) == "personal notes"
+        assert extra_notes.read_text(encoding="utf-8") == "added while switched away"
+        assert not list(skill_dir.glob(".specify-retained-*"))
+        assert not manager._retained_skill_dirs_file().exists()
+        assert not (unrelated / "SKILL.md").exists(), (
+            "an unrelated pre-existing user directory is still never written to"
+        )
+        assert (unrelated / "mine.txt").read_text(encoding="utf-8") == "user"
+
+    def test_failed_reactivation_preserves_retained_marker_for_retry(
+        self, project_dir, temp_dir, monkeypatch,
+    ):
+        from specify_cli.integrations._lifecycle import _journalled
+
+        monkeypatch.setattr(ExtensionManager, "_retained_birth_time", staticmethod(lambda _: 0))
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+        directory = project_dir / ".augment/skills/speckit-test-ext-hello"
+        skill = directory / "SKILL.md"
+        expected = skill.read_bytes()
+        notes = directory / "notes.md"
+        notes.write_text("Personal notes", encoding="utf-8")
+        manager.unregister_agent_artifacts("auggie")
+        marker, = directory.glob(".specify-retained-*")
+        record = manager._retained_skill_dirs_file()
+        saved_record = record.read_bytes()
+        original_marker = marker.stat()
+
+        with pytest.raises(RuntimeError, match="reactivation failed"):
+            with _journalled(project_dir, [], [], {"retained": False}):
+                ExtensionManager(project_dir).register_enabled_extensions_for_agent("auggie")
+                assert skill.read_bytes() == expected
+                raise RuntimeError("reactivation failed")
+
+        assert not skill.exists()
+        assert record.read_bytes() == saved_record
+        assert os.path.samestat(marker.stat(), original_marker)
+        assert ExtensionManager(project_dir)._is_retained_skill_dir("test-ext", directory)
+        with _journalled(project_dir, [], [], {"retained": False}):
+            ExtensionManager(project_dir).register_enabled_extensions_for_agent("auggie")
+            assert marker.is_file()
+        assert skill.read_bytes() == expected
+        assert notes.read_text(encoding="utf-8") == "Personal notes"
+        assert not marker.exists()
+        assert not record.exists()
+
+    @pytest.mark.parametrize(
+        ("reuse_inode", "marker"),
+        [(False, None), (True, None), (True, "missing"), (True, "copied")],
+    )
+    def test_reinstall_does_not_write_to_replacement_skill_directory(
+        self, project_dir, temp_dir, monkeypatch, reuse_inode, marker,
+    ):
+        if marker is not None:
+            monkeypatch.setattr(ExtensionManager, "_retained_birth_time", staticmethod(lambda _: 0))
+
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        source = _create_extension_dir(temp_dir)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(source, "1.0.0")
+
+        directory = project_dir / ".augment/skills/speckit-test-ext-hello"
+        skill = directory / "SKILL.md"
+        assert skill.is_file()
+        (directory / "notes.md").write_text("original notes", encoding="utf-8")
+        assert manager.remove("test-ext")
+        assert not skill.exists()
+
+        retained = directory.with_name("retained")
+        directory.rename(retained)
+        directory.mkdir()
+        (directory / "notes.md").write_text("replacement notes", encoding="utf-8")
+
+        if marker == "copied":
+            retained_marker, = retained.glob(".specify-retained-*")
+            shutil.copyfile(retained_marker, directory / retained_marker.name)
+
+        if reuse_inode:
+            record = manager._retained_skill_dirs_file()
+            data = json.loads(record.read_text(encoding="utf-8"))
+            identity = data["test-ext"][directory.relative_to(project_dir).as_posix()]
+            replacement = directory.stat()
+            # Simulate the filesystem recycling the old device/inode pair.
+            # Use an independently known old timestamp to avoid depending on
+            # the filesystem's timestamp resolution in this regression.
+            identity[:2] = [replacement.st_dev, replacement.st_ino]
+            if len(identity) == 3:
+                identity[2] = 1
+            record.write_text(json.dumps(data), encoding="utf-8")
+
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(source, "1.0.0")
+
+        assert directory.is_dir()
+        assert not skill.exists()
+        assert (directory / "notes.md").read_text(encoding="utf-8") == "replacement notes"
+        assert (retained / "notes.md").read_text(encoding="utf-8") == "original notes"
+        assert "speckit-test-ext-hello" not in manager.registry.get("test-ext")["registered_skills"]
+
+    @pytest.mark.parametrize("failure_stage", ["lock", "write"])
+    @pytest.mark.parametrize("tracking", [False, True], ids=["unobserved", "tracking-only"])
+    @pytest.mark.parametrize("birthtime_available", [True, False])
+    def test_remove_preserves_skill_when_retained_record_fails(
+        self, project_dir, temp_dir, monkeypatch, failure_stage, tracking, birthtime_available,
+    ):
+        from contextlib import nullcontext
+
+        from specify_cli import shared_infra
+        from specify_cli.extensions._skill_resources import track_skill_resource_writes
+
+        if not birthtime_available:
+            monkeypatch.setattr(ExtensionManager, "_retained_birth_time", staticmethod(lambda _: 0))
+
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        source = _create_extension_dir(temp_dir)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(source, "1.0.0")
+        directory = project_dir / ".augment/skills/speckit-test-ext-hello"
+        skill = directory / "SKILL.md"
+        original = skill.read_bytes()
+        notes = directory / "notes.md"
+        notes.write_text("Personal notes", encoding="utf-8")
+
+        def deny(*args, **kwargs):
+            raise OSError("retained record unavailable")
+
+        with monkeypatch.context() as patch:
+            if failure_stage == "lock":
+                patch.setattr(shared_infra, "_exclusive_project_lock", deny)
+            else:
+                patch.setattr(manager, "_save_retained_skill_dirs", deny)
+            observer = track_skill_resource_writes() if tracking else nullcontext()
+            with observer, pytest.raises(OSError, match="retained record unavailable"):
+                manager.remove("test-ext")
+
+        assert manager.registry.is_installed("test-ext")
+        assert skill.read_bytes() == original
+        assert notes.read_text(encoding="utf-8") == "Personal notes"
+        assert not list(directory.glob(".specify-retained-*"))
+        assert manager.remove("test-ext")
+        assert not skill.exists()
+        if not birthtime_available:
+            assert len(list(directory.glob(".specify-retained-*"))) == 1
+        fresh = ExtensionManager(project_dir)
+        fresh.install_from_directory(source, "1.0.0")
+        assert skill.read_bytes() == original
+        assert notes.read_text(encoding="utf-8") == "Personal notes"
+        assert not list(directory.glob(".specify-retained-*"))
+
+    def test_retained_record_never_authorizes_an_unrecorded_directory(
+        self, project_dir, temp_dir
+    ):
+        """The record is per extension and per directory, and fails closed.
+
+        A malformed record file authorizes nothing, and a record for one
+        extension does not open another extension's same-named directory.
+        """
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        skill_dir = project_dir / ".augment" / "skills" / "speckit-test-ext-hello"
+        skill_dir.mkdir(parents=True)
+
+        record = manager._retained_skill_dirs_file()
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text("{not json", encoding="utf-8")
+        assert manager._is_retained_skill_dir("test-ext", skill_dir) is False
+
+        record.write_text('{"test-ext": [".augment/skills/speckit-test-ext-hello"]}', encoding="utf-8")
+        assert manager._is_retained_skill_dir("test-ext", skill_dir) is False
+
+        info = skill_dir.stat()
+        key = skill_dir.relative_to(project_dir).as_posix()
+        record.write_text(json.dumps({"test-ext": {key: [info.st_dev, info.st_ino]}}), encoding="utf-8")
+        assert manager._is_retained_skill_dir("test-ext", skill_dir) is False
+
+        manager._remember_retained_skill_dir("other-ext", skill_dir, info)
+        assert manager._is_retained_skill_dir("other-ext", skill_dir) is True
+        assert manager._is_retained_skill_dir("test-ext", skill_dir) is False
+
+        outside = temp_dir / "outside" / "speckit-test-ext-hello"
+        outside.mkdir(parents=True)
+        info = outside.stat()
+        manager._remember_retained_skill_dir("test-ext", outside, info)
+        assert manager._is_retained_skill_dir("test-ext", outside) is False, (
+            "a directory outside the project is never recorded"
+        )
+
+    @pytest.mark.parametrize("operation", ["remember", "forget"])
+    def test_concurrent_retained_record_updates_preserve_both_changes(
+        self, project_dir, monkeypatch, operation
+    ):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import contextmanager
+        from threading import Event, current_thread
+
+        from specify_cli import shared_infra
+
+        first = ExtensionManager(project_dir)
+        second = ExtensionManager(project_dir)
+        first_dir = project_dir / "skills/first"
+        second_dir = project_dir / "skills/second"
+        for directory in (first_dir, second_dir):
+            directory.mkdir(parents=True)
+        first_id = first_dir.stat()
+        second_id = second_dir.stat()
+        if operation == "forget":
+            first._remember_retained_skill_dir("test-ext", first_dir, first_id)
+
+        first_has_snapshot = Event()
+        second_ready = Event()
+        second_thread = None
+        load = first._load_retained_skill_dirs
+        lock = shared_infra._exclusive_project_lock
+
+        def pause_after_load():
+            snapshot = load()
+            first_has_snapshot.set()
+            assert second_ready.wait(10)
+            return snapshot
+
+        @contextmanager
+        def observe_lock(*args, **kwargs):
+            if current_thread() is second_thread:
+                second_ready.set()
+            with lock(*args, **kwargs):
+                yield
+
+        def remember_second():
+            nonlocal second_thread
+            second_thread = current_thread()
+            try:
+                second._remember_retained_skill_dir("test-ext", second_dir, second_id)
+            finally:
+                # A writer without a lock has already modified the file.
+                second_ready.set()
+
+        monkeypatch.setattr(first, "_load_retained_skill_dirs", pause_after_load)
+        monkeypatch.setattr(shared_infra, "_exclusive_project_lock", observe_lock)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            if operation == "remember":
+                initial = pool.submit(first._remember_retained_skill_dir, "test-ext", first_dir, first_id)
+            else:
+                initial = pool.submit(first._forget_retained_skill_dir, "test-ext", first_dir)
+            assert first_has_snapshot.wait(10)
+            competing = pool.submit(remember_second)
+            initial.result(timeout=10)
+            competing.result(timeout=10)
+
+        assert second._is_retained_skill_dir("test-ext", second_dir)
+        assert second._is_retained_skill_dir("test-ext", first_dir) == (operation == "remember")
+
+    def test_retained_record_io_preserves_a_symlink_destination(self, project_dir):
+        if not _can_create_symlink(project_dir):
+            pytest.skip("symlinks not supported")
+        manager = ExtensionManager(project_dir)
+        record = manager._retained_skill_dirs_file()
+        record.parent.mkdir(parents=True)
+        other = project_dir / "other.json"
+        original = '{"unrelated": ["keep"]}'
+        other.write_text(original, encoding="utf-8")
+        record.symlink_to(other)
+
+        assert manager._load_retained_skill_dirs() == {}
+        manager._save_retained_skill_dirs({"test-ext": {"skills/original": [1, 2]}})
+        assert record.is_symlink()
+        assert other.read_text(encoding="utf-8") == original
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX directory permissions required")
+    def test_removal_rollback_restores_skill_directory_mode(self, project_dir, temp_dir):
+        from specify_cli.integrations._lifecycle import _journalled
+
+        project_dir = project_dir.resolve()
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+        directory = project_dir / ".augment/skills/speckit-test-ext-hello"
+        skill = directory / "SKILL.md"
+        original = skill.read_bytes()
+        directory.chmod(0o700)
+
+        with pytest.raises(RuntimeError, match="later integration failure"):
+            with _journalled(project_dir, [directory], [], {"retained": False}):
+                manager._unregister_extension_skills([directory.name], "test-ext")
+                assert not directory.exists()
+                raise RuntimeError("later integration failure")
+
+        assert skill.read_bytes() == original
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+
+    @pytest.mark.parametrize("symlink_at_parent", [False, True])
+    def test_retained_skill_dir_requires_real_directories(
+        self, project_dir, symlink_at_parent
+    ):
+        if not _can_create_symlink(project_dir):
+            pytest.skip("symlinks not supported")
+
+        manager = ExtensionManager(project_dir)
+        skill_dir = project_dir / "skills" / "original"
+        skill_dir.mkdir(parents=True)
+
+        alias = project_dir / "linked"
+        alias.symlink_to(
+            skill_dir.parent if symlink_at_parent else skill_dir,
+            target_is_directory=True,
+        )
+        candidate = alias / skill_dir.name if symlink_at_parent else alias
+
+        info = skill_dir.stat()
+        key, entry = manager._retained_skill_dir(skill_dir)
+        assert key == "skills/original"
+        assert os.path.samestat(info, entry)
+        assert manager._retained_skill_dir(candidate) is None
+
+    @pytest.mark.parametrize("target_location", ["other-extension", "other-checkout", "other-output"])
+    def test_fallback_preserves_user_retargeted_skill_symlink(
+        self, project_dir, temp_dir, target_location
+    ):
+        """A SKILL.md symlink re-pointed outside the extension survives.
+
+        Supplemental route (no generic hashes): a marker-matching link the
+        user retargeted at another extension's file is not this extension's
+        rendered output, so the fallback leaves both the link and its
+        directory alone.
+        """
+        if not _can_create_symlink(temp_dir):
+            pytest.skip("Current platform/user cannot create symlinks")
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        skill_dir = project_dir / ".augment" / "skills" / "speckit-test-ext-hello"
+        skill_dir.mkdir(parents=True)
+        installed = manager.extensions_dir / "test-ext"
+        target = {
+            "other-extension": manager.extensions_dir / "other/file.md",
+            "other-checkout": temp_dir / "dev-src/.specify-dev/extension-skills/speckit-test-ext-hello/SKILL.md",
+            "other-output": installed / ".specify-dev/extension-skills/speckit-test-ext-world/SKILL.md",
+        }[target_location]
+        target.parent.mkdir(parents=True)
+        target.write_text(
+            "---\nname: speckit-test-ext-hello\nmetadata:\n"
+            "  source: extension:test-ext\n---\n",
+            encoding="utf-8",
+        )
+        link = skill_dir / "SKILL.md"
+        os.symlink(os.path.relpath(target, skill_dir), link)
+
+        removed = manager._unregister_extension_skills(
+            ["speckit-test-ext-hello"], "test-ext"
+        )
+
+        assert removed == []
+        assert link.is_symlink(), (
+            "a user-retargeted skill symlink must survive the fallback "
+            "removal, as it does on the generic branch"
+        )
+        assert link.resolve() == target.resolve()
+
+    def test_remove_retires_its_supplemental_dev_skill_symlink(self, project_dir, temp_dir):
+        if not _can_create_symlink(temp_dir):
+            pytest.skip("Current platform/user cannot create symlinks")
+        _create_init_options(project_dir, ai="auggie", ai_skills=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(
+            _create_extension_dir(temp_dir), "1.0.0", register_commands=False, link_commands=True,
+        )
+        name = "speckit-test-ext-hello"
+        skill_dir = project_dir / ".augment/skills" / name
+        link = skill_dir / "SKILL.md"
+        expected = manager.extensions_dir / "test-ext/.specify-dev/extension-skills" / name / "SKILL.md"
+        assert link.is_symlink() and link.resolve() == expected.resolve()
+
+        assert manager.remove("test-ext")
+        assert not link.is_symlink()
+        assert not skill_dir.exists()
+
     def test_read_only_discovery_includes_fallback_when_target_is_missing(
         self, project_dir
     ):
