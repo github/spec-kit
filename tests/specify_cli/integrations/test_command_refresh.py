@@ -379,6 +379,52 @@ class TestIntegrationRefresh:
         normalized_output = " ".join(strip_ansi(result.output).split())
         assert "Refusing symlink" in normalized_output
 
+    def test_refresh_preserves_edited_copilot_prompt_target(self, tmp_path: Path) -> None:
+        project = self._init_claude_and_command_copilot_with_ext(tmp_path)
+        opts_path = project / ".specify/init-options.json"
+        options = json.loads(opts_path.read_bytes())
+        options["allow_symlinks"] = True
+        opts_path.write_text(json.dumps(options), encoding="utf-8")
+
+        rel = ".github/agents/speckit.plan.agent.md"
+        original_hash = IntegrationManifest.load("copilot", project).files[rel]
+        edited = project / rel
+        edited.write_bytes(b"local plan edits")
+        prompt = project / ".github/prompts/speckit.my-ext.hello.prompt.md"
+        _symlink_or_skip(prompt, edited)
+        registry = project / ".specify/extensions/.registry"
+        before = registry.read_bytes()
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert edited.read_bytes() == b"local plan edits"
+        assert result.exit_code == 1, result.output
+        assert "Preserving local edits" in " ".join(strip_ansi(result.output).split())
+        assert prompt.is_symlink()
+        assert not (project / ".github/agents/speckit.my-ext.hello.agent.md").exists()
+        assert registry.read_bytes() == before
+        assert IntegrationManifest.load("copilot", project).files[rel] == original_hash
+
+    def test_prompt_write_rechecks_target_and_removal_only_unlinks_prompt(self, tmp_path: Path) -> None:
+        from specify_cli.agents import CommandRegistrar
+        from specify_cli.file_helper import FileHelper
+        from specify_cli.integrations._file_changes import unlink
+        from specify_cli.integrations._refresh import protect_edits, track_refresh
+
+        project = tmp_path.resolve()
+        prompt = project / ".github/prompts/speckit.demo.prompt.md"
+        prompt.parent.mkdir(parents=True)
+        target = project / "edited.md"
+        target.write_bytes(b"local edits")
+        with track_refresh(), FileHelper(project, allow_symlinks=True) as files:
+            protect_edits(project, {"edited.md"})
+            files.preflight_write(prompt)
+            _symlink_or_skip(prompt, target)
+            with pytest.raises(OSError, match="Preserving local edits"):
+                CommandRegistrar.write_copilot_prompt(project, "speckit.demo", files=files)
+            unlink(prompt)
+            assert not prompt.is_symlink()
+            assert target.read_bytes() == b"local edits"
+
     def test_refresh_with_allow_symlinks_blocks_escaping_copilot_prompt_and_allows_contained(
         self, tmp_path: Path
     ) -> None:

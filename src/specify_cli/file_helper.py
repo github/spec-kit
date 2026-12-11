@@ -592,19 +592,28 @@ class FileHelper:
     ) -> None:
         self.create_bytes(path, content.encode(encoding), mode=mode)
 
-    def _write_destination(self, path: Path | str) -> Path:
+    def _write_destination(
+        self, path: Path | str, validate_destination: Callable[[Path], None] | None,
+    ) -> Path:
         destination = self._path(path, allow_missing=True)
         if destination.exists():
             self._require_file(destination)
+        if validate_destination is not None:
+            validate_destination(destination)
         return destination
 
-    def preflight_write(self, path: Path | str) -> None:
-        """Check the policy and file type for a planned write without mutating the tree."""
-        self._write_destination(path)
+    def preflight_write(
+        self, path: Path | str, *, validate_destination: Callable[[Path], None] | None = None,
+    ) -> None:
+        """Check policy, file type and any caller restrictions on the resolved target."""
+        self._write_destination(path, validate_destination)
 
-    def write_bytes(self, path: Path | str, content: bytes, *, mode: int = 0o644) -> None:
+    def write_bytes(
+        self, path: Path | str, content: bytes, *, mode: int = 0o644,
+        validate_destination: Callable[[Path], None] | None = None,
+    ) -> None:
         """Atomically create/replace a file, preserving any allowed leaf link."""
-        destination = self._write_destination(path)
+        destination = self._write_destination(path, validate_destination)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
         with ExitStack() as staging:
@@ -713,9 +722,12 @@ class FileHelper:
                 raise
 
     def write_text(
-        self, path: Path | str, content: str, *, encoding: str = "utf-8", mode: int = 0o644
+        self, path: Path | str, content: str, *, encoding: str = "utf-8", mode: int = 0o644,
+        validate_destination: Callable[[Path], None] | None = None,
     ) -> None:
-        self.write_bytes(path, content.encode(encoding), mode=mode)
+        self.write_bytes(
+            path, content.encode(encoding), mode=mode, validate_destination=validate_destination
+        )
 
     def overwrite_text(
         self, path: Path | str, content: str, *, encoding: str = "utf-8"

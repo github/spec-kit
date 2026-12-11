@@ -24,7 +24,7 @@ from ._toml_string import escape_toml_basic as _escape_toml_basic
 from ._toml_string import has_illegal_toml_control as _has_illegal_toml_control
 from ._utils import relative_extension_path_violation
 from .integrations._file_changes import make_directories, preflight_file_write
-from .integrations._refresh import refresh_active, report_registration_error
+from .integrations._refresh import check_refresh_destination, refresh_active, report_registration_error
 from .integrations._registration import project_registration
 
 
@@ -1143,7 +1143,9 @@ class CommandRegistrar:
             # Validate every companion before writing any command or alias.
             for name, _, _, _ in copilot_outputs:
                 prompt_rel = self._copilot_prompt_path(project_root, name)
-                copilot_files.preflight_write(prompt_rel)
+                copilot_files.preflight_write(
+                    prompt_rel, validate_destination=check_refresh_destination
+                )
                 preflight_file_write(project_root / prompt_rel)
             try:
                 for name, output_name, dest_file, output in copilot_outputs:
@@ -1249,7 +1251,10 @@ class CommandRegistrar:
             )
             with changing_file(prompt_file):
                 owner.mkdir(prompt_rel.parent, parents=True, exist_ok=True)
-                owner.write_text(prompt_rel, f"---\nagent: {cmd_name}\n---\n")
+                owner.write_text(
+                    prompt_rel, f"---\nagent: {cmd_name}\n---\n",
+                    validate_destination=check_refresh_destination,
+                )
 
     @staticmethod
     def _resolve_agent_dir(
