@@ -565,3 +565,96 @@ def test_load_user_json_with_project_root_handles_missing_and_runtime_error(tmp_
     error = context_delivery_error(integration, tmp_path)
     assert "native events config '.agents/hooks.json' could not be read" in error
     assert "Fix '.agents/hooks.json' or move it aside" in error
+
+
+@pytest.mark.parametrize(
+    "extra_kind",
+    [
+        "shell_chained_duplicate",
+        "non_command_entry",
+        "non_string_command",
+        "wrong_envelope",
+        "wrong_canonical",
+        "non_dict_entry",
+        "non_list_sibling_event",
+    ],
+)
+def test_named_delivery_fails_closed_on_uninspectable_owned_entries(tmp_path, extra_kind):
+    class MultiEventNamedIntegration(FakeNamedIntegration):
+        CANONICAL_TO_NATIVE = {
+            "session_start": "SessionStart",
+            "session_end": "SessionEnd",
+        }
+
+    integration = MultiEventNamedIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path)
+    install_integration_events(
+        integration, tmp_path, manifest, resolve_events(integration.key, None, tmp_path, None)
+    )
+    (tmp_path / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": integration.key, "installed_integrations": [integration.key]}),
+        encoding="utf-8",
+    )
+    path = tmp_path / integration.events_config_file
+    data = json.loads(path.read_text(encoding="utf-8"))
+    valid = dict(data[_SPECKIT_MARKER]["SessionStart"][0])
+
+    if extra_kind == "shell_chained_duplicate":
+        data[_SPECKIT_MARKER]["SessionStart"].append(
+            {**valid, "command": valid["command"] + " ; true"}
+        )
+    elif extra_kind == "non_command_entry":
+        data[_SPECKIT_MARKER]["SessionStart"].append(
+            {**valid, "type": "other"}
+        )
+    elif extra_kind == "non_string_command":
+        data[_SPECKIT_MARKER]["SessionStart"].append(
+            {**valid, "command": ["not", "a", "string"]}
+        )
+    elif extra_kind == "wrong_envelope":
+        data[_SPECKIT_MARKER]["SessionStart"].append(
+            {**valid, "command": valid["command"].replace("injectSteps", "plain")}
+        )
+    elif extra_kind == "wrong_canonical":
+        data[_SPECKIT_MARKER]["SessionStart"].append(
+            {**valid, "command": valid["command"].replace("session_start", "session_end")}
+        )
+    elif extra_kind == "non_dict_entry":
+        data[_SPECKIT_MARKER]["SessionStart"].append("not-a-dict")
+    elif extra_kind == "non_list_sibling_event":
+        data[_SPECKIT_MARKER]["SessionEnd"] = {"type": "command", "command": valid["command"]}
+
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert integration.installed_event_handlers(tmp_path) == {}
+    error = context_delivery_error(integration, tmp_path)
+    assert error is not None
+    assert "missing or outdated" in error
+    assert "Run 'specify integration upgrade fake-named'." in error
+
+
+def test_named_delivery_ignores_user_definitions_and_unmapped_keys(tmp_path):
+    integration = FakeNamedIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path)
+    install_integration_events(
+        integration, tmp_path, manifest, resolve_events(integration.key, None, tmp_path, None)
+    )
+    (tmp_path / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": integration.key, "installed_integrations": [integration.key]}),
+        encoding="utf-8",
+    )
+    path = tmp_path / integration.events_config_file
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["user"] = {
+        "SessionStart": [
+            {"type": "command", "command": "echo user ; true"},
+            {"type": "other", "command": 123},
+        ]
+    }
+    data[_SPECKIT_MARKER]["Stale"] = []
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert integration.installed_event_handlers(tmp_path) == {
+        "session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]
+    }
+    assert context_delivery_error(integration, tmp_path) is None

@@ -2875,18 +2875,21 @@ def _read_json_named_handlers(
         return {}
     result: dict[str, list[InstalledEventHandler]] = {}
     for canonical, native in getattr(integration, "CANONICAL_TO_NATIVE", {}).items():
-        entries = definition.get(native, [])
-        if not isinstance(entries, list):
+        if native not in definition:
             continue
+        entries = definition[native]
+        if not isinstance(entries, list):
+            return {}
         for entry in entries:
             if not isinstance(entry, dict) or entry.get("type") != "command":
-                continue
+                return {}
             command = entry.get("command")
             if not isinstance(command, str):
-                continue
+                return {}
             parsed = _parse_dispatcher_command(command, integration, project_root)
-            if parsed and parsed[1:] == (canonical, context_envelope_for(integration, canonical)):
-                result.setdefault(canonical, []).append(InstalledEventHandler(parsed[0], True))
+            if not parsed or parsed[1:] != (canonical, context_envelope_for(integration, canonical)):
+                return {}
+            result.setdefault(canonical, []).append(InstalledEventHandler(parsed[0], True))
     return result
 
 
