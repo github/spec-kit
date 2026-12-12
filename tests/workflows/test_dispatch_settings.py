@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -266,7 +267,12 @@ def cli(monkeypatch):
             exit_code=state.returncode, stdout=state.stdout, stderr=state.stderr
         )
 
-    monkeypatch.setattr("shutil.which", lambda name: name)
+    for module in (
+        "specify_cli.integrations.base",
+        "specify_cli.workflows.step.command",
+        "specify_cli.workflows.step.prompt",
+    ):
+        monkeypatch.setattr(f"{module}.dispatch_which", lambda name: name)
     monkeypatch.setattr("subprocess.run", run)
     for module in (
         "specify_cli.integrations.base",
@@ -279,7 +285,7 @@ def cli(monkeypatch):
 @pytest.fixture
 def no_cli(monkeypatch):
     """Find no CLI, so reaching executable detection means 'not installed'."""
-    monkeypatch.setattr("shutil.which", lambda name: None)
+    monkeypatch.setattr("shutil.which", lambda name, **kwargs: None)
 
 
 @pytest.fixture
@@ -836,7 +842,9 @@ class TestSupportedIntegrations:
             flags += ["--effort", settings["reasoning_effort"]]
         if "context_size" in settings:
             flags += ["--context", settings["context_size"]]
-        assert cli.runs == [[fake.key, "-p", PROMPTS[kind], *flags]]
+        assert len(cli.runs) == 1
+        assert Path(cli.runs[0][0]).name == fake.key
+        assert cli.runs[0][1:] == ["-p", PROMPTS[kind], *flags]
 
     @pytest.mark.parametrize("capture", [False, True], ids=["streamed", "captured"])
     def test_settings_compose_with_capture(
@@ -1407,4 +1415,4 @@ def test_step_context_positional_construction_is_unchanged():
     assert context.default_context_size is None
     names = [field.name for field in dataclasses.fields(StepContext)]
     assert names[8] == "project_root"
-    assert names[-2:] == ["default_reasoning_effort", "default_context_size"]
+    assert names[-3:] == ["default_reasoning_effort", "default_context_size", "dispatch_location"]

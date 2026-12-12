@@ -95,6 +95,8 @@ class TestIntegrationStatus:
         assert payload["findings"][0]["code"] == "integration-state-unreadable"
         assert "schema 99" in payload["findings"][0]["message"]
         assert "supported schema: 1" in payload["findings"][0]["message"]
+        assert "upgrade Spec Kit" in payload["findings"][0]["suggestion"]
+        assert "delete" not in payload["findings"][0]["suggestion"].lower()
 
     def test_status_reports_missing_integration_json(self, copilot_project):
         (copilot_project / ".specify" / "integration.json").unlink()
