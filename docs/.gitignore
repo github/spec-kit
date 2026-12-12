@@ -4,6 +4,11 @@ obj/
 .docfx/
 _generated/
 community/presets/
+community/extensions/
+community/integrations/
+community/bundles/
+community/workflows/
+community/workflow-steps/
 
 # Temporary files
 *.tmp

@@ -11,12 +11,11 @@ import pytest
 
 from tests.conftest import requires_bash
 from tests.extensions.test_extension_agent_context import (
-    POWERSHELL,
     _bash_posix_path,
     _run_bash_agent_context_script,
     _run_powershell_agent_context_script,
 )
-
+from tests.powershell_helpers import PWSH
 
 def _setup_project(root: Path, context_file: str = "CLAUDE.md") -> None:
     """Write agent-context extension config as JSON.
@@ -154,7 +153,7 @@ def test_bash_absolute_feature_dir_outside_project_root(tmp_path: Path) -> None:
     assert _bash_posix_path(external) + "/plan.md" in ctx
 
 
-@pytest.mark.skipif(not POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not PWSH, reason="no PowerShell available")
 def test_ps_uses_feature_json_when_plan_exists(tmp_path: Path) -> None:
     """PowerShell: absolute feature_directory under project root is normalized to relative path."""
     _setup_project(tmp_path)
@@ -174,7 +173,7 @@ def test_ps_uses_feature_json_when_plan_exists(tmp_path: Path) -> None:
     assert tmp_path.resolve().as_posix() not in ctx
 
 
-@pytest.mark.skipif(not POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not PWSH, reason="no PowerShell available")
 def test_ps_ignores_newer_stale_plan_when_feature_json_present(tmp_path: Path) -> None:
     """PowerShell: stale plan touched more recently must not win over feature.json."""
     _setup_project(tmp_path)
@@ -192,7 +191,7 @@ def test_ps_ignores_newer_stale_plan_when_feature_json_present(tmp_path: Path) -
     assert "specs/000-stale/plan.md" not in ctx
 
 
-@pytest.mark.skipif(not POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not PWSH, reason="no PowerShell available")
 def test_ps_absolute_feature_dir_outside_project_root(tmp_path: Path) -> None:
     """PowerShell: absolute feature_directory outside project root → absolute path preserved."""
     project = tmp_path / "project"

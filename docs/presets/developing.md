@@ -178,8 +178,8 @@ the same file layout.
 Test overlapping presets at different priorities and equal priorities,
 project-local overrides, removal/restoration, and missing dependencies or
 composition bases. If you ship executable scripts, test their intended
-behavior and failures; PowerShell scripts must target Windows PowerShell
-5.1. Do not expect enable, disable, or priority changes alone to rewrite
+behavior and failures; PowerShell scripts must support PowerShell 7 and later.
+Do not expect enable, disable, or priority changes alone to rewrite
 already delivered command or skill files.
 
 For section replacement, test that an unrelated upstream section update flows
