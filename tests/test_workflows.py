@@ -387,6 +387,28 @@ class TestExpressions:
         ctx = StepContext(inputs={"a": False, "b": True})
         assert evaluate_expression("{{ inputs.a or inputs.b }}", ctx) is True
 
+    def test_boolean_operators_keep_returning_booleans(self):
+        """`and`/`or` return `true`/`false`, not an operand's value.
+
+        The default-value idiom is the `default` filter, so a falsy operand
+        must not leak through as itself: `{{ inputs.retries or 3 }}` is
+        `true`, and a deciding `'false'` string still reads true.
+        """
+        from specify_cli.workflows.expressions import evaluate_expression, evaluate_condition
+        from specify_cli.workflows.base import StepContext
+
+        ctx = StepContext(inputs={"retries": 0, "name": ""})
+        assert evaluate_expression("{{ 0 or 3 }}", ctx) is True
+        assert evaluate_expression("{{ '' or 'd' }}", ctx) is True
+        assert evaluate_expression("{{ '' and 'x' }}", ctx) is False
+        assert evaluate_expression("{{ 0 and 'x' }}", ctx) is False
+        assert evaluate_expression("{{ 'a' and 'b' }}", ctx) is True
+        assert evaluate_expression("{{ inputs.retries or 3 }}", ctx) is True
+        assert evaluate_expression("{{ inputs.name or 'unnamed' }}", ctx) is True
+        # A deciding 'false' string keeps the historical boolean result.
+        assert evaluate_expression("{{ 'false' or 'fallback' }}", ctx) is True
+        assert evaluate_condition("{{ 'false' or 'fallback' }}", ctx) is True
+
     @pytest.mark.parametrize(("expression", "expected"), [
         ("inputs.payload != '' and (inputs.payload | from_json | length)", False),
         ("inputs.payload == '' or (inputs.payload | from_json | length)", True),
@@ -625,6 +647,33 @@ class TestExpressions:
 
         ctx = StepContext()
         assert evaluate_expression("{{ inputs.missing | default('fallback') }}", ctx) == "fallback"
+
+    def test_filter_default_is_the_fallback_idiom(self):
+        """`default` supplies a fallback without changing `and`/`or`.
+
+        It replaces only `None` and the empty string, so a zero retry count
+        still renders `0`, and the fallback keeps its own type.
+        """
+        from specify_cli.workflows.expressions import evaluate_expression
+        from specify_cli.workflows.base import StepContext
+
+        ctx = StepContext(inputs={"retries": 0, "name": ""})
+        assert evaluate_expression("{{ inputs.missing | default(3) }}", ctx) == 3
+        assert evaluate_expression("{{ inputs.retries | default(3) }}", ctx) == 0
+        assert evaluate_expression("{{ inputs.name | default('unnamed') }}", ctx) == "unnamed"
+        assert evaluate_expression("{{ 'x' | default(3) }}", ctx) == "x"
+        assert evaluate_expression("{{ inputs.missing | default(false) }}", ctx) is False
+        assert evaluate_expression(
+            "{{ inputs.missing | default([1, 2]) }}", ctx
+        ) == [1, 2]
+        assert evaluate_expression(
+            "retry --attempts {{ inputs.missing | default(3) }}", ctx
+        ) == "retry --attempts 3"
+        # `default` takes at most one argument, like the other filters.
+        with pytest.raises(ValueError, match="unsupported form"):
+            evaluate_expression("{{ inputs.missing | default() }}", ctx)
+        with pytest.raises(ValueError, match="unsupported form"):
+            evaluate_expression("{{ inputs.missing | default(1, 2) }}", ctx)
 
     def test_filter_join(self):
         from specify_cli.workflows.expressions import evaluate_expression
@@ -7374,6 +7423,48 @@ steps:
 
         assert state.status == RunStatus.COMPLETED
         assert "workflow-output" in state.step_results["echo"]["output"]["stdout"]
+
+    _DEFAULT_RETRIES_WORKFLOW = """
+schema_version: "1.0"
+workflow:
+  id: "default-filter"
+  name: "Default Filter"
+  version: "1.0.0"
+inputs:
+  retries:
+    type: number
+steps:
+  - id: retry
+    type: shell
+    run: "echo --attempts {{ inputs.retries | default(3) }}"
+"""
+
+    def test_default_filter_renders_workflow_fallback_in_shell_command(self, project_dir):
+        """The rendered command carries the fallback, not `True` or an empty word.
+
+        `and`/`or` return booleans, so the default-value idiom is the
+        `default` filter: with `retries` omitted, the command is
+        `--attempts 3` rather than `--attempts True` or `--attempts`.
+        """
+        from specify_cli.workflows.engine import WorkflowEngine, WorkflowDefinition
+        from specify_cli.workflows.base import RunStatus
+
+        definition = WorkflowDefinition.from_string(self._DEFAULT_RETRIES_WORKFLOW)
+        state = WorkflowEngine(project_dir).execute(definition)
+
+        assert state.status == RunStatus.COMPLETED
+        assert state.step_results["retry"]["output"]["stdout"].strip() == "--attempts 3"
+
+    def test_default_filter_keeps_an_explicit_zero_retries(self, project_dir):
+        """An explicit `0` is a value, not a missing one: the command says `0`."""
+        from specify_cli.workflows.engine import WorkflowEngine, WorkflowDefinition
+        from specify_cli.workflows.base import RunStatus
+
+        definition = WorkflowDefinition.from_string(self._DEFAULT_RETRIES_WORKFLOW)
+        state = WorkflowEngine(project_dir).execute(definition, {"retries": 0})
+
+        assert state.status == RunStatus.COMPLETED
+        assert state.step_results["retry"]["output"]["stdout"].strip() == "--attempts 0"
 
     def test_execute_with_if_then(self, project_dir):
         from specify_cli.workflows.engine import WorkflowEngine, WorkflowDefinition
