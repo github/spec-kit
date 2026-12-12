@@ -83,6 +83,9 @@ class StepContext:
     #: Source directory of the workflow definition file.
     workflow_dir: str | None = None
 
+    #: Explicit caller opt-in to execution-probe project-local and configured hook interpreters.
+    allow_untrusted_hook_probes: bool = field(default=False, kw_only=True)
+
     #: Workflow-level default reasoning effort.
     default_reasoning_effort: str | None = None
 

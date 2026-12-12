@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, NoReturn
 
 from ._init_options import INIT_OPTIONS_FILE
@@ -155,3 +156,46 @@ def prepare_init_root(target: Path) -> Path:
     with FileHelper(_existing_init_parent(target)) as files:
         files.mkdir(target, parents=True, exist_ok=True)
     return target
+
+
+def path_within_root(candidate_path: str | Path, root: Path) -> bool:
+    """Return True when *candidate_path* (or its resolved target) lies inside *root*.
+
+    Fails closed (returns True) on unreadable or looping symlink chains so
+    callers never treat an unresolvable path as outside the trust boundary.
+    """
+    raw = str(candidate_path)
+    if not raw:
+        return False
+    if (
+        os.name != "nt"
+        and PureWindowsPath(raw).is_absolute()
+        and not Path(raw).is_absolute()
+    ):
+        if (
+            PureWindowsPath(str(root)).is_absolute()
+            and not Path(str(root)).is_absolute()
+        ):
+            cand_win = PureWindowsPath(os.path.normcase(raw))
+            base_win = PureWindowsPath(os.path.normcase(str(root)))
+            return cand_win == base_win or cand_win.is_relative_to(base_win)
+        return False
+
+    cand = Path(raw)
+    if not cand.is_absolute():
+        cand = root / cand
+    try:
+        base_abs = root.absolute()
+        cand_abs = cand.absolute()
+        if cand_abs == base_abs or cand_abs.is_relative_to(base_abs):
+            return True
+    except (OSError, ValueError):
+        pass
+    try:
+        base_res = root.resolve()
+        cand_res = cand.resolve()
+        if cand_res == base_res or cand_res.is_relative_to(base_res):
+            return True
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return False
