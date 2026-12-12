@@ -383,9 +383,24 @@ def ensure_mdc_frontmatter(content):
     """Ensure ``.mdc`` content has YAML frontmatter with ``alwaysApply: true``.
 
     Cursor only auto-loads ``.mdc`` rule files that carry frontmatter with
-    ``alwaysApply: true``. Prepend it when missing, or repair the value while
-    preserving any existing frontmatter comments/formatting.
+    ``alwaysApply: true``. Prepend it when missing. Otherwise parse the
+    frontmatter with PyYAML and set the root ``alwaysApply`` key in place, so
+    the rest of the frontmatter keeps its bytes. When PyYAML cannot parse the
+    frontmatter, as with an unquoted glob such as ``globs: *.ts``, each
+    ``alwaysApply`` key line at column 0 gets the value ``true``, or the key is
+    appended when no such line exists. A key line inside a multi-line quoted
+    value or flow collection also changes. The frontmatter stays unchanged,
+    with a warning on stderr, when it holds a ``---`` or ``...`` line, or when
+    its first content line is indented or starts a sequence or a flow
+    collection. The same applies when a key line has a value that is not one
+    plain or quoted token, when the next content line is indented, or when an
+    empty value comes before a sequence entry. The frontmatter also stays
+    unchanged, with the warning, when it is not a mapping, or when the check
+    cannot confirm the repair. The check reads a merge key (``<<``) as a plain
+    key and does not expand it.
     """
+    import yaml
+
     leading_ws = len(content) - len(content.lstrip())
     leading = content[:leading_ws]
     stripped = content[leading_ws:]
@@ -403,23 +418,160 @@ def ensure_mdc_frontmatter(content):
 
     opening, fm_text, closing, sep, rest = match.groups()
     newline = "\r\n" if "\r\n" in opening else "\n"
+    new_key = "alwaysApply: true"
+    warning = (
+        "agent-context: unable to set alwaysApply: true in the .mdc "
+        "frontmatter; leaving it unchanged."
+    )
 
-    if re.search(r"(?m)^[ \t]*alwaysApply[ \t]*:[ \t]*true[ \t]*(?:#.*)?$", fm_text):
+    try:
+        root = yaml.compose(fm_text, Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, RecursionError):
+        first = re.search(r"(?m)^([ \t]*)([^ \t\r\n#])(.?)", fm_text)
+        if re.search(r"(?m)^(?:---|\.\.\.)(?:\s|$)", fm_text) or (
+            first
+            and (
+                first.group(1)
+                or first.group(2) in "[{"
+                or (first.group(2) == "-" and not first.group(3).strip())
+            )
+        ):
+            print(warning, file=sys.stderr)
+            return content
+        lines = list(
+            re.finditer(r"(?m)^([\"']?)alwaysApply\1[ \t]*:([^\r\n]*)", fm_text)
+        )
+        next_line = re.compile(
+            r"(?:[ \t]*(?:#[^\r\n]*)?\r?\n)+([ \t]+[^ \t\r\n#]|-(?:\s|$))"
+        )
+        token = re.compile(
+            r"[^\s\"'{}\[\],#&*!|>%@`][^\s\"'{}\[\],#]*|\"[^\"\\]*\"|'[^']*'"
+        )
+        pieces = []
+        pos = 0
+        for line in lines:
+            after = line.group(2)
+            comment = re.search(r"[ \t]#", after)
+            value = (after[: comment.start()] if comment else after).strip(" \t")
+            follow = next_line.match(fm_text, line.end())
+            if (follow and (not value or follow.group(1)[0] != "-")) or (
+                value and not token.fullmatch(value)
+            ):
+                print(warning, file=sys.stderr)
+                return content
+            if value == "true" and after[:1] in (" ", "\t"):
+                continue
+            start = line.start(2)
+            pieces += [fm_text[pos:start], " true"]
+            pos = start + len(after) - len(after.lstrip(" \t")) + len(value) if value else start
+        new_text = "".join(pieces) + fm_text[pos:]
+        if not lines:
+            new_text += newline + new_key
+        return f"{leading}{opening}{new_text}{closing}{sep}{rest}"
+
+    if root is None:
+        if fm_text.strip():
+            edits = [(len(fm_text), len(fm_text), newline + new_key)]
+        else:
+            edits = [(0, len(fm_text), new_key)]
+    elif not isinstance(root, yaml.MappingNode):
+        print(warning, file=sys.stderr)
+        return content
+    else:
+        keys = [
+            (key, value)
+            for key, value in root.value
+            if isinstance(key, yaml.ScalarNode)
+            and key.tag != "tag:yaml.org,2002:merge"
+            and key.value == "alwaysApply"
+        ]
+        if len({id(key) for key, _ in keys}) < len(keys):
+            print(warning, file=sys.stderr)
+            return content
+        edits = []
+        for key, value in keys:
+            if (
+                isinstance(value, yaml.ScalarNode)
+                and value.tag == "tag:yaml.org,2002:bool"
+                and value.style is None
+                and value.value == "true"
+            ):
+                continue
+            if value.start_mark.index < key.end_mark.index:
+                alias = re.compile(r"\s*:\s*(\*[^\s,\[\]{}]+)").match(
+                    fm_text, key.end_mark.index
+                )
+                if not alias:
+                    print(warning, file=sys.stderr)
+                    return content
+                edits.append((alias.start(1), alias.end(1), "true"))
+            elif value.start_mark.index == value.end_mark.index:
+                colon = fm_text.find(":", key.end_mark.index, value.start_mark.index)
+                if colon == -1:
+                    print(warning, file=sys.stderr)
+                    return content
+                edits.append((colon + 1, colon + 1, " true"))
+            else:
+                edits.append((value.start_mark.index, value.end_mark.index, "true"))
+        if keys and not edits:
+            return content
+        if not keys and root.flow_style:
+            brace = fm_text.index("{", root.start_mark.index) + 1
+            text = new_key
+            if root.value:
+                text += "," if fm_text[brace : brace + 1].isspace() else ", "
+            edits.append((brace, brace, text))
+        elif not keys:
+            start = next(
+                token
+                for token in yaml.scan(fm_text, Loader=yaml.SafeLoader)
+                if isinstance(token, yaml.BlockMappingStartToken)
+            )
+            indent = " " * start.start_mark.column
+            edits.append((len(fm_text), len(fm_text), newline + indent + new_key))
+
+    new_text = fm_text
+    for start, end, text in sorted(edits, reverse=True):
+        new_text = new_text[:start] + text + new_text[end:]
+
+    def same(a, b, seen):
+        if a is b or (id(a), id(b)) in seen:
+            return True
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, dict):
+            seen.add((id(a), id(b)))
+            return a.keys() == b.keys() and all(same(a[k], b[k], seen) for k in a)
+        if isinstance(a, (list, tuple)):
+            seen.add((id(a), id(b)))
+            return len(a) == len(b) and all(same(x, y, seen) for x, y in zip(a, b))
+        return a == b
+
+    class NoMergeLoader(yaml.SafeLoader):
+        def flatten_mapping(self, node):
+            for key, _ in node.value:
+                if key.tag in ("tag:yaml.org,2002:merge", "tag:yaml.org,2002:value"):
+                    key.tag = "tag:yaml.org,2002:str"
+
+    try:
+        before = yaml.load(fm_text + newline, Loader=NoMergeLoader) or {}
+        after = yaml.load(new_text + newline, Loader=NoMergeLoader)
+        repaired = (
+            isinstance(after, dict)
+            and after.get("alwaysApply") is True
+            and same(
+                {k: v for k, v in after.items() if k != "alwaysApply"},
+                {k: v for k, v in before.items() if k != "alwaysApply"},
+                set(),
+            )
+        )
+    except Exception:
+        repaired = False
+    if not repaired:
+        print(warning, file=sys.stderr)
         return content
 
-    if re.search(r"(?m)^[ \t]*alwaysApply[ \t]*:", fm_text):
-        fm_text = re.sub(
-            r"(?m)^([ \t]*)alwaysApply[ \t]*:.*?([ \t]*(?:#.*)?)$",
-            r"\1alwaysApply: true\2",
-            fm_text,
-            count=1,
-        )
-    elif fm_text.strip():
-        fm_text = fm_text + newline + "alwaysApply: true"
-    else:
-        fm_text = "alwaysApply: true"
-
-    return f"{leading}{opening}{fm_text}{closing}{sep}{rest}"
+    return f"{leading}{opening}{new_text}{closing}{sep}{rest}"
 
 
 if os.path.exists(ctx_path):
