@@ -3353,7 +3353,7 @@ def test_preset_composes_extension_copy_mode_command(
         "extension": {"id": "res", "name": "Res", "version": "1.0.0", "description": "test"},
         "requires": {"speckit_version": ">=0.1.0"},
         "provides": {"commands": [{
-            "name": "speckit.res.run", "aliases": ["speckit.res.alias"], "file": "commands/run.md",
+            "name": "speckit.res.run", "aliases": ["speckit.res.alias", "speckit.res/group.alias"], "file": "commands/run.md",
             "resources": ["references/r.md", "scripts/run.sh"],
         }]},
     }))
@@ -3376,7 +3376,7 @@ def test_preset_composes_extension_copy_mode_command(
         "requires": {"speckit_version": ">=0.1.0"},
         "provides": {"templates": [{
             "type": "command", "name": "speckit.res.run",
-            "file": "commands/run.md", "aliases": ["speckit.res.alias"], "strategy": strategy,
+            "file": "commands/run.md", "aliases": ["speckit.res.alias", "speckit.res/group.alias"], "strategy": strategy,
         }]},
     }))
     missing = output.name == "SKILL.md" and strategy == "append"
@@ -3430,10 +3430,24 @@ def test_preset_composes_extension_copy_mode_command(
         assert (alias / "references/r.md").is_file()
         assert "Read references/r.md and run scripts/run.sh --json." in alias_content
 
+    if agent == "codex" and strategy == "prepend":
+        import shutil
+        upper = temp_dir / "upper"
+        shutil.copytree(preset, upper)
+        data = yaml.safe_load((upper / "preset.yml").read_text())
+        data["preset"]["id"] = "upper"
+        (upper / "preset.yml").write_text(yaml.safe_dump(data))
+        (upper / "commands/run.md").write_text("---\ndescription: Upper\n---\nUpper fragment.")
+        manager.install_from_directory(upper, "0.1.0", priority=1)
+        assert "Overlay text." in (alias / "SKILL.md").read_text()
     manager.remove("overlay")
     assert "Overlay text." not in output.read_text()
     if agent == "codex":
         assert "Overlay text." not in (alias / "SKILL.md").read_text()
+        nested = output.parent.parent / "speckit-res/group-alias/SKILL.md"
+        assert "Overlay text." not in nested.read_text()
+        if strategy == "prepend":
+            assert "Upper fragment." in nested.read_text()
 
 
 def test_preset_remove_restores_extension_copy_mode_resources(project_dir, temp_dir):

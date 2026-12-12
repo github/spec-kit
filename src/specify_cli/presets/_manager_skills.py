@@ -495,8 +495,21 @@ class _PresetSkillMethods:
         """
         registrar = self._command_registrar()
         owned: Set[str] = set()
+        aliases_by_pack = {}
         for cmd_name, pack_id in owners.items():
-            for skill_name in self._skill_names_for_command(cmd_name):
+            if pack_id not in aliases_by_pack:
+                try:
+                    manifest = PresetManifest(self.presets_dir / pack_id / "preset.yml")
+                except (OSError, PresetValidationError):
+                    continue
+                aliases_by_pack[pack_id] = {
+                    t["name"]: t.get("aliases", []) for t in manifest.templates if t.get("type") == "command"
+                }
+            names = list(self._skill_names_for_command(cmd_name))
+            for alias in aliases_by_pack[pack_id].get(cmd_name, []):
+                alias_name, _ = self._skill_names_for_command(alias)
+                names.append(alias_name)
+            for skill_name in names:
                 if not self._validate_skill_subdir(
                     skills_dir / skill_name, create=False, skills_root=skills_dir
                 ):
@@ -1168,8 +1181,7 @@ class _PresetSkillMethods:
             return None
         return skills_dir
 
-    @staticmethod
-    def _is_safe_registry_skill_name(name: Any) -> bool:
+    def _is_safe_registry_skill_name(self, name: Any) -> bool:
         """Validate a registry-provided skill name is a single safe path component.
 
         ``registered_skills`` entries are persisted registry data, not
@@ -1193,7 +1205,13 @@ class _PresetSkillMethods:
         if candidate.is_absolute():
             return False
         if len(candidate.parts) != 1:
-            return False
+            # Nested resource aliases are created only for an installed extension.
+            # Accept its exact generated spelling, never arbitrary registry paths.
+            return (
+                name.startswith("speckit-") and candidate.as_posix() == name
+                and ".." not in candidate.parts and "\\" not in name
+                and name in self._build_extension_skill_restore_index()
+            )
         if candidate.name != name:
             return False
         return True
