@@ -151,18 +151,20 @@ def _file_identity(path: Path):
 
 
 def _entry_state(path: Path) -> tuple[int, ...]:
-    entry = path.lstat()
-    return (
-        entry.st_mode, entry.st_dev, entry.st_ino, entry.st_size,
-        entry.st_mtime_ns, entry.st_ctime_ns,
-    )
+    return _stat_state(path.lstat())
 
 def _stat_state(entry: os.stat_result) -> tuple[int, ...]:
-    """The fields ``_entry_state`` compares, from a stat result already taken."""
-    return (
-        entry.st_mode, entry.st_dev, entry.st_ino, entry.st_size,
-        entry.st_mtime_ns, entry.st_ctime_ns,
+    """The fields ``_entry_state`` compares, from a stat result already taken.
+
+    On Windows ``st_ctime`` is the creation time from a path stat but the
+    metadata-change time from a handle stat, which ``FileHelper.stat`` uses,
+    so it is left out there; an in-place edit still moves the size or
+    modification time.
+    """
+    state = (
+        entry.st_mode, entry.st_dev, entry.st_ino, entry.st_size, entry.st_mtime_ns,
     )
+    return state if os.name == "nt" else (*state, entry.st_ctime_ns)
 
 
 def _matches_directory_before_write(current: Any, expected: Any, parents: tuple[str, ...]) -> bool:
@@ -689,10 +691,8 @@ def _restore_file_in_place(
             opened = os.fstat(descriptor)
             # The whole entry, not just its identity: an in-place edit between
             # the stat above and this open keeps the inode. Compared through a
-            # second path stat of the opened file, since a handle's stat is not
-            # a path stat on every platform: on Windows ``fstat`` reports the
-            # metadata-change time as ``st_ctime`` and a path stat the creation
-            # time.
+            # second ``FileHelper.stat`` of the opened file, the same kind of
+            # stat ``checked`` is compared with above.
             if checked is not None:
                 try:
                     again = files.stat(path.name)
