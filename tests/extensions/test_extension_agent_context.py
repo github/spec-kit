@@ -991,6 +991,36 @@ _MDC_ROOT_KEY_CASES = [
         "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: true\n---\n",
         id="deep-nesting",
     ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: false\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true\nalwaysApply: true\n---\n",
+        id="invalid-yaml-duplicate-lines",
+    ),
+    pytest.param(
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\nalwaysApply: false\n---\n\nUser notes\n',
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\nalwaysApply: true\n---\n',
+        id="invalid-yaml-true-in-quoted-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\n\"alwaysApply\": false\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\n\"alwaysApply\": true\n---\n",
+        id="invalid-yaml-quoted-key",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply:false\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true\n---\n",
+        id="invalid-yaml-no-space-after-colon",
+    ),
+    pytest.param(
+        "---\nalwaysApply:\nglobs: *.ts\n---\n\nUser notes\n",
+        "---\nalwaysApply: true\nglobs: *.ts\n---\n",
+        id="invalid-yaml-empty-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: 'false'\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true\n---\n",
+        id="invalid-yaml-quoted-value",
+    ),
 ]
 
 _MDC_UNREPAIRABLE_WARNING = "agent-context: unable to set alwaysApply: true"
@@ -1028,6 +1058,30 @@ _MDC_UNREPAIRABLE_CASES = [
     pytest.param(
         "---\na: " + ":".join(["1"] * 200) + ".5\nalwaysApply: false\n---\n",
         id="float-overflow",
+    ),
+    pytest.param(
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false"\n---\n',
+        id="invalid-yaml-quote-closes-on-line",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nrule: {a: 1,\nalwaysApply: false}\n---\n",
+        id="invalid-yaml-brace-closes-on-line",
+    ),
+    pytest.param(
+        "---\n  globs: *.ts\n  alwaysApply: false\n---\n",
+        id="invalid-yaml-indented-root",
+    ),
+    pytest.param(
+        "---\n- *.ts\n---\n",
+        id="invalid-yaml-sequence-root",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply:\n  true\n---\n",
+        id="invalid-yaml-value-on-next-line",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: false#c\n---\n",
+        id="invalid-yaml-hash-without-space",
     ),
 ]
 
@@ -1156,6 +1210,7 @@ class TestMdcFrontmatter:
         result = _run_bash_agent_context_script(project)
 
         assert result.returncode == 0, result.stderr + result.stdout
+        assert _MDC_UNREPAIRABLE_WARNING not in result.stderr
         text = target.read_text(encoding="utf-8")
         assert text.startswith(expected_frontmatter)
         assert "User notes" in text
@@ -1311,6 +1366,7 @@ class TestMdcFrontmatter:
         result = _run_powershell_agent_context_script(project)
 
         assert result.returncode == 0, result.stderr + result.stdout
+        assert _MDC_UNREPAIRABLE_WARNING not in result.stderr
         text = target.read_text(encoding="utf-8")
         assert text.startswith(expected_frontmatter)
         assert "User notes" in text

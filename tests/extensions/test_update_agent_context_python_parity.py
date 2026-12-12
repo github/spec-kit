@@ -503,6 +503,30 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: false\n---\n\n# Rules\n",
             "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: true\n---\n",
         ),
+        (
+            "---\nglobs: *.ts\nalwaysApply: false\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true\nalwaysApply: true\n---\n",
+        ),
+        (
+            '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\nalwaysApply: false\n---\n\n# Rules\n',
+            '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\nalwaysApply: true\n---\n',
+        ),
+        (
+            "---\nglobs: *.ts\n\"alwaysApply\": false\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\n\"alwaysApply\": true\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply:false\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\nglobs: *.ts\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\nglobs: *.ts\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply: 'false'\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true\n---\n",
+        ),
     ],
     ids=[
         "indented-true-only",
@@ -551,6 +575,12 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "invalid-yaml",
         "tab-after-colon",
         "deep-nesting",
+        "invalid-yaml-duplicate-lines",
+        "invalid-yaml-true-in-quoted-value",
+        "invalid-yaml-quoted-key",
+        "invalid-yaml-no-space-after-colon",
+        "invalid-yaml-empty-value",
+        "invalid-yaml-quoted-value",
     ],
 )
 def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
@@ -568,6 +598,7 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
     py = run_python(repo_b)
 
     assert_parity(bash, py, repo_a, repo_b)
+    assert "agent-context: unable to set alwaysApply: true" not in py.stderr
     content = (repo_b / mdc).read_text(encoding="utf-8")
     assert content == (repo_a / mdc).read_text(encoding="utf-8")
     assert content.startswith(expected_frontmatter)
@@ -588,6 +619,12 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "---\na: !!timestamp abc\nalwaysApply: false\n---\n",
         "---\na: !!float ''\nalwaysApply: false\n---\n",
         "---\na: " + ":".join(["1"] * 200) + ".5\nalwaysApply: false\n---\n",
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false"\n---\n',
+        "---\nglobs: *.ts\nrule: {a: 1,\nalwaysApply: false}\n---\n",
+        "---\n  globs: *.ts\n  alwaysApply: false\n---\n",
+        "---\n- *.ts\n---\n",
+        "---\nglobs: *.ts\nalwaysApply:\n  true\n---\n",
+        "---\nglobs: *.ts\nalwaysApply: false#c\n---\n",
     ],
     ids=[
         "scalar-root",
@@ -601,6 +638,12 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "invalid-timestamp-tag",
         "empty-float-tag",
         "float-overflow",
+        "invalid-yaml-quote-closes-on-line",
+        "invalid-yaml-brace-closes-on-line",
+        "invalid-yaml-indented-root",
+        "invalid-yaml-sequence-root",
+        "invalid-yaml-value-on-next-line",
+        "invalid-yaml-hash-without-space",
     ],
 )
 def test_python_mdc_frontmatter_leaves_unrepairable_matching_bash(
