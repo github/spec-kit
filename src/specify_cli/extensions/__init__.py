@@ -4165,6 +4165,9 @@ class ExtensionManager:
 
             manifest = self.get_extension(ext_id)
             if manifest is None:
+                from ..integrations._refresh import report_registration_error
+
+                report_registration_error(agent_name, ValueError(f"Missing or invalid {ext_id}/extension.yml"))
                 continue
 
             ext_dir = self.extensions_dir / ext_id

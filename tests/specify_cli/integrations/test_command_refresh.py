@@ -206,6 +206,27 @@ class TestIntegrationRefresh:
         assert not (skills / "speckit-my-ext-hello/SKILL.md").exists()
         assert (skills / "speckit-my-ext-other/SKILL.md").is_file()
 
+    @pytest.mark.parametrize("missing", [
+        "presets/tasks-preset/commands/speckit.tasks.md",
+        "presets/tasks-preset/preset.yml",
+        "extensions/my-ext/extension.yml",
+    ])
+    def test_skills_refresh_reports_missing_enabled_sources(self, tmp_path, tasks_preset_src, missing):
+        project = _init_project(tmp_path, "claude")
+        for args in (
+            ["integration", "install", "copilot", "--force", "--script", "sh",
+             "--integration-options", "--skills"],
+            ["preset", "add", "--dev", str(tasks_preset_src)],
+            ["extension", "add", "--dev", str(_make_dev_extension(tmp_path))],
+        ):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+        (project / ".specify" / missing).unlink()
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert Path(missing).name in strip_ansi(result.output)
+        assert "Refreshed extensions" not in result.output
+
     @pytest.mark.parametrize("parent", [".agents", ".agents/skills"])
     @pytest.mark.parametrize("allow_symlinks", [False, True])
     def test_refresh_rejects_linked_parent_before_mkdir(self, tmp_path, parent, allow_symlinks):

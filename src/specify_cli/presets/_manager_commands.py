@@ -335,10 +335,13 @@ class _PresetCommandMethods:
             ]
         ] = []
         successful_command_replacements: set[tuple[str, str]] = set()
+        from ..integrations._refresh import refresh_active, report_registration_error
+
         for pack_id, metadata in reversed(presets_by_priority):
             pack_dir = self.presets_dir / pack_id
             manifest = resolver._get_manifest(pack_dir)
             if manifest is None:
+                report_registration_error(agent_name, ValueError(f"Missing or invalid {pack_id}/preset.yml"))
                 continue
 
             # Registration can write one command and then fail on a later
@@ -567,8 +570,6 @@ class _PresetCommandMethods:
                 )
             except Exception as exc:
                 import warnings
-
-                from ..integrations._refresh import refresh_active, report_registration_error
 
                 if refresh_active():
                     report_registration_error(agent_name, exc)

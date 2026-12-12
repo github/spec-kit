@@ -809,6 +809,11 @@ class _PresetSkillMethods:
             cmd_file_rel = cmd_tmpl["file"]
             source_file = preset_dir / cmd_file_rel
             if not source_file.exists():
+                from ..integrations._refresh import report_registration_error
+
+                report_registration_error(
+                    selected_ai, FileNotFoundError(f"Missing preset source '{manifest.id}/{cmd_file_rel}'")
+                )
                 continue
 
             # Use composed content if available (written by _register_commands
