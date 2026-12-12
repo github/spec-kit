@@ -428,15 +428,18 @@ class TestIntegrationRefresh:
         normalized_output = " ".join(strip_ansi(result.output).split())
         assert "Refusing symlink" in normalized_output
 
-    def test_refresh_preserves_edited_copilot_prompt_target(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(("owner", "rel"), [
+        ("copilot", ".github/agents/speckit.plan.agent.md"),
+        ("claude", ".claude/skills/speckit-plan/SKILL.md"),
+    ])
+    def test_refresh_preserves_edited_copilot_prompt_target(self, tmp_path: Path, owner: str, rel: str) -> None:
         project = self._init_claude_and_command_copilot_with_ext(tmp_path)
         opts_path = project / ".specify/init-options.json"
         options = json.loads(opts_path.read_bytes())
         options["allow_symlinks"] = True
         opts_path.write_text(json.dumps(options), encoding="utf-8")
 
-        rel = ".github/agents/speckit.plan.agent.md"
-        original_hash = IntegrationManifest.load("copilot", project).files[rel]
+        original_hash = IntegrationManifest.load(owner, project).files[rel]
         edited = project / rel
         edited.write_bytes(b"local plan edits")
         prompt = project / ".github/prompts/speckit.my-ext.hello.prompt.md"
@@ -447,11 +450,12 @@ class TestIntegrationRefresh:
         result = _run_in_project(project, ["integration", "refresh", "copilot"])
         assert edited.read_bytes() == b"local plan edits"
         assert result.exit_code == 1, result.output
-        assert "Preserving local edits" in " ".join(strip_ansi(result.output).split())
+        warning = "Preserving local edits" if owner == "copilot" else "tracked by claude"
+        assert warning in " ".join(strip_ansi(result.output).split())
         assert prompt.is_symlink()
         assert not (project / ".github/agents/speckit.my-ext.hello.agent.md").exists()
         assert registry.read_bytes() == before
-        assert IntegrationManifest.load("copilot", project).files[rel] == original_hash
+        assert IntegrationManifest.load(owner, project).files[rel] == original_hash
 
     def test_prompt_write_rechecks_target_and_removal_only_unlinks_prompt(self, tmp_path: Path) -> None:
         from specify_cli.agents import CommandRegistrar

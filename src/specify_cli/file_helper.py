@@ -592,6 +592,11 @@ class FileHelper:
     ) -> None:
         self.create_bytes(path, content.encode(encoding), mode=mode)
 
+    @property
+    def canonical_root(self) -> Path:
+        """Root used for absolute paths passed to destination validators."""
+        return self._canonical_root
+
     def _write_destination(
         self, path: Path | str, validate_destination: Callable[[Path], None] | None,
     ) -> Path:

@@ -24,7 +24,7 @@ from ._toml_string import escape_toml_basic as _escape_toml_basic
 from ._toml_string import has_illegal_toml_control as _has_illegal_toml_control
 from ._utils import relative_extension_path_violation
 from .integrations._file_changes import make_directories, preflight_file_write
-from .integrations._refresh import check_refresh_destination, refresh_active, report_registration_error
+from .integrations._refresh import prompt_destination_guard, refresh_active, report_registration_error
 from .integrations._registration import project_registration
 
 
@@ -1155,7 +1155,8 @@ class CommandRegistrar:
             for name, _, _, _ in copilot_outputs:
                 prompt_rel = self._copilot_prompt_path(project_root, name)
                 copilot_files.preflight_write(
-                    prompt_rel, validate_destination=check_refresh_destination
+                    prompt_rel,
+                    validate_destination=prompt_destination_guard(copilot_files.canonical_root, prompt_rel),
                 )
                 preflight_file_write(project_root / prompt_rel)
             for name, output_name, dest_file, output in copilot_outputs:
@@ -1257,7 +1258,7 @@ class CommandRegistrar:
                 owner.mkdir(prompt_rel.parent, parents=True, exist_ok=True)
                 owner.write_text(
                     prompt_rel, f"---\nagent: {cmd_name}\n---\n",
-                    validate_destination=check_refresh_destination,
+                    validate_destination=prompt_destination_guard(owner.canonical_root, prompt_rel),
                 )
 
     @staticmethod
