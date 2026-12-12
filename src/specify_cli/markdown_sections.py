@@ -68,7 +68,7 @@ def _link_labels(text: str) -> str:
             parts.append(code[0])
             cursor = code.end()
             continue
-        if text.startswith(("\\[", "\\]", "\\\\"), cursor):
+        if text.startswith(("\\[", "\\]", "\\`", "\\\\"), cursor):
             parts.append(text[cursor:cursor + 2])
             cursor += 2
             continue

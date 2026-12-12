@@ -25,6 +25,7 @@ from specify_cli.markdown_sections import SectionReplacementError, replace_secti
         ("[Read `a]b`](url)", "read-ab"),
         ("[API [v2] Reference](url)", "api-v2-reference"),
         (r"[API \] Guide](url)", "api--guide"),
+        (r"[API \`](types) `Guide`", "api--guide"),
         ("[API](https://example.test/`file) `__init__`", "api-__init__"),
         ("`[API](url)`", "apiurl"),
         ("_Guide_`__init__`", "guide__init__"),
