@@ -124,6 +124,7 @@ def test_front_matter_end_rejects_non_delimiter_lines(closing: str) -> None:
     [
         ("## Target", "new body\n", "## Target\nnew body\n"),
         ("# Doc\r\n## Target", "new body\r\n", "# Doc\r\n## Target\r\nnew body\r\n"),
+        ("# Doc\r## Target", "new body", "# Doc\r## Target\rnew body"),
         ("## Target", "\nnew body\n", "## Target\nnew body\n"),
         ("## Target", "\r\nnew body\r\n", "## Target\r\nnew body\r\n"),
         ("## Target", "", "## Target"),
