@@ -422,8 +422,8 @@ def main():
     if len(sys.argv) < 3:
         sys.exit(0)
     command_name = sys.argv[1]
-    # event_name is accepted for argv-compat with the native hook command but
-    # is not needed for resolution (the command template drives everything).
+    # event_name is accepted for argv-compat with the native hook command and
+    # gates the reserved additional-context handler to session_start.
     _event_name = sys.argv[2]
     # Optional 4th arg: per-handler timeout in seconds (S4).
     timeout = 120
@@ -459,7 +459,8 @@ def main():
     else:
         payload = "{}"
     if command_name == __ADDITIONAL_CONTEXT_HANDLER_LITERAL__:
-        _emit(os.environ.get(__ADDITIONAL_CONTEXT_ENV_LITERAL__, ""), envelope, native_event)
+        if _event_name == "session_start":
+            _emit(os.environ.get(__ADDITIONAL_CONTEXT_ENV_LITERAL__, ""), envelope, native_event)
         sys.exit(0)
     project_root = Path(__file__).parent.parent.resolve()
 
@@ -847,7 +848,8 @@ def resolve_and_run_event_command(
     used when *envelope* is ``hookSpecificOutput``.
     """
     if command_name == ADDITIONAL_CONTEXT_HANDLER:
-        _emit_event_stdout(os.environ.get(ADDITIONAL_CONTEXT_ENV, ""), envelope, native_event)
+        if event_name == "session_start":
+            _emit_event_stdout(os.environ.get(ADDITIONAL_CONTEXT_ENV, ""), envelope, native_event)
         return 0
     template_path, ext_id = _find_command_template(command_name, project_root)
     if not template_path:
@@ -1121,10 +1123,44 @@ def resolve_events(
     return events
 
 
-def _validate_unique_context_handler(events: ResolvedEvents) -> None:
-    """Reject duplicate reserved handlers without changing ordinary event lists."""
+def _non_session_start_context_events(events: ResolvedEvents) -> list[str]:
+    """Return sorted non-session_start event names containing the reserved context handler."""
+    return sorted(
+        ev
+        for ev, handlers in events.items()
+        if ev != "session_start"
+        and isinstance(handlers, list)
+        and any(
+            isinstance(handler, dict) and handler.get("command") == ADDITIONAL_CONTEXT_HANDLER
+            for handler in handlers
+        )
+    )
+
+
+def _is_valid_installed_handler(handler: Any) -> bool:
+    """Return True if *handler* is a well-typed ``InstalledEventHandler``."""
+    return (
+        isinstance(handler, InstalledEventHandler)
+        and isinstance(handler.name, str)
+        and type(handler.matches_fresh_session) is bool
+    )
+
+
+def _validate_context_handlers(events: ResolvedEvents) -> None:
+    """Validate placement and uniqueness of the reserved context handler."""
+    invalid_events = _non_session_start_context_events(events)
+    if invalid_events:
+        events_list = ", ".join(invalid_events)
+        raise ValueError(
+            f"{ADDITIONAL_CONTEXT_HANDLER} is only supported for session_start "
+            f"(found on: {events_list}); remove it from other events in integration defaults, "
+            "extensions, or .specify/integration-events.yml"
+        )
     handlers = events.get("session_start", [])
-    if sum(handler.get("command") == ADDITIONAL_CONTEXT_HANDLER for handler in handlers) > 1:
+    if isinstance(handlers, list) and sum(
+        isinstance(handler, dict) and handler.get("command") == ADDITIONAL_CONTEXT_HANDLER
+        for handler in handlers
+    ) > 1:
         raise ValueError(
             f"duplicate {ADDITIONAL_CONTEXT_HANDLER} handlers for session_start in resolved "
             "event configuration; remove duplicates from integration defaults, extensions, "
@@ -1134,9 +1170,10 @@ def _validate_unique_context_handler(events: ResolvedEvents) -> None:
 
 def context_delivery_error(integration: IntegrationBase, project_root: Path | None) -> str | None:
     """Return an actionable reason why session context cannot be delivered."""
-    from ..integration_state import installed_integration_keys, try_read_integration_json
+    from ..integration_runtime import resolve_integration_options
+    from ..integration_state import INTEGRATION_JSON, installed_integration_keys, try_read_integration_json
     from ..integrations import INTEGRATION_REGISTRY
-    from ..integrations._helpers import _resolve_integration_options
+    from ..integrations._helpers import _parse_integration_options_strict
     from ..integrations.base import IntegrationBase, _accepts_keyword, supports_context_delivery
     from ..integrations.installer import dispatch_registry
 
@@ -1165,75 +1202,123 @@ def context_delivery_error(integration: IntegrationBase, project_root: Path | No
             reason = "the integration is not installed"
             remedy = f"Run 'specify integration install {integration.key}'."
         else:
-            _, options = _resolve_integration_options(integration, state, integration.key, None)
-            if options and str(options.get("events", "true")).lower() in ("false", "0", "no", "off"):
-                reason = "events are disabled (--events false)"
-                remedy = "Check event configuration."
+            try:
+                _, options = resolve_integration_options(
+                    integration,
+                    state,
+                    integration.key,
+                    None,
+                    parse_options=_parse_integration_options_strict,
+                )
+            except ValueError as exc:
+                reason = f"saved integration options could not be parsed ({str(exc).rstrip('.')})"
+                remedy = (
+                    f"Fix or remove the saved options in {INTEGRATION_JSON}, "
+                    f"or run 'specify integration upgrade {integration.key}' with valid --integration-options."
+                )
             else:
-                context_handlers = [
-                    handler
-                    for handler in resolve_events(integration.key, integration.config, project_root, options).get(event, [])
-                    if handler.get("command") == ADDITIONAL_CONTEXT_HANDLER
-                ]
-                if not context_handlers:
-                    reason = "the session_start handler was removed by an override"
-                    remedy = "Check event configuration."
-                elif len(context_handlers) > 1:
-                    reason = f"duplicate {ADDITIONAL_CONTEXT_HANDLER} session_start handlers in resolved event configuration"
-                    remedy = "Check event configuration and remove duplicates from integration defaults, extensions, or .specify/integration-events.yml."
-                elif not any(handler.get("matcher") in (None, "", "*") for handler in context_handlers):
-                    reason = "the session_start handler is restricted by a matcher in an override"
+                if options and str(options.get("events", "true")).lower() in ("false", "0", "no", "off"):
+                    reason = "events are disabled (--events false)"
                     remedy = "Check event configuration."
                 else:
-                    handlers = integration.installed_event_handlers(project_root)
-                    if handlers is None:
-                        config_file = getattr(integration, "events_config_file", None)
-                        events_format = getattr(integration, "events_format", None)
-                        reports_handlers = (
-                            events_format in _EVENT_HANDLER_READERS
-                            or (
-                                events_format == "custom"
-                                and type(integration).installed_event_handlers
-                                is not IntegrationBase.installed_event_handlers
-                            )
+                    resolved_events = resolve_events(integration.key, integration.config, project_root, options)
+                    invalid_context_events = _non_session_start_context_events(resolved_events)
+                    context_handlers = [
+                        handler
+                        for handler in resolved_events.get(event, [])
+                        if isinstance(handler, dict) and handler.get("command") == ADDITIONAL_CONTEXT_HANDLER
+                    ]
+                    if invalid_context_events:
+                        events_list = ", ".join(invalid_context_events)
+                        reason = (
+                            f"{ADDITIONAL_CONTEXT_HANDLER} is only supported for {event} "
+                            f"(found on: {events_list})"
                         )
-                        if config_file and reports_handlers:
-                            reason = f"the native events config {config_file!r} could not be read"
-                            remedy = (
-                                f"Fix {config_file!r} or move it aside, then run "
-                                f"'specify integration upgrade {integration.key}'."
-                            )
-                        else:
-                            reason = "the integration cannot report installed handlers"
+                        remedy = (
+                            "Check event configuration and remove it from other events in "
+                            "integration defaults, extensions, or .specify/integration-events.yml."
+                        )
+                    elif not context_handlers:
+                        reason = "the session_start handler was removed by an override"
+                        remedy = "Check event configuration."
+                    elif len(context_handlers) > 1:
+                        reason = f"duplicate {ADDITIONAL_CONTEXT_HANDLER} session_start handlers in resolved event configuration"
+                        remedy = "Check event configuration and remove duplicates from integration defaults, extensions, or .specify/integration-events.yml."
+                    elif not any(handler.get("matcher") in (None, "", "*") for handler in context_handlers):
+                        reason = "the session_start handler is restricted by a matcher in an override"
+                        remedy = "Check event configuration."
                     else:
-                        try:
-                            with FileHelper(project_root) as files:
-                                current = _dispatcher_matches_template(files.read_bytes(EVENTS_DISPATCHER_REL))
-                        except (OSError, FileHelperError, RuntimeError):
-                            current = False
-                        installed = handlers.get(event) if isinstance(handlers, dict) else None
-                        if isinstance(installed, list) and any(
-                            not isinstance(handler, InstalledEventHandler)
-                            or not isinstance(handler.name, str)
-                            or type(handler.matches_fresh_session) is not bool
-                            for handler in installed
-                        ):
-                            reason = "the integration returned an invalid installed handler report"
-                            remedy = "Update the integration adapter to report handler names and fresh-session eligibility."
-                        else:
-                            context_installed = (
-                                [handler for handler in installed if handler.name == ADDITIONAL_CONTEXT_HANDLER]
-                                if isinstance(installed, list) else []
+                        handlers = integration.installed_event_handlers(project_root)
+                        if handlers is None:
+                            config_file = getattr(integration, "events_config_file", None)
+                            events_format = getattr(integration, "events_format", None)
+                            reports_handlers = (
+                                events_format in _EVENT_HANDLER_READERS
+                                or (
+                                    events_format == "custom"
+                                    and type(integration).installed_event_handlers
+                                    is not IntegrationBase.installed_event_handlers
+                                )
                             )
-                            if len(context_installed) > 1:
-                                reason = f"duplicate installed native session_start handlers for {ADDITIONAL_CONTEXT_HANDLER}"
+                            if config_file and reports_handlers:
+                                reason = f"the native events config {config_file!r} could not be read"
                                 remedy = (
-                                    "Inspect the native event configuration and remove duplicates, then run "
+                                    f"Fix {config_file!r} or move it aside, then run "
                                     f"'specify integration upgrade {integration.key}'."
                                 )
-                            elif not current or not any(handler.matches_fresh_session for handler in context_installed):
-                                reason = "the event dispatcher or native events config is missing or outdated"
-                                remedy = f"Run 'specify integration upgrade {integration.key}'."
+                            else:
+                                reason = "the integration cannot report installed handlers"
+                        else:
+                            try:
+                                with FileHelper(project_root) as files:
+                                    current = _dispatcher_matches_template(files.read_bytes(EVENTS_DISPATCHER_REL))
+                            except (OSError, FileHelperError, RuntimeError):
+                                current = False
+                            has_invalid_report = isinstance(handlers, dict) and any(
+                                isinstance(entries, list)
+                                and any(not _is_valid_installed_handler(handler) for handler in entries)
+                                for entries in handlers.values()
+                            )
+                            if has_invalid_report:
+                                reason = "the integration returned an invalid installed handler report"
+                                remedy = "Update the integration adapter to report handler names and fresh-session eligibility."
+                            else:
+                                other_context_events = (
+                                    sorted(
+                                        str(ev)
+                                        for ev, entries in handlers.items()
+                                        if ev != event
+                                        and isinstance(entries, list)
+                                        and any(handler.name == ADDITIONAL_CONTEXT_HANDLER for handler in entries)
+                                    )
+                                    if isinstance(handlers, dict)
+                                    else []
+                                )
+                                installed = handlers.get(event) if isinstance(handlers, dict) else None
+                                context_installed = (
+                                    [handler for handler in installed if handler.name == ADDITIONAL_CONTEXT_HANDLER]
+                                    if isinstance(installed, list)
+                                    else []
+                                )
+                                if other_context_events:
+                                    events_list = ", ".join(other_context_events)
+                                    reason = (
+                                        f"{ADDITIONAL_CONTEXT_HANDLER} is installed on non-{event} "
+                                        f"native event(s): {events_list}"
+                                    )
+                                    remedy = (
+                                        "Inspect the native event configuration and remove it from "
+                                        f"other events, then run 'specify integration upgrade {integration.key}'."
+                                    )
+                                elif len(context_installed) > 1:
+                                    reason = f"duplicate installed native session_start handlers for {ADDITIONAL_CONTEXT_HANDLER}"
+                                    remedy = (
+                                        "Inspect the native event configuration and remove duplicates, then run "
+                                        f"'specify integration upgrade {integration.key}'."
+                                    )
+                                elif not current or not any(handler.matches_fresh_session for handler in context_installed):
+                                    reason = "the event dispatcher or native events config is missing or outdated"
+                                    remedy = f"Run 'specify integration upgrade {integration.key}'."
     if reason is None:
         return None
     registry = dispatch_registry.get()
@@ -1673,8 +1758,8 @@ def preflight_integration_events(
     events = resolve_events(integration.key, integration.config, project_root, parsed_options)
     if not integration.supports_events():
         return events
+    _validate_context_handlers(events)
     filtered = _filter_supported_events(integration, events)
-    _validate_unique_context_handler(filtered)
     if filtered:
         _preflight_filtered_events(integration, project_root, filtered, force=force)
     else:
@@ -1758,8 +1843,8 @@ def install_integration_events(
     if not canonical_to_native:
         return []
 
+    _validate_context_handlers(events)
     filtered = _filter_supported_events(integration, events, warn=True)
-    _validate_unique_context_handler(filtered)
 
     # #3: an empty resolved map (--events false, or override disabling events)
     # must still strip prior Specify hooks from this integration's native

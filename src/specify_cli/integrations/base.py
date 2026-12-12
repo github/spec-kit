@@ -814,8 +814,11 @@ class IntegrationBase(ABC):
         # consult ``PATHEXT``, so a bare command name like ``cursor-agent``
         # that resolves to ``cursor-agent.cmd`` fails with ``WinError 2``.
         # Resolve against the same search environment passed to the child,
-        # including PATHEXT on Windows and caller-relative executable paths.
-        resolved = resolve_dispatch_executable(exec_args[0], which=dispatch_which)
+        # including PATHEXT on Windows and caller-first / project-local
+        # fallback for explicit relative executable paths.
+        resolved = resolve_dispatch_executable(
+            exec_args[0], which=dispatch_which, project_root=project_root
+        )
         if resolved is None:
             raise FileNotFoundError(f"Integration executable not found: {exec_args[0]}")
         exec_args = [resolved, *exec_args[1:]]

@@ -1045,3 +1045,247 @@ def test_dispatcher_stale_package_preserves_exit_code_and_empty_stdout(tmp_path)
     assert result.returncode == 3
     assert result.stdout == ""
     assert "handler failed" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "event_name",
+    ["stop", "pre_tool_use", "post_tool_use", "session_end", "user_prompt_submit"],
+)
+def test_context_handler_ignores_non_session_start_events(tmp_path, monkeypatch, capsys, event_name):
+    monkeypatch.setenv(ADDITIONAL_CONTEXT_ENV, "unique-context-α")
+    assert (
+        resolve_and_run_event_command(
+            ADDITIONAL_CONTEXT_HANDLER,
+            event_name,
+            "{}",
+            tmp_path,
+            envelope="additionalContext",
+            native_event="Stop",
+        )
+        == 0
+    )
+    assert capsys.readouterr().out == ""
+
+    script = tmp_path / "events.py"
+    script.write_text(_EVENTS_DISPATCHER_TEMPLATE, encoding="utf-8")
+    # Ensure stale specify_cli does not intercept and fallback does not run.
+    stale = tmp_path / "specify_cli"
+    stale.mkdir(exist_ok=True)
+    (stale / "__init__.py").write_text("", encoding="utf-8")
+    (stale / "events.py").write_text('raise RuntimeError("stale import")', encoding="utf-8")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            ADDITIONAL_CONTEXT_HANDLER,
+            event_name,
+            "120",
+            "additionalContext",
+            "Stop",
+        ],
+        input="{}",
+        encoding="utf-8",
+        capture_output=True,
+        env={**os.environ, "PYTHONPATH": str(tmp_path), "PYTHONIOENCODING": "utf-8"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize("layout", ["stop_only", "session_start_and_stop", "extension_stop", "defaults_stop"])
+@pytest.mark.parametrize("boundary", ["dispatch", "setup", "install"])
+def test_non_session_start_resolved_context_handler_is_rejected_before_writes(
+    tmp_path, monkeypatch, layout, boundary
+):
+    class StopCapableContext(FakeContextIntegration):
+        key = "stop-context"
+        CANONICAL_TO_NATIVE = {"session_start": "sessionStart", "stop": "agentStop"}
+        events_config_file = ".stop-context/hooks.json"
+
+    integration = StopCapableContext()
+    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    state_dir = tmp_path / ".specify"
+    state_dir.mkdir()
+    (state_dir / "integration.json").write_text(
+        json.dumps(
+            {"default_integration": integration.key, "installed_integrations": [integration.key]}
+        ),
+        encoding="utf-8",
+    )
+    install_integration_events(
+        integration,
+        tmp_path,
+        IntegrationManifest(integration.key, tmp_path, version="test"),
+        resolve_events(integration.key, integration.config, tmp_path, None),
+    )
+
+    if layout == "defaults_stop":
+        monkeypatch.setattr(
+            integration,
+            "config",
+            {**integration.config, "events": {"stop": {"command": ADDITIONAL_CONTEXT_HANDLER}}},
+        )
+    elif layout == "extension_stop":
+        ext = tmp_path / ".specify/extensions/extra/extension.yml"
+        ext.parent.mkdir(parents=True)
+        ext.write_text(
+            f"events:\n  stop:\n    command: {ADDITIONAL_CONTEXT_HANDLER}\n",
+            encoding="utf-8",
+        )
+    else:
+        override = tmp_path / ".specify/integration-events.yml"
+        session_block = (
+            f"      session_start:\n        command: {ADDITIONAL_CONTEXT_HANDLER}\n"
+            if layout == "session_start_and_stop"
+            else ""
+        )
+        override.write_text(
+            f"integrations:\n  {integration.key}:\n    events:\n"
+            f"{session_block}"
+            f"      stop:\n        command: {ADDITIONAL_CONTEXT_HANDLER}\n",
+            encoding="utf-8",
+        )
+
+    native = tmp_path / integration.events_config_file
+    dispatcher = tmp_path / ".specify/events.py"
+    before = (native.read_bytes(), dispatcher.read_bytes())
+    events = resolve_events(integration.key, integration.config, tmp_path, None)
+    assert any(h.get("command") == ADDITIONAL_CONTEXT_HANDLER for h in events.get("stop", []))
+
+    if boundary == "dispatch":
+        error = context_delivery_error(integration, tmp_path)
+        assert error is not None
+        assert ADDITIONAL_CONTEXT_HANDLER in error
+        assert "session_start" in error and "stop" in error
+        assert "event configuration" in error and "upgrade" not in error
+    else:
+        with pytest.raises(ValueError, match=r"__speckit_additional_context__.*session_start.*stop"):
+            if boundary == "setup":
+                preflight_integration_events(integration, tmp_path)
+            else:
+                install_integration_events(
+                    integration, tmp_path, IntegrationManifest(integration.key, tmp_path), events
+                )
+    assert (native.read_bytes(), dispatcher.read_bytes()) == before
+
+
+def test_non_session_start_context_handler_rejected_even_when_event_unsupported(tmp_path, installed):
+    override = tmp_path / ".specify/integration-events.yml"
+    override.write_text(
+        "integrations:\n  fake-context:\n    events:\n"
+        f"      session_start:\n        command: {ADDITIONAL_CONTEXT_HANDLER}\n"
+        f"      stop:\n        command: {ADDITIONAL_CONTEXT_HANDLER}\n",
+        encoding="utf-8",
+    )
+    events = resolve_events(installed.key, installed.config, tmp_path, None)
+    with pytest.raises(ValueError, match=r"__speckit_additional_context__.*session_start.*stop"):
+        preflight_integration_events(installed, tmp_path)
+    with pytest.raises(ValueError, match=r"__speckit_additional_context__.*session_start.*stop"):
+        install_integration_events(installed, tmp_path, IntegrationManifest(installed.key, tmp_path), events)
+    error = context_delivery_error(installed, tmp_path)
+    assert error is not None and ADDITIONAL_CONTEXT_HANDLER in error and "stop" in error
+
+
+def test_installed_native_non_session_start_context_handler_is_rejected(tmp_path, monkeypatch):
+    class NamedStopContext(FakeContextIntegration):
+        key = "named-stop-context"
+        CANONICAL_TO_NATIVE = {"session_start": "sessionStart", "stop": "agentStop"}
+        events_format = "json-named"
+        events_config_file = ".named-stop/hooks.json"
+        installed_event_handlers = IntegrationBase.installed_event_handlers
+
+    integration = NamedStopContext()
+    monkeypatch.setitem(INTEGRATION_REGISTRY, integration.key, integration)
+    state = tmp_path / ".specify/integration.json"
+    state.parent.mkdir()
+    state.write_text(json.dumps({"installed_integrations": [integration.key]}), encoding="utf-8")
+    install_integration_events(
+        integration,
+        tmp_path,
+        IntegrationManifest(integration.key, tmp_path),
+        resolve_events(integration.key, integration.config, tmp_path, None),
+    )
+    assert context_delivery_error(integration, tmp_path) is None
+
+    path = tmp_path / integration.events_config_file
+    native = json.loads(path.read_text(encoding="utf-8"))
+    stop_cmd = _dispatcher_command(integration, tmp_path, ADDITIONAL_CONTEXT_HANDLER, "stop")
+    native["__speckit_event__"]["agentStop"] = [
+        {"type": "command", "command": stop_cmd, "timeout": 65}
+    ]
+    path.write_text(json.dumps(native), encoding="utf-8")
+
+    handlers = integration.installed_event_handlers(tmp_path)
+    assert handlers["stop"] == [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]
+    before = path.read_bytes()
+    error = context_delivery_error(integration, tmp_path)
+    assert error is not None
+    assert ADDITIONAL_CONTEXT_HANDLER in error
+    assert "stop" in error
+    assert f"specify integration upgrade {integration.key}" in error
+    assert path.read_bytes() == before
+
+
+def test_invalid_installed_handler_report_on_other_event_fails_closed(tmp_path, installed, monkeypatch):
+    monkeypatch.setattr(
+        installed,
+        "installed_event_handlers",
+        lambda root: {
+            "session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)],
+            "stop": ["not-a-handler"],
+        },
+    )
+    error = context_delivery_error(installed, tmp_path)
+    assert error is not None
+    assert "invalid installed handler report" in error
+    assert "Update the integration adapter" in error
+
+
+@pytest.mark.parametrize(
+    ("raw_options", "expected_detail"),
+    [
+        ('--events "false', "No closing quotation"),
+        ("--bogus", "Unknown integration option '--bogus'"),
+        ("--events", "Option '--events' requires a value"),
+    ],
+)
+def test_malformed_saved_options_return_repair_hint_without_exiting(
+    tmp_path, installed, capsys, raw_options, expected_detail
+):
+    state = tmp_path / ".specify/integration.json"
+    state.write_text(
+        json.dumps(
+            {
+                "default_integration": "fake-context",
+                "installed_integrations": ["fake-context"],
+                "integration_settings": {
+                    "fake-context": {"raw_options": raw_options},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    error = context_delivery_error(installed, tmp_path)
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+    assert error is not None
+    assert "saved integration options" in error
+    assert expected_detail in error
+    assert ".specify/integration.json" in error
+    assert "specify integration upgrade fake-context" in error
+
+
+def test_cli_parse_integration_options_still_prints_and_exits(capsys):
+    import typer
+    from specify_cli.integrations._helpers import _parse_integration_options
+
+    integration = FakeContextIntegration()
+    for bad_input, expected in (
+        ('--events "false', "Error: Could not parse integration options: No closing quotation."),
+        ("--bogus", "Error: Unknown integration option '--bogus'."),
+        ("--events", "Error: Option '--events' requires a value."),
+    ):
+        with pytest.raises(typer.Exit) as excinfo:
+            _parse_integration_options(integration, bad_input)
+        assert excinfo.value.exit_code == 1
+        assert expected in capsys.readouterr().out
