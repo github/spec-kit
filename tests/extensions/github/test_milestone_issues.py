@@ -639,3 +639,32 @@ def test_preview_refuses_active_process_lock(tracking_module, project, github, m
         assert "publish lock exists" in capsys.readouterr().err
         assert not github.issues
     assert tracking_module.main() == 0
+
+
+def test_two_interrupted_claims_recover_in_sequence(tracking_module, tmp_path):
+    path = tmp_path / "tracking.md"
+    path.write_text("first")
+    for run in range(2):
+        folder = tmp_path / f".tracking-recovery-{run}"
+        folder.mkdir()
+        (folder / "staged").write_text("pending")
+        path.rename(folder / path.name)
+        tracking_module._restore_interrupted_map(path)
+        assert path.read_text() == "first"
+    assert not list(tmp_path.glob(".tracking-recovery-*/staged"))
+
+    assert all((folder / "tracking.md").read_text() == "first" for folder in tmp_path.glob(".tracking-recovery-*"))
+
+
+def test_recovery_retires_marker_after_canonical_map_already_restored(tracking_module, tmp_path):
+    path = tmp_path / "tracking.md"
+    path.write_text("editor update")
+    folder = tmp_path / ".tracking-recovery-test"
+    folder.mkdir()
+    original = folder / path.name
+    original.write_text("previous")
+    (folder / "staged").write_text("pending")
+    tracking_module._restore_interrupted_map(path)
+    assert path.read_text() == "editor update"
+    assert original.read_text() == "previous"
+    assert not (folder / "staged").exists()

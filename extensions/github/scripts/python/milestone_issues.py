@@ -439,20 +439,28 @@ def _plan(
 
 def _restore_interrupted_map(path: Path) -> None:
     """Restore a claimed map without overwriting a subsequent editor save."""
-    if path.exists() or path.is_symlink():
+    if path.is_symlink():
         return
     candidates = [
         folder / path.name for folder in path.parent.glob(".tracking-recovery-*")
         if not folder.is_symlink() and (folder / "staged").is_file()
         and not (folder / path.name).is_symlink() and (folder / path.name).is_file()
     ]
-    if len(candidates) > 1:
-        raise TrackingError(f"Multiple interrupted tracking maps require reconciliation: {candidates}")
-    if candidates:
+    if not path.exists():
+        if len(candidates) > 1:
+            raise TrackingError(f"Multiple interrupted tracking maps require reconciliation: {candidates}")
+        if not candidates:
+            return
         try:
             os.link(candidates[0], path)
         except FileExistsError:
-            pass
+            return
+    # The canonical map is available. Also finish a prior recovery that
+    # stopped between linking the map and retiring its claim. Keep the
+    # original inode available to editors with an open descriptor.
+    if path.is_file() and not path.is_symlink():
+        for original in candidates:
+            (original.parent / "staged").unlink(missing_ok=True)
 
 
 def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, Issue]) -> tuple[dict[str, str], Path | None]:
