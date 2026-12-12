@@ -165,10 +165,8 @@ class TestIntegrationRefresh:
         )
         assert integration_data["default_integration"] == "codex"
 
-    @pytest.mark.parametrize(("link_kind", "allow_symlinks"), [
-        ("directory", False), ("directory", True), ("hardlink", False), ("hardlink", True),
-    ])
-    def test_refresh_protects_edited_skill_through_link(self, tmp_path, link_kind, allow_symlinks):
+    @staticmethod
+    def _codex_refresh_project(tmp_path: Path, allow_symlinks: bool) -> Path:
         project = _init_project(tmp_path, "claude")
         for args in (["integration", "install", "codex", "--script", "sh"],
                      ["extension", "add", "--dev", str(_make_dev_extension(tmp_path))]):
@@ -177,6 +175,27 @@ class TestIntegrationRefresh:
         opts = project / ".specify/init-options.json"
         opts.write_text(json.dumps({**json.loads(opts.read_bytes()), "allow_symlinks": allow_symlinks}),
                         encoding="utf-8")
+        return project
+
+    @pytest.mark.parametrize("parent", [".agents", ".agents/skills"])
+    @pytest.mark.parametrize("allow_symlinks", [False, True])
+    def test_refresh_rejects_linked_parent_before_mkdir(self, tmp_path, parent, allow_symlinks):
+        project = self._codex_refresh_project(tmp_path, allow_symlinks)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        directory = project / parent
+        directory.rename(tmp_path / "original")
+        _symlink_or_skip(directory, outside, directory=True)
+
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert list(outside.iterdir()) == []
+        assert result.exit_code == 1, result.output
+
+    @pytest.mark.parametrize(("link_kind", "allow_symlinks"), [
+        ("directory", False), ("directory", True), ("hardlink", False), ("hardlink", True),
+    ])
+    def test_refresh_protects_edited_skill_through_link(self, tmp_path, link_kind, allow_symlinks):
+        project = self._codex_refresh_project(tmp_path, allow_symlinks)
         rel = ".agents/skills/speckit-plan/SKILL.md"
         original_hash = IntegrationManifest.load("codex", project).files[rel]
         plan = project / rel

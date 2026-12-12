@@ -31,6 +31,7 @@ def make_directories(path: Path) -> None:
     failed operation's rollback can remove them without touching one that
     appeared from elsewhere in the meantime.
     """
+    check_refresh_destination(path)
     observer = directory_creation_observer.get()
     if observer is None:
         path.mkdir(parents=True, exist_ok=True)
