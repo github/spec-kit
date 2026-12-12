@@ -1769,3 +1769,24 @@ def test_builtin_journal_restores_in_place_when_a_handle_stat_reports_another_ct
     assert target.read_text(encoding="utf-8") == "original\n"
     assert (target.stat().st_dev, target.stat().st_ino) == identity
     assert "Recovery snapshots retained" not in capsys.readouterr().out
+
+
+def _stat(mtime_ns, ctime_ns):
+    # mode, ino, dev, nlink, uid, gid, size, three int times, three float
+    # times, then the nanosecond times.
+    return os.stat_result((0o100644, 2, 1, 1, 0, 0, 5, 0, 0, 0, 0.0, 0.0, 0.0, 0, mtime_ns, ctime_ns))
+
+
+@pytest.mark.parametrize("platform", ["nt", "posix"])
+def test_stat_state_compares_ctime_only_outside_windows(monkeypatch, platform):
+    # On Windows a path stat's st_ctime is the creation time and a handle
+    # stat's (FileHelper.stat) the metadata-change time, so comparing them
+    # would report every snapshotted file as edited and skip its restore.
+    import types
+
+    from specify_cli.integrations import _lifecycle
+
+    monkeypatch.setattr(_lifecycle, "os", types.SimpleNamespace(name=platform))
+    same = _lifecycle._stat_state(_stat(4_000, 1_000)) == _lifecycle._stat_state(_stat(4_000, 2_000))
+    assert same is (platform == "nt")
+    assert _lifecycle._stat_state(_stat(4_000, 1_000)) != _lifecycle._stat_state(_stat(4_001, 1_000))
