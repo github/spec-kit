@@ -266,29 +266,20 @@ def ensure_mdc_frontmatter(content: str) -> str:
 
 def _upsert_section(
     ctx_path: str, marker_start: str, marker_end: str, section: str
-) -> None:
-    """Insert or replace the managed section, then normalize and write."""
+) -> str | None:
+    """Update the managed section or return the kind of unmatched marker."""
     if os.path.exists(ctx_path):
         with open(ctx_path, "r", encoding="utf-8-sig") as fh:
             content = fh.read()
-        s = content.find(marker_start)
-        e = content.find(marker_end, s if s != -1 else 0)
-        if s != -1 and e != -1 and e > s:
-            end_of_marker = e + len(marker_end)
-            if end_of_marker < len(content) and content[end_of_marker] == "\r":
-                end_of_marker += 1
-            if end_of_marker < len(content) and content[end_of_marker] == "\n":
-                end_of_marker += 1
-            new_content = content[:s] + section + content[end_of_marker:]
-        elif s != -1:
-            new_content = content[:s] + section
-        elif e != -1:
-            end_of_marker = e + len(marker_end)
-            if end_of_marker < len(content) and content[end_of_marker] == "\r":
-                end_of_marker += 1
-            if end_of_marker < len(content) and content[end_of_marker] == "\n":
-                end_of_marker += 1
-            new_content = section + content[end_of_marker:]
+        # Only a standalone marker line delimits generated content.
+        marker_pattern = r"^[ \t]*{}[ \t]*(?:\n|\Z)"
+        start_match = re.search(marker_pattern.format(re.escape(marker_start)), content, re.MULTILINE)
+        end_pattern = re.compile(marker_pattern.format(re.escape(marker_end)), re.MULTILINE)
+        end_match = end_pattern.search(content, start_match.end() if start_match else 0)
+        if start_match and end_match:
+            new_content = content[:start_match.start()] + section + content[end_match.end():]
+        elif start_match or end_match:
+            return "start" if start_match else "end"
         else:
             if content and not content.endswith("\n"):
                 content += "\n"
@@ -301,6 +292,7 @@ def _upsert_section(
         new_content = ensure_mdc_frontmatter(new_content)
     with open(ctx_path, "wb") as fh:
         fh.write(new_content.encode("utf-8"))
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -366,8 +358,11 @@ def main(argv: list[str] | None = None) -> int:
     for context_file in context_files:
         ctx_path = os.path.join(project_root, context_file)
         os.makedirs(os.path.dirname(ctx_path) or ".", exist_ok=True)
-        _upsert_section(ctx_path, marker_start, marker_end, section)
-        print(f"agent-context: updated {context_file}")
+        unmatched = _upsert_section(ctx_path, marker_start, marker_end, section)
+        if unmatched:
+            _err(f"agent-context: skipping {context_file} (unmatched {unmatched} marker).")
+        else:
+            print(f"agent-context: updated {context_file}")
 
     return 0
 
