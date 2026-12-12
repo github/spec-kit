@@ -1148,6 +1148,18 @@ _MDC_UNREPAIRABLE_CASES = [
         "---\n-\n- *.ts\n---\n",
         id="invalid-yaml-bare-dash-root",
     ),
+    pytest.param(
+        "---\n---\n\n- *.ts files\n\n---\n",
+        id="invalid-yaml-empty-frontmatter-body-rule",
+    ),
+    pytest.param(
+        "---\n---\n\n# Rule\n\n```yaml\nalwaysApply: false\n```\n\n---\n",
+        id="invalid-yaml-fenced-key-after-empty-frontmatter",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: false\n   more\n---\n",
+        id="invalid-yaml-unicode-space-line-after-key",
+    ),
 ]
 
 

@@ -660,6 +660,9 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "---\nglobs: *.ts\nalwaysApply:\n\n# note\n  true\n---\n",
         "---\n{globs: *.ts, alwaysApply: false}\n---\n",
         "---\n-\n- *.ts\n---\n",
+        "---\n---\n\n- *.ts files\n\n---\n",
+        "---\n---\n\n# Rule\n\n```yaml\nalwaysApply: false\n```\n\n---\n",
+        "---\nglobs: *.ts\nalwaysApply: false\n   more\n---\n",
     ],
     ids=[
         "scalar-root",
@@ -689,6 +692,9 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "invalid-yaml-comment-before-indented-value",
         "invalid-yaml-flow-root",
         "invalid-yaml-bare-dash-root",
+        "invalid-yaml-empty-frontmatter-body-rule",
+        "invalid-yaml-fenced-key-after-empty-frontmatter",
+        "invalid-yaml-unicode-space-line-after-key",
     ],
 )
 def test_python_mdc_frontmatter_leaves_unrepairable_matching_bash(
