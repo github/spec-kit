@@ -177,14 +177,18 @@ class TestIntegrationRefresh:
                         encoding="utf-8")
         return project
 
+    @pytest.mark.parametrize("agent", ["codex", "copilot"])
     @pytest.mark.parametrize("missing", [False, True])
-    def test_refresh_reports_unreadable_source_and_registers_valid_command(self, tmp_path, missing):
+    def test_refresh_reports_unreadable_source_and_registers_valid_command(self, tmp_path, missing, agent):
         project = _init_project(tmp_path, "claude")
         extension = _make_dev_extension(tmp_path, extra_commands=({
             "name": "speckit.my-ext.other", "file": "commands/other.md", "description": "Other",
         },))
         (extension / "commands/other.md").write_bytes(b"Valid command")
-        for args in (["integration", "install", "codex", "--script", "sh"],
+        install = ["integration", "install", agent, "--script", "sh"]
+        if agent == "copilot":
+            install.extend(["--force", "--integration-options", "--skills"])
+        for args in (install,
                      ["extension", "add", "--dev", str(extension)]):
             result = _run_in_project(project, args)
             assert result.exit_code == 0, result.output
@@ -194,11 +198,11 @@ class TestIntegrationRefresh:
         else:
             source.write_bytes(b"\xff")
 
-        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        result = _run_in_project(project, ["integration", "refresh", agent])
         assert result.exit_code == 1, result.output
         assert "hello.md" in strip_ansi(result.output)
         assert "Refreshed extensions" not in result.output
-        skills = project / ".agents/skills"
+        skills = project / (".agents/skills" if agent == "codex" else ".github/skills")
         assert not (skills / "speckit-my-ext-hello/SKILL.md").exists()
         assert (skills / "speckit-my-ext-other/SKILL.md").is_file()
 

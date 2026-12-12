@@ -1608,7 +1608,8 @@ class ExtensionManager:
         from ..agents import CommandRegistrar
         from ..integrations import get_integration
         from ..integrations.base import IntegrationBase
-        from ..integrations._file_changes import changing_file, unlink, write_text
+        from ..integrations._file_changes import changing_file, make_directories, unlink, write_text
+        from ..integrations._refresh import report_registration_error
 
         written: List[str] = []
         opts = load_init_options(self.project_root)
@@ -1653,15 +1654,18 @@ class ExtensionManager:
             # the resolved file stays within the extension directory.
             cmd_path = Path(cmd_file_rel)
             if cmd_path.is_absolute():
+                report_registration_error(selected_ai, ValueError(f"Absolute command source: {cmd_file_rel}"))
                 continue
             try:
                 ext_root = extension_dir.resolve()
                 source_file = (ext_root / cmd_path).resolve()
                 source_file.relative_to(ext_root)  # raises ValueError if outside
-            except (OSError, ValueError):
+            except (OSError, ValueError, RuntimeError) as exc:
+                report_registration_error(selected_ai, ValueError(f"Invalid command source '{cmd_file_rel}': {exc}"))
                 continue
 
             if not source_file.is_file():
+                report_registration_error(selected_ai, FileNotFoundError(f"Missing command source '{cmd_file_rel}'"))
                 continue
 
             # Derive skill name from command name using the same hyphenated
@@ -1702,21 +1706,14 @@ class ExtensionManager:
                 # Skipped when force=True (upgrade path).
                 continue
 
-            # Create skill directory; track whether we created it so we can clean
-            # up safely if reading the source file subsequently fails.
-            created_now = not skill_subdir.exists()
-            skill_subdir.mkdir(parents=True, exist_ok=True)
-
-            # Parse the command file — guard against IsADirectoryError / decode errors
             try:
                 content = source_file.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                if created_now:
-                    try:
-                        skill_subdir.rmdir()  # undo the mkdir; dir is empty at this point
-                    except OSError:
-                        pass  # best-effort cleanup
+            except (OSError, UnicodeDecodeError) as exc:
+                report_registration_error(
+                    selected_ai, ValueError(f"Could not read command source '{cmd_file_rel}': {exc}")
+                )
                 continue
+            make_directories(skill_subdir)
             frontmatter, body = registrar.parse_frontmatter(content)
             copy_mode = bool(cmd_info.get("resources"))
             if not copy_mode:
@@ -1765,7 +1762,7 @@ class ExtensionManager:
 
             if use_dev_symlink:
                 try:
-                    cache_file.parent.mkdir(parents=True, exist_ok=True)
+                    make_directories(cache_file.parent)
                     write_text(cache_file, skill_content, encoding="utf-8")
                     if skill_file.exists() or skill_file.is_symlink():
                         unlink(skill_file)
