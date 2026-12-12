@@ -2366,33 +2366,19 @@ def has_installed_integration_events(
     return bool(_collect_installed_hook_commands(integration, project_root))
 
 
-def check_integration_hook_interpreter(
+def _collect_integration_hook_statuses(
     integration: IntegrationBase,
     project_root: Path,
     *,
     inspect_installed: bool = True,
     allow_probe_untrusted: bool = False,
-) -> HookInterpreterStatus:
-    """Check hook interpreter availability for *integration* in *project_root*.
-
-    Mirrors the runtime resolution behavior of *integration*'s generated hooks:
-    - ``copilot-json`` inspects installed hooks when *inspect_installed* is True
-      and evaluates the portable fallback chain only when the installed hooks
-      use that wrapper (or no hooks are installed yet); legacy fixed commands
-      are validated directly against their recorded interpreter.
-    - ``ts-plugin`` (OpenCode) inspects ``.opencode/plugin/speckit-events.ts``
-      when *inspect_installed* is True and evaluates the portable fallback chain
-      only when the installed plugin implements it (or no plugin is installed
-      yet); legacy plugins are validated against their fixed interpreter.
-    - Single-command-string formats check the interpreter recorded in installed
-      Specify hooks (when *inspect_installed* is True and hooks exist on disk),
-      or otherwise the interpreter selected by ``_resolve_interpreter``.
-    """
+) -> list[HookInterpreterStatus]:
+    """Collect interpreter statuses for every distinct hook command or fallback chain."""
     fmt = getattr(integration, "events_format", "json-nested")
-    status: HookInterpreterStatus | None = None
+    statuses: list[HookInterpreterStatus] = []
     if fmt == "copilot-json":
         if _is_windows():
-            candidates = (".venv/Scripts/python.exe", "python", _PY_LAUNCHER_SENTINEL)
+            candidates: tuple[str, ...] = (".venv/Scripts/python.exe", "python", _PY_LAUNCHER_SENTINEL)
             primary = "python"
         else:
             candidates = (".venv/bin/python", "python3", "python", _PY_LAUNCHER_SENTINEL)
@@ -2415,50 +2401,48 @@ def check_integration_hook_interpreter(
                             fixed_interps.append(interp)
                     else:
                         unparseable_cmd = cmd
-                first_ok: HookInterpreterStatus | None = None
                 for interp in fixed_interps:
-                    checked = check_hook_interpreter(
-                        interp,
-                        project_root,
-                        allow_probe_untrusted=allow_probe_untrusted,
+                    statuses.append(
+                        check_hook_interpreter(
+                            interp,
+                            project_root,
+                            allow_probe_untrusted=allow_probe_untrusted,
+                        )
                     )
-                    if not checked.available:
-                        status = checked
-                        break
-                    if first_ok is None:
-                        first_ok = checked
-                if status is None and unparseable_cmd is not None:
-                    status = HookInterpreterStatus(
-                        available=False,
-                        interpreter=unparseable_cmd.strip(),
-                        resolution_kind="missing",
-                        tried=(),
+                if unparseable_cmd is not None:
+                    statuses.append(
+                        HookInterpreterStatus(
+                            available=False,
+                            interpreter=unparseable_cmd.strip(),
+                            resolution_kind="missing",
+                            tried=(),
+                        )
                     )
-                if status is None and has_portable:
-                    portable_status = _check_candidate_chain(
-                        candidates,
-                        project_root,
-                        primary=primary,
-                        probe_posix=True,
-                        enumerate_windows_path=True,
-                        allow_probe_untrusted=allow_probe_untrusted,
+                if has_portable:
+                    statuses.append(
+                        _check_candidate_chain(
+                            candidates,
+                            project_root,
+                            primary=primary,
+                            probe_posix=True,
+                            enumerate_windows_path=True,
+                            allow_probe_untrusted=allow_probe_untrusted,
+                        )
                     )
-                    if not portable_status.available or first_ok is None:
-                        status = portable_status
-                if status is None:
-                    status = first_ok
-        if status is None:
-            status = _check_candidate_chain(
-                candidates,
-                project_root,
-                primary=primary,
-                probe_posix=True,
-                enumerate_windows_path=True,
-                allow_probe_untrusted=allow_probe_untrusted,
+        if not statuses:
+            statuses.append(
+                _check_candidate_chain(
+                    candidates,
+                    project_root,
+                    primary=primary,
+                    probe_posix=True,
+                    enumerate_windows_path=True,
+                    allow_probe_untrusted=allow_probe_untrusted,
+                )
             )
     elif fmt == "ts-plugin":
         use_portable_staged = True
-        candidates: tuple[str, ...] = ()
+        candidates = ()
         primary = "python" if _is_windows() else "python3"
         require_specify_cli_for_venv = False
         fixed_opencode_interp: str | None = None
@@ -2481,25 +2465,31 @@ def check_integration_hook_interpreter(
                     candidates = resolved_candidates
                     primary = resolved_primary
         if use_portable_staged:
-            status = _check_opencode_portable_chain(
-                project_root,
-                allow_probe_untrusted=allow_probe_untrusted,
+            statuses.append(
+                _check_opencode_portable_chain(
+                    project_root,
+                    allow_probe_untrusted=allow_probe_untrusted,
+                )
             )
         elif fixed_opencode_interp is not None:
-            status = check_hook_interpreter(
-                fixed_opencode_interp,
-                project_root,
-                allow_probe_untrusted=allow_probe_untrusted,
+            statuses.append(
+                check_hook_interpreter(
+                    fixed_opencode_interp,
+                    project_root,
+                    allow_probe_untrusted=allow_probe_untrusted,
+                )
             )
         else:
-            status = _check_candidate_chain(
-                candidates,
-                project_root,
-                primary=primary,
-                probe_posix=True,
-                enumerate_windows_path=False,
-                allow_probe_untrusted=allow_probe_untrusted,
-                require_specify_cli_for_venv=require_specify_cli_for_venv,
+            statuses.append(
+                _check_candidate_chain(
+                    candidates,
+                    project_root,
+                    primary=primary,
+                    probe_posix=True,
+                    enumerate_windows_path=False,
+                    allow_probe_untrusted=allow_probe_untrusted,
+                    require_specify_cli_for_venv=require_specify_cli_for_venv,
+                )
             )
     else:
         if inspect_installed:
@@ -2510,40 +2500,87 @@ def check_integration_hook_interpreter(
                 interp = _extract_interpreter_from_command(cmd, cmd_quoting=cmd_quoting)
                 if interp and interp not in seen_interps:
                     seen_interps.append(interp)
-            if seen_interps:
-                first_ok = None
-                for interp in seen_interps:
-                    checked = check_hook_interpreter(
+            for interp in seen_interps:
+                statuses.append(
+                    check_hook_interpreter(
                         interp,
                         project_root,
                         allow_probe_untrusted=allow_probe_untrusted,
                     )
-                    if not checked.available:
-                        status = checked
-                        break
-                    if first_ok is None:
-                        first_ok = checked
-                if status is None:
-                    status = first_ok
-        if status is None:
+                )
+        if not statuses:
             interpreter = _resolve_interpreter(project_root)
-            status = check_hook_interpreter(
-                interpreter,
-                project_root,
-                allow_probe_untrusted=allow_probe_untrusted,
+            statuses.append(
+                check_hook_interpreter(
+                    interpreter,
+                    project_root,
+                    allow_probe_untrusted=allow_probe_untrusted,
+                )
             )
 
-    if not status.available and status.message is None:
-        return HookInterpreterStatus(
+    return [
+        HookInterpreterStatus(
             available=False,
-            interpreter=status.interpreter,
-            resolved_path=status.resolved_path,
-            resolution_kind=status.resolution_kind,
-            tried=status.tried,
-            message=format_missing_hook_interpreter_message(status, integration.key),
+            interpreter=s.interpreter,
+            resolved_path=s.resolved_path,
+            resolution_kind=s.resolution_kind,
+            tried=s.tried,
+            message=format_missing_hook_interpreter_message(s, integration.key),
             verified=False,
         )
-    return status
+        if not s.available and s.message is None
+        else s
+        for s in statuses
+    ]
+
+
+def _select_integration_hook_status(
+    statuses: list[HookInterpreterStatus], project_root: Path
+) -> HookInterpreterStatus:
+    """Return the strictest aggregate status across all hook interpreters."""
+    for status in statuses:
+        if not status.available:
+            return status
+    for status in statuses:
+        if not status.verified and not _is_implicitly_probeable_status(
+            status, project_root
+        ):
+            return status
+    for status in statuses:
+        if not status.verified:
+            return status
+    return statuses[0]
+
+
+def check_integration_hook_interpreter(
+    integration: IntegrationBase,
+    project_root: Path,
+    *,
+    inspect_installed: bool = True,
+    allow_probe_untrusted: bool = False,
+) -> HookInterpreterStatus:
+    """Check hook interpreter availability for *integration* in *project_root*.
+
+    Mirrors the runtime resolution behavior of *integration*'s generated hooks:
+    - ``copilot-json`` inspects installed hooks when *inspect_installed* is True
+      and evaluates the portable fallback chain only when the installed hooks
+      use that wrapper (or no hooks are installed yet); legacy fixed commands
+      are validated directly against their recorded interpreter.
+    - ``ts-plugin`` (OpenCode) inspects ``.opencode/plugin/speckit-events.ts``
+      when *inspect_installed* is True and evaluates the portable fallback chain
+      only when the installed plugin implements it (or no plugin is installed
+      yet); legacy plugins are validated against their fixed interpreter.
+    - Single-command-string formats check the interpreter recorded in installed
+      Specify hooks (when *inspect_installed* is True and hooks exist on disk),
+      or otherwise the interpreter selected by ``_resolve_interpreter``.
+    """
+    statuses = _collect_integration_hook_statuses(
+        integration,
+        project_root,
+        inspect_installed=inspect_installed,
+        allow_probe_untrusted=allow_probe_untrusted,
+    )
+    return _select_integration_hook_status(statuses, project_root)
 
 
 def preflight_hook_interpreter(
@@ -2572,68 +2609,71 @@ def preflight_hook_interpreter(
         return None
     if not required and not has_installed_integration_events(integration, project_root):
         return None
-    status = check_integration_hook_interpreter(
+    statuses = _collect_integration_hook_statuses(
         integration,
         project_root,
         allow_probe_untrusted=allow_probe_untrusted,
     )
-    if (
-        required
-        and status.available
-        and not status.verified
-        and _is_implicitly_probeable_status(status, project_root)
-    ):
-        assert status.resolved_path is not None
-        probe_target = _anchor_probe_executable(status.resolved_path, project_root)
-        probe_fn = (
-            _py_launcher_runs
-            if status.interpreter == _PY_LAUNCHER_SENTINEL
-            else IntegrationBase._interpreter_runs
-        )
-        ok = _invoke_interpreter_probe(probe_fn, probe_target, project_root)
-        if ok:
-            status = HookInterpreterStatus(
-                available=True,
-                interpreter=status.interpreter,
-                resolved_path=status.resolved_path,
-                resolution_kind=status.resolution_kind,
-                tried=status.tried,
-                verified=True,
+    checked_statuses: list[HookInterpreterStatus] = []
+    for status in statuses:
+        if (
+            required
+            and status.available
+            and not status.verified
+            and _is_implicitly_probeable_status(status, project_root)
+        ):
+            assert status.resolved_path is not None
+            probe_target = _anchor_probe_executable(status.resolved_path, project_root)
+            probe_fn = (
+                _py_launcher_runs
+                if status.interpreter == _PY_LAUNCHER_SENTINEL
+                else IntegrationBase._interpreter_runs
             )
-        else:
-            missing_status = HookInterpreterStatus(
-                available=False,
-                interpreter=status.interpreter,
-                resolved_path=None,
-                resolution_kind="missing",
-                tried=status.tried,
-                verified=False,
+            ok = _invoke_interpreter_probe(probe_fn, probe_target, project_root)
+            if ok:
+                status = HookInterpreterStatus(
+                    available=True,
+                    interpreter=status.interpreter,
+                    resolved_path=status.resolved_path,
+                    resolution_kind=status.resolution_kind,
+                    tried=status.tried,
+                    verified=True,
+                )
+            else:
+                missing_status = HookInterpreterStatus(
+                    available=False,
+                    interpreter=status.interpreter,
+                    resolved_path=None,
+                    resolution_kind="missing",
+                    tried=status.tried,
+                    verified=False,
+                )
+                status = HookInterpreterStatus(
+                    available=False,
+                    interpreter=missing_status.interpreter,
+                    resolved_path=None,
+                    resolution_kind="missing",
+                    tried=missing_status.tried,
+                    message=format_missing_hook_interpreter_message(
+                        missing_status, integration.key
+                    ),
+                    verified=False,
+                )
+        if not status.available:
+            message = status.message or format_missing_hook_interpreter_message(
+                status, integration.key
             )
-            status = HookInterpreterStatus(
-                available=False,
-                interpreter=missing_status.interpreter,
-                resolved_path=None,
-                resolution_kind="missing",
-                tried=missing_status.tried,
-                message=format_missing_hook_interpreter_message(
-                    missing_status, integration.key
-                ),
-                verified=False,
+            raise HookInterpreterError(
+                message, status=status, integration_key=integration.key
             )
-    if not status.available:
-        message = status.message or format_missing_hook_interpreter_message(
-            status, integration.key
-        )
-        raise HookInterpreterError(
-            message, status=status, integration_key=integration.key
-        )
-    if required and not status.verified:
-        raise HookInterpreterError(
-            format_unverified_hook_interpreter_message(status, integration.key),
-            status=status,
-            integration_key=integration.key,
-        )
-    return status
+        if required and not status.verified:
+            raise HookInterpreterError(
+                format_unverified_hook_interpreter_message(status, integration.key),
+                status=status,
+                integration_key=integration.key,
+            )
+        checked_statuses.append(status)
+    return _select_integration_hook_status(checked_statuses, project_root)
 
 
 def _raise_integration_state_check_error(read_error: Any) -> None:

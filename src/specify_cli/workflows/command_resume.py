@@ -98,7 +98,11 @@ def workflow_resume(
             state = engine.resume(
                 run_id,
                 inputs or None,
-                allow_untrusted_hook_probes=allow_project_hooks,
+                **(
+                    {"allow_untrusted_hook_probes": True}
+                    if allow_project_hooks
+                    else {}
+                ),
             )
     except FileNotFoundError as exc:
         if engine._execution_state.get() is not None:

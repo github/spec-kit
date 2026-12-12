@@ -11,9 +11,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from specify_cli.events import (
+    HookInterpreterError,
     check_integration_hook_interpreter,
     has_installed_integration_events,
     install_integration_events,
+    preflight_hook_interpreter,
 )
 from specify_cli.workflows.step._hook_preflight import check_step_hook_interpreter
 from specify_cli.integrations.base import IntegrationBase
@@ -1099,3 +1101,246 @@ class TestAuthorizedPreflightProbing:
             )
         assert res_resume.exit_code == 0, res_resume.output
         assert captured_resume.get("allow_untrusted_hook_probes") is True
+
+    @pytest.mark.parametrize("venv_first", [False, True])
+    def test_single_command_required_preflight_verifies_all_distinct_interpreters(
+        self, tmp_path, monkeypatch, venv_first
+    ):
+        """Required preflight rejects an unverified/broken .venv hook regardless of hook order."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: sys.executable if name == "python3" else None,
+        )
+
+        proj = tmp_path / "project"
+        (proj / ".specify").mkdir(parents=True)
+        (proj / ".specify" / "events.py").write_text("", encoding="utf-8")
+
+        venv_py = proj / ".venv" / "bin" / "python"
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        venv_py.chmod(0o755)
+
+        first_interp, second_interp = (
+            (".venv/bin/python", "python3")
+            if venv_first
+            else ("python3", ".venv/bin/python")
+        )
+        claude_cfg = proj / ".claude" / "settings.json"
+        claude_cfg.parent.mkdir(parents=True)
+        claude_cfg.write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "*",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": f"{first_interp} .specify/events.py speckit.guard pre_tool_use 60",
+                                        "__speckit_event__": True,
+                                    }
+                                ],
+                            }
+                        ],
+                        "PostToolUse": [
+                            {
+                                "matcher": "*",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": f"{second_interp} .specify/events.py speckit.audit post_tool_use 60",
+                                        "__speckit_event__": True,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(HookInterpreterError, match="unverified"):
+            preflight_hook_interpreter(
+                ClaudeIntegration(), proj, required=True, allow_probe_untrusted=False
+            )
+
+        with pytest.raises(HookInterpreterError, match="could not be resolved"):
+            preflight_hook_interpreter(
+                ClaudeIntegration(), proj, required=True, allow_probe_untrusted=True
+            )
+
+    @pytest.mark.parametrize("portable_first", [False, True])
+    @pytest.mark.parametrize("use_portable_chain", [True, False])
+    def test_copilot_required_preflight_verifies_mixed_portable_and_fixed_hooks(
+        self, tmp_path, monkeypatch, portable_first, use_portable_chain
+    ):
+        """Required preflight checks every Copilot fixed/portable hook interpreter in either order."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: sys.executable if name == "python3" else None,
+        )
+
+        proj = tmp_path / "project"
+        (proj / ".specify").mkdir(parents=True)
+        (proj / ".specify" / "events.py").write_text("", encoding="utf-8")
+
+        venv_py = proj / ".venv" / "bin" / "python"
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        venv_py.chmod(0o755)
+
+        fixed_python3 = {
+            "type": "command",
+            "bash": "python3 .specify/events.py speckit.guard pre_tool_use 60",
+            "__speckit_event__": True,
+        }
+        if use_portable_chain:
+            from specify_cli.events import _build_posix_fallback_command
+
+            second_entry = {
+                "type": "command",
+                "bash": _build_posix_fallback_command(
+                    ".specify/events.py", ["speckit.audit", "post_tool_use", "60"]
+                ),
+                "__speckit_event__": True,
+            }
+        else:
+            second_entry = {
+                "type": "command",
+                "bash": ".venv/bin/python .specify/events.py speckit.audit post_tool_use 60",
+                "__speckit_event__": True,
+            }
+
+        hooks_order = (
+            [second_entry, fixed_python3]
+            if portable_first
+            else [fixed_python3, second_entry]
+        )
+        copilot_cfg = proj / ".github" / "hooks" / "speckit.json"
+        copilot_cfg.parent.mkdir(parents=True)
+        copilot_cfg.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "hooks": {
+                        "sessionStart": [hooks_order[0]],
+                        "preToolUse": [hooks_order[1]],
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(HookInterpreterError, match="unverified"):
+            preflight_hook_interpreter(
+                CopilotIntegration(), proj, required=True, allow_probe_untrusted=False
+            )
+
+        if use_portable_chain:
+            # Portable wrapper falls back past broken .venv to PATH python3 when authorized;
+            # without a PATH fallback (even alongside a working fixed hook), preflight still fails.
+            monkeypatch.setattr("specify_cli.events.shutil.which", lambda name: None)
+            fixed_abs = {
+                "type": "command",
+                "bash": f"{shlex.quote(sys.executable)} .specify/events.py speckit.guard session_start 60",
+                "__speckit_event__": True,
+            }
+            no_fallback_order = (
+                [second_entry, fixed_abs]
+                if portable_first
+                else [fixed_abs, second_entry]
+            )
+            copilot_cfg.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "hooks": {
+                            "sessionStart": [no_fallback_order[0]],
+                            "preToolUse": [no_fallback_order[1]],
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+        with pytest.raises(HookInterpreterError, match="could not be resolved"):
+            preflight_hook_interpreter(
+                CopilotIntegration(), proj, required=True, allow_probe_untrusted=True
+            )
+
+    def test_required_preflight_probes_all_distinct_external_path_interpreters(
+        self, tmp_path, monkeypatch
+    ):
+        """A working first PATH interpreter does not mask a broken second PATH interpreter."""
+        if os.name == "nt":
+            pytest.skip("POSIX executable shims require a non-Windows host")
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        broken_py = tmp_path / "broken_python3_11"
+        broken_py.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        broken_py.chmod(0o755)
+        monkeypatch.setattr(
+            "specify_cli.events.shutil.which",
+            lambda name: (
+                sys.executable
+                if name == "python3"
+                else str(broken_py)
+                if name == "python3.11"
+                else None
+            ),
+        )
+
+        proj = tmp_path / "project"
+        (proj / ".specify").mkdir(parents=True)
+        (proj / ".specify" / "events.py").write_text("", encoding="utf-8")
+        claude_cfg = proj / ".claude" / "settings.json"
+        claude_cfg.parent.mkdir(parents=True)
+        claude_cfg.write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "*",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "python3 .specify/events.py speckit.guard pre_tool_use 60",
+                                        "__speckit_event__": True,
+                                    }
+                                ],
+                            }
+                        ],
+                        "PostToolUse": [
+                            {
+                                "matcher": "*",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "python3.11 .specify/events.py speckit.audit post_tool_use 60",
+                                        "__speckit_event__": True,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(HookInterpreterError, match="python3.11"):
+            preflight_hook_interpreter(
+                ClaudeIntegration(), proj, required=True, allow_probe_untrusted=False
+            )

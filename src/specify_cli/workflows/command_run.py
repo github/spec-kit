@@ -158,7 +158,11 @@ def workflow_run(
                     )
                     else None
                 ),
-                allow_untrusted_hook_probes=allow_project_hooks,
+                **(
+                    {"allow_untrusted_hook_probes": True}
+                    if allow_project_hooks
+                    else {}
+                ),
             )
     except IntegrationInstallError as exc:
         execution_state = engine._execution_state.get()
