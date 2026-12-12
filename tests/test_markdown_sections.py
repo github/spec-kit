@@ -27,6 +27,8 @@ from specify_cli.markdown_sections import SectionReplacementError, replace_secti
         ("[See [API](types)](optional)", "see-apioptional"),
         ("[Outer [See [API](types)](optional)](more)", "outer-see-apioptionalmore"),
         ("[See ![API](img)](link)", "see-api"),
+        ("[See ![Important!](warning.svg)[API](types)](optional)", "see-importantapioptional"),
+        ("[See ![Important!](warning.svg)![API](types)](optional)", "see-importantapi"),
         (r"[See \![API](types)](optional)", "see-apioptional"),
         ("![See [API](types)](img)", "see-api"),
         ("[API](types)[Guide](guide)", "apiguide"),

@@ -73,13 +73,18 @@ def _link_labels(text: str) -> str:
             parts.append(text[cursor:cursor + 2])
             cursor += 2
             continue
-        # Pair brackets outside code spans so a label can contain e.g. `list[str]`.
-        if text[cursor] == "[":
+        # Keep the source opener intact. A previous label may end in "!"
+        # even when the next "[" starts an ordinary link.
+        if text.startswith(("![", "["), cursor):
+            marker = "![" if text[cursor] == "!" else "["
             openings.append(len(parts))
+            parts.append(marker)
+            cursor += len(marker)
+            continue
         opening = openings.pop() if text[cursor] == "]" and openings else None
         # A completed link rules out enclosing links. Images can still
         # contain a link or be enclosed by one.
-        is_image = opening is not None and opening > 0 and parts[opening - 1] == "!"
+        is_image = opening is not None and parts[opening] == "!["
         if (
             opening is not None
             and (is_image or opening > last_link_opening)
@@ -97,7 +102,7 @@ def _link_labels(text: str) -> str:
                     depth -= 1
                 end += 1
             if depth == 0:
-                parts[opening] = ""
+                parts[opening] = "!" if is_image else ""
                 if not is_image:
                     last_link_opening = opening
                 cursor = end
