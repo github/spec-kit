@@ -39,6 +39,7 @@ def integration_refresh(
 def _refresh(key: str) -> None:
     from . import get_integration
     from .. import _require_specify_project
+    from ._refresh import refresh_files
 
     project_root = _require_specify_project()
     current = _read_integration_json(project_root)
@@ -64,6 +65,7 @@ def _refresh(key: str) -> None:
 
     with (
         project_files(project_root) as files,
+        refresh_files(files),
         scoped_active_integration_options(
             project_root,
             key,

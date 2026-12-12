@@ -5,10 +5,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..file_helper import FileHelper
+
 
 @dataclass
 class RefreshResult:
     failed: bool = False
+    files: FileHelper | None = None
     protected: set[Path] = field(default_factory=set)
 
 
@@ -41,43 +44,80 @@ def protect_edits(root: Path, paths: set[str]) -> None:
         result.protected.update(root / path for path in paths)
 
 
-def check_refresh_destination(path: Path) -> None:
+@contextmanager
+def refresh_files(files: FileHelper):
     result = _current.get()
-    if result is not None and path in result.protected:
+    if result is None:
+        yield
+        return
+    previous = result.files
+    result.files = files
+    try:
+        yield
+    finally:
+        result.files = previous
+
+
+def _check_protected(result: RefreshResult, path: Path) -> None:
+    if path in result.protected:
         result.failed = True
         raise OSError(f"Preserving local edits in {path}")
 
 
+def check_refresh_destination(path: Path, *, removal: bool = False) -> None:
+    result = _current.get()
+    if result is None:
+        return
+    _check_protected(result, path)
+    files = result.files
+    if files is None:
+        return
+    # Home-scoped agents have their own output boundary.
+    if path.is_absolute() and not (
+        path.is_relative_to(files.root) or path.is_relative_to(files.canonical_root)
+    ):
+        return
+    try:
+        target = files.change_destination(path, removal=removal)
+        relative = path.relative_to(files.root) if path.is_relative_to(files.root) else path
+        _validate_destination(result, files.canonical_root, relative, target)
+    except (ValueError, OSError):
+        result.failed = True
+        raise
+
+
+def _validate_destination(result: RefreshResult, root: Path, relative: Path, destination: Path) -> None:
+    _check_protected(result, destination)
+    if destination == root / relative:
+        return
+
+    # Redirects may point at another installed integration's tracked output.
+    from ..integration_state import installed_integration_keys
+    from . import get_integration
+    from ._helpers import _read_integration_json
+    from .manifest import IntegrationManifest
+
+    rel = destination.relative_to(root).as_posix()
+    for key in installed_integration_keys(_read_integration_json(root)):
+        if get_integration(key) is None:
+            continue
+        try:
+            manifest = IntegrationManifest.load(key, root)
+        except FileNotFoundError:
+            continue
+        if rel in manifest.files:
+            result.failed = True
+            raise OSError(f"Refusing to redirect a file change to {destination} tracked by {key}")
+
+
 def prompt_destination_guard(root: Path, prompt_rel: Path):
-    """Check the policy-resolved target on both preflight and publication."""
-    if not refresh_active():
+    """Recheck FileHelper's actual destination immediately before publication."""
+    result = _current.get()
+    if result is None:
         return None
 
     def validate(destination: Path) -> None:
-        check_refresh_destination(destination)
-        if destination == root / prompt_rel:
-            return
-
-        # A link can redirect a prompt into a different integration's files.
-        # Only consult sibling manifests for redirected writes, never unlink.
-        from ..integration_state import installed_integration_keys
-        from . import get_integration
-        from ._helpers import _read_integration_json
-        from .manifest import IntegrationManifest
-
-        rel = destination.relative_to(root).as_posix()
-        for key in installed_integration_keys(_read_integration_json(root)):
-            if get_integration(key) is None:
-                continue
-            try:
-                manifest = IntegrationManifest.load(key, root)
-            except FileNotFoundError:
-                continue
-            if rel in manifest.files:
-                registration_failed()
-                raise OSError(
-                    f"Refusing to redirect a prompt to {destination} tracked by {key}"
-                )
+        _validate_destination(result, root, prompt_rel, destination)
 
     return validate
 

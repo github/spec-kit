@@ -59,7 +59,7 @@ def directory_created(path: Path) -> None:
 
 
 def before_file_change(path: Path, *, removal: bool = False) -> None:
-    check_refresh_destination(path)
+    check_refresh_destination(path, removal=removal)
     observer = file_change_observer.get()
     if observer is not None:
         observer(path, True, removal)

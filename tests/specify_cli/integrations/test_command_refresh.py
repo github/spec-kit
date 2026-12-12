@@ -165,6 +165,32 @@ class TestIntegrationRefresh:
         )
         assert integration_data["default_integration"] == "codex"
 
+    @pytest.mark.parametrize("allow_symlinks", [False, True])
+    def test_refresh_protects_edited_skill_through_linked_parent(self, tmp_path, allow_symlinks):
+        project = _init_project(tmp_path, "claude")
+        for args in (["integration", "install", "codex", "--script", "sh"],
+                     ["extension", "add", "--dev", str(_make_dev_extension(tmp_path))]):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+        opts = project / ".specify/init-options.json"
+        opts.write_text(json.dumps({**json.loads(opts.read_bytes()), "allow_symlinks": allow_symlinks}),
+                        encoding="utf-8")
+        rel = ".agents/skills/speckit-plan/SKILL.md"
+        original_hash = IntegrationManifest.load("codex", project).files[rel]
+        plan = project / rel
+        plan.write_bytes(b"local plan edits")
+        link = plan.parent.parent / "speckit-my-ext-hello"
+        _symlink_or_skip(link, plan.parent, directory=True)
+        registry = project / ".specify/extensions/.registry"
+        before = registry.read_bytes()
+
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert plan.read_bytes() == b"local plan edits"
+        assert result.exit_code == 1, result.output
+        assert link.is_symlink()
+        assert registry.read_bytes() == before
+        assert IntegrationManifest.load("codex", project).files[rel] == original_hash
+
     def test_refresh_registers_presets_and_resyncs_manifest_preserving_edits(
         self, tmp_path: Path, tasks_preset_src: Path
     ) -> None:
@@ -461,14 +487,14 @@ class TestIntegrationRefresh:
         from specify_cli.agents import CommandRegistrar
         from specify_cli.file_helper import FileHelper
         from specify_cli.integrations._file_changes import unlink
-        from specify_cli.integrations._refresh import protect_edits, track_refresh
+        from specify_cli.integrations._refresh import protect_edits, refresh_files, track_refresh
 
         project = tmp_path.resolve()
         prompt = project / ".github/prompts/speckit.demo.prompt.md"
         prompt.parent.mkdir(parents=True)
         target = project / "edited.md"
         target.write_bytes(b"local edits")
-        with track_refresh(), FileHelper(project, allow_symlinks=True) as files:
+        with track_refresh(), FileHelper(project, allow_symlinks=True) as files, refresh_files(files):
             protect_edits(project, {"edited.md"})
             files.preflight_write(prompt)
             _symlink_or_skip(prompt, target)

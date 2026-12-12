@@ -597,6 +597,15 @@ class FileHelper:
         """Root used for absolute paths passed to destination validators."""
         return self._canonical_root
 
+    def change_destination(self, path: Path, *, removal: bool = False) -> Path:
+        """Check a pending mutation, preserving the lexical leaf for unlink."""
+        if removal:
+            parts = self._parts(path)
+            if not parts or ".." in parts:
+                raise PathEscapeError(f"Invalid removal path: {path}")
+            return self._path(Path(*parts[:-1]), allow_missing=True) / parts[-1]
+        return self._path(path, allow_missing=True)
+
     def _write_destination(
         self, path: Path | str, validate_destination: Callable[[Path], None] | None,
     ) -> Path:
