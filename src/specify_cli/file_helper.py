@@ -604,25 +604,28 @@ class FileHelper:
     ) -> None:
         self.create_bytes(path, content.encode(encoding), mode=mode)
 
-    def write_bytes(self, path: Path | str, content: bytes, *, mode: int = 0o644) -> None:
-        """Atomically create/replace a file, preserving any allowed leaf link."""
+    def write_bytes(self, path: Path | str, content: bytes, *, mode: int | None = 0o644) -> None:
+        """Atomically write a file. With mode=None, preserve its mode or use the creation mask."""
         destination = self._path(path, allow_missing=True)
         if destination.exists():
             self._require_file(destination)
+            if mode is None:
+                mode = stat.S_IMODE(destination.stat().st_mode)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
         with ExitStack() as staging:
-            fd, stage, parent_fd = self._open_atomic_stage(destination, flags, mode, staging)
+            stage_mode = 0o666 if mode is None else mode & 0o600
+            fd, stage, parent_fd = self._open_atomic_stage(destination, flags, stage_mode, staging)
             published = False
             try:
                 try:
                     with os.fdopen(fd, "wb", closefd=False) as stream:
                         stream.write(content)
-                    if parent_fd is not None:
+                    if parent_fd is not None and mode is not None:
                         os.fchmod(fd, mode)
                 finally:
                     os.close(fd)
-                if parent_fd is None:
+                if parent_fd is None and mode is not None:
                     stage.chmod(mode)
                 if self._path(path, allow_missing=True) != destination:
                     raise FileHelperError(f"Destination changed during write: {path}")
@@ -638,7 +641,6 @@ class FileHelper:
     def _open_atomic_stage(
         self, destination: Path, flags: int, mode: int, staging: ExitStack,
     ) -> tuple[int, Path, int | None]:
-        mode &= 0o600
         extended_parent = None
         for _ in range(10):
             name = f".{secrets.token_hex(8)}.tmp"
@@ -717,7 +719,7 @@ class FileHelper:
                 raise
 
     def write_text(
-        self, path: Path | str, content: str, *, encoding: str = "utf-8", mode: int = 0o644
+        self, path: Path | str, content: str, *, encoding: str = "utf-8", mode: int | None = 0o644
     ) -> None:
         self.write_bytes(path, content.encode(encoding), mode=mode)
 

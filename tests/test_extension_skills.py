@@ -3212,18 +3212,19 @@ class TestFailedInstallRollsBackNativeOutputs:
         manager = self._install_expecting_failure(project_dir, temp_dir)
         self._assert_no_outputs(project_dir, manager)
 
-    def test_copilot_rollback_restores_internal_symlink_outputs(self, project_dir, temp_dir, monkeypatch):
+    @pytest.mark.parametrize(("agent", "folder", "filename"), [("copilot", ".github/agents", "speckit.test-ext.hello.agent.md"), ("gemini", ".gemini/commands", "speckit.test-ext.hello.toml")])
+    def test_rollback_restores_internal_symlink_outputs(self, project_dir, temp_dir, monkeypatch, agent, folder, filename):
         from specify_cli.extensions import HookExecutor
 
-        _create_init_options(project_dir, ai="copilot", ai_skills=False)
+        _create_init_options(project_dir, ai=agent, ai_skills=False)
         shared = project_dir / "shared"
         shared.mkdir()
-        link = project_dir / ".github/agents"
+        link = project_dir / folder
         link.parent.mkdir(exist_ok=True)
         if not _can_create_symlink(temp_dir):
             pytest.skip("directory symlinks unavailable")
         link.symlink_to(shared, target_is_directory=True)
-        existing = shared / "speckit.test-ext.hello.agent.md"
+        existing = shared / filename
         existing.write_text("before")
         def fail(executor, manifest):
             assert existing.read_text() != "before"
@@ -3416,7 +3417,7 @@ class TestFailedInstallRollsBackNativeOutputs:
             pytest.skip("symlinks unavailable")
         project_dir = project_dir.resolve()
         _create_init_options(project_dir, ai=agent, ai_skills=False)
-        shared = project_dir / "shared-commands"
+        shared = (temp_dir if agent == "gemini" else project_dir) / "shared-commands"
         shared.mkdir()
         output = project_dir / output_dir
         output.parent.mkdir()
@@ -4563,3 +4564,49 @@ def test_failed_dev_install_preserves_concurrent_cache_edit(project_dir, temp_di
         manager.install_from_directory(ext, "0.1.0", link_commands=True)
     assert edited[0].read_text() == "concurrent edit"
     assert not (installed / "extension.yml").exists()
+
+
+def test_config_created_during_failed_hook_survives(project_dir, temp_dir, monkeypatch):
+    from specify_cli.extensions import HookExecutor
+    manager = ExtensionManager(project_dir)
+    config = manager.extensions_dir / "test-ext/my-config.local.yml"
+    def fail(self, manifest):
+        config.write_text("user config")
+        raise RuntimeError("hook failure")
+    monkeypatch.setattr(HookExecutor, "register_hooks", fail)
+    with pytest.raises(RuntimeError, match="hook failure"):
+        manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+    assert config.read_text() == "user config"
+
+
+def test_force_keeps_installed_package_on_stale_rescue_conflict(project_dir, temp_dir):
+    from specify_cli.extensions import ValidationError
+    manager = ExtensionManager(project_dir)
+    ext = _create_extension_dir(temp_dir)
+    manager.install_from_directory(ext, "1.0.0")
+    rescue = manager._rescue_staging_dir("test-ext")
+    rescue.mkdir(parents=True, exist_ok=True)
+    (rescue / ".rescue-complete").touch()
+    (rescue / "user-config.local.yml").write_text("before")
+    package = manager.extensions_dir / "test-ext"
+    (package / "user-config.local.yml").write_text("edited")
+    with pytest.raises(ValidationError, match="conflict"):
+        manager.install_from_directory(ext, "1.0.0", force=True)
+    assert manager.registry.is_installed("test-ext")
+    assert (package / "extension.yml").is_file()
+    assert (package / "user-config.local.yml").read_text() == "edited"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_registry_respects_creation_mask_and_existing_mode(project_dir):
+    manager = ExtensionManager(project_dir)
+    old = os.umask(0o077)
+    try:
+        manager.registry.add("first", {"version": "1"})
+        path = manager.registry.registry_path
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        path.chmod(0o640)
+        manager.registry.add("second", {"version": "1"})
+        assert stat.S_IMODE(path.stat().st_mode) == 0o640
+    finally:
+        os.umask(old)

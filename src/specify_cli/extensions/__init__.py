@@ -868,7 +868,7 @@ class ExtensionRegistry:
         before_file_change(self.registry_path)
         self.extensions_dir.mkdir(parents=True, exist_ok=True)
         with FileHelper(self.extensions_dir) as files:
-            files.write_text(self.registry_path.name, json.dumps(self.data, indent=2))
+            files.write_text(self.registry_path.name, json.dumps(self.data, indent=2), mode=None)
         after_file_change(self.registry_path)
 
     def add(self, extension_id: str, metadata: dict):
@@ -2665,46 +2665,6 @@ class ExtensionManager:
                     source_dir, command["resources"], ignore=ignore_fn,
                 )
 
-        # Remove existing installation AFTER all validations pass so that a
-        # validation failure doesn't leave the user with a half-uninstalled
-        # extension (configs stranded in .backup/).
-        did_remove = False
-        if force and self.registry.is_installed(manifest.id):
-            if not generic_active:
-                from ..file_helper import FileHelper, FileHelperError
-
-                try:
-                    with FileHelper(self.project_root) as files:
-                        try:
-                            configs = files.iterdir(
-                                dest_dir.relative_to(self.project_root),
-                                select=lambda name: name.endswith(("-config.yml", "-config.local.yml")),
-                            )
-                        except FileNotFoundError:
-                            configs = ()
-                        for config in configs:
-                            files.read_bytes(config)
-                except (OSError, FileHelperError) as exc:
-                    raise ValidationError(f"Cannot preserve config for '{manifest.id}': {exc}") from exc
-            # Clear any stale backup from a previous remove so that only the
-            # backup produced by the current remove() call is restored later.
-            backup_config_dir = self.extensions_dir / ".backup" / manifest.id
-            # Check is_symlink first: is_dir() follows symlinks so a
-            # symlink-to-directory would pass, but rmtree() raises on them.
-            try:
-                if backup_config_dir.is_symlink():
-                    backup_config_dir.unlink()
-                elif backup_config_dir.is_dir():
-                    shutil.rmtree(backup_config_dir)
-                elif backup_config_dir.exists():
-                    backup_config_dir.unlink()
-                # Native installs use the durable kept-config rescue below so
-                # registration rollback and later retries preserve user edits.
-                did_remove = self.remove(manifest.id, keep_config=not generic_active)
-            finally:
-                after_file_change(dest_dir)
-                after_file_change(backup_config_dir)
-
         # Rescue any config files left behind by a prior `remove --keep-config`.
         # When an extension is removed with --keep-config, it is no longer in
         # the registry but its config files remain in dest_dir.  A subsequent
@@ -2730,7 +2690,7 @@ class ExtensionManager:
             and not rescue_complete_marker.is_symlink()
         )
 
-        if staging_is_complete and not self.registry.is_installed(manifest.id):
+        if staging_is_complete and (force or not self.registry.is_installed(manifest.id)):
             # A previous install attempt staged the configs but never
             # completed cleanly.  Reload from the durable backup so the
             # original bytes are used on retry rather than whatever
@@ -2914,8 +2874,45 @@ class ExtensionManager:
                     " then reinstall."
                 )
                 raise ValidationError(" ".join(msg_parts))
-        elif (
-            dest_dir.exists()
+        # Remove existing installation AFTER all validations pass so that a
+        # validation failure doesn't leave the user with a half-uninstalled
+        # extension (configs stranded in .backup/).
+        from ..file_helper import FileHelper, FileHelperError
+
+        did_remove = False
+        if force and self.registry.is_installed(manifest.id):
+            if not generic_active:
+                try:
+                    with FileHelper(self.project_root) as files:
+                        try:
+                            configs = files.iterdir(
+                                dest_dir.relative_to(self.project_root),
+                                select=lambda name: name.endswith(("-config.yml", "-config.local.yml")),
+                            )
+                        except FileNotFoundError:
+                            configs = ()
+                        for config in configs:
+                            files.read_bytes(config)
+                except (OSError, FileHelperError) as exc:
+                    raise ValidationError(f"Cannot preserve config for '{manifest.id}': {exc}") from exc
+            # Clear any stale backup from a previous remove so that only the
+            # backup produced by the current remove() call is restored later.
+            backup_config_dir = self.extensions_dir / ".backup" / manifest.id
+            try:
+                with FileHelper(self.extensions_dir, allow_symlinks=True) as files:
+                    try:
+                        files.delete(backup_config_dir.relative_to(self.extensions_dir), recursive=True)
+                    except FileNotFoundError:
+                        pass
+                # Native installs use the durable kept-config rescue below so
+                # registration rollback and later retries preserve user edits.
+                did_remove = self.remove(manifest.id, keep_config=not generic_active)
+            finally:
+                after_file_change(dest_dir)
+                after_file_change(backup_config_dir)
+
+        if (
+            not staging_is_complete
             and not self.registry.is_installed(manifest.id)
             and (
                 self._has_keep_config_marker(dest_dir)
@@ -3140,6 +3137,15 @@ class ExtensionManager:
         # the restored user config with packaged defaults.  Cleanup is deferred
         # until after registry.add() succeeds (see post-commit cleanup below).
 
+        with FileHelper(source_dir) as files:
+            package_configs = {
+                entry.name for entry in files.iterdir(
+                    ".", select=lambda name: name.endswith(("-config.yml", "-config.local.yml"))
+                )
+            }
+        if ignore_fn:
+            package_configs.difference_update(ignore_fn(str(source_dir), list(package_configs)))
+
         def rollback_install_resources() -> None:
             from ._skill_resources import retire_skill_resources, written_resource_hashes
 
@@ -3187,15 +3193,13 @@ class ExtensionManager:
             discard_failed_package()
 
         def discard_failed_package(recovery_paths=()) -> None:
-            from ..file_helper import FileHelper
-
             preserved = set(stranded_configs)
-            if stranded_configs and not generic_active:
+            if not generic_active:
 
                 with FileHelper(dest_dir) as files:
                     preserved.update(
                         path.name for path in files.iterdir(
-                            ".", select=lambda name: name.endswith(("-config.yml", "-config.local.yml"))
+                            ".", select=lambda name: (stranded_configs or name not in package_configs) and name.endswith(("-config.yml", "-config.local.yml"))
                         )
                     )
             if did_remove:
