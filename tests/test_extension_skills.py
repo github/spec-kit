@@ -4503,7 +4503,8 @@ def test_per_agent_cleanup_preserves_user_replaced_native_skill(project_dir, tem
     assert not (skills / "speckit-test-ext-world/SKILL.md").exists()
 
 
-def test_uninstall_legacy_source_cache_alias_preserves_unrelated_link(project_dir, temp_dir):
+@pytest.mark.parametrize("refresh", [False, True])
+def test_uninstall_legacy_source_cache_alias_preserves_unrelated_link(project_dir, temp_dir, refresh):
     if not _can_create_symlink(temp_dir):
         pytest.skip("symlinks unavailable")
     _create_init_options(project_dir, ai="claude", ai_skills=False)
@@ -4526,7 +4527,27 @@ def test_uninstall_legacy_source_cache_alias_preserves_unrelated_link(project_di
     unrelated.write_text("custom")
     custom.unlink()
     custom.symlink_to(unrelated)
+    if refresh:
+        manager.register_enabled_extensions_for_agent("claude")
+    registered = manager.registry.get("test-ext")["registered_commands"]["claude"]
+    assert "speckit.test-ext.alias" in registered
     assert manager.remove("test-ext")
     assert not alias.is_symlink()
     assert custom.is_symlink() and custom.read_text() == "custom"
     assert cache.is_file()
+
+def test_native_cleanup_uses_project_registrar_snapshot(project_dir, monkeypatch):
+    from specify_cli.agents import CommandRegistrar
+    from specify_cli.presets import PresetRegistry
+
+    registrar = CommandRegistrar(project_dir)
+    config = registrar.AGENT_CONFIGS["claude"]
+    skills = project_dir / config["dir"]
+    skill = skills / "speckit-test-ext-hello/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nmetadata:\n  source: test-ext:commands/hello.md\n---\npreset content")
+    registry = PresetRegistry(project_dir / ".specify/presets")
+    registry.add("test-ext", {"registered_commands": {"claude": ["speckit.test-ext.hello"]}})
+    monkeypatch.setitem(CommandRegistrar.AGENT_CONFIGS, "claude", {**config, "dir": ".other/skills"})
+    registrar.unregister_commands({"claude": ["speckit.test-ext.hello"]}, project_dir, extension_id="test-ext")
+    assert skill.read_text().endswith("preset content")

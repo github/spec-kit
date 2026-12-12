@@ -679,9 +679,8 @@ class CommandRegistrar:
             return False
         return False
 
-    @classmethod
     def _skill_output_is_overwritable(
-        cls,
+        self,
         dest_file: Path,
         source_dir: Path,
         extension_id: str,
@@ -689,7 +688,6 @@ class CommandRegistrar:
         output_name: str,
         project_root: Path,
         dev_source_dir: Path | None,
-        *, verify_legacy_cache: bool = False,
     ) -> bool:
         """Allow a new destination or an output owned by this extension."""
         from .extensions import ExtensionManager
@@ -720,10 +718,10 @@ class CommandRegistrar:
                             root_dir / ".specify-dev" / "agent-commands" / agent_name / output_name / "SKILL.md",
                             root_dir / ".specify-dev" / "extension-skills" / output_name / "SKILL.md",
                         )
-                    ) or (verify_legacy_cache and cls._legacy_dev_cache_is_owned(
+                    ) or self._legacy_dev_cache_is_owned(
                         dest_file, source_dir, extension_id, agent_name, output_name
-                    ))
-            fm, _ = cls.parse_frontmatter(content)
+                    )
+            fm, _ = self.parse_frontmatter(content)
         except (OSError, ValueError, RuntimeError):
             return False
         metadata = fm.get("metadata") if isinstance(fm, dict) else None
@@ -745,13 +743,13 @@ class CommandRegistrar:
         registered = preset.get("registered_commands", {})
         if isinstance(registered, dict):
             for owner_agent, names in registered.items():
-                config = cls.AGENT_CONFIGS.get(owner_agent, {})
+                config = self.AGENT_CONFIGS.get(owner_agent, {})
                 if config.get("extension") != "/SKILL.md" or not isinstance(names, list):
                     continue
-                directory = cls._resolve_agent_dir(owner_agent, config, project_root)
+                directory = self._resolve_agent_dir(owner_agent, config, project_root)
                 if any(
                     isinstance(name, str) and FileHelper.same_existing_file(
-                        directory / cls._compute_output_name(owner_agent, name, config) / "SKILL.md", dest_file
+                        directory / self._compute_output_name(owner_agent, name, config) / "SKILL.md", dest_file
                     )
                     for name in names
                 ):
@@ -1688,7 +1686,6 @@ class CommandRegistrar:
                                 source_dir = project_root / ".specify/extensions" / extension_id
                                 if not self._skill_output_is_overwritable(
                                     cmd_file, source_dir, extension_id, agent_name, name, project_root, None,
-                                    verify_legacy_cache=True,
                                 ):
                                     continue
                             before_file_change(cmd_file, removal=True)
