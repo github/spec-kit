@@ -97,6 +97,11 @@ def test_powershell_section_legacy_native_argument_passing(tmp_path):
         ("## [API_v2](https://example.test) - Notes\nold", "api_v2---notes", "", "## [API_v2](https://example.test) - Notes\n", None),
         ("## 日本語\nold", "日本語", "new", "## 日本語\nnew", None),
         ("## [API](https://example.test/a_(b)/guide)\nold", "api", "new", "## [API](https://example.test/a_(b)/guide)\nnew", None),
+        pytest.param(
+            "## [`list[str]`](types) Guide\nold\n## Next\nkeep", "liststr-guide", "new\n",
+            "## [`list[str]`](types) Guide\nnew\n## Next\nkeep", None,
+            id="brackets-in-link-label",
+        ),
         ("## `__init__`\nold", "__init__", "new", "## `__init__`\nnew", None),
         ("```md\n## Target\n```\n## Target\nold\n~~~\n# Not end\n~~~\n## Next\nkeep", "target", "new\n", "```md\n## Target\n```\n## Target\nnew\n## Next\nkeep", None),
         ("## Target\nold\n```\n# Fake end", "target", "", "## Target\n", None),

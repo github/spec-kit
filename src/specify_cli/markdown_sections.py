@@ -56,11 +56,12 @@ def validate_section_selector(strategy: str, selector: object, *, present: bool)
 
 
 _CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)")
-_INLINE_LINK = re.compile(r"\[([^\]]*)\]\(")
 
 
 def _link_labels(text: str) -> str:
     parts: list[str] = []
+    openings: list[int] = []
+    last_link_opening = -1
     cursor = 0
     while cursor < len(text):
         code = _CODE_SPAN.match(text, cursor)
@@ -68,10 +69,29 @@ def _link_labels(text: str) -> str:
             parts.append(code[0])
             cursor = code.end()
             continue
-        link = _INLINE_LINK.match(text, cursor)
-        if link:
+        if text.startswith(("\\!", "\\[", "\\]", "\\`", "\\\\"), cursor):
+            parts.append(text[cursor:cursor + 2])
+            cursor += 2
+            continue
+        # Keep the source opener intact. A previous label may end in "!"
+        # even when the next "[" starts an ordinary link.
+        if text.startswith(("![", "["), cursor):
+            marker = "![" if text[cursor] == "!" else "["
+            openings.append(len(parts))
+            parts.append(marker)
+            cursor += len(marker)
+            continue
+        opening = openings.pop() if text[cursor] == "]" and openings else None
+        # A completed link rules out enclosing links. Images can still
+        # contain a link or be enclosed by one.
+        is_image = opening is not None and parts[opening] == "!["
+        if (
+            opening is not None
+            and (is_image or opening > last_link_opening)
+            and text.startswith("](", cursor)
+        ):
             depth = 1
-            end = link.end()
+            end = cursor + 2
             while end < len(text) and depth:
                 if text[end] == "\\":
                     end += 2
@@ -82,7 +102,9 @@ def _link_labels(text: str) -> str:
                     depth -= 1
                 end += 1
             if depth == 0:
-                parts.append(link[1])
+                parts[opening] = "!" if is_image else ""
+                if not is_image:
+                    last_link_opening = opening
                 cursor = end
                 continue
         parts.append(text[cursor])
