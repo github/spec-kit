@@ -28,11 +28,10 @@ from tests.conftest import requires_bash
 from tests.extensions.test_extension_agent_context import (
     BASH,
     EXT_DIR,
-    POWERSHELL,
     _bash_posix_path,
     _bundled_script_env,
 )
-
+from tests.powershell_helpers import PWSH
 PY_SCRIPT = EXT_DIR / "scripts" / "python" / "update_agent_context.py"
 BASH_SCRIPT = EXT_DIR / "scripts" / "bash" / "update-agent-context.sh"
 PS_SCRIPT = EXT_DIR / "scripts" / "powershell" / "update-agent-context.ps1"
@@ -68,7 +67,7 @@ def run_python(project_root: Path, *args: str) -> subprocess.CompletedProcess:
 def run_powershell(project_root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            POWERSHELL,
+            PWSH,
             "-NoProfile",
             "-ExecutionPolicy",
             "Bypass",
@@ -150,7 +149,7 @@ CONTEXT_SCRIPT_PORTS = [
     pytest.param(
         run_powershell,
         id="powershell",
-        marks=pytest.mark.skipif(not POWERSHELL, reason="no PowerShell available"),
+        marks=pytest.mark.skipif(not PWSH, reason="no PowerShell available"),
     ),
 ]
 
@@ -857,7 +856,7 @@ def test_python_empty_config_matching_bash(tmp_path: Path) -> None:
         pytest.param(
             run_powershell,
             id="powershell",
-            marks=pytest.mark.skipif(not POWERSHELL, reason="no PowerShell available"),
+            marks=pytest.mark.skipif(not PWSH, reason="no PowerShell available"),
         ),
     ],
 )
@@ -917,7 +916,7 @@ def test_python_rejects_escaping_paths_matching_bash(
 # ── PowerShell parity (content only) ─────────────────────────────────────────
 
 
-@pytest.mark.skipif(not POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not PWSH, reason="no PowerShell available")
 def test_python_fresh_context_file_matches_powershell(tmp_path: Path) -> None:
     repo_a = make_project(tmp_path / "proj-ps", context_file="AGENTS.md")
     repo_b = make_project(tmp_path / "proj-py", context_file="AGENTS.md")
@@ -931,7 +930,7 @@ def test_python_fresh_context_file_matches_powershell(tmp_path: Path) -> None:
     assert (repo_a / "AGENTS.md").read_bytes() == (repo_b / "AGENTS.md").read_bytes()
 
 
-@pytest.mark.skipif(not POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not PWSH, reason="no PowerShell available")
 def test_python_mtime_fallback_finds_nested_plan_matches_powershell(
     tmp_path: Path,
 ) -> None:
@@ -956,7 +955,7 @@ def test_python_mtime_fallback_finds_nested_plan_matches_powershell(
     assert b"at specs/backend/001-nested/plan.md" in (repo_b / "AGENTS.md").read_bytes()
 
 
-@pytest.mark.skipif(not POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not PWSH, reason="no PowerShell available")
 def test_python_upsert_matches_powershell(tmp_path: Path) -> None:
     repo_a = make_project(tmp_path / "proj-ps", context_file="AGENTS.md")
     repo_b = make_project(tmp_path / "proj-py", context_file="AGENTS.md")

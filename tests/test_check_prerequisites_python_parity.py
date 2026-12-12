@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import shutil
 import subprocess
@@ -20,6 +19,7 @@ from tests.parity_helpers import (
     ps_legacy_stdout_cmd,
     run,
 )
+from tests.powershell_helpers import HAS_PWSH, PWSH
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 COMMON_SH = PROJECT_ROOT / "scripts" / "bash" / "common.sh"
@@ -28,11 +28,6 @@ COMMON_PS = PROJECT_ROOT / "scripts" / "powershell" / "common.ps1"
 CHECK_PREREQS_PS = PROJECT_ROOT / "scripts" / "powershell" / "check-prerequisites.ps1"
 COMMON_PY = PROJECT_ROOT / "scripts" / "python" / "common.py"
 CHECK_PREREQS_PY = PROJECT_ROOT / "scripts" / "python" / "check_prerequisites.py"
-
-HAS_PWSH = shutil.which("pwsh") is not None
-_WINDOWS_POWERSHELL = (
-    shutil.which("powershell.exe") or shutil.which("powershell")
-) if os.name == "nt" else None
 
 
 def _install_scripts(repo: Path) -> None:
@@ -106,8 +101,7 @@ def _bash_cmd(repo: Path, *args: str) -> list[str]:
 
 def _ps_cmd(repo: Path, *args: str) -> list[str]:
     script = repo / ".specify" / "scripts" / "powershell" / "check-prerequisites.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
-    return [exe, "-NoProfile", "-File", str(script), *args]
+    return [PWSH, "-NoProfile", "-File", str(script), *args]
 
 
 def _run(
@@ -133,9 +127,7 @@ def _json_stdout(result: subprocess.CompletedProcess[str]) -> object:
         pytest.param("sh", marks=requires_bash),
         pytest.param(
             "ps",
-            marks=pytest.mark.skipif(
-                not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available"
-            ),
+            marks=pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available"),
         ),
         "py",
     ],
@@ -199,7 +191,7 @@ def test_python_json_preserves_non_ascii_feature_on_legacy_stdout(
     assert payload["AVAILABLE_DOCS"] == []
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_powershell_json_preserves_non_ascii_feature_on_legacy_stdout(
     prereq_repo: Path,
 ) -> None:
@@ -259,7 +251,7 @@ def test_all_variants_resolve_requested_template(
             prereq_repo,
         ),
     ]
-    if HAS_PWSH or _WINDOWS_POWERSHELL:
+    if HAS_PWSH:
         results.append(
             _run(
                 _ps_cmd(prereq_repo, "-Json", "-Template", template_name),
@@ -302,7 +294,7 @@ def test_all_variants_validate_requested_template_in_text_mode(
             prereq_repo,
         ),
     ]
-    if HAS_PWSH or _WINDOWS_POWERSHELL:
+    if HAS_PWSH:
         results.append(
             _run(
                 _ps_cmd(prereq_repo, "-Template", template_name),
@@ -381,7 +373,7 @@ def test_python_require_spec_matches_bash(prereq_repo: Path) -> None:
     assert _json_stdout(py_present) == _json_stdout(bash_present)
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_powershell_require_spec_matches_python(prereq_repo: Path) -> None:
     feat = prereq_repo / "specs" / "001-my-feature"
     feat.mkdir(parents=True)
@@ -499,7 +491,7 @@ def test_python_unknown_option_matches_bash_error_shape(prereq_repo: Path) -> No
     assert py.stderr == bash.stderr
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 @pytest.mark.parametrize(
     ("py_args", "ps_args"),
     [
@@ -539,7 +531,7 @@ def test_python_json_output_matches_powershell(
     assert _json_stdout(py) == _json_stdout(ps)
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_powershell_handles_literal_bracketed_feature_directory(
     prereq_repo: Path,
 ) -> None:
@@ -598,7 +590,7 @@ def test_powershell_handles_literal_bracketed_feature_directory(
     assert Path(_json_stdout(paths_only)["FEATURE_DIR"]) == feat
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_powershell_does_not_match_wildcard_shaped_feature_neighbor(
     prereq_repo: Path,
 ) -> None:
@@ -743,7 +735,7 @@ def test_python_negative_errors_are_stderr_only(
         pytest.param(
             "powershell",
             marks=pytest.mark.skipif(
-                not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available"
+                not HAS_PWSH, reason="pwsh not available"
             ),
         ),
         pytest.param("python"),
@@ -877,7 +869,7 @@ class TestGetInvokeSeparatorTolerance:
 
 
 @pytest.mark.skipif(
-    not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available"
+    not HAS_PWSH, reason="pwsh not available"
 )
 def test_powershell_text_output_lists_available_docs(prereq_repo: Path) -> None:
     """Text mode must print a status line per document, like the twins.

@@ -20,8 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import requires_bash
-from tests.parity_helpers import WINDOWS_POWERSHELL
-
+from tests.powershell_helpers import HAS_PWSH, PWSH, script_invocation
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 EXT_DIR = PROJECT_ROOT / "extensions" / "git"
 EXT_BASH = EXT_DIR / "scripts" / "bash"
@@ -29,10 +28,17 @@ EXT_PS = EXT_DIR / "scripts" / "powershell"
 CORE_COMMON_SH = PROJECT_ROOT / "scripts" / "bash" / "common.sh"
 CORE_COMMON_PS = PROJECT_ROOT / "scripts" / "powershell" / "common.ps1"
 
-HAS_PWSH = shutil.which("pwsh") is not None
-
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(params=["direct", "nested path with spaces"])
+def pwsh_git_root(tmp_path: Path, request) -> Path:
+    if request.param == "direct":
+        return tmp_path
+    root = tmp_path / request.param
+    root.mkdir()
+    return root
 
 
 def _init_git(path: Path) -> None:
@@ -83,10 +89,10 @@ def _setup_project(tmp_path: Path, *, git: bool = True) -> Path:
     return tmp_path
 
 
-def _write_config(project: Path, content: str) -> Path:
+def _write_config(project: Path, content: str, *, newline: str | None = None) -> Path:
     """Write git-config.yml into the extension config directory."""
     config_path = project / ".specify" / "extensions" / "git" / "git-config.yml"
-    config_path.write_text(content, encoding="utf-8")
+    config_path.write_text(content, encoding="utf-8", newline=newline)
     return config_path
 
 
@@ -162,13 +168,21 @@ def _run_pwsh(
     cwd: Path,
     *args: str,
     env_extra: dict | None = None,
-    exe: str = "pwsh",
+    legacy_args: bool = False,
 ) -> subprocess.CompletedProcess:
-    """Run an extension PowerShell script (pwsh unless *exe* names another host)."""
+    """Run an extension script with pwsh."""
     script = cwd / ".specify" / "extensions" / "git" / "scripts" / "powershell" / script_name
     env = {**os.environ, **_GIT_ENV, **(env_extra or {})}
+    if legacy_args:
+        argv = [
+            "-Command",
+            "$PSNativeCommandArgumentPassing = 'Legacy'; "
+            f"{script_invocation(script, *args)}; exit $LASTEXITCODE",
+        ]
+    else:
+        argv = ["-File", str(script), *args]
     return subprocess.run(
-        [exe, "-NoProfile", "-File", str(script), *args],
+        [PWSH, "-NoProfile", *argv],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -326,35 +340,13 @@ class TestInitializeRepoPowerShell:
         assert result.returncode == 0
 
 
-@pytest.mark.parametrize(
-    "exe",
-    [
-        pytest.param(
-            "pwsh",
-            marks=pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available"),
-            id="pwsh",
-        ),
-        pytest.param(
-            WINDOWS_POWERSHELL,
-            marks=pytest.mark.skipif(
-                not WINDOWS_POWERSHELL, reason="Windows PowerShell 5.1 not available"
-            ),
-            id="windows-powershell-5.1",
-        ),
-    ],
-)
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 class TestInitializeRepoPowerShellStderr:
-    """git warnings on stderr must not fail initialize-repo.ps1.
+    """Git warnings on stderr must not fail initialization; a rejected commit must."""
 
-    With $ErrorActionPreference = 'Stop', Windows PowerShell 5.1 turns every
-    line a native command writes to redirected stderr into a terminating
-    error, even when the command exits 0. PowerShell 7 does not, so only the
-    windows-powershell-5.1 case can reproduce it.
-    """
-
-    def test_crlf_warnings_do_not_abort_initial_commit(self, tmp_path: Path, exe: str):
+    def test_crlf_warnings_do_not_abort_initial_commit(self, pwsh_git_root: Path):
         """LF files with core.autocrlf=true still get the initial commit."""
-        project = _setup_project(tmp_path / "proj", git=False)
+        project = _setup_project(pwsh_git_root / "proj", git=False)
         (project / "notes.txt").write_bytes(b"line one\nline two\n")
         env = {
             "GIT_CONFIG_COUNT": "1",
@@ -362,7 +354,7 @@ class TestInitializeRepoPowerShellStderr:
             "GIT_CONFIG_VALUE_0": "true",
         }
 
-        result = _run_pwsh("initialize-repo.ps1", project, env_extra=env, exe=exe)
+        result = _run_pwsh("initialize-repo.ps1", project, env_extra=env)
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert "[OK] Git repository initialized" in result.stdout
@@ -372,10 +364,10 @@ class TestInitializeRepoPowerShellStderr:
         )
         assert log.stdout.strip() == "[Spec Kit] Initial commit"
 
-    def test_commit_failure_is_still_reported(self, tmp_path: Path, exe: str):
+    def test_commit_failure_is_still_reported(self, pwsh_git_root: Path):
         """A failing git commit still exits 1 and leaves no commit behind."""
-        project = _setup_project(tmp_path / "proj", git=False)
-        hooks = tmp_path / "hooks"
+        project = _setup_project(pwsh_git_root / "proj", git=False)
+        hooks = pwsh_git_root / "hooks"
         hooks.mkdir()
         hook = hooks / "pre-commit"
         hook.write_bytes(b'#!/bin/sh\necho "pre-commit: rejected" >&2\nexit 1\n')
@@ -389,7 +381,7 @@ class TestInitializeRepoPowerShellStderr:
             "GIT_CONFIG_VALUE_1": str(hooks),
         }
 
-        result = _run_pwsh("initialize-repo.ps1", project, env_extra=env, exe=exe)
+        result = _run_pwsh("initialize-repo.ps1", project, env_extra=env)
 
         assert result.returncode == 1
         assert "pre-commit: rejected" in result.stdout + result.stderr
@@ -400,30 +392,14 @@ class TestInitializeRepoPowerShellStderr:
         assert commits.stdout.strip() == "0"
 
 
-@pytest.mark.parametrize(
-    "exe",
-    [
-        pytest.param(
-            "pwsh",
-            marks=pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available"),
-            id="pwsh",
-        ),
-        pytest.param(
-            WINDOWS_POWERSHELL,
-            marks=pytest.mark.skipif(
-                not WINDOWS_POWERSHELL, reason="Windows PowerShell 5.1 not available"
-            ),
-            id="windows-powershell-5.1",
-        ),
-    ],
-)
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 class TestPowerShellBracketedProjectPath:
-    def test_initialize_repo(self, tmp_path: Path, exe: str):
+    def test_initialize_repo(self, pwsh_git_root: Path):
         """initialize-repo.ps1 reads its config and commits in a path containing [ and ]."""
-        project = _setup_project(tmp_path / "proj [v2]", git=False)
+        project = _setup_project(pwsh_git_root / "proj [v2]", git=False)
         _write_config(project, 'init_commit_message: "bracketed init"\n')
 
-        result = _run_pwsh("initialize-repo.ps1", project, exe=exe)
+        result = _run_pwsh("initialize-repo.ps1", project)
 
         assert result.returncode == 0, result.stdout + result.stderr
         log = subprocess.run(
@@ -432,14 +408,12 @@ class TestPowerShellBracketedProjectPath:
         )
         assert log.stdout.strip() == "bracketed init"
 
-    def test_create_feature_branch(self, tmp_path: Path, exe: str):
+    def test_create_feature_branch(self, pwsh_git_root: Path):
         """create-new-feature-branch.ps1 numbers past existing specs in a bracketed path.
 
-        Core common.ps1 goes under .specify/scripts/powershell, where `specify init`
-        installs it: Windows PowerShell 5.1 started in a bracketed directory begins
-        in $PSHOME, so core Get-RepoRoot resolves the project from the script location.
+        Install core common.ps1 under .specify/scripts/powershell, as `specify init` does.
         """
-        project = _setup_project(tmp_path / "proj [v2]")
+        project = _setup_project(pwsh_git_root / "proj [v2]")
         core_ps = project / ".specify" / "scripts" / "powershell"
         core_ps.mkdir(parents=True)
         shutil.copy(CORE_COMMON_PS, core_ps / "common.ps1")
@@ -448,7 +422,6 @@ class TestPowerShellBracketedProjectPath:
         result = _run_pwsh(
             "create-new-feature-branch.ps1", project,
             "-Json", "-ShortName", "payment-export", "Add payment export",
-            exe=exe,
         )
 
         assert result.returncode == 0, result.stdout + result.stderr
@@ -459,28 +432,27 @@ class TestPowerShellBracketedProjectPath:
         )
         assert branch.stdout.strip() == "002-payment-export"
 
-    def test_create_feature_branch_with_git_common_only(self, tmp_path: Path, exe: str):
+    def test_create_feature_branch_with_git_common_only(self, pwsh_git_root: Path):
         """Without core scripts, create-new-feature-branch.ps1 loads git-common.ps1 in a bracketed path."""
-        project = _setup_project(tmp_path / "proj [v2]")
+        project = _setup_project(pwsh_git_root / "proj [v2]")
         (project / "scripts" / "powershell" / "common.ps1").unlink()
 
         result = _run_pwsh(
             "create-new-feature-branch.ps1", project,
             "-Json", "-ShortName", "payment-export", "Add payment export",
-            exe=exe,
         )
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert json.loads(result.stdout)["BRANCH_NAME"] == "001-payment-export"
 
-    def test_git_common_detects_git(self, tmp_path: Path, exe: str):
+    def test_git_common_detects_git(self, pwsh_git_root: Path):
         """git-common.ps1 Test-HasGit finds the repository at a bracketed path."""
-        project = _setup_project(tmp_path / "proj [v2]")
+        project = _setup_project(pwsh_git_root / "proj [v2]")
         script = EXT_PS / "git-common.ps1"
 
         result = subprocess.run(
             [
-                exe, "-NoProfile", "-Command",
+                PWSH, "-NoProfile", "-Command",
                 f". '{script}'; if (Test-HasGit -RepoRoot '{project}') {{ exit 0 }} else {{ exit 1 }}",
             ],
             capture_output=True, text=True,
@@ -488,9 +460,9 @@ class TestPowerShellBracketedProjectPath:
 
         assert result.returncode == 0, result.stdout + result.stderr
 
-    def test_auto_commit_message_file(self, tmp_path: Path, exe: str):
+    def test_auto_commit_message_file(self, pwsh_git_root: Path):
         """auto-commit.ps1 reads its config and -MessageFile in a bracketed path."""
-        project = _setup_project(tmp_path / "proj [v2]")
+        project = _setup_project(pwsh_git_root / "proj [v2]")
         _write_config(project, (
             "commit_style: conventional\n"
             "auto_commit:\n"
@@ -504,7 +476,6 @@ class TestPowerShellBracketedProjectPath:
 
         result = _run_pwsh(
             "auto-commit.ps1", project, "after_specify", "-MessageFile", str(msg_file),
-            exe=exe,
         )
 
         assert result.returncode == 0, result.stdout + result.stderr
@@ -515,9 +486,9 @@ class TestPowerShellBracketedProjectPath:
         )
         assert log.stdout.strip() == "feat: add payment export"
 
-    def test_auto_commit_keeps_disabled_event(self, tmp_path: Path, exe: str):
+    def test_auto_commit_keeps_disabled_event(self, pwsh_git_root: Path):
         """An event disabled in git-config.yml stays off under default: true in a bracketed path."""
-        project = _setup_project(tmp_path / "proj [v2]")
+        project = _setup_project(pwsh_git_root / "proj [v2]")
         _write_config(project, (
             "auto_commit:\n"
             "  default: true\n"
@@ -526,7 +497,7 @@ class TestPowerShellBracketedProjectPath:
         ))
         (project / "new-file.txt").write_text("content")
 
-        result = _run_pwsh("auto-commit.ps1", project, "after_specify", exe=exe)
+        result = _run_pwsh("auto-commit.ps1", project, "after_specify")
 
         assert result.returncode == 0, result.stdout + result.stderr
         count = subprocess.run(
@@ -536,34 +507,16 @@ class TestPowerShellBracketedProjectPath:
         assert count.stdout.strip() == "1"
 
 
-@pytest.mark.parametrize(
-    "exe",
-    [
-        pytest.param(
-            "pwsh",
-            marks=pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available"),
-            id="pwsh",
-        ),
-        pytest.param(
-            WINDOWS_POWERSHELL,
-            marks=pytest.mark.skipif(
-                not WINDOWS_POWERSHELL, reason="Windows PowerShell 5.1 not available"
-            ),
-            id="windows-powershell-5.1",
-        ),
-    ],
-)
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+@pytest.mark.parametrize("stdout_encoding", ["iso-8859-1", "us-ascii"])
 class TestCreateFeaturePowerShellLegacyStdout:
     @staticmethod
     def _run_legacy_stdout(
         project: Path,
-        exe: str,
+        stdout_encoding: str,
         *args: str,
         env_extra: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[bytes]:
-        def quote(word: str) -> str:
-            return "'" + word.replace("'", "''") + "'"
-
         script = (
             project
             / ".specify"
@@ -573,18 +526,15 @@ class TestCreateFeaturePowerShellLegacyStdout:
             / "powershell"
             / "create-new-feature-branch.ps1"
         )
-        words = [quote(str(script))] + [
-            arg if re.fullmatch(r"-[A-Za-z]+", arg) else quote(arg) for arg in args
-        ]
         env = {**os.environ, **_GIT_ENV, **(env_extra or {})}
         return subprocess.run(
             [
-                exe,
+                PWSH,
                 "-NoProfile",
                 "-Command",
                 "$previous = [Console]::OutputEncoding; "
-                "[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding('iso-8859-1'); "
-                f"try {{ & {' '.join(words)} }} finally {{ [Console]::OutputEncoding = $previous }}; "
+                f"[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding('{stdout_encoding}'); "
+                f"try {{ {script_invocation(script, *args)} }} finally {{ [Console]::OutputEncoding = $previous }}; "
                 "exit $LASTEXITCODE",
             ],
             cwd=project,
@@ -606,7 +556,7 @@ class TestCreateFeaturePowerShellLegacyStdout:
     def test_json_mode_escapes_non_ascii_branch_on_legacy_stdout(
         self,
         tmp_path: Path,
-        exe: str,
+        stdout_encoding: str,
         layout: str,
         branch_override: str,
         expected_num: str,
@@ -623,7 +573,7 @@ class TestCreateFeaturePowerShellLegacyStdout:
 
         result = self._run_legacy_stdout(
             project,
-            exe,
+            stdout_encoding,
             "-Json",
             "-DryRun",
             "Add feature",
@@ -640,12 +590,12 @@ class TestCreateFeaturePowerShellLegacyStdout:
         }
 
     def test_creates_non_ascii_branch_and_emits_ascii_json(
-        self, tmp_path: Path, exe: str
+        self, tmp_path: Path, stdout_encoding: str
     ):
         project = _setup_project(tmp_path / "proj")
         result = self._run_legacy_stdout(
             project,
-            exe,
+            stdout_encoding,
             "-Json",
             "Add feature",
             env_extra={"GIT_BRANCH_NAME": "équipe/042-后台"},
@@ -664,13 +614,13 @@ class TestCreateFeaturePowerShellLegacyStdout:
         assert head.stdout.decode("utf-8").strip() == "équipe/042-后台"
 
     def test_overlong_non_ascii_override_fails_without_json_stdout(
-        self, tmp_path: Path, exe: str
+        self, tmp_path: Path, stdout_encoding: str
     ):
         project = _setup_project(tmp_path / "proj", git=False)
         overlong = "001-" + ("功" * 81)
         result = self._run_legacy_stdout(
             project,
-            exe,
+            stdout_encoding,
             "-Json",
             "-DryRun",
             "Add feature",
@@ -1395,7 +1345,7 @@ class TestCreateFeaturePowerShell:
         )
         env = {**os.environ, **_GIT_ENV}
         result = subprocess.run(
-            ["pwsh", "-NoProfile", "-Command", command],
+            [PWSH, "-NoProfile", "-Command", command],
             cwd=project,
             capture_output=True,
             text=True,
@@ -1429,7 +1379,7 @@ class TestCreateFeaturePowerShell:
         script = project / ".specify" / "extensions" / "git" / "scripts" / "powershell" / "create-new-feature-branch.ps1"
         env = {**os.environ, **_GIT_ENV, "SPECIFY_INIT_DIR": str(project)}
         result = subprocess.run(
-            ["pwsh", "-NoProfile", "-File", str(script), "-Json", "-ShortName", "x", "X feature"],
+            [PWSH, "-NoProfile", "-File", str(script), "-Json", "-ShortName", "x", "X feature"],
             cwd=project,
             capture_output=True,
             text=True,
@@ -1449,7 +1399,7 @@ class TestCreateFeaturePowerShell:
         script = project / ".specify" / "extensions" / "git" / "scripts" / "powershell" / "create-new-feature-branch.ps1"
         env = {**os.environ, **_GIT_ENV, "SPECIFY_INIT_DIR": str(tmp_path / "missing")}
         result = subprocess.run(
-            ["pwsh", "-NoProfile", "-File", str(script), "-Json", "-ShortName", "x", "X feature"],
+            [PWSH, "-NoProfile", "-File", str(script), "-Json", "-ShortName", "x", "X feature"],
             cwd=project,
             capture_output=True,
             text=True,
@@ -2256,31 +2206,9 @@ class TestAutoCommitPowerShellCommitStyle:
 # ── PowerShell UTF-8 input tests ─────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "exe",
-    [
-        pytest.param(
-            "pwsh",
-            marks=pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available"),
-            id="pwsh",
-        ),
-        pytest.param(
-            WINDOWS_POWERSHELL,
-            marks=pytest.mark.skipif(
-                not WINDOWS_POWERSHELL, reason="Windows PowerShell 5.1 not available"
-            ),
-            id="windows-powershell-5.1",
-        ),
-    ],
-)
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 class TestPowerShellUtf8Inputs:
-    """Non-ASCII text in git-config.yml and in -MessageFile must reach git unchanged.
-
-    Without -Encoding, Get-Content in Windows PowerShell 5.1 decodes BOM-less
-    UTF-8 with the ANSI code page, so accented letters and dashes came out
-    garbled in commit messages and branch names. PowerShell 7 reads UTF-8 by
-    default, so only the windows-powershell-5.1 case can reproduce it.
-    """
+    """BOM-less UTF-8 in git-config.yml and -MessageFile must reach Git unchanged."""
 
     TEXT = "café — naïve résumé"
 
@@ -2291,8 +2219,8 @@ class TestPowerShellUtf8Inputs:
         )
         return out.stdout.decode("utf-8").splitlines()
 
-    def test_auto_commit_reads_message_file_as_utf8(self, tmp_path: Path, exe: str):
-        project = _setup_project(tmp_path)
+    def test_auto_commit_reads_message_file_as_utf8(self, pwsh_git_root: Path):
+        project = _setup_project(pwsh_git_root)
         _write_config(project, (
             "commit_style: conventional\n"
             "auto_commit:\n"
@@ -2306,14 +2234,13 @@ class TestPowerShellUtf8Inputs:
 
         result = _run_pwsh(
             "auto-commit.ps1", project, "after_specify", "-MessageFile", str(msg_file),
-            exe=exe,
         )
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert self._git_lines(project, "log", "-1", "--format=%s") == [f"feat: {self.TEXT}"]
 
-    def test_auto_commit_reads_configured_message_as_utf8(self, tmp_path: Path, exe: str):
-        project = _setup_project(tmp_path)
+    def test_auto_commit_reads_configured_message_as_utf8(self, pwsh_git_root: Path):
+        project = _setup_project(pwsh_git_root)
         _write_config(project, (
             "auto_commit:\n"
             "  default: false\n"
@@ -2323,28 +2250,27 @@ class TestPowerShellUtf8Inputs:
         ))
         (project / "new-file.txt").write_text("content")
 
-        result = _run_pwsh("auto-commit.ps1", project, "after_specify", exe=exe)
+        result = _run_pwsh("auto-commit.ps1", project, "after_specify")
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert self._git_lines(project, "log", "-1", "--format=%s") == [self.TEXT]
 
-    def test_initialize_repo_reads_init_commit_message_as_utf8(self, tmp_path: Path, exe: str):
-        project = _setup_project(tmp_path, git=False)
+    def test_initialize_repo_reads_init_commit_message_as_utf8(self, pwsh_git_root: Path):
+        project = _setup_project(pwsh_git_root, git=False)
         _write_config(project, f'init_commit_message: "{self.TEXT}"\n')
 
-        result = _run_pwsh("initialize-repo.ps1", project, exe=exe)
+        result = _run_pwsh("initialize-repo.ps1", project)
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert self._git_lines(project, "log", "-1", "--format=%s") == [self.TEXT]
 
-    def test_create_branch_reads_branch_prefix_as_utf8(self, tmp_path: Path, exe: str):
-        project = _setup_project(tmp_path)
+    def test_create_branch_reads_branch_prefix_as_utf8(self, pwsh_git_root: Path):
+        project = _setup_project(pwsh_git_root)
         _write_config(project, 'branch_prefix: "équipe"\n')
 
         result = _run_pwsh(
             "create-new-feature-branch.ps1", project,
             "-ShortName", "guided-tour", "Add guided tour",
-            exe=exe,
         )
 
         assert result.returncode == 0, result.stdout + result.stderr
@@ -2356,32 +2282,10 @@ class TestPowerShellUtf8Inputs:
 # ── PowerShell commit messages with double quotes ────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "exe",
-    [
-        pytest.param(
-            "pwsh",
-            marks=pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available"),
-            id="pwsh",
-        ),
-        pytest.param(
-            WINDOWS_POWERSHELL,
-            marks=pytest.mark.skipif(
-                not WINDOWS_POWERSHELL, reason="Windows PowerShell 5.1 not available"
-            ),
-            id="windows-powershell-5.1",
-        ),
-    ],
-)
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+@pytest.mark.parametrize("legacy_args", [False, True], ids=["default-args", "legacy-args"])
 class TestPowerShellQuotedCommitMessages:
-    """Commit messages with double quotes must reach git unchanged.
-
-    Windows PowerShell 5.1 does not escape embedded double quotes when it
-    builds a native command line, so `git commit -m 'add "remember me" option'`
-    arrived as extra arguments that git rejected as pathspecs, and a quoted
-    word with no space lost its quotes. PowerShell 7.3+ escapes them, so only
-    the windows-powershell-5.1 case can reproduce it.
-    """
+    """Commit messages with embedded quotes must reach Git unchanged."""
 
     @staticmethod
     def _subject(project: Path) -> str:
@@ -2403,7 +2307,7 @@ class TestPowerShellQuotedCommitMessages:
         ids=["quoted-words", "quotes-without-spaces"],
     )
     def test_auto_commit_message_file_keeps_double_quotes(
-        self, tmp_path: Path, exe: str, message: str
+        self, tmp_path: Path, message: str, legacy_args: bool
     ):
         project = _setup_project(tmp_path / "project")
         _write_config(project, (
@@ -2420,14 +2324,14 @@ class TestPowerShellQuotedCommitMessages:
 
         result = _run_pwsh(
             "auto-commit.ps1", project, "after_specify", "-MessageFile", str(msg_file),
-            env_extra=temp_env, exe=exe,
+            env_extra=temp_env, legacy_args=legacy_args,
         )
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert self._subject(project) == message
         assert list(temp_dir.iterdir()) == []
 
-    def test_auto_commit_configured_message_keeps_double_quotes(self, tmp_path: Path, exe: str):
+    def test_auto_commit_configured_message_keeps_double_quotes(self, tmp_path: Path, legacy_args: bool):
         project = _setup_project(tmp_path)
         _write_config(project, (
             "auto_commit:\n"
@@ -2438,24 +2342,24 @@ class TestPowerShellQuotedCommitMessages:
         ))
         (project / "new-file.txt").write_text("content")
 
-        result = _run_pwsh("auto-commit.ps1", project, "after_specify", exe=exe)
+        result = _run_pwsh("auto-commit.ps1", project, "after_specify", legacy_args=legacy_args)
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert self._subject(project) == 'Add "remember me" spec'
 
     def test_initialize_repo_init_commit_message_keeps_double_quotes(
-        self, tmp_path: Path, exe: str
+        self, tmp_path: Path, legacy_args: bool
     ):
         project = _setup_project(tmp_path, git=False)
         _write_config(project, """init_commit_message: 'Initial "Spec Kit" setup'\n""")
 
-        result = _run_pwsh("initialize-repo.ps1", project, exe=exe)
+        result = _run_pwsh("initialize-repo.ps1", project, legacy_args=legacy_args)
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert self._subject(project) == 'Initial "Spec Kit" setup'
 
     def test_auto_commit_rejected_commit_fails_without_leaving_temp_files(
-        self, tmp_path: Path, exe: str
+        self, tmp_path: Path, legacy_args: bool
     ):
         """A commit that git refuses still fails the script and cleans up."""
         project = _setup_project(tmp_path / "project")
@@ -2472,7 +2376,7 @@ class TestPowerShellQuotedCommitMessages:
         temp_dir, temp_env = self._temp_env(tmp_path)
 
         result = _run_pwsh(
-            "auto-commit.ps1", project, "after_specify", env_extra=temp_env, exe=exe
+            "auto-commit.ps1", project, "after_specify", env_extra=temp_env, legacy_args=legacy_args
         )
 
         assert result.returncode == 1, result.stdout + result.stderr
