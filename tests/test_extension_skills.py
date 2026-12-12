@@ -4639,3 +4639,25 @@ def test_invalid_config_symlink_keeps_working_install(project_dir, temp_dir):
         manager.install_from_directory(ext, "1.0.0", force=True)
     assert manager.registry.get("test-ext") == previous
     assert (manager.extensions_dir / "test-ext/extension.yml").is_file()
+
+
+@pytest.mark.parametrize("stage", ["hooks", "registry"])
+def test_failed_registration_preserves_edited_packaged_config(project_dir, temp_dir, monkeypatch, stage):
+    from specify_cli.extensions import HookExecutor
+    manager = ExtensionManager(project_dir)
+    ext = _create_extension_dir(temp_dir)
+    for name in ("user-config.yml", "default-config.yml"):
+        (ext / name).write_text("packaged")
+    package = manager.extensions_dir / "test-ext"
+
+    def fail(*args):
+        (package / "user-config.yml").write_text("user change")
+        raise RuntimeError("registration failure")
+    if stage == "hooks":
+        monkeypatch.setattr(HookExecutor, "register_hooks", fail)
+    else:
+        monkeypatch.setattr(manager.registry, "add", fail)
+    with pytest.raises(RuntimeError, match="registration failure"):
+        manager.install_from_directory(ext, "1.0.0")
+    assert (package / "user-config.yml").read_text() == "user change"
+    assert not (package / "default-config.yml").exists()

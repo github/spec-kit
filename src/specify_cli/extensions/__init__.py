@@ -2666,9 +2666,16 @@ class ExtensionManager:
                 ignore_fn and name in ignore_fn(str(source_dir), [name])
             )
 
-        # Validate only configs the copy will include, before removing a working installation.
+        def config_signature(files, path):
+            return stat.S_IMODE(files.stat(path).st_mode), hashlib.sha256(files.read_bytes(path)).digest()
+
+        # Capture package defaults before removal so cleanup can distinguish edits.
         with FileHelper(source_dir) as files:
-            package_configs = {entry.name for entry in files.iterdir(".", select=is_packaged_config)}
+            package_configs = {
+                entry.name: config_signature(files, entry)
+                for entry in files.iterdir(".", select=is_packaged_config)
+                if stat.S_ISREG(files.stat(entry).st_mode)
+            }
 
         for command in manifest.commands:
             if command.get("resources"):
@@ -3195,17 +3202,25 @@ class ExtensionManager:
         def discard_failed_package(recovery_paths=()) -> None:
             preserved = set(stranded_configs)
             if not generic_active:
-
                 with FileHelper(dest_dir) as files:
-                    preserved.update(
-                        path.name for path in files.iterdir(
-                            ".", select=lambda name: (stranded_configs or name not in package_configs) and name.endswith(("-config.yml", "-config.local.yml"))
-                        )
-                    )
+                    for entry in files.iterdir(
+                        ".", select=lambda name: name.endswith(("-config.yml", "-config.local.yml"))
+                    ):
+                        if stranded_configs or entry.name not in package_configs:
+                            preserved.add(entry.name)
+                            continue
+                        try:
+                            unchanged = config_signature(files, entry) == package_configs[entry.name]
+                        except (OSError, FileHelperError):
+                            unchanged = False
+                        if not unchanged:
+                            preserved.add(entry.name)
             if did_remove:
                 backup_dir = self.extensions_dir / ".backup" / manifest.id
                 if backup_dir.is_dir() and not backup_dir.is_symlink():
                     for config_file in backup_dir.iterdir():
+                        if config_file.name in preserved:
+                            continue
                         if (
                             config_file.is_file()
                             and not config_file.is_symlink()
