@@ -61,6 +61,26 @@ def _open_windows_child(
     """Open one component relative to an already validated directory handle."""
     if PureWindowsPath(name).parts != (name,) or PureWindowsPath(name).anchor or name == ".." or "\0" in name:
         raise ValueError(f"Expected a single relative Windows path component: {name!r}")
+    return _nt_open_relative(
+        parent, name, directory=directory, access=access, sharing=sharing,
+        allow_reparse=allow_reparse,
+    )
+
+
+def _windows_reopen(handle: int, *, access: int, sharing: int) -> int:
+    """Open another handle on the object ``handle`` refers to, not on any name.
+
+    A relative open with an empty name reaches the object itself, so a rename
+    or replacement of its name cannot redirect it.
+    """
+    return _nt_open_relative(handle, "", directory=None, access=access, sharing=sharing)
+
+
+def _nt_open_relative(
+    parent: int, name: str, *, directory: bool | None, access: int,
+    sharing: int, allow_reparse: bool = False,
+) -> int:
+    """``NtCreateFile`` open of ``name`` relative to ``parent``; callers validate ``name``."""
     encoded_length = len(name.encode("utf-16-le", errors="surrogatepass"))
     if encoded_length > 65532:
         raise OSError(errno.ENAMETOOLONG, "Windows path component is too long", name)
@@ -736,7 +756,9 @@ def _windows_create_private_directory(
     directory's identity. The creating
     handle, which has ``DELETE``, is closed and the directory reopened by name
     with traverse and read rights only, its identity checked against the one
-    created. That handle withholds delete sharing, so until it is closed
+    created. A handle reopened from the creating one, with read-attributes
+    access only and full sharing, stays open across that handoff so the
+    identity cannot be freed and reused by a replacement before the check. That handle withholds delete sharing, so until it is closed
     nothing can rename or remove the directory, and paths inside it keep
     reaching the checked directory; holding no ``DELETE`` itself, it does not
     stop other opens that withhold delete sharing. Close it, then remove the
@@ -769,6 +791,12 @@ def _windows_create_private_directory(
                     return None
                 try:
                     identity = _windows_file_id(created)
+                    # Held from before the creating handle closes until the pin
+                    # is open, so the directory's file ID cannot be freed and
+                    # reused by a replacement in between. It shares delete and
+                    # holds no DELETE, so it neither blocks the pin nor the
+                    # cleanup, and pins nothing itself.
+                    keeper = _windows_reopen(created, access=0x80, sharing=0x7)
                 except BaseException as error:
                     try:
                         _windows_delete(created)
@@ -785,6 +813,8 @@ def _windows_create_private_directory(
                 except (OSError, ValueError) as cleanup_error:
                     error.add_note(f"Left {path}: {cleanup_error}")
                 raise
+            finally:
+                kernel.CloseHandle(keeper)
     finally:
         kernel.LocalFree(descriptor)
 

@@ -7,6 +7,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -895,3 +897,93 @@ def test_windows_private_directory_removes_its_directory_when_identity_fails(tmp
         _file_handles._windows_create_private_directory(tmp_path / "private", hold=True)
     monkeypatch.undo()
     assert not (tmp_path / "private").exists()
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_windows_private_directory_keeps_the_created_object_open_until_pinned(
+    tmp_path, monkeypatch, pinned
+):
+    # Closing the creating handle before the pin opens would free the file ID
+    # for reuse by a replacement, so a handle reopened from the creating one
+    # must stay open across the handoff, and be closed only after the pin.
+    events = []
+    identity = object()
+    path = tmp_path / "private"
+
+    @contextmanager
+    def parent_handle(target, *, directory, pin=True, **kwargs):
+        assert target == tmp_path and directory and not pin
+        yield "parent"
+
+    def reopen(handle, *, access, sharing):
+        assert handle == "created"
+        assert not access & _file_handles._DELETE
+        assert sharing & 0x4  # FILE_SHARE_DELETE: neither the pin nor cleanup is blocked.
+        events.append("open keeper")
+        return "keeper"
+
+    def pin(parent, target, expected):
+        assert (parent, target, expected) == ("parent", path, identity)
+        events.append("pin")
+        if not pinned:
+            raise PermissionError(13, "pin refused")
+        return "pin"
+
+    kernel = SimpleNamespace(
+        CloseHandle=lambda handle: events.append(f"close {handle}"),
+        LocalFree=lambda descriptor: None,
+    )
+    advapi = SimpleNamespace(
+        ConvertStringSecurityDescriptorToSecurityDescriptorW=lambda *args: True,
+    )
+    monkeypatch.setattr(_file_handles, "_windows_security_api", lambda: (kernel, advapi, None))
+    monkeypatch.setattr(_file_handles, "_windows_private_directory_sddl", lambda: "D:P")
+    monkeypatch.setattr(_file_handles, "_windows_handle", parent_handle)
+    monkeypatch.setattr(_file_handles, "_create_windows_directory", lambda *args: "created")
+    monkeypatch.setattr(_file_handles, "_require_persistent_acls", lambda *args: None)
+    monkeypatch.setattr(_file_handles, "_require_windows_owner_only", lambda *args: None)
+    monkeypatch.setattr(_file_handles, "_windows_file_id", lambda handle, kind=None: identity)
+    monkeypatch.setattr(_file_handles, "_windows_reopen", reopen)
+    monkeypatch.setattr(_file_handles, "_windows_pin_directory", pin)
+    monkeypatch.setattr(
+        _file_handles, "_windows_remove_directory_if_same",
+        lambda target, expected: events.append("remove"),
+    )
+
+    if pinned:
+        assert _file_handles._windows_create_private_directory(path, hold=True) == ("pin", identity)
+        assert events == ["open keeper", "close created", "pin", "close keeper"]
+    else:
+        with pytest.raises(PermissionError, match="pin refused"):
+            _file_handles._windows_create_private_directory(path, hold=True)
+        assert events == ["open keeper", "close created", "pin", "remove", "close keeper"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows handles")
+def test_windows_private_directory_pins_while_a_handle_on_the_created_object_is_open(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "private"
+    real_reopen = _file_handles._windows_reopen
+    real_pin = _file_handles._windows_pin_directory
+    keepers = []
+
+    def record_reopen(handle, *, access, sharing):
+        keepers.append(real_reopen(handle, access=access, sharing=sharing))
+        return keepers[-1]
+
+    def pin_with_keeper(parent, target, identity):
+        # The keeper is open on the created directory itself while the pin opens.
+        assert _file_handles._windows_file_id(keepers[-1], kind=identity.kind) == identity
+        return real_pin(parent, target, identity)
+
+    monkeypatch.setattr(_file_handles, "_windows_reopen", record_reopen)
+    monkeypatch.setattr(_file_handles, "_windows_pin_directory", pin_with_keeper)
+    handle, identity = _file_handles._windows_create_private_directory(path, hold=True)
+    try:
+        assert len(keepers) == 1
+        assert _file_handles._windows_file_id(handle) == identity
+    finally:
+        _file_handles._windows_api().CloseHandle(handle)
+    _file_handles._windows_remove_directory_if_same(path, identity)
+    assert not path.exists()

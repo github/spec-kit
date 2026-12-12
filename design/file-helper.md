@@ -404,7 +404,10 @@ descriptor-relative or change their documented concurrency limitations.
   `PinnedDirectory` with its `path`. On Windows, once the checks pass, the
   creating handle is closed and the directory reopened by name with traverse,
   read-attributes and `READ_CONTROL` rights, without delete sharing; that
-  handle is kept only if its file identity matches the one created. It stops
+  handle is kept only if its file identity matches the one created. A second
+  handle reopened from the creating one, with read-attributes access only and
+  full sharing, stays open until the reopen by name is done, so the identity
+  cannot be freed and reused by a replacement in between. The pin stops
   anyone renaming or removing the directory while paths inside it are used,
   and holding no `DELETE` itself, it does not conflict with `FileHelper`'s own
   opens. If reading the identity or reopening fails, the new directory is
