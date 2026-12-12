@@ -2,6 +2,132 @@
 
 <!-- insert new changelog below this comment -->
 
+## [1.5.0] - 2026-12-09
+
+### Changed
+
+- Clarify PowerShell support in installation guides (#5789)
+- feat: deprecate Windows PowerShell 5.1 support (#5788)
+- docs: clarify workflow resume coordination (#5787)
+- Add CodeNeter to the community integrations catalog (#5786)
+- Treat trailing-whitespace YAML opening delimiters as front matter in rep (#5779)
+- fix: require the feature spec before generating a checklist (#5785)
+- Update DocGuard — CDD Enforcement to v0.52.0 (#5784)
+- Update Checkwright extension to v0.77.0 (#5783)
+- Add EPIC Framework Spec Quality extension to community catalog (#5777)
+- Update Quality Gates (Enforcement Layer) extension to v0.7.1 (#5775)
+- Update Checkwright extension to v0.76.0 (#5774)
+- Update Checkwright extension to v0.75.0 (#5768)
+- docs: refresh In the news entries (#5767)
+- chore: clarify code review scope (#5766)
+- [preset] Update Cross-Platform Governance preset to v0.2.6 (#5761)
+- fix: abort plan setup when the staged template cannot be read (#5710)
+- Update Checkwright extension to v0.74.0 (#5760)
+- docs: clarify the project scope and exit status of specify check (#5739)
+- perf(scripts): skip the per-byte loop in bash json_escape when there is nothing to escape (#5430)
+- chore: release 1.4.9, begin 1.4.10.dev0 development (#5762)
+
+## [1.4.9] - 2026-12-08
+
+### Changed
+
+- docs: list the saved workflow definition (#5758)
+- fix(workflows): keep and/or boolean, point default values at the default filter (#5686)
+- Add 简体中文 preset to community catalog (#5756)
+- Update Spec Status extension to v0.6.1 (#5744)
+- Update Agent Parity Governance preset to v0.4.6 (#5755)
+- Update A11Y Governance preset to v0.4.7 (#5753)
+- Add Agent BDD extension to community catalog (#5752)
+- docs: add kwant to community friends (#5722)
+- docs: clarify workflow run JSON outcomes (#5748)
+- docs: use a bundled preset in the init example (#5747)
+- fix(git): ignore YAML comments in git-config.yml values (#5733)
+- docs: make project filesystem policy discoverable to coding agents (#5716)
+- Recognize section headings and frontmatter after a UTF-8 BOM (#5693)
+- docs: fix the dead Spec Kit docs link in the extension template README (#5713)
+- [preset] Update Model Routing Governance preset to v0.2.9 (#5745)
+- Update Checkwright extension to v0.73.0 (#5743)
+- Add Kodrudder extension to community catalog (#5736)
+- Add Spec Flow-Forward extension to community catalog (#5737)
+- [extension] Add Multirepo Workspace Orchestration extension to community catalog (#5639)
+- chore: release 1.4.8, begin 1.4.9.dev0 development (#5712)
+
+## [1.4.8] - 2026-12-04
+
+### Changed
+
+- chore(deps): bump the codeql-action group with 2 updates (#5698)
+- fix(workflows): do not coerce numeric strings when comparing against booleans (#5629)
+- Ignore HTML comment blocks during Markdown section replacement (#5683)
+- docs: add November 2026 newsletter (#5707)
+- Update Intake Authoring Governance preset to v0.3.14 (#5706)
+- Add Checkwright extension to community catalog (#5704)
+- fix(cli): preserve the exact self-upgrade dry-run command (#5675)
+- docs(assess): align decide's needs-clarification step with the assessment guide (#5329)
+- Update Secure Development Assurance Governance preset to v0.1.11 (#5690)
+- Update Spec Status extension to v0.6.0 (#5691)
+- Update DocGuard — CDD Enforcement to v0.51.0 (#5680)
+- docs: add environment variables reference (#5673)
+- Update Superpowers Implementation Bridge extension to v1.4.0 (#5671)
+- fix(workflows): support exponent literals and chained list indexing (#5624)
+- docs: add printable Spec Kit cheat sheet (#5672)
+- fix(presets): tolerate trailing whitespace on command frontmatter fences (#5660)
+- docs: align Chinese README with current process discovery (#5653)
+- test: match the broken workflow package namespace (#5652)
+- fix(junie): stop unrelated prose from suppressing the hook command note (#5602)
+- chore(deps): bump astral-sh/setup-uv from 10.3.3 to 10.4.0 (#5596)
+- chore: release 1.4.7, begin 1.4.8.dev0 development (#5670)
+
+## [1.4.7] - 2026-12-02
+
+### Changed
+
+- fix(scripts): emit UTF-8 from the bash feature.json readers (#5594)
+- fix: hide placeholder extension statistics (#5641) (#5642)
+- fix(workflows): escape lone surrogates in to_json output (#5637)
+- fix: emit plain hook context as UTF-8 (#5627) (#5628)
+- feat: announce PowerShell 5.1 deprecation (#5662)
+- feat(docs): generate community integrations directory (#5659)
+- fix(workflows): evaluate chained comparisons pairwise like Python (#5203)
+- feat(docs): generate community extensions directory (#5650)
+- fix(workflows): use project file mode on fresh URL installs (#5613)
+- docs: fix the Oh My Pi workflow configuration link (#5612)
+- fix(presets): tolerate trailing whitespace on the front matter end (#5609)
+- fix(init): remove a new project directory when shared infra fails (#5481)
+- Recompose or retire surviving composed skills on preset removal (#5579)
+- fix(git): keep double quotes in commit messages on PowerShell 5.1 (#5606)
+- fix(extensions): reject historical releases with an unsafe download_url (#5605)
+- fix(hermes): use --format stream-json and always pass -q in build_exec_args (#5604)
+- docs: add spec-kit-codec to community friends (#5598)
+- feat(workflows): add opt-in output_encoding for shell steps (#5542)
+- fix(integrations): accept a UTF-8 BOM when reading integration.json (#5592)
+- chore: release 1.4.6, begin 1.4.7.dev0 development (#5657)
+
+## [1.4.6] - 2026-12-01
+
+### Changed
+
+- fix(presets): keep the next heading on its own line after replace-section (#5586)
+- fix: escape catalog names in catalog remove output (#5582)
+- Update Security Governance preset to v0.7.5 (#5656)
+- Add Spekkr Codec extension to community catalog (#5655)
+- Add GitLab Integration extension to community catalog (#5654)
+- feat(docs): generate community workflow step directory (#5648)
+- feat(docs): generate community workflow directory (#5645)
+- feat(docs): host searchable community bundle directory (#5644)
+- fix: substitute [DATE] in create-new-feature and setup-plan scripts (#5608)
+- chore(deps): bump DavidAnson/markdownlint-cli2-action (#5597)
+- chore(deps): bump the codeql-action group with 2 updates (#5595)
+- Update Project Statistics Governance preset to v0.1.5 (#5640)
+- Add Spec Kit lifecycle for Jira bundle to community catalog (#5540)
+- Add specview — browser review for Spec Kit features extension to community catalog (#5636)
+- fix(artifacts): read artifact descriptions after a UTF-8 BOM (#5577)
+- Update Spec Status extension to v0.4.1 (#5576)
+- fix(presets): split replace-section lines only at Markdown line endings (#5572)
+- fix(init): keep other installed integrations on re-init (#5536)
+- fix(presets): detect command frontmatter after a UTF-8 BOM (#5568)
+- chore: release 1.4.5, begin 1.4.6.dev0 development (#5573)
+
 ## [1.4.5] - 2026-11-25
 
 ### Changed

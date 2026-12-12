@@ -2527,6 +2527,104 @@ steps:
         )
         assert stat.S_IMODE(workflow_file.stat().st_mode) == 0o644
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+    @pytest.mark.parametrize("mode", ["url", "from_url"])
+    def test_add_url_fresh_install_uses_project_file_mode(
+        self, project_dir, monkeypatch, mode
+    ):
+        from typer.testing import CliRunner
+        from specify_cli import app
+        from specify_cli.workflows.catalog import WorkflowCatalog
+
+        monkeypatch.chdir(project_dir)
+        data = self.WORKFLOW_YAML.format(version="1.0.0").encode()
+
+        if mode == "from_url":
+            monkeypatch.setattr(
+                WorkflowCatalog,
+                "get_workflow_info",
+                lambda self, wid: {
+                    "id": wid,
+                    "name": "Align Workflow",
+                    "version": "1.0.0",
+                    "url": "https://example.com/ignored.yml",
+                    "_install_allowed": True,
+                    "_catalog_name": "test-catalog",
+                },
+            )
+            args = [
+                "workflow",
+                "add",
+                "align-wf",
+                "--from",
+                "https://example.com/workflow.yml",
+            ]
+            prompt_input = "y\n"
+        else:
+            args = ["workflow", "add", "https://example.com/workflow.yml"]
+            prompt_input = None
+
+        previous_umask = os.umask(0o022)
+        try:
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(
+                    "specify_cli.authentication.http.open_url",
+                    lambda url, timeout=None, extra_headers=None,
+                    redirect_validator=None: self._FakeResponse(data, url),
+                )
+                result = CliRunner().invoke(app, args, input=prompt_input)
+        finally:
+            os.umask(previous_umask)
+
+        assert result.exit_code == 0, result.output
+        workflow_file = (
+            project_dir
+            / ".specify"
+            / "workflows"
+            / "align-wf"
+            / "workflow.yml"
+        )
+        assert stat.S_IMODE(workflow_file.stat().st_mode) == 0o644
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+    def test_add_url_reinstall_preserves_existing_file_mode(
+        self, project_dir, monkeypatch
+    ):
+        from typer.testing import CliRunner
+        from specify_cli import app
+
+        monkeypatch.chdir(project_dir)
+        workflow_file = (
+            project_dir
+            / ".specify"
+            / "workflows"
+            / "align-wf"
+            / "workflow.yml"
+        )
+        workflow_file.parent.mkdir(parents=True)
+        workflow_file.write_text(
+            self.WORKFLOW_YAML.format(version="1.0.0"), encoding="utf-8"
+        )
+        workflow_file.chmod(0o640)
+
+        new_data = self.WORKFLOW_YAML.format(version="2.0.0").encode()
+        previous_umask = os.umask(0o022)
+        try:
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(
+                    "specify_cli.authentication.http.open_url",
+                    lambda url, timeout=None, extra_headers=None,
+                    redirect_validator=None: self._FakeResponse(new_data, url),
+                )
+                result = CliRunner().invoke(
+                    app, ["workflow", "add", "https://example.com/workflow.yml"]
+                )
+        finally:
+            os.umask(previous_umask)
+
+        assert result.exit_code == 0, result.output
+        assert stat.S_IMODE(workflow_file.stat().st_mode) == 0o640
+
     def test_concurrent_catalog_reinstalls_keep_file_and_registry_aligned(
         self, project_dir, monkeypatch
     ):

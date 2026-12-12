@@ -17,22 +17,10 @@ from specify_cli import (
 )
 from specify_cli.agents import CommandRegistrar
 from tests.conftest import requires_bash
-
-
+from tests.powershell_helpers import PWSH
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 EXT_DIR = PROJECT_ROOT / "extensions" / "agent-context"
 BASH = shutil.which("bash")
-POWERSHELL = (
-    shutil.which("pwsh") or shutil.which("powershell.exe") or shutil.which("powershell")
-)
-# On Windows, prefer the built-in Windows PowerShell 5.1 (.NET Framework) when a
-# test needs to exercise a 5.1-specific code path; fall back to whatever
-# POWERSHELL resolves to elsewhere.
-WINDOWS_POWERSHELL = (
-    (shutil.which("powershell.exe") or shutil.which("powershell") or POWERSHELL)
-    if os.name == "nt"
-    else POWERSHELL
-)
 
 
 def _write_ext_config(project_root: Path, **overrides: object) -> None:
@@ -288,13 +276,13 @@ def shlex_quote(value: str) -> str:
 
 
 def _run_powershell_agent_context_script(
-    project_root: Path, powershell: str | None = None
+    project_root: Path,
 ) -> subprocess.CompletedProcess:
     script = EXT_DIR / "scripts" / "powershell" / "update-agent-context.ps1"
     env = _bundled_script_env(project_root)
     return subprocess.run(
         [
-            powershell or POWERSHELL,
+            PWSH,
             "-NoProfile",
             "-ExecutionPolicy",
             "Bypass",
@@ -318,7 +306,7 @@ def _run_powershell_agent_context_script_with_env(
     env = _bundled_script_env(project_root, speckit_python=speckit_python)
     return subprocess.run(
         [
-            POWERSHELL,
+            PWSH,
             "-NoProfile",
             "-ExecutionPolicy",
             "Bypass",
@@ -464,7 +452,7 @@ class TestBundledUpdaterPathValidation:
         assert "agent-context: updated AGENTS.md" in (result.stderr + result.stdout)
         assert (project / "AGENTS.md").exists()
 
-    @pytest.mark.skipif(POWERSHELL is None, reason="PowerShell not available")
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     def test_powershell_script_rejects_backslash_context_files(self, tmp_path):
         project = tmp_path / "project"
         project.mkdir()
@@ -482,7 +470,7 @@ class TestBundledUpdaterPathValidation:
         )
         assert not (project / "nested" / "AGENTS.md").exists()
 
-    @pytest.mark.skipif(POWERSHELL is None, reason="PowerShell not available")
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     def test_powershell_script_rejects_drive_qualified_context_files(self, tmp_path):
         project = tmp_path / "project"
         project.mkdir()
@@ -498,7 +486,7 @@ class TestBundledUpdaterPathValidation:
         assert "must be project-relative paths" in (result.stderr + result.stdout)
         assert not (project / "tmp" / "outside.md").exists()
 
-    @pytest.mark.skipif(POWERSHELL is None, reason="PowerShell not available")
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     def test_powershell_script_deduplicates_context_files_in_order(self, tmp_path):
         project = tmp_path / "project"
         project.mkdir()
@@ -517,14 +505,9 @@ class TestBundledUpdaterPathValidation:
         assert output.count("agent-context: updated CLAUDE.md") == 1
         assert "agent-context: updated agents.md" not in output
 
-    @pytest.mark.skipif(WINDOWS_POWERSHELL is None, reason="PowerShell not available")
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     def test_powershell_script_discovers_nested_plan(self, tmp_path):
-        """Plan discovery recurses into scoped layouts (#3024).
-
-        The relative-path fix this covers is specific to Windows PowerShell 5.1
-        (.NET Framework), so prefer ``powershell.exe`` over ``pwsh`` here to
-        actually exercise that failure mode on Windows.
-        """
+        """Plan discovery recurses into scoped layouts and emits relative paths (#3024)."""
         project = tmp_path / "project"
         project.mkdir()
         _install_agent_context_config(
@@ -536,15 +519,13 @@ class TestBundledUpdaterPathValidation:
         plan.parent.mkdir(parents=True)
         plan.write_text("# Plan\n", encoding="utf-8")
 
-        result = _run_powershell_agent_context_script(
-            project, powershell=WINDOWS_POWERSHELL
-        )
+        result = _run_powershell_agent_context_script(project)
 
         assert result.returncode == 0, result.stderr + result.stdout
         text = (project / "AGENTS.md").read_text(encoding="utf-8")
         assert "at specs/scope/001-feature/plan.md" in text
 
-    @pytest.mark.skipif(POWERSHELL is None, reason="PowerShell not available")
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     def test_powershell_script_falls_back_from_invalid_speckit_python(self, tmp_path):
         project = tmp_path / "project"
         project.mkdir()
@@ -564,7 +545,7 @@ class TestBundledUpdaterPathValidation:
         assert (project / "AGENTS.md").exists()
 
     @pytest.mark.skipif(
-        POWERSHELL is None or os.name != "nt",
+        PWSH is None or os.name != "nt",
         reason="Windows PowerShell junction test requires Windows",
     )
     def test_powershell_script_rejects_junction_escape(self, tmp_path):
@@ -580,7 +561,7 @@ class TestBundledUpdaterPathValidation:
 
         create_link = subprocess.run(
             [
-                POWERSHELL,
+                PWSH,
                 "-NoProfile",
                 "-ExecutionPolicy",
                 "Bypass",
@@ -786,7 +767,7 @@ class TestPlanDiscovery:
         content = (project / "AGENTS.md").read_text(encoding="utf-8")
         assert "specs/scope/new-feature/plan.md" in content
 
-    @pytest.mark.skipif(POWERSHELL is None, reason="PowerShell not available")
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     def test_powershell_script_finds_nested_plan(self, tmp_path):
         project = tmp_path / "project"
         project.mkdir()
@@ -868,7 +849,7 @@ class TestMdcFrontmatter:
         assert "alwaysApply" not in text
         assert text.startswith("<!-- SPECKIT START -->")
 
-    @pytest.mark.skipif(POWERSHELL is None, reason="PowerShell not available")
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     def test_powershell_script_prepends_mdc_frontmatter(self, tmp_path):
         project = tmp_path / "project"
         project.mkdir()
@@ -881,7 +862,7 @@ class TestMdcFrontmatter:
         assert text.startswith("---\nalwaysApply: true\n---\n")
         assert "<!-- SPECKIT START -->" in text
 
-    @pytest.mark.skipif(POWERSHELL is None, reason="PowerShell not available")
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     def test_powershell_script_repairs_existing_mdc_frontmatter(self, tmp_path):
         project = tmp_path / "project"
         project.mkdir()
@@ -902,7 +883,7 @@ class TestMdcFrontmatter:
         assert "description: My rules" in text
         assert "User notes" in text
 
-    @pytest.mark.skipif(POWERSHELL is None, reason="PowerShell not available")
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     def test_powershell_script_skips_frontmatter_for_non_mdc(self, tmp_path):
         project = tmp_path / "project"
         project.mkdir()
