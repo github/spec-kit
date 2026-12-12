@@ -768,16 +768,16 @@ class FileHelper:
         if not stat.S_ISDIR(path.stat().st_mode):
             raise NotADirectoryError(path)
 
-    def directory_exists(self, path: Path | str) -> bool:
-        """Return False for absence only; reject wrong types and forbidden paths."""
-        try:
-            directory = self._path(path)
-        except FileNotFoundError:
-            return False
-        except _SpecialFileError as exc:
-            raise NotADirectoryError(str(exc)) from exc
-        self._require_directory(directory)
-        return True
+    def _windows_parent(self, stack: ExitStack, directory: Path) -> int:
+        """Pin each resolved directory from the root using parent-relative handles."""
+        parent = stack.enter_context(_windows_handle(
+            self._canonical_root, directory=True, traverse=True,
+        ))
+        for part in directory.relative_to(self._canonical_root).parts:
+            parent = stack.enter_context(_windows_handle(
+                Path(part), directory=True, parent=parent, traverse=True,
+            ))
+        return parent
 
     @property
     def canonical_root(self) -> Path:
@@ -790,54 +790,75 @@ class FileHelper:
         The entry is found and anchored as ``stat`` finds it, so a leaf link is
         refused or resolved by the normal policy walk; a leaf swapped for a link
         after that walk is followed. Like ``os.access``, the answer uses the
-        real user and group ids and is advisory: act through a descriptor and
-        handle its errors.
+        real user and group ids on POSIX; on Windows it reflects only existence
+        and the read-only attribute, not the DACL. It is advisory: act through a
+        descriptor and handle its errors. On POSIX the root is checked by path
+        after confirming it is still the established root, so a root swapped for
+        a link in between can be answered for its target.
         """
         destination = self._path(path)
-        if destination == self._canonical_root:
-            return os.access(destination, mode)
         if os.name == "nt":
             # Pin the hierarchy as ``stat`` does; Windows ``os.access`` has no ``dir_fd``.
-            parts = destination.relative_to(self._canonical_root).parts
+            # The root's own handle refuses a root since replaced by a reparse point.
             with ExitStack() as stack:
-                parent = stack.enter_context(_windows_handle(
-                    self._canonical_root, directory=True, traverse=True,
-                ))
-                for part in parts[:-1]:
-                    parent = stack.enter_context(_windows_handle(
-                        Path(part), directory=True, parent=parent, traverse=True,
+                if destination == self._canonical_root:
+                    stack.enter_context(_windows_handle(
+                        self._canonical_root, directory=True, traverse=True,
                     ))
+                else:
+                    self._windows_parent(stack, destination.parent)
                 return os.access(destination, mode)
         unsupported = "Anchored access check is unsupported on this platform"
         if os.access not in os.supports_dir_fd:
             raise OSError(errno.ENOTSUP, unsupported)
+        if destination == self._canonical_root:
+            # Check the entry itself, not ``.`` under a descriptor, which would also
+            # need search permission. A missing root raises; one replaced by a link
+            # or another directory is refused rather than followed.
+            current = os.stat(destination, follow_symlinks=False)
+            if stat.S_ISLNK(current.st_mode):
+                raise OSError(errno.ELOOP, "The root was replaced by a link", str(destination))
+            if not os.path.samestat(self._root_stat, current):
+                raise FileHelperError(f"Established root changed: {destination}")
+            return os.access(destination, mode)
         with self._posix_directory(destination.parent, unsupported_message=unsupported) as directory:
             # No ``follow_symlinks=False``: the walk already handled a leaf link,
             # and without ``faccessat2`` libc emulates that flag from mode bits.
             return os.access(destination.name, mode, dir_fd=directory)
 
     def stat(self, path: Path | str) -> os.stat_result:
-        """Return the metadata of an existing entry, resolving only allowed links."""
+        """Return the metadata of an existing entry, resolving only allowed links.
+
+        The leaf is queried relative to its parent directory once that directory
+        is opened through the anchored hierarchy (``dir_fd`` on POSIX, parent
+        handle on Windows), so a parent swapped after that open cannot redirect
+        the lookup.
+        """
         destination = self._path(path)
         if destination == self._canonical_root:
             return os.stat(destination, follow_symlinks=False)
-        # Stat through the anchored parent so a swapped ancestor cannot redirect it.
         if os.name == "nt":
-            parts = destination.relative_to(self._canonical_root).parts
             with ExitStack() as stack:
-                parent = stack.enter_context(_windows_handle(
-                    self._canonical_root, directory=True, traverse=True,
-                ))
-                for part in parts[:-1]:
-                    parent = stack.enter_context(_windows_handle(
-                        Path(part), directory=True, parent=parent, traverse=True,
-                    ))
-                return os.stat(destination, follow_symlinks=False)
+                parent = self._windows_parent(stack, destination.parent)
+                with _windows_entry(parent, destination.name) as handle:
+                    self._windows_entry_mode(handle, destination)
+                    return _windows_stat(handle)
         unsupported = "Anchored stat is unsupported on this platform"
         if os.stat not in os.supports_dir_fd or os.stat not in os.supports_follow_symlinks:
             raise OSError(errno.ENOTSUP, unsupported)
         with self._posix_directory(destination.parent, unsupported_message=unsupported) as directory:
             return os.stat(destination.name, dir_fd=directory, follow_symlinks=False)
+
+    def directory_exists(self, path: Path | str) -> bool:
+        """Return False for absence only; reject wrong types and forbidden paths."""
+        try:
+            directory = self._path(path)
+        except FileNotFoundError:
+            return False
+        except _SpecialFileError as exc:
+            raise NotADirectoryError(str(exc)) from exc
+        self._require_directory(directory)
+        return True
 
     def mkdir(
         self, path: Path | str, *, parents: bool = False, exist_ok: bool = False
@@ -939,16 +960,9 @@ class FileHelper:
         self._require_file(destination)
         with ExitStack() as stack:
             if os.name == "nt":
-                parts = destination.relative_to(self._canonical_root).parts
-                parent = stack.enter_context(_windows_handle(
-                    self._canonical_root, directory=True, traverse=True,
-                ))
-                for part in parts[:-1]:
-                    parent = stack.enter_context(_windows_handle(
-                        Path(part), directory=True, parent=parent, traverse=True,
-                    ))
+                parent = self._windows_parent(stack, destination.parent)
                 handle = stack.enter_context(_windows_handle(
-                    Path(parts[-1]), directory=False, parent=parent,
+                    Path(destination.name), directory=False, parent=parent,
                 ))
                 fd = stack.enter_context(windows_read_fd(handle))
             else:
@@ -1044,7 +1058,10 @@ class FileHelper:
     def create_private_bytes(self, path: Path | str, content: bytes) -> None:
         """Exclusively create a file only the current user can open, flushed to disk.
 
-        A failure after creation removes only the file this call created.
+        A failure after creation removes the file this call created, best effort:
+        the name is unlinked only if it still has the created file's identity, but
+        that check is not atomic with the unlink, so a file another process swaps
+        in between the two can be removed instead.
         """
         if os.name == "nt" and ":" in Path(path).name:
             # A named NTFS stream shares its base file's security descriptor, so
@@ -1362,8 +1379,10 @@ class FileHelper:
 
         The descriptor starts at offset 0 and the helper closes it on exit, so the
         caller must not close it (wrap it with ``os.fdopen(fd, "wb", closefd=False)``).
-        The caller owns writing, truncating and flushing; owner, mode and links are
-        unchanged.
+        The caller owns writing, truncating and flushing; owner, permission bits
+        and links are unchanged. On POSIX, the caller's write or truncate may clear
+        the set-user-ID and set-group-ID bits, as any unprivileged write does; the
+        helper keeps that behaviour and does not restore them.
         """
         destination = self._path(path)
         self._require_file(destination)
@@ -1379,14 +1398,17 @@ class FileHelper:
     def rewrite_descriptor(fd: int, content: bytes) -> None:
         """Replace everything in the open file ``fd`` with ``content``, flushed to disk.
 
-        Only for a descriptor from ``open_rewrite``. It writes from offset 0
-        whatever the current offset, truncates after writing (so the old bytes'
-        space is reused rather than freed first), then ``fsync``s, adding
+        Intended only for a descriptor from ``open_rewrite``; where ``fd``
+        came from is not checked. It writes from offset 0 whatever the current
+        offset, truncates after writing (so the old bytes' space is reused
+        rather than freed first), then ``fsync``s, adding
         ``F_FULLFSYNC`` on macOS where the filesystem supports it: the same
-        write and flush that ``create_private_bytes`` uses. An append-mode
-        descriptor is refused before anything is written, since its writes
-        ignore the seek and the truncate would then cut them off. A failure can
-        leave partial content; restoring it is the caller's job.
+        write and flush that ``create_private_bytes`` uses. On POSIX
+        only, an append-mode descriptor is refused before anything is written,
+        since its writes ignore the seek and the truncate would then cut them
+        off; Windows has no such check. On POSIX the write may clear the
+        set-user-ID and set-group-ID bits; they are not restored. A failure
+        can leave partial content; restoring it is the caller's job.
         """
         if os.name != "nt":
             import fcntl
@@ -1403,6 +1425,14 @@ class FileHelper:
         """Anchor the resolved hierarchy before opening a non-truncating leaf."""
         with ExitStack() as stack:
             if os.name == "nt":
+                if not create:
+                    if destination == self._canonical_root:
+                        raise UnsupportedPathError(f"Expected a regular file: {destination}")
+                    parent = self._windows_parent(stack, destination.parent)
+                    yield stack.enter_context(
+                        _windows_overwrite_fd(Path(destination.name), create=False, parent=parent)
+                    )
+                    return
                 parts = destination.relative_to(self._canonical_root).parts
                 current = self._canonical_root
                 stack.enter_context(_windows_handle(current, directory=True))

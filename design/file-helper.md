@@ -254,21 +254,32 @@ descriptor-relative or change their documented concurrency limitations.
 - `read_bytes(path)` / `read_text(path, encoding="utf-8")` read regular files.
 - `stat(path)` returns the metadata of an existing entry after the normal policy
   walk: allowed contained links, including a leaf link, are resolved, and the
-  resolved entry itself is not followed. The entry is queried relative to the
-  anchored parent hierarchy, so a parent swapped after resolution cannot
-  redirect it. The root itself is queried without following a link, so a root
-  replaced by a link after construction is not followed. Missing entries raise
-  `FileNotFoundError`. It is a
+  resolved entry itself is not followed. On both POSIX and Windows the entry is
+  queried relative to its parent directory once that directory is opened through
+  the anchored hierarchy (`dir_fd` on POSIX; native parent-relative handle
+  open on Windows without following a leaf link, rejecting non-symlink reparse
+  points), so a parent swapped or given an attribute-only reparse update after
+  opening cannot redirect the query. The root itself is queried without
+  following a link, so a root replaced by a link after construction is not
+  followed. Missing entries raise `FileNotFoundError`. It is a
   point-in-time query, not an anchor: callers that act on the result must
   re-check identity on the descriptor they act through.
 - `access(path, mode)` answers `os.access` for an existing entry found and
   anchored as `stat` finds it; the policy walk refuses or resolves a leaf link.
   POSIX checks relative to the anchored parent descriptor with a plain
   `faccessat` (no `AT_SYMLINK_NOFOLLOW`, which libc emulates from mode bits
-  where `faccessat2` is missing); Windows pins the parent hierarchy first. It
-  uses the real user and group ids, so it also reports a read-only filesystem
-  or a file owned by someone else, which mode bits miss. It is advisory, like
-  `stat`.
+  where `faccessat2` is missing); Windows pins the parent hierarchy first. The
+  root is checked against the one established on construction: on POSIX by
+  path, after a no-follow `lstat` shows it is still that directory, and on
+  Windows through a non-reparse handle. A missing root raises and a root
+  replaced by a link or another directory is refused. The POSIX root check is
+  not atomic, since querying `.` under a descriptor would also need search
+  permission: a root swapped for a link after the check can be answered for its
+  target. On POSIX it uses the real user and group ids, so it also reports a
+  read-only filesystem or a file owned by someone else, which mode bits miss.
+  On Windows, `os.access` checks only existence and the read-only attribute,
+  not the DACL, so `W_OK` can be granted where the DACL denies writing. It is
+  advisory, like `stat`.
 - `canonical_root` is the root with OS and link aliases resolved, fixed on
   construction; it is the base that resolved operation paths share.
 - `create_bytes(path, content, mode=0o644)` / `create_text(...)` exclusively
@@ -316,8 +327,8 @@ descriptor-relative or change their documented concurrency limitations.
   inherited ACL. It refuses a stream-qualified leaf (`file:stream`), since a
   named NTFS stream shares its base file's security descriptor, and, before any
   content is written, a volume without `FILE_PERSISTENT_ACLS` (FAT, exFAT),
-  which would drop the descriptor. A failure after creation removes only the
-  file this call created: POSIX unlinks the name only while it still has the
+  which would drop the descriptor. A failure after creation removes the file
+  this call created, best effort: POSIX unlinks the name only while it still has the
   created file's identity, checked immediately before the unlink rather than
   atomically with it (an identity never read leaves the name in place), with
   the created inode held open until the check is done so its number cannot be
@@ -461,10 +472,16 @@ descriptor-relative or change their documented concurrency limitations.
   the attributes of an existing file.
 - `open_rewrite(path)` is a context manager yielding a blocking, binary,
   writable descriptor on an existing regular file at offset 0, for in-place byte
-  rewrites that must keep the file's identity, owner, mode, ACL and hard links.
-  It uses `overwrite_text`'s anchored, non-truncating open, but never creates:
-  POSIX omits `O_CREAT` and Windows does not fall back to creation, so a leaf
-  removed after resolution raises `FileNotFoundError`. The opened file type is
+  rewrites that must keep the file's identity, owner, permission bits, ACL and
+  hard links. POSIX may clear the set-user-ID and set-group-ID bits when the
+  caller writes or truncates through it, as for any unprivileged write; the
+  helper keeps that OS behaviour and does not restore them. It anchors the
+  resolved parent hierarchy and opens the non-truncating leaf relative to its
+  parent on both POSIX (`dir_fd`) and Windows (`NtCreateFile` relative to the
+  pinned `FILE_TRAVERSE` / `FILE_READ_ATTRIBUTES` parent handle with
+  `OBJ_DONT_REPARSE`), and never creates: POSIX omits `O_CREAT` and Windows uses
+  `FILE_OPEN` without creation fallback, so a leaf removed after resolution
+  raises `FileNotFoundError`. The opened file type is
   checked with `fstat` before the descriptor is yielded. The helper closes the
   descriptor on exit, so callers must not close it; wrap it with
   `closefd=False`. Writing, truncating, flushing and any rollback belong to the
@@ -497,15 +514,19 @@ descriptor-relative or change their documented concurrency limitations.
   root's path still names that directory, so a root renamed and replaced since
   construction is refused.
   Callers that hold a descriptor should prefer `os.fchmod`.
-- `rewrite_descriptor(fd, content)` (static) replaces the whole content of a
-  descriptor returned by `open_rewrite`: it seeks to offset 0, writes every
-  byte (retrying short writes), truncates to the new length after writing, then
-  `fsync`s, adding `F_FULLFSYNC` on macOS where the filesystem supports it. An
-  append-mode descriptor is refused (`EINVAL`) before anything is written,
-  since its writes ignore the seek and the truncate would cut them off. It
-  shares that write loop and flush policy with `create_private_bytes`, so a
-  caller's in-place rewrite and its private backup have the same durability.
-  A failure can leave partial content; restoring it is the caller's job.
+- `rewrite_descriptor(fd, content)` (static) replaces the whole content of an
+  open descriptor. It is intended only for descriptors returned by
+  `open_rewrite`, and does not check where a descriptor came from. It seeks to
+  offset 0, writes every byte (retrying short writes), truncates to the new
+  length after writing, then `fsync`s, adding `F_FULLFSYNC` on macOS where the
+  filesystem supports it. On POSIX only, an append-mode descriptor is refused
+  (`EINVAL`) before anything is written, since its writes ignore the seek and
+  the truncate would cut them off. Windows has no such check. Like any write,
+  it may clear the set-user-ID and set-group-ID bits on POSIX, and they are not
+  restored. It shares that write loop and flush policy with
+  `create_private_bytes`, so a caller's in-place rewrite and its private backup
+  have the same durability. A failure can leave partial content; restoring it
+  is the caller's job.
 - `delete(path, recursive=False)` unlinks files/links or removes directories.
   Nonrecursive directory deletion requires an empty directory. The established
   root cannot be deleted. Recursive enumeration and each removal use anchored
@@ -641,11 +662,14 @@ its replacement: creation stays with the opened directory, even if it is
 renamed out of the root. This is not a guarantee of stable namespace membership
 under concurrent renames, nor does parent anchoring make every leaf preflight
 atomic with the subsequent open.
-On Windows, exclusive creation (including `create_private_bytes`), text
-overwrite and `open_rewrite` still open their leaf by pathname after pinning the
-parent hierarchy, and `stat`, `utime` and `chmod` reach their leaf the same way. Attribute-only reparse updates
-can redirect those opens; they do not have the read path's parent-relative
-handle protection.
+On Windows, exclusive creation (including `create_private_bytes`) and text
+overwrite still open their leaf by pathname after pinning the parent
+hierarchy, and `access`, `utime` and `chmod` reach their leaf the same way.
+Attribute-only reparse updates can redirect those opens and queries; they do
+not have the read path's parent-relative handle protection. `stat` and
+`open_rewrite` open each parent and their leaf relative to the pinned parent
+handle, matching the read path's protection against parent swaps and
+attribute-only reparse updates.
 The helper does not constrain subprocesses or third-party code.
 
 Shared infrastructure content writes always use deny mode. The caller retains

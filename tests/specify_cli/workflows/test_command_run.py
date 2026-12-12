@@ -88,8 +88,12 @@ def test_init_step_powershell_notice(
     assert result.stderr.count("PowerShell Support Notice") == int(notice_expected)
     if notice_expected:
         notice = " ".join(result.stderr.replace("│", " ").replace("|", " ").split())
-        assert "Windows PowerShell 5.1 support will be deprecated in the next point release" in notice
-        assert "PowerShell 5.1 remains supported for now" in notice
+        assert "Windows PowerShell 5.1 remains supported but is deprecated" in notice
+        assert (
+            "Starting with the next minor release, PowerShell 7 or later will be "
+            "required to run Spec Kit's PowerShell scripts"
+            in notice
+        )
 
 
 class TestWorkflowStartupArtifacts:

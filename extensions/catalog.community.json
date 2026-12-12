@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-04T00:00:00Z",
+  "updated_at": "2026-12-11T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/extensions/catalog.community.json",
   "extensions": {
     "ado": {
@@ -281,6 +281,53 @@
       "stars": 0,
       "created_at": "2026-03-31T00:00:00Z",
       "updated_at": "2026-03-31T00:00:00Z"
+    },
+    "agent-bdd": {
+      "name": "Agent BDD",
+      "id": "agent-bdd",
+      "description": "Turn Spec Kit specs into Gherkin acceptance tests for AI agents: draft feature files, bind them to pytest-agent-bdd steps on outputs, tool calls and judges, and check FR coverage.",
+      "author": "Bernard Paques",
+      "version": "26.12.7",
+      "download_url": "https://github.com/bernard357/pytest-agent-bdd/releases/download/agent-bdd-v26.12.7/agent-bdd-26.12.7.zip",
+      "sha256": "b7e63f800fcfb7a957dbcf85dcd0a8da4d7fbfad2bfd6dccc76988676686046a",
+      "repository": "https://github.com/bernard357/pytest-agent-bdd",
+      "homepage": "https://bernard357.github.io/pytest-agent-bdd/",
+      "documentation": "https://bernard357.github.io/pytest-agent-bdd/spec-kit-guide",
+      "changelog": "https://github.com/bernard357/pytest-agent-bdd/blob/v261207/CHANGES.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.0.0",
+        "tools": [
+          {
+            "name": "python",
+            "version": ">=3.10",
+            "required": true
+          },
+          {
+            "name": "pytest-agent-bdd",
+            "version": ">=261205",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 3,
+        "hooks": 1
+      },
+      "tags": [
+        "ai-agents",
+        "bdd",
+        "gherkin",
+        "acceptance-testing",
+        "testing"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-07T00:00:00Z",
+      "updated_at": "2026-12-07T00:00:00Z"
     },
     "agent-governance": {
       "name": "Agent Governance",
@@ -1409,13 +1456,13 @@
       "id": "checkwright",
       "description": "Deterministic gates over your specs and code: broken links, dangling citations, unclosed fences, missing scripts and ticked tasks naming absent files fail CI; a pre-commit hook catches them early.",
       "author": "Checkwright",
-      "version": "0.67.0",
-      "download_url": "https://github.com/checkwright/checkwright/releases/download/v0.67.0/checkwright-companion-0.67.0.zip",
-      "sha256": "fb8bda605cfdb2f5ff9937b0023af74ea80c64b823261fb303c094bb9aade68f",
+      "version": "0.80.0",
+      "download_url": "https://github.com/checkwright/checkwright/releases/download/v0.80.0/checkwright-companion-0.80.0.zip",
+      "sha256": "4a87d916ca9205cabd8ffd32e2bcea3a855735179eae937a2ad225939d618959",
       "repository": "https://github.com/checkwright/checkwright",
       "homepage": "https://checkwright.dev",
       "documentation": "https://checkwright.dev/speckit.html",
-      "changelog": "https://github.com/checkwright/checkwright/releases/tag/v0.67.0",
+      "changelog": "https://github.com/checkwright/checkwright/releases/tag/v0.80.0",
       "license": "Apache-2.0",
       "category": "process",
       "effect": "read-write",
@@ -1441,7 +1488,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-12-04T00:00:00Z",
-      "updated_at": "2026-12-04T00:00:00Z"
+      "updated_at": "2026-12-11T00:00:00Z"
     },
     "charter": {
       "name": "Charter",
@@ -2137,9 +2184,9 @@
       "id": "docguard",
       "description": "Documentation integrity for AI-assisted repositories: lifecycle registry, drift validation, traceability, safe archival, SARIF/JUnit, MCP, GitHub Actions, and Spec Kit hooks.",
       "author": "raccioly",
-      "version": "0.51.0",
-      "download_url": "https://github.com/raccioly/docguard/releases/download/v0.51.0/spec-kit-docguard-v0.51.0.zip",
-      "sha256": "9895c77d713f875247a936292e581862b4536014e9b137e2346ba7b7e48508f0",
+      "version": "0.52.0",
+      "download_url": "https://github.com/raccioly/docguard/releases/download/v0.52.0/spec-kit-docguard-v0.52.0.zip",
+      "sha256": "11382481227871f069bdc4e6426c0ceb46d14d2b534eb6b23d8f012636a2b5a6",
       "repository": "https://github.com/raccioly/docguard",
       "homepage": "https://www.npmjs.com/package/docguard-cli",
       "documentation": "https://github.com/raccioly/docguard/blob/main/extensions/spec-kit-docguard/README.md",
@@ -2180,7 +2227,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-03-13T00:00:00Z",
-      "updated_at": "2026-12-02T00:00:00Z"
+      "updated_at": "2026-12-09T00:00:00Z"
     },
     "doctor": {
       "name": "Project Health Check",
@@ -2496,6 +2543,40 @@
       "created_at": "2026-10-09T00:00:00Z",
       "updated_at": "2026-10-09T00:00:00Z"
     },
+    "epic-framework": {
+      "name": "EPIC Framework Spec Quality",
+      "id": "epic-framework",
+      "description": "Check Spec Kit artifacts against the EPIC framework, report violations, and optionally revise spec.md to address them",
+      "author": "VCU SE Center",
+      "version": "1.1.1",
+      "download_url": "https://github.com/vcu-swim-lab/speckit-epic/archive/refs/tags/v1.1.1.zip",
+      "sha256": "af77e17513f1ed5e41e3b0bf94a78a4b78bac466f3f87656a226f655327e8ee8",
+      "repository": "https://github.com/vcu-swim-lab/speckit-epic",
+      "homepage": "https://epicframework.netlify.app/",
+      "documentation": "https://github.com/vcu-swim-lab/speckit-epic/blob/v1.1.1/README.md",
+      "changelog": "https://github.com/vcu-swim-lab/speckit-epic/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.4.0"
+      },
+      "provides": {
+        "commands": 1,
+        "hooks": 0
+      },
+      "tags": [
+        "epic",
+        "quality",
+        "review",
+        "spec"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-09T00:00:00Z",
+      "updated_at": "2026-12-09T00:00:00Z"
+    },
     "evaluator": {
       "name": "Evaluator Contract",
       "id": "evaluator",
@@ -2764,6 +2845,52 @@
       "created_at": "2026-03-06T00:00:00Z",
       "updated_at": "2026-03-31T00:00:00Z"
     },
+    "flow-forward": {
+      "name": "Spec Flow-Forward",
+      "id": "flow-forward",
+      "description": "Opt-in flow-forward traceability and immutability checks: verify cross-feature requirement links and lock delivered feature directories without altering core delivery.",
+      "author": "Jihoon Lee",
+      "version": "0.1.0",
+      "download_url": "https://github.com/solve-for-x-labs/spec-kit-flow-forward/archive/refs/tags/v0.1.0.zip",
+      "sha256": "0ca3f589aebe5fde89c0d73ff88495a3a890762cccdf1b1b70b1692ad9543921",
+      "repository": "https://github.com/solve-for-x-labs/spec-kit-flow-forward",
+      "homepage": "https://github.com/solve-for-x-labs/spec-kit-flow-forward",
+      "documentation": "https://github.com/solve-for-x-labs/spec-kit-flow-forward#readme",
+      "changelog": "https://github.com/solve-for-x-labs/spec-kit-flow-forward/blob/v0.1.0/CHANGELOG.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.3.0,<2.0.0",
+        "tools": [
+          {
+            "name": "python3",
+            "version": ">=3.9",
+            "required": true
+          },
+          {
+            "name": "git",
+            "required": false
+          }
+        ]
+      },
+      "provides": {
+        "commands": 2,
+        "hooks": 2
+      },
+      "tags": [
+        "flow-forward",
+        "traceability",
+        "persistence",
+        "immutability",
+        "ci"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-07T00:00:00Z",
+      "updated_at": "2026-12-07T00:00:00Z"
+    },
     "fx-to-dotnet": {
       "name": ".NET Framework to Modern .NET Migration",
       "id": "fx-to-dotnet",
@@ -2809,9 +2936,9 @@
       "id": "gates",
       "description": "Deterministic quality enforcement for Spec Kit projects at three boundaries: the agent boundary (Claude Code PreToolUse/PostToolUse/Stop hooks), the git boundary (pre-commit / pre-merge-commit / commit-msg), and the CI boundary (projected GitHub Actions / GitLab CI / Jenkins pipelines). One policy file, one verify entrypoint; CI runs the whole policy, and an earlier boundary skips only what the policy declares, by name.",
       "author": "schwichtgit",
-      "version": "0.6.1",
-      "download_url": "https://github.com/schwichtgit/spec-gates/releases/download/v0.6.1/gates-0.6.1.zip",
-      "sha256": "3b572d73e17a4879392cc104b56f77d7ff8d4facbf69a8d4287a27e60824fe35",
+      "version": "0.7.1",
+      "download_url": "https://github.com/schwichtgit/spec-gates/releases/download/v0.7.1/gates-0.7.1.zip",
+      "sha256": "7bc8d7576312c59eacdfcd70ce99f1f8435e523c57c3d73d70ca15d123d29b87",
       "repository": "https://github.com/schwichtgit/spec-gates",
       "homepage": "https://github.com/schwichtgit/spec-gates",
       "documentation": "https://github.com/schwichtgit/spec-gates/blob/main/docs/how-it-works.md",
@@ -2863,7 +2990,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-07-09T00:00:00Z",
-      "updated_at": "2026-11-07T00:00:00Z"
+      "updated_at": "2026-12-09T00:00:00Z"
     },
     "gh-address-cr": {
       "name": "gh-address-cr",
@@ -3753,6 +3880,45 @@
       "created_at": "2026-10-27T00:00:00Z",
       "updated_at": "2026-10-27T00:00:00Z"
     },
+    "kodrudder": {
+      "name": "Kodrudder",
+      "id": "kodrudder",
+      "description": "Pull a reviewed Kodrudder spec into Spec Kit, get the next task with its criteria, and check the code against the spec.",
+      "author": "SMARTENA",
+      "version": "0.1.0",
+      "download_url": "https://github.com/Youbena/kodrudder-spec-kit/archive/refs/tags/v0.1.0.zip",
+      "sha256": "8f1c8ba5852f5f6b6e60884fd3c1d8fcb47e248cf48a881cd5cbc4279968d536",
+      "repository": "https://github.com/Youbena/kodrudder-spec-kit",
+      "homepage": "https://kodrudder.com",
+      "documentation": "https://github.com/Youbena/kodrudder-spec-kit#readme",
+      "changelog": "https://github.com/Youbena/kodrudder-spec-kit/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "requires": {
+        "speckit_version": ">=0.1.0",
+        "tools": [
+          {
+            "name": "node",
+            "version": ">=20",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 3,
+        "hooks": 1
+      },
+      "tags": [
+        "spec",
+        "verification",
+        "tasks",
+        "drift"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-07T00:00:00Z",
+      "updated_at": "2026-12-07T00:00:00Z"
+    },
     "learn": {
       "name": "Learning Extension",
       "id": "learn",
@@ -4484,42 +4650,6 @@
       "created_at": "2026-05-04T02:51:52Z",
       "updated_at": "2026-06-18T00:00:00Z"
     },
-    "multi-repo": {
-      "name": "Multi-Repo Workspace Orchestration",
-      "id": "multi-repo",
-      "description": "Orchestrate spec-driven implementation across a workspace: a central specs repository dispatches implementation to member repositories",
-      "author": "Joao Victor",
-      "version": "0.7.1",
-      "download_url": "https://github.com/joaopaschuino/speckit-multirepo/archive/refs/tags/v0.7.1.zip",
-      "sha256": "d2206a8285491886f9b548cfca4db5b752d19667239d7d403d7b7ecc075271b9",
-      "repository": "https://github.com/joaopaschuino/speckit-multirepo",
-      "homepage": "https://github.com/joaopaschuino/speckit-multirepo",
-      "documentation": "https://github.com/joaopaschuino/speckit-multirepo/blob/main/README.md",
-      "changelog": "https://github.com/joaopaschuino/speckit-multirepo/blob/main/CHANGELOG.md",
-      "license": "MIT",
-      "category": "process",
-      "effect": "read-write",
-      "requires": {
-        "speckit_version": ">=1.1.0"
-      },
-      "provides": {
-        "commands": 5,
-        "hooks": 1
-      },
-      "tags": [
-        "multi-repo",
-        "orchestration",
-        "workspace",
-        "specs",
-        "spec-driven-development",
-        "dependency-graph"
-      ],
-      "verified": false,
-      "downloads": 0,
-      "stars": 0,
-      "created_at": "2026-11-16T00:00:00Z",
-      "updated_at": "2026-11-16T00:00:00Z"
-    },
     "multi-repo-sync": {
       "name": "Multi-Repo Branch Sync",
       "id": "multi-repo-sync",
@@ -4594,6 +4724,42 @@
       "stars": 0,
       "created_at": "2026-06-01T00:00:00Z",
       "updated_at": "2026-06-01T00:00:00Z"
+    },
+    "multirepo": {
+      "name": "Multirepo Workspace Orchestration",
+      "id": "multirepo",
+      "description": "Orchestrate spec-driven implementation across a workspace: a central specs repository dispatches implementation to member repositories",
+      "author": "Joao Victor",
+      "version": "1.0.0",
+      "download_url": "https://github.com/joaopaschuino/speckit-multirepo/archive/refs/tags/v1.0.0.zip",
+      "sha256": "aaf600a909ab7ff89675d33b24b9e2ba8106b82feddbde37d3a063e25cd2615c",
+      "repository": "https://github.com/joaopaschuino/speckit-multirepo",
+      "homepage": "https://github.com/joaopaschuino/speckit-multirepo",
+      "documentation": "https://github.com/joaopaschuino/speckit-multirepo/blob/main/README.md",
+      "changelog": "https://github.com/joaopaschuino/speckit-multirepo/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.1.0"
+      },
+      "provides": {
+        "commands": 7,
+        "hooks": 1
+      },
+      "tags": [
+        "multirepo",
+        "orchestration",
+        "workspace",
+        "specs",
+        "spec-driven-development",
+        "dependency-graph"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-11-30T00:00:00Z",
+      "updated_at": "2026-11-30T00:00:00Z"
     },
     "okf": {
       "name": "OKF Knowledge Bundle Generator",
@@ -6482,13 +6648,13 @@
       "id": "spec-status",
       "description": "Agent skills that turn spec status output into next actions: review a roadmap (with pm, developer, qa and architect views), explain findings, reconcile recorded statuses with tasks and evidence, unblock dependencies, check readiness before marking work verified, and reconcile GitHub issues with the roadmap. Proposes changes; applies them only through Spec Kit commands after the user approves each one.",
       "author": "tosin2013",
-      "version": "0.6.0",
-      "download_url": "https://github.com/tosin2013/spec-status/releases/download/v0.6.0/spec-status-extension_0.6.0.zip",
-      "sha256": "2f8fc9296df745e5e14b1c6e5e0aa91c24083fadb03d5fc7a232c4a140467629",
+      "version": "0.6.1",
+      "download_url": "https://github.com/tosin2013/spec-status/releases/download/v0.6.1/spec-status-extension_0.6.1.zip",
+      "sha256": "df73bd09bf2f82f98ce2124c9d596a60893954d58cf25e3f2d1502e7cf6f3978",
       "repository": "https://github.com/tosin2013/spec-status",
       "homepage": "https://github.com/tosin2013/spec-status/tree/main/extensions/spec-status",
       "documentation": "https://github.com/tosin2013/spec-status/blob/main/extensions/spec-status/README.md",
-      "changelog": "https://github.com/tosin2013/spec-status/releases/tag/v0.6.0",
+      "changelog": "https://github.com/tosin2013/spec-status/releases/tag/v0.6.1",
       "license": "Apache-2.0",
       "category": "visibility",
       "effect": "read-write",
@@ -6518,7 +6684,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-11-12T00:00:00Z",
-      "updated_at": "2026-12-03T00:00:00Z"
+      "updated_at": "2026-12-07T00:00:00Z"
     },
     "speckit-inventory": {
       "name": "Spec Inventory",
