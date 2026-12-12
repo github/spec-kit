@@ -597,6 +597,16 @@ class FileHelper:
         """Root used for absolute paths passed to destination validators."""
         return self._canonical_root
 
+    def file_identity(self, path: Path) -> tuple[int, int] | None:
+        """Identify an existing regular file without following the leaf link."""
+        try:
+            entry = self.change_destination(path, removal=True).lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(entry.st_mode) or not entry.st_ino:
+            return None
+        return entry.st_dev, entry.st_ino
+
     def change_destination(self, path: Path, *, removal: bool = False) -> Path:
         """Check a pending mutation, preserving the lexical leaf for unlink."""
         if removal:

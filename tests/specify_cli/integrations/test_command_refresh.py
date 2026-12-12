@@ -200,6 +200,22 @@ class TestIntegrationRefresh:
         assert registry.read_bytes() == before
         assert IntegrationManifest.load("codex", project).files[rel] == original_hash
 
+    def test_refresh_protects_file_identity_after_rename(self, tmp_path):
+        from specify_cli.file_helper import FileHelper
+        from specify_cli.integrations._file_changes import write_text
+        from specify_cli.integrations._refresh import protect_edits, refresh_files, track_refresh
+
+        project = tmp_path.resolve()
+        edited = project / "edited.md"
+        edited.write_bytes(b"local edits")
+        with track_refresh() as result, FileHelper(project) as files, refresh_files(files):
+            protect_edits(project, {"edited.md"})
+            renamed = edited.rename(project / "renamed.md")
+            with pytest.raises(OSError, match="Preserving local edits"):
+                write_text(renamed, "replacement")
+            assert result.failed
+            assert renamed.read_bytes() == b"local edits"
+
     def test_refresh_registers_presets_and_resyncs_manifest_preserving_edits(
         self, tmp_path: Path, tasks_preset_src: Path
     ) -> None:

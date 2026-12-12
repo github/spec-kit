@@ -13,6 +13,7 @@ class RefreshResult:
     failed: bool = False
     files: FileHelper | None = None
     protected: set[Path] = field(default_factory=set)
+    protected_ids: set[tuple[int, int]] = field(default_factory=set)
 
 
 _current: ContextVar[RefreshResult | None] = ContextVar("integration_refresh", default=None)
@@ -40,8 +41,20 @@ def registration_failed() -> None:
 
 def protect_edits(root: Path, paths: set[str]) -> None:
     result = _current.get()
-    if result is not None:
-        result.protected.update(root / path for path in paths)
+    if result is None:
+        return
+    for path in paths:
+        target = root / path
+        result.protected.add(target)
+        if result.files is not None:
+            try:
+                identity = result.files.file_identity(target)
+            except (OSError, ValueError):
+                # The manifest snapshot already warned about unsafe paths.
+                # Keep their lexical protection without traversing them.
+                continue
+            if identity is not None:
+                result.protected_ids.add(identity)
 
 
 @contextmanager
@@ -88,6 +101,11 @@ def check_refresh_destination(path: Path, *, removal: bool = False) -> None:
 
 def _validate_destination(result: RefreshResult, root: Path, relative: Path, destination: Path) -> None:
     _check_protected(result, destination)
+    if result.protected_ids and result.files is not None:
+        identity = result.files.file_identity(destination)
+        if identity in result.protected_ids:
+            result.failed = True
+            raise OSError(f"Preserving local edits in {destination}")
     if destination == root / relative:
         return
 
