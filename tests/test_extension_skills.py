@@ -4485,3 +4485,15 @@ def test_remove_supplemental_skill_resources(project_dir, temp_dir):
     (skill / "references/r.md").write_text("modified")
     assert manager.remove("test-ext")
     assert not skill.exists()
+
+
+def test_per_agent_cleanup_preserves_user_replaced_native_skill(project_dir, temp_dir):
+    _create_init_options(project_dir, ai="claude", ai_skills=False)
+    skills = _create_skills_dir(project_dir)
+    manager = ExtensionManager(project_dir)
+    manager.install_from_directory(_create_extension_dir(temp_dir), "0.1.0")
+    replaced = skills / "speckit-test-ext-hello/SKILL.md"
+    replaced.write_text("Custom skill")
+    manager.unregister_agent_artifacts("claude")
+    assert replaced.read_text() == "Custom skill"
+    assert not (skills / "speckit-test-ext-world/SKILL.md").exists()

@@ -3967,7 +3967,7 @@ class ExtensionManager:
                     )
                 if command_names:
                     registrar.unregister_commands(
-                        {agent_name: command_names}, self.project_root
+                        {agent_name: command_names}, self.project_root, extension_id=ext_id,
                     )
 
                 new_registered = copy.deepcopy(registered_commands)
@@ -4440,7 +4440,7 @@ class ExtensionManager:
                                         extension_id=ext_id,
                                     )
                                 registrar.unregister_commands(
-                                    {agent_name: fully_replaced}, self.project_root
+                                    {agent_name: fully_replaced}, self.project_root, extension_id=ext_id,
                                 )
                                 registered_commands = metadata.get(
                                     "registered_commands", {}
