@@ -3,6 +3,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 import errno
+import functools
 import os
 import secrets
 import stat
@@ -60,6 +61,26 @@ def _open_windows_child(
     """Open one component relative to an already validated directory handle."""
     if PureWindowsPath(name).parts != (name,) or PureWindowsPath(name).anchor or name == ".." or "\0" in name:
         raise ValueError(f"Expected a single relative Windows path component: {name!r}")
+    return _nt_open_relative(
+        parent, name, directory=directory, access=access, sharing=sharing,
+        allow_reparse=allow_reparse,
+    )
+
+
+def _windows_reopen(handle: int, *, access: int, sharing: int) -> int:
+    """Open another handle on the object ``handle`` refers to, not on any name.
+
+    A relative open with an empty name reaches the object itself, so a rename
+    or replacement of its name cannot redirect it.
+    """
+    return _nt_open_relative(handle, "", directory=None, access=access, sharing=sharing)
+
+
+def _nt_open_relative(
+    parent: int, name: str, *, directory: bool | None, access: int,
+    sharing: int, allow_reparse: bool = False,
+) -> int:
+    """``NtCreateFile`` open of ``name`` relative to ``parent``; callers validate ``name``."""
     encoded_length = len(name.encode("utf-16-le", errors="surrogatepass"))
     if encoded_length > 65532:
         raise OSError(errno.ENAMETOOLONG, "Windows path component is too long", name)
@@ -440,6 +461,100 @@ def _windows_stat(handle: int) -> os.stat_result:
         os.close(fd)
 
 
+# macOS ``acl_perm_t`` bits (sys/acl.h). An allow entry with any of these lets its
+# grantee move an existing entry out of a directory, or move the directory
+# itself, or rewrite its ACL or owner to grant itself those rights. Adding
+# entries alone cannot replace one already there, so ``add_file`` and
+# ``add_subdirectory`` are not counted.
+_DARWIN_ACL_DELETE = 1 << 4
+_DARWIN_ACL_DELETE_CHILD = 1 << 6
+_DARWIN_ACL_WRITE_SECURITY = 1 << 12
+_DARWIN_ACL_CHANGE_OWNER = 1 << 13
+_DARWIN_ACL_REPLACEMENT_RIGHTS = (
+    _DARWIN_ACL_DELETE | _DARWIN_ACL_DELETE_CHILD
+    | _DARWIN_ACL_WRITE_SECURITY | _DARWIN_ACL_CHANGE_OWNER
+)
+_DARWIN_ACL_ENTRY_ONLY_INHERIT = 1 << 8
+
+
+@functools.cache
+def _darwin_acl_library():
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.acl_get_fd_np.restype = ctypes.c_void_p
+    libc.acl_get_fd_np.argtypes = [ctypes.c_int, ctypes.c_int]
+    libc.acl_get_entry.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+    libc.acl_get_tag_type.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+    libc.acl_get_permset_mask_np.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint64)]
+    libc.acl_get_flagset_np.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    libc.acl_get_flag_np.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    libc.acl_free.argtypes = [ctypes.c_void_p]
+    return libc
+
+
+def _darwin_allow_entries(fd: int) -> list[tuple[int, bool]]:
+    """Each macOS extended ACL allow entry's permission mask, and whether it is only inherited.
+
+    Deny entries grant nothing, so they are left out. Whom an entry names is
+    not read: an allow entry is counted whoever it is for. An ``only_inherit``
+    entry grants nothing on the file itself, only on what is later created in it.
+    """
+    import ctypes
+
+    libc = _darwin_acl_library()
+
+    def fail():
+        code = ctypes.get_errno()
+        raise OSError(code, f"Could not read ACL entries: {os.strerror(code)}")
+
+    acl = libc.acl_get_fd_np(fd, 0x00000100)  # ACL_TYPE_EXTENDED
+    if not acl:
+        code = ctypes.get_errno()
+        # No ACL, or a filesystem that cannot hold one.
+        if code in (errno.ENOENT, errno.ENOTSUP, errno.EOPNOTSUPP):
+            return []
+        fail()
+    try:
+        entries: list[tuple[int, bool]] = []
+        entry = ctypes.c_void_p()
+        tag = ctypes.c_int()
+        mask = ctypes.c_uint64()
+        flags = ctypes.c_void_p()
+        which = 0  # ACL_FIRST_ENTRY, then ACL_NEXT_ENTRY
+        while libc.acl_get_entry(acl, which, ctypes.byref(entry)) == 0:
+            which = -1
+            if libc.acl_get_tag_type(entry, ctypes.byref(tag)) != 0:
+                fail()
+            if tag.value != 1:  # ACL_EXTENDED_ALLOW
+                continue
+            if libc.acl_get_permset_mask_np(entry, ctypes.byref(mask)) != 0:
+                fail()
+            if libc.acl_get_flagset_np(entry, ctypes.byref(flags)) != 0:
+                fail()
+            only_inherit = libc.acl_get_flag_np(flags, _DARWIN_ACL_ENTRY_ONLY_INHERIT)
+            if only_inherit < 0:
+                fail()
+            entries.append((mask.value, bool(only_inherit)))
+        return entries
+    finally:
+        libc.acl_free(acl)
+
+
+def _has_inherited_allow_entry(fd: int) -> bool:
+    """Whether a macOS file's ACL has an allow entry; deny entries grant nothing."""
+    return bool(_darwin_allow_entries(fd))
+
+
+def _has_replacement_allow_entry(fd: int) -> bool:
+    """Whether a macOS directory's ACL lets someone move or replace entries in it, or it."""
+    return any(
+        rights & _DARWIN_ACL_REPLACEMENT_RIGHTS
+        for rights, only_inherit in _darwin_allow_entries(fd)
+        if not only_inherit
+    )
+
+
 @contextmanager
 def windows_read_fd(handle: int) -> Iterator[int]:
     """Read the validated object through an independently owned duplicate."""
@@ -510,3 +625,496 @@ def _windows_creation_attributes() -> int:
                     os.close(fd)
                     os.unlink(probe)
     return 0x1 if readonly else 0
+
+
+_GENERIC_WRITE = 0x40000000
+_DELETE = 0x00010000
+_READ_CONTROL = 0x00020000
+_SE_FILE_OBJECT = 1
+_OWNER_SECURITY_INFORMATION = 0x1
+_DACL_SECURITY_INFORMATION = 0x4
+_SE_DACL_PROTECTED = 0x1000
+_ACCESS_ALLOWED_ACE_TYPE = 0
+_ACCESS_DENIED_ACE_TYPE = 1
+_OBJECT_INHERIT_ACE = 0x1
+_CONTAINER_INHERIT_ACE = 0x2
+_NO_PROPAGATE_INHERIT_ACE = 0x4
+_CREATE_NEW = 1
+_FILE_ATTRIBUTE_NORMAL = 0x80
+_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+_FILE_DISPOSITION_INFO = 4
+_TOKEN_QUERY = 0x8
+_TOKEN_USER = 1
+_ERROR_INSUFFICIENT_BUFFER = 122
+_SDDL_REVISION_1 = 1
+_FILE_PERSISTENT_ACLS = 0x8
+
+
+def _windows_create_private_fd(path: Path) -> int:
+    """Create ``path`` owned by, and only accessible to, the current user.
+
+    The owner and protected access-control list are set by the call that
+    creates the file, and nothing is shared until it closes, so the content is
+    never readable under an inherited list. A volume that does not persist
+    access-control lists would drop that list, so the empty file is removed and
+    the call refused. Returns a binary CRT descriptor.
+    """
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel, advapi, attributes_type = _windows_security_api()
+    descriptor = ctypes.c_void_p()
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        _windows_owner_only_sddl(), _SDDL_REVISION_1, ctypes.byref(descriptor), None,
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        attributes = attributes_type(ctypes.sizeof(attributes_type), descriptor, False)
+        # DELETE lets a later failure remove the file through its own handle.
+        handle = kernel.CreateFileW(
+            str(path), _GENERIC_WRITE | _DELETE, 0, ctypes.byref(attributes), _CREATE_NEW,
+            _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT, None,
+        )
+        if handle is None or handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.LocalFree(descriptor)
+    try:
+        _require_persistent_acls(kernel, handle, path)
+        return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
+    except BaseException as error:
+        # No descriptor reaches the caller, so remove the empty file here. With
+        # no sharing, nothing else could have opened, renamed or replaced it.
+        class FileDispositionInfo(ctypes.Structure):
+            _fields_ = [("DeleteFile", wintypes.BOOLEAN)]
+
+        try:
+            disposition = FileDispositionInfo(True)
+            if not kernel.SetFileInformationByHandle(
+                handle, _FILE_DISPOSITION_INFO, ctypes.byref(disposition),
+                ctypes.sizeof(disposition),
+            ):
+                raise ctypes.WinError(ctypes.get_last_error())
+        except Exception as cleanup_error:
+            error.add_note(f"Could not remove empty file {path}: {cleanup_error}")
+        finally:
+            kernel.CloseHandle(handle)
+        raise
+
+
+def _require_persistent_acls(kernel, handle: int, path: Path) -> None:
+    """Refuse a volume that drops security descriptors, such as FAT or exFAT."""
+    import ctypes
+    from ctypes import wintypes
+
+    flags = wintypes.DWORD()
+    if not kernel.GetVolumeInformationByHandleW(
+        handle, None, 0, None, None, ctypes.byref(flags), None, 0,
+    ):
+        error = ctypes.WinError(ctypes.get_last_error())
+        error.add_note(f"Could not check that the volume holding {path} keeps access-control lists")
+        raise error
+    if not flags.value & _FILE_PERSISTENT_ACLS:
+        raise PermissionError(
+            errno.EACCES,
+            f"Refusing to write {path}: its volume does not keep access-control lists",
+        )
+
+
+def _windows_owner_only_sddl() -> str:
+    """The security descriptor, as SDDL, private files are created with."""
+    sid = _windows_current_user_sid()
+    return f"O:{sid}D:P(A;;FA;;;{sid})"
+
+
+def _windows_private_directory_sddl() -> str:
+    """The security descriptor, as SDDL, private directories are created with.
+
+    Its one entry is inherited by every file and directory created inside, so
+    they are as private as the directory without being created specially.
+    """
+    sid = _windows_current_user_sid()
+    return f"O:{sid}D:P(A;OICI;FA;;;{sid})"
+
+
+def _windows_create_private_directory(
+    path: Path, *, hold: bool = False
+) -> tuple[int, _WindowsFileIdentity] | None:
+    """Create directory ``path`` owned by, and only accessible to, the current user.
+
+    One native call creates the directory, with its owner and protected,
+    inheritable access-control list, and returns its handle, relative to a
+    handle on the parent: nothing can be swapped in between creating and
+    checking it, so nothing is ever created inside under an inherited list. A
+    volume that does not persist access-control lists, or a directory that does
+    not come out with that owner and a list allowing no one else, is removed
+    through the handle and the call refused. An existing name raises
+    ``FileExistsError``.
+
+    With ``hold``, a handle that pins the directory is returned with the
+    directory's identity. The creating
+    handle, which has ``DELETE``, is closed and the directory reopened by name
+    with traverse and read rights only, its identity checked against the one
+    created. A handle reopened from the creating one, with read-attributes
+    access only and full sharing, stays open across that handoff so the
+    identity cannot be freed and reused by a replacement before the check. That handle withholds delete sharing, so until it is closed
+    nothing can rename or remove the directory, and paths inside it keep
+    reaching the checked directory; holding no ``DELETE`` itself, it does not
+    stop other opens that withhold delete sharing. Close it, then remove the
+    directory with ``_windows_remove_directory_if_same``. If reading the
+    identity or pinning fails, the new directory is removed if it is still the
+    one created, and the error notes any directory left behind.
+    """
+    import ctypes
+
+    kernel, advapi, _ = _windows_security_api()
+    descriptor = ctypes.c_void_p()
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        _windows_private_directory_sddl(), _SDDL_REVISION_1, ctypes.byref(descriptor), None,
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        with _windows_handle(path.parent, directory=True, pin=False) as parent:
+            created = _create_windows_directory(parent, path.name, descriptor.value)
+            try:
+                try:
+                    _require_persistent_acls(kernel, created, path)
+                    _require_windows_owner_only(created, path)
+                except BaseException as error:
+                    try:
+                        _windows_delete(created)
+                    except OSError as cleanup_error:
+                        error.add_note(f"Could not remove empty directory {path}: {cleanup_error}")
+                    raise
+                if not hold:
+                    return None
+                try:
+                    identity = _windows_file_id(created)
+                    # Held from before the creating handle closes until the pin
+                    # is open, so the directory's file ID cannot be freed and
+                    # reused by a replacement in between. It shares delete and
+                    # holds no DELETE, so it neither blocks the pin nor the
+                    # cleanup, and pins nothing itself.
+                    keeper = _windows_reopen(created, access=0x80, sharing=0x7)
+                except BaseException as error:
+                    try:
+                        _windows_delete(created)
+                    except OSError as cleanup_error:
+                        error.add_note(f"Could not remove empty directory {path}: {cleanup_error}")
+                    raise
+            finally:
+                kernel.CloseHandle(created)
+            try:
+                return _windows_pin_directory(parent, path, identity), identity
+            except BaseException as error:
+                try:
+                    _windows_remove_directory_if_same(path, identity)
+                except (OSError, ValueError) as cleanup_error:
+                    error.add_note(f"Left {path}: {cleanup_error}")
+                raise
+            finally:
+                kernel.CloseHandle(keeper)
+    finally:
+        kernel.LocalFree(descriptor)
+
+
+def _windows_pin_directory(parent: int, path: Path, identity: _WindowsFileIdentity) -> int:
+    """Reopen ``path.name`` under ``parent`` to pin it, refusing anything but ``identity``."""
+    # FILE_TRAVERSE takes part in sharing checks; sharing read and write but not
+    # delete stops anyone else renaming or removing the directory.
+    handle = _open_windows_child(
+        parent, path.name, directory=True, access=0x20 | 0x80 | _READ_CONTROL, sharing=0x3,
+    )
+    try:
+        if _windows_file_id(handle, kind=identity.kind) != identity:
+            from .file_helper import FileHelperError  # defined there, which imports this module
+
+            error = FileHelperError(f"Another process replaced the new directory {path}")
+            error.add_note(f"Left {path}: another process replaced the new directory")
+            raise error
+    except BaseException:
+        _windows_api().CloseHandle(handle)
+        raise
+    return handle
+
+
+def _windows_remove_directory_if_same(path: Path, identity: _WindowsFileIdentity) -> None:
+    """Remove empty directory ``path`` only if it is still the one with ``identity``."""
+    with _windows_handle(path.parent, directory=True, pin=False) as parent:
+        handle = _open_windows_child(
+            parent, path.name, directory=True, access=_DELETE | 0x80, sharing=0x7,
+        )
+        try:
+            if _windows_file_id(handle, kind=identity.kind) != identity:
+                from .file_helper import FileHelperError  # defined there, which imports this module
+
+                raise FileHelperError(f"Left {path}: another directory has taken its name")
+            _windows_delete(handle)
+        finally:
+            _windows_api().CloseHandle(handle)
+
+
+def _create_windows_directory(parent: int, name: str, descriptor: int) -> int:
+    """Create directory ``name`` under the ``parent`` handle with ``descriptor``; return its handle.
+
+    The handle has ``DELETE``, ``FILE_READ_ATTRIBUTES`` and ``READ_CONTROL``,
+    shares read and write but not delete, and refers to the directory this call
+    created. A link in ``name`` is not followed.
+    """
+    if PureWindowsPath(name).parts != (name,) or PureWindowsPath(name).anchor or name in (".", ".."):
+        raise ValueError(f"Expected a single relative Windows path component: {name!r}")
+    if "\0" in name:
+        raise ValueError(f"Expected a single relative Windows path component: {name!r}")
+    encoded_length = len(name.encode("utf-16-le", errors="surrogatepass"))
+    if encoded_length > 65532:
+        raise OSError(errno.ENAMETOOLONG, "Windows path component is too long", name)
+
+    import ctypes
+    from ctypes import wintypes
+    from . import _windows_abi as abi
+
+    native = ctypes.WinDLL("ntdll")
+    create = native.NtCreateFile
+    create.argtypes = [
+        ctypes.POINTER(wintypes.HANDLE), ctypes.c_uint32,
+        abi._ObjectAttributesPointer, abi._IoStatusBlockPointer,
+        wintypes.LPVOID, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, wintypes.LPVOID, ctypes.c_uint32,
+    ]
+    create.restype = ctypes.c_int32
+    dos_error = native.RtlNtStatusToDosError
+    dos_error.argtypes = [ctypes.c_int32]
+    dos_error.restype = ctypes.c_uint32
+    buffer = ctypes.create_unicode_buffer(name)
+    unicode_name = abi._UnicodeString(
+        encoded_length, encoded_length + 2, ctypes.cast(buffer, wintypes.LPWSTR)
+    )
+    # OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, with the new object's descriptor.
+    attributes = abi._ObjectAttributes(
+        ctypes.sizeof(abi._ObjectAttributes), parent, ctypes.pointer(unicode_name),
+        0x40 | 0x1000, descriptor, None,
+    )
+    handle = wintypes.HANDLE()
+    status = abi._IoStatusBlock()
+    result = create(
+        ctypes.byref(handle),
+        _DELETE | 0x80 | _READ_CONTROL | 0x100000,  # SYNCHRONIZE, for synchronous I/O.
+        ctypes.byref(attributes), ctypes.byref(status), None, 0,
+        0x3,  # FILE_SHARE_READ | FILE_SHARE_WRITE: no one may rename or delete it.
+        2,  # FILE_CREATE: fail if the name exists.
+        0x1 | 0x20 | 0x00200000,  # DIRECTORY_FILE, SYNCHRONOUS_IO_NONALERT, OPEN_REPARSE_POINT
+        None, 0,
+    )
+    if result < 0:
+        raise ctypes.WinError(dos_error(result))
+    if not handle.value:
+        raise OSError(errno.EBADF, "Native directory create returned no handle", name)
+    return handle.value
+
+
+def _require_windows_owner_only(handle: int, path: Path) -> None:
+    """Refuse an object not owned by the current user, or whose DACL lets anyone else in.
+
+    The DACL must be present and protected from inheritance, and every entry
+    that allows access must name the current user; deny entries are allowed.
+    One of the user's entries must be inherited by both files and directories
+    created inside, at every depth, or they would get the creator's default
+    DACL instead.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    kernel, advapi, _ = _windows_security_api()
+    owner = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    descriptor = ctypes.c_void_p()
+    result = advapi.GetSecurityInfo(
+        handle, _SE_FILE_OBJECT, _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
+        ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(descriptor),
+    )
+    if result:
+        raise ctypes.WinError(result)
+    try:
+        user = _windows_current_user_sid()
+        found = _windows_sid_string(advapi, kernel, owner.value)
+        if found != user:
+            raise PermissionError(
+                errno.EACCES, f"Refusing {path}: it is owned by {found}, not the caller",
+            )
+        control = wintypes.WORD()
+        revision = wintypes.DWORD()
+        if not advapi.GetSecurityDescriptorControl(
+            descriptor, ctypes.byref(control), ctypes.byref(revision),
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not dacl.value or not control.value & _SE_DACL_PROTECTED:
+            raise PermissionError(
+                errno.EACCES,
+                f"Refusing {path}: its access-control list is missing or not protected",
+            )
+        inherited = False
+        for kind, flags, sid_address in _windows_acl_entries(advapi, dacl.value):
+            if kind == _ACCESS_DENIED_ACE_TYPE:
+                continue
+            if kind != _ACCESS_ALLOWED_ACE_TYPE:
+                raise PermissionError(
+                    errno.EACCES, f"Refusing {path}: unexpected access-control entry type {kind}",
+                )
+            grantee = _windows_sid_string(advapi, kernel, sid_address)
+            if grantee != user:
+                raise PermissionError(
+                    errno.EACCES, f"Refusing {path}: its access-control list allows {grantee}",
+                )
+            both = _OBJECT_INHERIT_ACE | _CONTAINER_INHERIT_ACE
+            if flags & both == both and not flags & _NO_PROPAGATE_INHERIT_ACE:
+                inherited = True
+        if not inherited:
+            raise PermissionError(
+                errno.EACCES,
+                f"Refusing {path}: no entry for its owner is inherited by every file "
+                "and directory created inside",
+            )
+    finally:
+        kernel.LocalFree(descriptor)
+
+
+def _windows_acl_entries(advapi, acl: int) -> Iterator[tuple[int, int, int]]:
+    """Each entry's type, flags and SID address (valid for the standard entry types)."""
+    import ctypes
+
+    class AclHeader(ctypes.Structure):
+        _fields_ = [
+            ("revision", ctypes.c_ubyte), ("sbz1", ctypes.c_ubyte), ("size", ctypes.c_uint16),
+            ("count", ctypes.c_uint16), ("sbz2", ctypes.c_uint16),
+        ]
+
+    count = AclHeader.from_address(acl).count
+    for index in range(count):
+        entry = ctypes.c_void_p()
+        if not advapi.GetAce(acl, index, ctypes.byref(entry)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        kind = ctypes.c_ubyte.from_address(entry.value).value
+        flags = ctypes.c_ubyte.from_address(entry.value + 1).value
+        # ACE_HEADER (4 bytes) then ACCESS_MASK (4 bytes), then the SID.
+        yield kind, flags, entry.value + 8
+
+
+def _windows_sid_string(advapi, kernel, sid: int | None) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    if not sid:
+        return "no owner"
+    text = wintypes.LPWSTR()
+    if not advapi.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return text.value
+    finally:
+        kernel.LocalFree(text)
+
+
+@functools.lru_cache(maxsize=1)
+def _windows_current_user_sid() -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel, advapi, _ = _windows_security_api()
+    token = wintypes.HANDLE()
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = wintypes.DWORD()
+        if not advapi.GetTokenInformation(token, _TOKEN_USER, None, 0, ctypes.byref(size)):
+            code = ctypes.get_last_error()
+            if code != _ERROR_INSUFFICIENT_BUFFER:
+                raise ctypes.WinError(code)
+        buffer = ctypes.create_string_buffer(size.value)
+        if not advapi.GetTokenInformation(
+            token, _TOKEN_USER, buffer, size, ctypes.byref(size),
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # TOKEN_USER starts with SID_AND_ATTRIBUTES, whose first field is the SID.
+        sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
+        text = wintypes.LPWSTR()
+        if not advapi.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            value = text.value
+        finally:
+            kernel.LocalFree(ctypes.cast(text, ctypes.c_void_p))
+    finally:
+        kernel.CloseHandle(token)
+    if not value or not value.startswith("S-"):
+        raise OSError(errno.EINVAL, "Could not read the current user's security identifier")
+    return value
+
+
+@functools.lru_cache(maxsize=1)
+def _windows_security_api():
+    """kernel32 and advapi32 with private prototypes, and SECURITY_ATTRIBUTES."""
+    import ctypes
+    from ctypes import wintypes
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ("nLength", wintypes.DWORD),
+            ("lpSecurityDescriptor", ctypes.c_void_p),
+            ("bInheritHandle", wintypes.BOOL),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel.LocalFree.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.GetCurrentProcess.argtypes = []
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+        ctypes.POINTER(SecurityAttributes), wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(SecurityAttributes)]
+    kernel.CreateDirectoryW.restype = wintypes.BOOL
+    kernel.SetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
+    ]
+    kernel.SetFileInformationByHandle.restype = wintypes.BOOL
+    kernel.GetVolumeInformationByHandleW.argtypes = [
+        wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR,
+        wintypes.DWORD,
+    ]
+    kernel.GetVolumeInformationByHandleW.restype = wintypes.BOOL
+    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), wintypes.LPVOID,
+    ]
+    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
+    advapi.OpenProcessToken.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi.OpenProcessToken.restype = wintypes.BOOL
+    advapi.GetTokenInformation.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi.GetTokenInformation.restype = wintypes.BOOL
+    advapi.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    advapi.ConvertSidToStringSidW.restype = wintypes.BOOL
+    advapi.GetSecurityInfo.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi.GetSecurityInfo.restype = wintypes.DWORD
+    advapi.GetSecurityDescriptorControl.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(wintypes.WORD), ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi.GetSecurityDescriptorControl.restype = wintypes.BOOL
+    advapi.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    advapi.GetAce.restype = wintypes.BOOL
+    return kernel, advapi, SecurityAttributes

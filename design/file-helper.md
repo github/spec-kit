@@ -264,6 +264,24 @@ descriptor-relative or change their documented concurrency limitations.
   followed. Missing entries raise `FileNotFoundError`. It is a
   point-in-time query, not an anchor: callers that act on the result must
   re-check identity on the descriptor they act through.
+- `access(path, mode)` answers `os.access` for an existing entry found and
+  anchored as `stat` finds it; the policy walk refuses or resolves a leaf link.
+  POSIX checks relative to the anchored parent descriptor with a plain
+  `faccessat` (no `AT_SYMLINK_NOFOLLOW`, which libc emulates from mode bits
+  where `faccessat2` is missing); Windows pins the parent hierarchy first. The
+  root is checked against the one established on construction: on POSIX by
+  path, after a no-follow `lstat` shows it is still that directory, and on
+  Windows through a non-reparse handle. A missing root raises and a root
+  replaced by a link or another directory is refused. The POSIX root check is
+  not atomic, since querying `.` under a descriptor would also need search
+  permission: a root swapped for a link after the check can be answered for its
+  target. On POSIX it uses the real user and group ids, so it also reports a
+  read-only filesystem or a file owned by someone else, which mode bits miss.
+  On Windows, `os.access` checks only existence and the read-only attribute,
+  not the DACL, so `W_OK` can be granted where the DACL denies writing. It is
+  advisory, like `stat`.
+- `canonical_root` is the root with OS and link aliases resolved, fixed on
+  construction; it is the base that resolved operation paths share.
 - `create_bytes(path, content, mode=0o644)` / `create_text(...)` exclusively
   create files with existing parents. A no-follow `lstat` preflight rejects
   existing leaves, including dangling links, before opening the destination.
@@ -286,6 +304,126 @@ descriptor-relative or change their documented concurrency limitations.
   anchoring; they are not banned. Parents must already exist, and the supplied
   mode remains filtered by the process umask. Unsupported anchoring primitives
   fail explicitly rather than falling back to unanchored creation.
+- `create_private_bytes(path, content)` exclusively creates a file only the
+  current user can open, with existing parents, and flushes it before
+  returning. It shares `create_bytes`'s policy walk, no-follow `lstat`
+  preflight and anchored parent hierarchy. POSIX creates the leaf with `0o600`
+  relative to the anchored parent. Before any content is written, it refuses
+  (removing the still-empty file, with `PermissionError`) when the file came
+  out with group or other mode bits, which means the filesystem ignored the
+  mode; when it is owned by a uid other than the caller's effective uid, which
+  means the filesystem mapped ownership (some network and container mounts);
+  or, on macOS, with inherited ACL allow entries, which a directory-relative
+  create cannot withhold (inherited deny entries are accepted). Linux default ACLs are
+  bounded by the mask the mode sets. NFSv4-style inherited ACLs on other
+  systems are not inspected. It writes and `fsync`s through that one
+  descriptor, adding `F_FULLFSYNC` on macOS where the filesystem supports it,
+  then flushes the parent best effort through a readable descriptor opened
+  from the anchor (search-only and `O_PATH` anchors reject `fsync`); a
+  parent that cannot be flushed does not fail the call. Windows creates the leaf
+  with `CREATE_NEW`, no sharing, `FILE_FLAG_OPEN_REPARSE_POINT`, and a security
+  descriptor naming the current user as owner with a protected DACL granting
+  only that user full access, so the content is never readable under an
+  inherited ACL. It refuses a stream-qualified leaf (`file:stream`), since a
+  named NTFS stream shares its base file's security descriptor, and, before any
+  content is written, a volume without `FILE_PERSISTENT_ACLS` (FAT, exFAT),
+  which would drop the descriptor. A failure after creation removes the file
+  this call created, best effort: POSIX unlinks the name only while it still has the
+  created file's identity, checked immediately before the unlink rather than
+  atomically with it (an identity never read leaves the name in place), with
+  the created inode held open until the check is done so its number cannot be
+  reused by a replacement. A name that already holds another file is left, and
+  the note names it; a name found empty gets a note that the partial file may
+  have been moved rather than a removal failure. A failed close of that held
+  descriptor after a complete write raises, leaving the file and saying so in a
+  note. A replacement swapped in between the check and the unlink
+  is an accepted residual race, since POSIX has no unlink-if-identity primitive.
+  Windows marks the open handle for deletion. If that
+  removal or the close fails, the original exception is kept and carries a note
+  naming the file. A Windows close failure after a complete write leaves the
+  file and says so in the note.
+- `create_private_directory(path)` exclusively creates a directory only the
+  current user can open, with existing parents, through the same policy walk,
+  no-follow preflight and anchored parent as `create_private_bytes`. POSIX
+  creates it with `0o700` relative to the anchored parent and applies the same
+  refusals as `create_private_bytes` (group or other mode bits, another owner,
+  inherited macOS allow entries), removing the still-empty directory only while
+  it has the created identity. `mkdir` returns no handle on what it made, so a
+  directory someone renamed onto the name before the first check would pass
+  those checks. POSIX therefore first refuses, with `PermissionError` and
+  before creating anything, an anchored parent in which anyone other than the
+  caller or root could rename entries: one owned by another user, one writable
+  by group or others without the sticky bit, or, on macOS, one whose extended
+  ACL has an allow entry granting `delete`, `delete_child`, `writesecurity` or
+  `chown`, whomever it names. `writesecurity` and `chown` are counted
+  because they let the grantee grant itself the rest. Plain `delete` matters
+  on a temp path component (below), which the grantee could move away; on
+  the parent alone, refusing it is a deliberate over-refusal. `add_file` and `add_subdirectory` alone are not, since
+  adding entries cannot replace one already there, and neither is an
+  `only_inherit` entry, which grants nothing on the parent itself (what a new
+  directory inherits is checked on it). Only the parent is checked:
+  it is reached by descriptor from the established root, so renaming a
+  directory above it does not change what the creation, checks and cleanup
+  act on. A parent created under umask `002` (mode `0775`) is refused.
+  NFSv4-style ACLs on other systems are not inspected, so there only the owner
+  and mode rule out a rename. Windows creates it with a security descriptor
+  naming the current user as owner and a protected DACL whose single entry
+  grants that user full access and is inherited by every file and directory
+  later created inside, so entries need no special creation call to stay
+  private. It refuses a stream-qualified leaf and, removing the empty
+  directory, a volume without `FILE_PERSISTENT_ACLS`.
+- `private_mkdtemp(prefix=...)` is a module function, not a method: like
+  `tempfile.mkdtemp`, it creates a new directory under
+  `tempfile.gettempdir()`, but through `create_private_directory`, so it is
+  owner-only on every supported Python. `tempfile.mkdtemp` leaves a Windows
+  directory with the temp directory's inherited DACL on older patch releases,
+  and on newer ones also grants SYSTEM and Administrators. The prefix must be a
+  name prefix. On POSIX the temp directory is resolved first and the resolved
+  path is used, and it raises `PermissionError` when that directory or any
+  directory above it fails the parent check `create_private_directory` makes
+  (another owner other than root, group or other write without the sticky bit,
+  or a macOS ACL allow entry granting a replacement right), or, on macOS, when
+  the temp directory's own extended ACL has any allow entry (deliberately
+  conservative: an inheritable one would reach the new directory): in any of
+  the others, someone else could rename a directory onto a path the caller
+  later uses.
+  Each directory is opened search-only, so one with mode `0300` is accepted,
+  and its owner, mode and ACL are all read through that descriptor. Where
+  Python offers neither `O_PATH` nor `O_SEARCH` (outside macOS), an ancestor
+  that cannot be opened for reading, such as a root-owned `0711` `/home` on a BSD whose Python has neither flag, has
+  its owner and mode read by path instead. Deny
+  entries, such as the `everyone deny delete` macOS puts on home directories,
+  grant nothing and are accepted. On Windows
+  one `NtCreateFile` call, relative to a handle on the temp directory, creates
+  the directory and returns its handle, so nothing can be swapped in before it
+  is checked. It must come out owned by the current user with a protected DACL
+  that allows no one else and whose owner entry is inherited by files and
+  directories at every depth; otherwise it is removed through that handle and
+  `PermissionError` raised.
+- `pinned_private_mkdtemp(prefix=...)` makes the same directory and returns a
+  `PinnedDirectory` with its `path`. On Windows, once the checks pass, the
+  creating handle is closed and the directory reopened by name with traverse,
+  read-attributes and `READ_CONTROL` rights, without delete sharing; that
+  handle is kept only if its file identity matches the one created. A second
+  handle reopened from the creating one, with read-attributes access only and
+  full sharing, stays open until the reopen by name is done, so the identity
+  cannot be freed and reused by a replacement in between. The pin stops
+  anyone renaming or removing the directory while paths inside it are used,
+  and holding no `DELETE` itself, it does not conflict with `FileHelper`'s own
+  opens. If reading the identity or reopening fails, the new directory is
+  removed if it is still the one created, and the error notes any directory
+  left. On POSIX the checks above already rule out renames by other users; a
+  descriptor on the new directory is held until release, so even after the
+  directory is removed its inode cannot be reused by one made at the name.
+  `release()` lets the directory go, leaving it on disk. `remove()` removes
+  the directory, which must be empty: on Windows it releases the pin, reopens
+  the name with `DELETE` and removes it only if the identity still matches; on
+  POSIX it removes it by path only while the name still has the device and
+  inode of the directory created. `remove_tree()` first empties the directory,
+  making read-only entries writable without following links, then calls
+  `remove()`; on POSIX each of its walks starts only if the name still leads to
+  the directory created. On Windows it refuses once the pin has been released,
+  since the name may then lead to another directory.
 - `write_bytes(path, content, mode=0o644)` / `write_text(...)` atomically
   create or update files with existing parents. Text variants also accept
   `encoding="utf-8"`. A short, exclusively created sibling stages the write.
@@ -352,6 +490,33 @@ descriptor-relative or change their documented concurrency limitations.
   `closefd=False`. Writing, truncating, flushing and any rollback belong to the
   caller; nothing is written or truncated by the helper. There is no newline
   translation on either platform.
+- `open_read(path)` is a context manager yielding a blocking, binary, read-only
+  descriptor on an existing regular file, opened as `read_bytes` opens it
+  (which now reads through it): POSIX opens the leaf no-follow and non-blocking
+  relative to the anchored parent, and Windows reads through a duplicate of the
+  validated leaf handle. The helper closes the descriptor on exit; a caller
+  that keeps the file open longer (to pin its inode, say) `os.dup`s it.
+- `utime(path, *, ns)` sets an existing entry's access and modification times,
+  found by the normal policy walk. POSIX uses `utimensat` relative to the
+  anchored parent without following the leaf, so a leaf swapped for a link
+  after the walk sets the link's own times, not its target's. Windows pins the
+  parent hierarchy and sets the times by path, without following a leaf
+  reparse point where Python supports that. A regular file renamed over the
+  leaf after the walk still gets the times, so a caller that holds a verified
+  descriptor uses the module-level `futime(fd, ns=...)` instead, which sets
+  them through the descriptor (POSIX only; it raises `ENOTSUP` on Windows).
+- `chmod(path, mode)` sets an existing entry's permission bits the same way.
+  Where no no-follow `fchmodat` exists (Linux), the leaf is checked with a
+  no-follow stat relative to the anchored parent and a link is refused; a link
+  swapped in between that check and the change is followed. Windows sets the
+  read-only attribute by path after pinning the parent hierarchy, without
+  following a leaf reparse point on Python 3.13 and later. Both methods also
+  accept the root itself; outside Windows, `chmod` changes the root through the
+  search-only (or `O_PATH`) descriptor pinned at construction, so like native
+  `chmod` it needs no read or search access to the root. It acts only while the
+  root's path still names that directory, so a root renamed and replaced since
+  construction is refused.
+  Callers that hold a descriptor should prefer `os.fchmod`.
 - `rewrite_descriptor(fd, content)` (static) replaces the whole content of an
   open descriptor. It is intended only for descriptors returned by
   `open_rewrite`, and does not check where a descriptor came from. It seeks to
@@ -361,8 +526,10 @@ descriptor-relative or change their documented concurrency limitations.
   (`EINVAL`) before anything is written, since its writes ignore the seek and
   the truncate would cut them off. Windows has no such check. Like any write,
   it may clear the set-user-ID and set-group-ID bits on POSIX, and they are not
-  restored. A failure can leave partial content; restoring it is the caller's
-  job.
+  restored. It shares that write loop and flush policy with
+  `create_private_bytes`, so a caller's in-place rewrite and its private backup
+  have the same durability. A failure can leave partial content; restoring it
+  is the caller's job.
 - `delete(path, recursive=False)` unlinks files/links or removes directories.
   Nonrecursive directory deletion requires an empty directory. The established
   root cannot be deleted. Recursive enumeration and each removal use anchored
@@ -498,12 +665,14 @@ its replacement: creation stays with the opened directory, even if it is
 renamed out of the root. This is not a guarantee of stable namespace membership
 under concurrent renames, nor does parent anchoring make every leaf preflight
 atomic with the subsequent open.
-On Windows, exclusive creation and text overwrite still open their leaf by
-pathname after pinning the parent hierarchy. Attribute-only reparse updates
-can redirect those opens; they do not have the read path's parent-relative
-handle protection. `stat` and `open_rewrite` open each parent and their leaf
-relative to the pinned parent handle, matching the read path's protection
-against parent swaps and attribute-only reparse updates.
+On Windows, exclusive creation (including `create_private_bytes`) and text
+overwrite still open their leaf by pathname after pinning the parent
+hierarchy, and `access`, `utime` and `chmod` reach their leaf the same way.
+Attribute-only reparse updates can redirect those opens and queries; they do
+not have the read path's parent-relative handle protection. `stat` and
+`open_rewrite` open each parent and their leaf relative to the pinned parent
+handle, matching the read path's protection against parent swaps and
+attribute-only reparse updates.
 The helper does not constrain subprocesses or third-party code.
 
 Shared infrastructure content writes always use deny mode. The caller retains
