@@ -174,8 +174,19 @@ def _resolve_integration_script_type(
 # Integration options
 # ---------------------------------------------------------------------------
 
-def _parse_integration_options(integration: Any, raw_options: str) -> dict[str, Any] | None:
-    """Parse --integration-options string into a dict matching the integration's declared options.
+class _IntegrationOptionsParseError(ValueError):
+    """Structured parse error for integration options."""
+
+    def __init__(self, message: str, *, allowed: str = "") -> None:
+        super().__init__(message)
+        self.message = message
+        self.allowed = allowed
+
+
+def _parse_integration_options_strict(
+    integration: Any, raw_options: str
+) -> dict[str, Any] | None:
+    """Parse integration options without CLI side effects, raising ``ValueError`` on error.
 
     Returns ``None`` when no options are provided.
     """
@@ -184,12 +195,9 @@ def _parse_integration_options(integration: Any, raw_options: str) -> dict[str, 
     try:
         tokens = shlex.split(raw_options)
     except ValueError as exc:
-        # An unbalanced quote (e.g. --integration-options='--commands-dir "foo')
-        # makes shlex raise "No closing quotation". Translate it into the same
-        # clean exit-1 UX as every other bad-input path below rather than
-        # letting a raw traceback escape.
-        console.print(f"[red]Error:[/red] Could not parse integration options: {exc}.")
-        raise typer.Exit(1)
+        raise _IntegrationOptionsParseError(
+            f"Could not parse integration options: {exc}."
+        ) from exc
     declared_options = list(integration.options())
     declared = {opt.name.lstrip("-"): opt for opt in declared_options}
     allowed = ", ".join(sorted(opt.name for opt in declared_options))
@@ -197,10 +205,10 @@ def _parse_integration_options(integration: Any, raw_options: str) -> dict[str, 
     while i < len(tokens):
         token = tokens[i]
         if not token.startswith("-"):
-            console.print(f"[red]Error:[/red] Unexpected integration option value '{escape(token)}'.")
-            if allowed:
-                console.print(f"Allowed options: {allowed}")
-            raise typer.Exit(1)
+            raise _IntegrationOptionsParseError(
+                f"Unexpected integration option value '{token}'.",
+                allowed=allowed,
+            )
         name = token.lstrip("-")
         value: str | None = None
         # Handle --name=value syntax
@@ -208,15 +216,16 @@ def _parse_integration_options(integration: Any, raw_options: str) -> dict[str, 
             name, value = name.split("=", 1)
         opt = declared.get(name)
         if not opt:
-            console.print(f"[red]Error:[/red] Unknown integration option '{escape(token)}'.")
-            if allowed:
-                console.print(f"Allowed options: {allowed}")
-            raise typer.Exit(1)
+            raise _IntegrationOptionsParseError(
+                f"Unknown integration option '{token}'.",
+                allowed=allowed,
+            )
         key = name.replace("-", "_")
         if opt.is_flag:
             if value is not None:
-                console.print(f"[red]Error:[/red] Option '{opt.name}' is a flag and does not accept a value.")
-                raise typer.Exit(1)
+                raise _IntegrationOptionsParseError(
+                    f"Option '{opt.name}' is a flag and does not accept a value."
+                )
             parsed[key] = True
             i += 1
         elif value is not None:
@@ -226,9 +235,24 @@ def _parse_integration_options(integration: Any, raw_options: str) -> dict[str, 
             parsed[key] = tokens[i + 1]
             i += 2
         else:
-            console.print(f"[red]Error:[/red] Option '{opt.name}' requires a value.")
-            raise typer.Exit(1)
+            raise _IntegrationOptionsParseError(
+                f"Option '{opt.name}' requires a value."
+            )
     return parsed or None
+
+
+def _parse_integration_options(integration: Any, raw_options: str) -> dict[str, Any] | None:
+    """Parse --integration-options string into a dict matching the integration's declared options.
+
+    Returns ``None`` when no options are provided.
+    """
+    try:
+        return _parse_integration_options_strict(integration, raw_options)
+    except _IntegrationOptionsParseError as exc:
+        console.print(f"[red]Error:[/red] {escape(exc.message)}")
+        if exc.allowed:
+            console.print(f"Allowed options: {escape(exc.allowed)}")
+        raise typer.Exit(1)
 
 
 def _exit_preflight_error(integration: Any, action: str, exc: BaseException) -> NoReturn:

@@ -517,3 +517,78 @@ def test_additional_context_deeply_nested_json_continues_without_disclosure(
     assert state.step_results["after"]["status"] == "completed"
     assert secret not in state.step_results["ask"]["error"]
     assert secret not in (state.runs_dir / "log.jsonl").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("continue_on_error", [False, True], ids=["halt", "continue"])
+def test_malformed_saved_options_fail_step_and_respect_continue_on_error(
+    project_dir, installed, capsys, continue_on_error
+):
+    state_path = project_dir / ".specify/integration.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "default_integration": "fake-context",
+                "installed_integrations": ["fake-context"],
+                "integration_settings": {
+                    "fake-context": {"raw_options": '--events "false'},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    definition = WorkflowDefinition.from_string(
+        yaml.safe_dump(
+            {
+                "schema_version": "1.0",
+                "workflow": {
+                    "id": "context-bad-options",
+                    "name": "Context Bad Options",
+                    "version": "1.0.0",
+                },
+                "steps": [
+                    {
+                        **config("SECRET"),
+                        "integration": "fake-context",
+                        "continue_on_error": continue_on_error,
+                    },
+                    {"id": "after", "type": "shell", "run": "echo after"},
+                ],
+            }
+        )
+    )
+    state = WorkflowEngine(project_dir).execute(definition)
+    captured = capsys.readouterr()
+    assert "Could not parse integration options" not in captured.out
+    assert state.step_results["ask"]["status"] == "failed"
+    step_error = state.step_results["ask"]["error"]
+    assert "saved integration options" in step_error
+    assert ".specify/integration.json" in step_error
+    assert "SECRET" not in step_error
+    assert "SECRET" not in (state.runs_dir / "log.jsonl").read_text(encoding="utf-8")
+    assert state.status.value == ("completed" if continue_on_error else "failed")
+    assert ("after" in state.step_results) is continue_on_error
+    if continue_on_error:
+        assert state.step_results["after"]["status"] == "completed"
+
+
+def test_non_session_start_context_handler_fails_before_command_dispatch(
+    project_dir, installed, monkeypatch
+):
+    (project_dir / ".specify/integration-events.yml").write_text(
+        "integrations:\n  fake-context:\n    events:\n"
+        f"      session_start:\n        command: {ADDITIONAL_CONTEXT_HANDLER}\n"
+        f"      stop:\n        command: {ADDITIONAL_CONTEXT_HANDLER}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "specify_cli.workflows.step.command.dispatch_which",
+        lambda _: pytest.fail("non-session_start context hooks must fail before executable lookup"),
+    )
+    result = CommandStep().execute(
+        config("SECRET"),
+        StepContext(default_integration="fake-context", project_root=str(project_dir)),
+    )
+    assert result.status == StepStatus.FAILED
+    assert ADDITIONAL_CONTEXT_HANDLER in result.error
+    assert "stop" in result.error
+    assert "SECRET" not in result.error
