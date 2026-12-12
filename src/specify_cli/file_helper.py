@@ -199,16 +199,16 @@ def _private_mkdtemp(prefix: str, *, hold: bool) -> PinnedDirectory:
             # The directory was created under the helper's canonical root, so
             # return that spelling: a junction or link in the temp path could
             # be repointed later, while the canonical path cannot.
-            handle, identity = created if created is not None else (None, None)
             path = files.canonical_root / name
-            if identity is not None or not hold:
+            if created is None:
+                return PinnedDirectory(path)
+            if os.name == "nt":
+                handle, identity = created
                 return PinnedDirectory(path, handle, identity)
-            fd = os.open(path, FileHelper._directory_flags())
-            try:
-                return PinnedDirectory(path, None, None, os.fstat(fd), fd)
-            except BaseException:
-                os.close(fd)
-                raise
+            # The descriptor checked on creation becomes the pin, so the
+            # directory is never reopened by name after its checks.
+            info, fd = created
+            return PinnedDirectory(path, None, None, info, fd)
     raise FileExistsError(errno.EEXIST, "No usable temporary directory name found", str(parent))
 
 
@@ -1078,8 +1078,12 @@ class FileHelper:
 
     def _create_private_directory(
         self, path: Path | str, *, hold: bool = False
-    ) -> tuple[int, _WindowsFileIdentity] | None:
-        """``create_private_directory``; with ``hold``, return the Windows pin and identity."""
+    ) -> tuple[int, _WindowsFileIdentity] | tuple[os.stat_result, int] | None:
+        """``create_private_directory``; with ``hold``, also return what pins the directory.
+
+        That is the handle and identity on Windows, and on POSIX the directory's
+        metadata and the descriptor its checks were made through.
+        """
         if os.name == "nt" and ":" in Path(path).name:
             raise UnsupportedPathError(f"Refusing to create a named stream: {path}")
         destination = self._path(path, allow_missing=True, follow_leaf=False)
@@ -1098,11 +1102,13 @@ class FileHelper:
             _require_unreplaceable_entries(
                 directory, f"Refusing to create {destination}: its parent {destination.parent}"
             )
-            self._posix_create_private_directory(directory, destination.name)
-            return None
+            return self._posix_create_private_directory(directory, destination.name, hold=hold)
 
     @staticmethod
-    def _posix_create_private_directory(directory: int, name: str) -> None:
+    def _posix_create_private_directory(
+        directory: int, name: str, *, hold: bool = False
+    ) -> tuple[os.stat_result, int] | None:
+        """Make ``name`` owner-only; with ``hold``, return its metadata and checked descriptor."""
         os.mkdir(name, 0o700, dir_fd=directory)
         created: os.stat_result | None = None
         fd = -1
@@ -1114,6 +1120,10 @@ class FileHelper:
             if not os.path.samestat(os.fstat(fd), created):
                 raise FileHelperError(f"Another process replaced the new directory {name}")
             _require_owner_only(fd, created, name)
+            if hold:
+                held, fd = fd, -1
+                return created, held
+            return None
         except BaseException as error:
             # Only the directory this call made is removed; rmdir refuses one
             # that already holds entries.

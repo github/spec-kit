@@ -775,6 +775,45 @@ def test_pinned_remove_tree_leaves_a_directory_swapped_in_before_the_first_walk(
     assert (tmp_path / "moved").is_dir()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory descriptors")
+@pytest.mark.parametrize("call", ["open", "fstat"])
+@pytest.mark.parametrize("failing", [1, 2])
+def test_pinned_private_mkdtemp_leaves_nothing_when_pinning_fails(
+    tmp_path, monkeypatch, call, failing
+):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    real = getattr(os, call)
+    seen = []
+
+    def created():
+        return [entry for entry in tmp_path.iterdir() if entry.name.startswith("speckit-test-")]
+
+    def is_new_directory(target):
+        if call == "open":
+            return os.path.basename(os.fspath(target)).startswith("speckit-test-")
+        info = real(target)
+        return any(os.path.samestat(info, os.lstat(entry)) for entry in created())
+
+    def fail_once(target, *args, **kwargs):
+        if is_new_directory(target):
+            seen.append(target)
+            if len(seen) == failing:
+                raise OSError(errno.EMFILE, "Too many open files")
+        return real(target, *args, **kwargs)
+
+    monkeypatch.setattr(file_helper.os, call, fail_once)
+    try:
+        pin = pinned_private_mkdtemp(prefix="speckit-test-")
+    except OSError as error:
+        assert error.errno == errno.EMFILE
+        assert created() == []
+    else:
+        # The checked descriptor is the pin: the directory is not reopened by name.
+        monkeypatch.setattr(file_helper.os, call, real)
+        pin.remove()
+        assert created() == []
+
+
 def test_pinned_directory_release_closes_its_descriptor(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     pin = pinned_private_mkdtemp(prefix="speckit-test-")
