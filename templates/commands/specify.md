@@ -99,6 +99,7 @@ Given that feature description, do this:
    - Run `{SCRIPT}` from the repository root and parse `TEMPLATE_CONTENT` as the active `spec-template`. The shared resolver composes project overrides, preset layers, and extension layers over the core template, including `append`, `prepend`, and `wrap` strategies. If it fails, stop and report the resolution error; do not continue with only one contributing template layer.
    - `mkdir -p SPECIFY_FEATURE_DIRECTORY`
    - Write `TEMPLATE_CONTENT` to `SPECIFY_FEATURE_DIRECTORY/spec.md` as the starting point. Do not copy a template file from disk instead: when a preset composes `spec-template`, no single file holds the full template.
+   - If `TEMPLATE_CONTENT` has an `**Input**: User description:` line whose quoted value is an unfilled argument placeholder (the core `spec-template` ships with one), replace that placeholder in `spec.md` with the feature description exactly as the user typed it. Do not summarize, rephrase, or correct it, and do not leave the placeholder text in `spec.md`. If the template has no such line (a preset may have removed it), do not add one.
    - Set `SPEC_FILE` to `SPECIFY_FEATURE_DIRECTORY/spec.md`
    - Persist the resolved path to `.specify/feature.json`:
      ```json
