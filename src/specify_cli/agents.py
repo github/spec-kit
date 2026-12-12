@@ -913,27 +913,37 @@ class CommandRegistrar:
             # whitespace, absolute/anchored, or ``..`` traversal); the
             # resolve()/relative_to() check below is the final containment
             # backstop.
-            if relative_extension_path_violation(cmd_file):
-                continue
             try:
+                reason = relative_extension_path_violation(cmd_file)
+                if reason:
+                    raise ValueError(reason)
                 source_file = (source_root / cmd_file).resolve()
-                source_file.relative_to(source_root)  # raises ValueError if outside
-            except (OSError, ValueError):
+                source_file.relative_to(source_root)
+            except (OSError, ValueError, RuntimeError) as exc:
+                report_registration_error(
+                    agent_name, ValueError(f"Skipping command '{cmd_name}' from '{cmd_file}': {exc}")
+                )
                 continue
 
             if not source_file.is_file():
+                report_registration_error(
+                    agent_name, FileNotFoundError(f"Missing command source '{cmd_file}' for '{cmd_name}'")
+                )
                 continue
 
             try:
                 content = source_file.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
-                import warnings
-
-                warnings.warn(
+                message = (
                     f"Skipping command '{cmd_name}': could not read source file "
-                    f"'{cmd_file}' ({exc.__class__.__name__}: {exc}).",
-                    stacklevel=2,
+                    f"'{cmd_file}' ({exc.__class__.__name__}: {exc})."
                 )
+                if refresh_active():
+                    report_registration_error(agent_name, ValueError(message))
+                else:
+                    import warnings
+
+                    warnings.warn(message, stacklevel=2)
                 continue
             frontmatter, body = self.parse_frontmatter(content)
 

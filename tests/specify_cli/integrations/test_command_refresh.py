@@ -177,6 +177,31 @@ class TestIntegrationRefresh:
                         encoding="utf-8")
         return project
 
+    @pytest.mark.parametrize("missing", [False, True])
+    def test_refresh_reports_unreadable_source_and_registers_valid_command(self, tmp_path, missing):
+        project = _init_project(tmp_path, "claude")
+        extension = _make_dev_extension(tmp_path, extra_commands=({
+            "name": "speckit.my-ext.other", "file": "commands/other.md", "description": "Other",
+        },))
+        (extension / "commands/other.md").write_bytes(b"Valid command")
+        for args in (["integration", "install", "codex", "--script", "sh"],
+                     ["extension", "add", "--dev", str(extension)]):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+        source = project / ".specify/extensions/my-ext/commands/hello.md"
+        if missing:
+            source.unlink()
+        else:
+            source.write_bytes(b"\xff")
+
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert result.exit_code == 1, result.output
+        assert "hello.md" in strip_ansi(result.output)
+        assert "Refreshed extensions" not in result.output
+        skills = project / ".agents/skills"
+        assert not (skills / "speckit-my-ext-hello/SKILL.md").exists()
+        assert (skills / "speckit-my-ext-other/SKILL.md").is_file()
+
     @pytest.mark.parametrize("parent", [".agents", ".agents/skills"])
     @pytest.mark.parametrize("allow_symlinks", [False, True])
     def test_refresh_rejects_linked_parent_before_mkdir(self, tmp_path, parent, allow_symlinks):
