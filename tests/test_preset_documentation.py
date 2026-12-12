@@ -228,7 +228,7 @@ def test_empty_catalog_produces_a_readable_empty_directory(catalog):
 def test_catalog_updates_trigger_normal_generation_before_docfx():
     workflow = yaml.safe_load((ROOT / ".github/workflows/docs.yml").read_text(encoding="utf-8"))
     assert "presets/catalog.community.json" in workflow[True]["push"]["paths"]
-    assert "schedule" not in workflow[True]
+    assert workflow[True]["schedule"] == [{"cron": "17 4 * * 1"}]
     assert "publication" not in workflow["jobs"]["build"].get("outputs", {})
     steps = workflow["jobs"]["build"]["steps"]
     generation = next(index for index, step in enumerate(steps) if step.get("run") == "python3 docs/generate_presets.py --fetch-stars")

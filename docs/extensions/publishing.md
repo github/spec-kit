@@ -181,9 +181,17 @@ control, but are not accepted through this community submission process.
 
 1. GitHub applies the `triage-must-have` verdict when the issue is opened through the Extension Submission form. This intake automation is specific to extension submissions and does not change the manual triage rubric for other issues.
 2. A maintainer reviews the issue during issue triage and applies the separate `extension-submission` label, which starts the automated catalog validation. On this public repository, contributors cannot apply that label themselves, so there is nothing to label or re-request — the issue simply waits in triage.
-3. The automated workflow validates the submission and, when validation passes, updates `extensions/catalog.community.json` and `docs/community/extensions.md` in a draft pull request
+3. The automated workflow validates the submission and, when validation passes, updates `extensions/catalog.community.json` in a draft pull request
 4. A maintainer reviews the generated pull request and merges it when approved
 5. Your extension becomes discoverable via `specify extension search`
+
+The documentation build generates the [community extension directory](../community/extensions.md)
+and a detail page for each entry directly from the catalog. Do not maintain a
+separate Markdown listing or edit generated pages. Category and effect are
+author-declared catalog metadata, not inferred permissions. The normal Pages
+deployment rebuilds after community catalog changes, and the shared Monday
+04:17 UTC rebuild refreshes repository stars at build time without writing
+counts back to the catalog.
 
 ### What Maintainers Check
 

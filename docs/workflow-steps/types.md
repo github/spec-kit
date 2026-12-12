@@ -175,7 +175,7 @@ support it:
   integration_options:
     agent: root
     safety: balanced
-  model: "openai/gpt-5"
+  model: "openai/gpt-6.2-sol"
   input:
     args: "{{ inputs.spec }}"
 ```
@@ -320,6 +320,17 @@ for the remaining trust boundary.
 > **Security note:** a `shell` step runs a local command with **your** privileges. There is no capability sandbox — `requires` is an advisory pre-condition block (spec-kit version, integrations), not a runtime gate, so it does **not** restrict what a step can do. In particular there is no `requires.permissions` capability gate: it is rejected by validation precisely because it would imply a sandbox that does not exist. Review any catalog or downloaded workflow before running it, and use a `gate` step to require explicit approval before sensitive or destructive shell commands.
 
 Shell `timeout` must be a positive number and defaults to `300` seconds. A timeout kills the command and fails the step. Shell output is captured for later expressions.
+
+By default, stdout and stderr are decoded with the locale's preferred encoding, falling back to the system locale encoding. This preserves the behavior of existing workflows: identical bytes can mean different characters in different encodings, so the locale keeps deciding. Set `output_encoding` to decode both streams strictly with a named Python codec instead:
+
+```yaml
+- id: version
+  type: shell
+  run: specify version
+  output_encoding: utf-8
+```
+
+Use this for CLIs that always write UTF-8 under a legacy code page (such as `cp1252` or `cp936` on Windows). The name must be a known text encoding and is validated before the command runs. Bytes that are invalid for that encoding fail the step, and `output_format: json` parses the explicitly decoded stdout, preserving Unicode values in `output.data`.
 
 Set `output_format: json` to parse stdout into typed `output.data`. Invalid JSON,
 including bare `NaN`, `Infinity`, and `-Infinity` constants, fails the step while
