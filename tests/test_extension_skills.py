@@ -4551,3 +4551,21 @@ def test_native_cleanup_uses_project_registrar_snapshot(project_dir, monkeypatch
     monkeypatch.setitem(CommandRegistrar.AGENT_CONFIGS, "claude", {**config, "dir": ".other/skills"})
     registrar.unregister_commands({"claude": ["speckit.test-ext.hello"]}, project_dir, extension_id="test-ext")
     assert skill.read_text().endswith("preset content")
+
+
+def test_remove_with_unreadable_preset_registry(project_dir, temp_dir, monkeypatch):
+    from specify_cli.presets import PresetRegistry
+    _create_init_options(project_dir, ai="claude", ai_skills=False)
+    skills = _create_skills_dir(project_dir)
+    manager = ExtensionManager(project_dir)
+    manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+    ambiguous = skills / "speckit-test-ext-hello/SKILL.md"
+    ambiguous.write_text("---\nmetadata:\n  source: test-ext:commands/hello.md\n---\nkeep")
+    owned = skills / "speckit-test-ext-world/SKILL.md"
+    owned.write_text("---\nmetadata:\n  source: extension:test-ext\n---\nowned")
+    def unreadable(self, key):
+        raise PermissionError("preset registry unreadable")
+    monkeypatch.setattr(PresetRegistry, "get", unreadable)
+    assert manager.remove("test-ext")
+    assert ambiguous.read_text().endswith("keep")
+    assert not owned.exists()

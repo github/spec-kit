@@ -739,7 +739,11 @@ class CommandRegistrar:
             return False
         # Legacy preset provenance can also belong to a different agent
         # that writes to the same native skills directory.
-        preset = PresetRegistry(project_root / ".specify" / "presets").get(extension_id) or {}
+        try:
+            preset = PresetRegistry(project_root / ".specify" / "presets").get(extension_id) or {}
+        except OSError:
+            # Legacy metadata alone cannot distinguish a same-ID preset.
+            return False
         registered = preset.get("registered_commands", {})
         if isinstance(registered, dict):
             for owner_agent, names in registered.items():
