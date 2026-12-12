@@ -2659,6 +2659,17 @@ class ExtensionManager:
         from ._skill_resources import resolve_skill_resources
 
         ignore_fn = self._load_extensionignore(source_dir)
+        from ..file_helper import FileHelper, FileHelperError
+
+        def is_packaged_config(name: str) -> bool:
+            return name.endswith(("-config.yml", "-config.local.yml")) and not (
+                ignore_fn and name in ignore_fn(str(source_dir), [name])
+            )
+
+        # Validate only configs the copy will include, before removing a working installation.
+        with FileHelper(source_dir) as files:
+            package_configs = {entry.name for entry in files.iterdir(".", select=is_packaged_config)}
+
         for command in manifest.commands:
             if command.get("resources"):
                 resolve_skill_resources(
@@ -2877,8 +2888,6 @@ class ExtensionManager:
         # Remove existing installation AFTER all validations pass so that a
         # validation failure doesn't leave the user with a half-uninstalled
         # extension (configs stranded in .backup/).
-        from ..file_helper import FileHelper, FileHelperError
-
         did_remove = False
         if force and self.registry.is_installed(manifest.id):
             if not generic_active:
@@ -3136,15 +3145,6 @@ class ExtensionManager:
         # rescue copy, so the next plain retry would skip rescue and overwrite
         # the restored user config with packaged defaults.  Cleanup is deferred
         # until after registry.add() succeeds (see post-commit cleanup below).
-
-        with FileHelper(source_dir) as files:
-            package_configs = {
-                entry.name for entry in files.iterdir(
-                    ".", select=lambda name: name.endswith(("-config.yml", "-config.local.yml"))
-                )
-            }
-        if ignore_fn:
-            package_configs.difference_update(ignore_fn(str(source_dir), list(package_configs)))
 
         def rollback_install_resources() -> None:
             from ._skill_resources import retire_skill_resources, written_resource_hashes

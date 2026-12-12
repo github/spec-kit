@@ -4610,3 +4610,32 @@ def test_registry_respects_creation_mask_and_existing_mode(project_dir):
         assert stat.S_IMODE(path.stat().st_mode) == 0o640
     finally:
         os.umask(old)
+
+
+def test_force_install_skips_ignored_config_symlink(project_dir, temp_dir):
+    if not _can_create_symlink(temp_dir):
+        pytest.skip("symlinks unavailable")
+    manager = ExtensionManager(project_dir)
+    ext = _create_extension_dir(temp_dir)
+    manager.install_from_directory(ext, "1.0.0")
+    (ext / "dev-config.local.yml").symlink_to(temp_dir / "missing-config")
+    (ext / ".extensionignore").write_text("dev-config.local.yml\n")
+    manager.install_from_directory(ext, "1.0.0", force=True)
+    assert manager.registry.is_installed("test-ext")
+    assert not (manager.extensions_dir / "test-ext/dev-config.local.yml").is_symlink()
+
+
+def test_invalid_config_symlink_keeps_working_install(project_dir, temp_dir):
+    from specify_cli.file_helper import SymlinkDeniedError
+
+    if not _can_create_symlink(temp_dir):
+        pytest.skip("symlinks unavailable")
+    manager = ExtensionManager(project_dir)
+    ext = _create_extension_dir(temp_dir)
+    manager.install_from_directory(ext, "1.0.0")
+    previous = manager.registry.get("test-ext")
+    (ext / "dev-config.local.yml").symlink_to(temp_dir / "missing-config")
+    with pytest.raises(SymlinkDeniedError):
+        manager.install_from_directory(ext, "1.0.0", force=True)
+    assert manager.registry.get("test-ext") == previous
+    assert (manager.extensions_dir / "test-ext/extension.yml").is_file()
