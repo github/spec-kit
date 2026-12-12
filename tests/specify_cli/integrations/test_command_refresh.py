@@ -165,8 +165,10 @@ class TestIntegrationRefresh:
         )
         assert integration_data["default_integration"] == "codex"
 
-    @pytest.mark.parametrize("allow_symlinks", [False, True])
-    def test_refresh_protects_edited_skill_through_linked_parent(self, tmp_path, allow_symlinks):
+    @pytest.mark.parametrize(("link_kind", "allow_symlinks"), [
+        ("directory", False), ("directory", True), ("hardlink", False), ("hardlink", True),
+    ])
+    def test_refresh_protects_edited_skill_through_link(self, tmp_path, link_kind, allow_symlinks):
         project = _init_project(tmp_path, "claude")
         for args in (["integration", "install", "codex", "--script", "sh"],
                      ["extension", "add", "--dev", str(_make_dev_extension(tmp_path))]):
@@ -180,14 +182,21 @@ class TestIntegrationRefresh:
         plan = project / rel
         plan.write_bytes(b"local plan edits")
         link = plan.parent.parent / "speckit-my-ext-hello"
-        _symlink_or_skip(link, plan.parent, directory=True)
+        if link_kind == "hardlink":
+            link.mkdir()
+            try:
+                (link / "SKILL.md").hardlink_to(plan)
+            except OSError as exc:
+                pytest.skip(f"Hard links unavailable: {exc}")
+        else:
+            _symlink_or_skip(link, plan.parent, directory=True)
         registry = project / ".specify/extensions/.registry"
         before = registry.read_bytes()
 
         result = _run_in_project(project, ["integration", "refresh", "codex"])
         assert plan.read_bytes() == b"local plan edits"
         assert result.exit_code == 1, result.output
-        assert link.is_symlink()
+        assert (link / "SKILL.md").samefile(plan)
         assert registry.read_bytes() == before
         assert IntegrationManifest.load("codex", project).files[rel] == original_hash
 

@@ -604,7 +604,16 @@ class FileHelper:
             if not parts or ".." in parts:
                 raise PathEscapeError(f"Invalid removal path: {path}")
             return self._path(Path(*parts[:-1]), allow_missing=True) / parts[-1]
-        return self._path(path, allow_missing=True)
+        destination = self._path(path, allow_missing=True)
+        try:
+            entry = destination.lstat()
+        except FileNotFoundError:
+            return destination
+        # Legacy registrars mutate the inode in place. Another name for it
+        # may be a protected file or may even be outside the project.
+        if stat.S_ISREG(entry.st_mode) and entry.st_nlink > 1:
+            raise UnsupportedPathError(f"Refusing to modify hard-linked file: {destination}")
+        return destination
 
     def _write_destination(
         self, path: Path | str, validate_destination: Callable[[Path], None] | None,
