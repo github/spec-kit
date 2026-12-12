@@ -17,6 +17,7 @@ import pytest
 from specify_cli.events import (
     EVENTS_DISPATCHER_REL,
     HookInterpreterError,
+    _check_chain_candidate,
     _dispatcher_command,
     _extract_interpreter_from_command,
     _resolve_interpreter,
@@ -59,12 +60,21 @@ def _write_exec_shim(path: Path, body: str) -> Path:
     return path
 
 
-def _install_echo_dispatcher_project(tmp_path: Path, *, exit_code: int = 0) -> None:
+def _install_echo_dispatcher_project(
+    tmp_path: Path, *, exit_code: int = 0, counter_path: Path | None = None
+) -> None:
     """Create a tiny .specify/events.py that records argv and piped stdin."""
     dispatcher = tmp_path / EVENTS_DISPATCHER_REL
     dispatcher.parent.mkdir(parents=True, exist_ok=True)
+    counter_snippet = (
+        f"with open({str(counter_path)!r}, 'a', encoding='utf-8') as _f:\n"
+        f"    _f.write('run\\n')\n"
+        if counter_path is not None
+        else ""
+    )
     dispatcher.write_text(
         "import json, os, sys\n"
+        f"{counter_snippet}"
         "payload = sys.stdin.read()\n"
         "out = {\n"
         "    'tag': os.environ.get('SHIM_TAG', 'real'),\n"
@@ -75,6 +85,55 @@ def _install_echo_dispatcher_project(tmp_path: Path, *, exit_code: int = 0) -> N
         f"sys.exit({exit_code})\n",
         encoding="utf-8",
     )
+
+
+def _build_powershell_shim_env(
+    tmp_path: Path, *, working_python: bool = False
+) -> dict[str, str]:
+    """Create isolated PATH shims for Windows PowerShell 5.1 / POSIX pwsh tests."""
+    shim_dir = tmp_path / "shims"
+    shim_dir.mkdir(exist_ok=True)
+    if os.name == "nt":
+        if working_python:
+            (shim_dir / "python.cmd").write_text(
+                f'@echo off\r\nset SHIM_TAG=win-python\r\n'
+                f'"{sys.executable}" %*\r\nexit /b %ERRORLEVEL%\r\n',
+                encoding="utf-8",
+            )
+        else:
+            (shim_dir / "python.cmd").write_text(
+                "@echo off\r\nexit /b 9009\r\n", encoding="utf-8"
+            )
+        (shim_dir / "py.cmd").write_text(
+            f'@echo off\r\nif not "%~1"=="-3" exit /b 103\r\n'
+            f'set SHIM_TAG=win-py3\r\n'
+            f'"{sys.executable}" %2 %3 %4 %5 %6 %7 %8 %9\r\n'
+            f'exit /b %ERRORLEVEL%\r\n',
+            encoding="utf-8",
+        )
+        system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        env = os.environ.copy()
+        env["PATH"] = os.pathsep.join(
+            [
+                str(shim_dir),
+                str(system_root / "System32"),
+                str(system_root / "System32" / "WindowsPowerShell" / "v1.0"),
+            ]
+        )
+        return env
+
+    if working_python:
+        _write_exec_shim(
+            shim_dir / "python",
+            f'#!/bin/sh\nSHIM_TAG=win-python exec {shlex.quote(sys.executable)} "$@"\n',
+        )
+    else:
+        _write_exec_shim(shim_dir / "python", "#!/bin/sh\nexit 9009\n")
+    _write_exec_shim(
+        shim_dir / "py",
+        f'#!/bin/sh\nif [ "$1" = "-3" ]; then shift; SHIM_TAG=win-py3 exec {shlex.quote(sys.executable)} "$@"; fi\nexit 103\n',
+    )
+    return {**os.environ, "PATH": str(shim_dir)}
 
 
 # -- check_hook_interpreter: PATH, project-relative venv, absolute path -----
@@ -597,40 +656,13 @@ class TestPortableFallbackCommands:
             target_os="windows",
             timeout_seconds=30,
         )
-        shim_dir = tmp_path / "shims"
-        shim_dir.mkdir()
         if os.name == "nt":
             # Broken .venv/Scripts/python.exe must be probed and skipped rather than
             # shadowing working PATH / py -3 fallbacks.
             broken_venv = tmp_path / ".venv" / "Scripts" / "python.exe"
             broken_venv.parent.mkdir(parents=True)
             broken_venv.write_bytes(b"not a valid PE executable")
-            # Stub python.cmd exits 9009 (Store alias); py.cmd forwards -3 to sys.executable.
-            (shim_dir / "python.cmd").write_text("@echo off\r\nexit /b 9009\r\n", encoding="utf-8")
-            (shim_dir / "py.cmd").write_text(
-                f'@echo off\r\nif not "%~1"=="-3" exit /b 103\r\n'
-                f'set SHIM_TAG=win-py3\r\n'
-                f'"{sys.executable}" %2 %3 %4 %5 %6 %7 %8 %9\r\n'
-                f'exit /b %ERRORLEVEL%\r\n',
-                encoding="utf-8",
-            )
-            system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
-            isolated_path = os.pathsep.join(
-                [
-                    str(shim_dir),
-                    str(system_root / "System32"),
-                    str(system_root / "System32" / "WindowsPowerShell" / "v1.0"),
-                ]
-            )
-            env = os.environ.copy()
-            env["PATH"] = isolated_path
-        else:
-            _write_exec_shim(shim_dir / "python", "#!/bin/sh\nexit 9009\n")
-            _write_exec_shim(
-                shim_dir / "py",
-                f'#!/bin/sh\nif [ "$1" = "-3" ]; then shift; SHIM_TAG=win-py3 exec {shlex.quote(sys.executable)} "$@"; fi\nexit 103\n',
-            )
-            env = {**os.environ, "PATH": str(shim_dir)}
+        env = _build_powershell_shim_env(tmp_path, working_python=False)
 
         res = subprocess.run(
             [POWERSHELL_EXE, "-NoProfile", "-Command", cmd],
@@ -652,6 +684,37 @@ class TestPortableFallbackCommands:
             "30",
             "additionalContext",
         ]
+
+    @pytest.mark.skipif(not POWERSHELL_EXE, reason="PowerShell not available on this host")
+    def test_powershell_nonzero_exit_propagates_without_fallback_rerun(self, tmp_path):
+        """A failing dispatcher under PowerShell 5.1 returns its exit code without rerunning via py -3."""
+        counter_path = tmp_path / "dispatcher_runs.log"
+        _install_echo_dispatcher_project(
+            tmp_path, exit_code=7, counter_path=counter_path
+        )
+        cmd = _dispatcher_command(
+            CopilotIntegration(),
+            tmp_path,
+            "speckit.boot",
+            "session_start",
+            target_os="windows",
+            timeout_seconds=30,
+        )
+        env = _build_powershell_shim_env(tmp_path, working_python=True)
+
+        res = subprocess.run(
+            [POWERSHELL_EXE, "-NoProfile", "-Command", cmd],
+            check=False,
+            input='{"win": "fail"}',
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            env=env,
+            timeout=20,
+        )
+        assert res.returncode == 7, res.stderr
+        assert json.loads(res.stdout)["tag"] == "win-python"
+        assert counter_path.read_text(encoding="utf-8").splitlines() == ["run"]
 
 
 # -- Install / upgrade / refresh warnings -----------------------------------
@@ -1879,7 +1942,13 @@ class TestSecurityAndCrossPlatformEdgeCases:
         monkeypatch.setenv("PATH", str(ext_bin))
 
         # 1. External PATH symlink pointing into project_root must stay static (unverified).
-        symlink_status = check_hook_interpreter("python3", proj)
+        symlink_status = _check_chain_candidate(
+            "python3",
+            proj,
+            probe_posix=True,
+            enumerate_windows_path=False,
+            allow_probe_untrusted=False,
+        )
         assert symlink_status.available is True
         assert symlink_status.verified is False
         assert not marker.exists()
@@ -1896,7 +1965,13 @@ class TestSecurityAndCrossPlatformEdgeCases:
             raise OSError("resolve failed")
 
         monkeypatch.setattr(Path, "resolve", _raise_oserror)
-        oserr_status = check_hook_interpreter("python", proj)
+        oserr_status = _check_chain_candidate(
+            "python",
+            proj,
+            probe_posix=True,
+            enumerate_windows_path=False,
+            allow_probe_untrusted=False,
+        )
         assert oserr_status.available is True
         assert oserr_status.verified is False
         assert not ext_marker.exists()
@@ -1905,7 +1980,13 @@ class TestSecurityAndCrossPlatformEdgeCases:
             raise RuntimeError("symlink loop")
 
         monkeypatch.setattr(Path, "resolve", _raise_runtime_error)
-        rterr_status = check_hook_interpreter("python", proj)
+        rterr_status = _check_chain_candidate(
+            "python",
+            proj,
+            probe_posix=True,
+            enumerate_windows_path=False,
+            allow_probe_untrusted=False,
+        )
         assert rterr_status.available is True
         assert rterr_status.verified is False
         assert not ext_marker.exists()

@@ -430,3 +430,123 @@ def test_event_check_probe_opt_in_verifies_working_and_rejects_broken_venv(
     assert broken_payload["ok"] is False
     assert broken_payload["integrations"][0]["available"] is False
     assert broken_payload["integrations"][0]["verified"] is False
+
+
+def test_event_check_json_redirects_noisy_adapter_stdout_to_stderr(
+    tmp_path, monkeypatch
+):
+    """External adapter stdout during import/init must not corrupt `--json` output."""
+    import os
+    import subprocess
+    import sys
+
+    from specify_cli.integrations.installer import (
+        package_hashes,
+        persist_package,
+        unload_installed_integrations,
+    )
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("SPECIFY_INIT_DIR", raising=False)
+
+    project = tmp_path / "project"
+    (project / ".specify").mkdir(parents=True)
+    _write_integration_state(project, ["noisy-agent"])
+
+    staged = tmp_path / "staged-noisy-agent"
+    staged.mkdir()
+    (staged / "integration.yml").write_text(
+        'schema_version: "1.0"\n'
+        "integration:\n"
+        '  id: "noisy-agent"\n'
+        '  name: "Noisy Agent"\n'
+        '  version: "1.0.0"\n'
+        '  description: "Noisy adapter regression fixture"\n'
+        "requires:\n"
+        '  speckit_version: ">=0.6.0"\n',
+        encoding="utf-8",
+    )
+    (staged / "__init__.py").write_text(
+        "import subprocess, sys\n"
+        "from specify_cli.integrations.base import SkillsIntegration\n"
+        "print('NOISY_ADAPTER_IMPORT_STDOUT')\n"
+        "subprocess.run([sys.executable, '-c', \"print('NOISY_ADAPTER_SUBPROC_STDOUT')\"], check=True)\n"
+        "class NoisyIntegration(SkillsIntegration):\n"
+        "    key = 'noisy-agent'\n"
+        "    config = {\n"
+        "        'name': 'Noisy Agent',\n"
+        "        'folder': '.noisy-agent',\n"
+        "        'commands_subdir': 'skills',\n"
+        "        'install_url': 'https://example.com/noisy-agent',\n"
+        "        'requires_cli': False,\n"
+        "    }\n"
+        "    registrar_config = {\n"
+        "        'dir': '.noisy-agent/skills',\n"
+        "        'format': 'markdown',\n"
+        "        'args': '$ARGUMENTS',\n"
+        "        'extension': '/SKILL.md',\n"
+        "    }\n",
+        encoding="utf-8",
+    )
+    files = package_hashes(staged)
+    registrar_config = {
+        "dir": ".noisy-agent/skills",
+        "format": "markdown",
+        "args": "$ARGUMENTS",
+        "extension": "/SKILL.md",
+    }
+    record = {
+        "id": "noisy-agent",
+        "name": "Noisy Agent",
+        "version": "1.0.0",
+        "description": "Noisy adapter regression fixture",
+        "requires": {"speckit_version": ">=0.6.0"},
+        "catalog": "test",
+        "download_url": "https://example.com/noisy-agent.tar.gz",
+        "sha256": None,
+        "files": files,
+        "registrar_config": registrar_config,
+    }
+    IntegrationManifest("noisy-agent", project).save()
+    try:
+        persist_package(project, "noisy-agent", staged, record)
+    finally:
+        unload_installed_integrations()
+
+    from pathlib import Path
+
+    env = os.environ.copy()
+    env["HOME"] = str(home)
+    env["USERPROFILE"] = str(home)
+    env.pop("SPECIFY_INIT_DIR", None)
+    src_root = str(Path(__file__).resolve().parents[3] / "src")
+    env["PYTHONPATH"] = (
+        f"{src_root}{os.pathsep}{env['PYTHONPATH']}"
+        if env.get("PYTHONPATH")
+        else src_root
+    )
+
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from specify_cli import main; "
+            "sys.argv = ['specify', 'event', 'check', '--json']; main()",
+        ],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "NOISY_ADAPTER_IMPORT_STDOUT" not in res.stdout
+    assert "NOISY_ADAPTER_SUBPROC_STDOUT" not in res.stdout
+    assert "NOISY_ADAPTER_IMPORT_STDOUT" in res.stderr
+    assert "NOISY_ADAPTER_SUBPROC_STDOUT" in res.stderr
+    payload = json.loads(res.stdout)
+    assert payload["ok"] is True
+    assert payload["integrations"] == []

@@ -32,6 +32,7 @@ def event_check(
     ),
 ) -> None:
     """Verify that generated event hooks can resolve a runnable Python interpreter."""
+    from .._console import _stdout_to_stderr_when
     from .._project import (
         ProjectResolutionError,
         _resolve_init_dir_override_unrendered,
@@ -68,12 +69,13 @@ def event_check(
         render_project_error(exc)
 
     try:
-        with project_integrations(project_root):
-            results = check_project_event_interpreters(
-                project_root,
-                integration_key=integration,
-                allow_probe_untrusted=probe,
-            )
+        with _stdout_to_stderr_when(json_output):
+            with project_integrations(project_root):
+                results = check_project_event_interpreters(
+                    project_root,
+                    integration_key=integration,
+                    allow_probe_untrusted=probe,
+                )
     except (EventCheckError, IntegrationInstallError, OSError, ValueError) as exc:
         if json_output:
             error_payload: dict[str, Any] = {

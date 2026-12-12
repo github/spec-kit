@@ -18,7 +18,11 @@ import typer
 import yaml
 from rich.markup import escape as _escape_markup
 
-from .._console import console, err_console
+from .._console import (
+    _stdout_to_stderr_when as _stdout_to_stderr_when,
+    console,
+    err_console,
+)
 from .._download_security import (
     archive_format_from_content_type,
     archive_format_from_name,
@@ -1321,36 +1325,6 @@ def _load_run_state(run_id: str, project_root: Path) -> RunState:
         raise ValueError(
             f"Invalid run state for {run_id}: nested too deeply"
         ) from None
-
-
-@contextlib.contextmanager
-def _stdout_to_stderr_when(active: bool):
-    """Redirect everything written to stdout onto stderr while *active*.
-
-    Suppressing the banner and the step-start callback is not enough to
-    keep a ``--json`` stream clean: individual steps may still write to
-    stdout while the engine runs — the gate step prints its prompt,
-    and the prompt step runs a subprocess that inherits the process's
-    stdout file descriptor. Either would corrupt the single JSON object.
-
-    Redirecting at the file-descriptor level (``dup2``) captures both
-    Python-level writes and inherited-fd subprocess output, so step
-    progress lands on stderr (still visible to a human) while stdout
-    carries only the emitted JSON. A no-op when *active* is false.
-    """
-    if not active:
-        yield
-        return
-    sys.stdout.flush()
-    saved_stdout_fd = os.dup(1)
-    try:
-        os.dup2(2, 1)  # fd 1 (stdout) now points at fd 2 (stderr)
-        with contextlib.redirect_stdout(sys.stderr):
-            yield
-    finally:
-        sys.stdout.flush()
-        os.dup2(saved_stdout_fd, 1)  # restore the real stdout
-        os.close(saved_stdout_fd)
 
 
 def _install_workflow_from_catalog(
