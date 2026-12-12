@@ -50,6 +50,23 @@ KEY = "sample-agent"
 runner = CliRunner()
 
 
+def _patch_dispatch_which(monkeypatch, target: str = "sample-agent-process", resolved: str = "/sample-agent-process"):
+    from specify_cli.integrations import _context
+
+    original_which = _context.dispatch_which
+
+    def fake_which(name):
+        return resolved if name == target else original_which(name)
+
+    for module in (
+        "specify_cli.integrations._context",
+        "specify_cli.integrations.base",
+        "specify_cli.workflows.step.command",
+        "specify_cli.workflows.step.prompt",
+    ):
+        monkeypatch.setattr(f"{module}.dispatch_which", fake_which)
+
+
 def descriptor(version="1.0.0", key=KEY):
     return {
         "schema_version": "1.0",
@@ -2011,12 +2028,7 @@ def test_public_workflow_dispatch_loads_adapter_and_uses_process_double(tmp_path
         calls.append((argv, kwargs))
         return SimpleNamespace(returncode=0, stdout="sample response", stderr="")
 
-    original_which = shutil.which
-    monkeypatch.setattr(
-        shutil, "which",
-        lambda name, *args, **kwargs: "/sample-agent-process"
-        if name == "sample-agent-process" else original_which(name, *args, **kwargs),
-    )
+    _patch_dispatch_which(monkeypatch)
     monkeypatch.setattr(subprocess, "run", process_double)
     step = {"id": "sample-dispatch", "type": step_type, "integration": KEY}
     if step_type == "command":
@@ -2347,12 +2359,7 @@ def test_reused_workflow_engine_reloads_its_own_project(tmp_path, server, monkey
         failed = operation == "resume" and len(calls) == 1
         return SimpleNamespace(returncode=int(failed), stdout="sample response", stderr="sample failure" if failed else "")
 
-    original_which = shutil.which
-    monkeypatch.setattr(
-        shutil, "which",
-        lambda name, *args, **kwargs: "/sample-agent-process"
-        if name == "sample-agent-process" else original_which(name, *args, **kwargs),
-    )
+    _patch_dispatch_which(monkeypatch)
     monkeypatch.setattr(subprocess, "run", process_double)
     source = project / "sample-workflow.yml"
     source.write_text(yaml.safe_dump({
@@ -3144,8 +3151,7 @@ def test_round2_workflow_dispatch_keeps_project_adapter_after_registry_switch(tm
     engine = WorkflowEngine(first)
     engine.on_step_start = lambda *args: load_installed_integrations(second)
     calls = []
-    original_which = shutil.which
-    monkeypatch.setattr(shutil, "which", lambda name: "/sample-agent-process" if name == "sample-agent-process" else original_which(name))
+    _patch_dispatch_which(monkeypatch)
 
     def harmless_process(argv, **kwargs):
         calls.append(argv)
@@ -3161,7 +3167,7 @@ def test_round2_workflow_dispatch_keeps_project_adapter_after_registry_switch(tm
         "steps": [step],
     }))
     result = engine.execute(WorkflowDefinition.from_yaml(source))
-    assert result.status.value == "completed", result.steps
+    assert result.status.value == "completed", result.step_results
     assert calls and all(argv[1] == ".sample-first" for argv in calls)
 
 
@@ -3217,11 +3223,7 @@ def test_round2_overlapping_dispatch_pins_lazy_imports_and_project_lookup(
         return original(loader, fullname)
 
     monkeypatch.setattr(installer._VerifiedSourceLoader, "get_code", overlap_lazy_import)
-    original_which = shutil.which
-    monkeypatch.setattr(
-        shutil, "which",
-        lambda name: "/sample-agent-process" if name == "sample-agent-process" else original_which(name),
-    )
+    _patch_dispatch_which(monkeypatch)
     calls = []
 
     def harmless_process(argv, **kwargs):
@@ -4255,12 +4257,7 @@ def test_workflow_dispatch_adapter_failures_keep_persisted_context(
         return StepResult(status=StepStatus.COMPLETED)
 
     monkeypatch.setattr(type(STEP_REGISTRY["gate"]), "execute", approve_preparation)
-    original_which = shutil.which
-    monkeypatch.setattr(
-        shutil, "which",
-        lambda name, *args, **kwargs: "/sample-agent-process"
-        if name == "sample-agent-process" else original_which(name, *args, **kwargs),
-    )
+    _patch_dispatch_which(monkeypatch)
     processes = []
 
     def process_double(argv, **kwargs):

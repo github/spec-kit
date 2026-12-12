@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -1592,7 +1591,11 @@ class TestCopilotDispatchSettings:
     def test_workflow_steps_dispatch_settings(
         self, monkeypatch, tmp_path, runs, step, config, prompt
     ):
-        monkeypatch.setattr(shutil, "which", lambda name, *a, **k: f"/bin/{name}")
+        for module in (
+            "specify_cli.workflows.step.command",
+            "specify_cli.workflows.step.prompt",
+        ):
+            monkeypatch.setattr(f"{module}.dispatch_which", lambda name: name)
         result = step().execute(
             {
                 "id": "ask",
@@ -1631,7 +1634,11 @@ class TestCopilotDispatchSettings:
             streamed.append(list(args))
             return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
 
-        monkeypatch.setattr(shutil, "which", lambda name, *a, **k: f"/bin/{name}")
+        for module in (
+            "specify_cli.workflows.step.command",
+            "specify_cli.workflows.step.prompt",
+        ):
+            monkeypatch.setattr(f"{module}.dispatch_which", lambda name: name)
         monkeypatch.setattr(
             "specify_cli.workflows.step.prompt.run_captured", run_captured
         )

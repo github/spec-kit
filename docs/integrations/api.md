@@ -364,3 +364,40 @@ see [runtime events](cli.md#runtime-events) for supported events and options.
 - [Descriptor and catalog schemas](catalog.md)
 - [Integration CLI and trust](cli.md)
 - [Per-step workflow integration configuration](../workflow-steps/types.md#per-step-integration-configuration)
+
+## Context delivery declaration
+
+External adapters can declare `context_delivery_events = frozenset({"session_start"})`
+only when their non-interactive CLI loads and fires the hook, passes the
+environment through, and injects its output into the model. The event must be
+mapped to a native event with a non-suppressing envelope, and
+`dispatch_command` must accept and honor `additional_context`. Document trust,
+authentication, or feature-flag preconditions and provide live evidence. Implement
+`installed_event_handlers(project_root)` when the event format has no shared
+reader; return canonical event names mapped to lists of
+`specify_cli.events.InstalledEventHandler(name, matches_fresh_session)`, or
+`None` if the installation cannot be inspected. Report each observable hook,
+including duplicates and restricted hooks. For native event filters, mark a
+`resume`-only `session_start` hook as not matching a fresh session; unfiltered
+or wildcard hooks (absent, `""`, or `"*"`) do match. Preflight checks for
+duplicate reserved context handlers before checking fresh-session eligibility.
+Hooks outside the reader's inspection scope cannot be checked. See
+[the integration contract](https://github.com/github/spec-kit/blob/main/design/integration.md#context-delivery-for-command-steps).
+
+### Subprocess search environment
+
+Workflow command and prompt dispatch anchor relative PATH entries to the
+caller directory captured at run or resume. This applies to every program
+searched by the integration child and its hooks. Copilot retains its existing
+executable launch: on Windows, the initial CLI lookup does not use this child
+PATH; on POSIX, explicit relative executable overrides remain relative to the
+child cwd. Prompt dispatch retains its existing executable fallback. An unset or
+wholly empty PATH is left unchanged; direct dispatch can still search the child
+working directory when PATH is empty. Dispatch fails if anchoring inserts a PATH
+separator into an entry. Shell steps retain their existing environment semantics. Adapter
+`dispatch_command()` overrides that start their own subprocesses should
+use `specify_cli.integrations._context.integration_dispatch()` as a context
+manager around `integration_environment()` and `dispatch_which()` for the
+child environment and executable selection, and
+must continue to isolate additional context. Overrides that do not use these
+helpers, and agents started outside Spec Kit, do not receive this guarantee.

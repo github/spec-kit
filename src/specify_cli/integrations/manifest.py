@@ -13,10 +13,12 @@ import json
 import os
 import tempfile
 from collections.abc import Iterable
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..file_helper import FileHelper, FileHelperError
 from ._file_changes import after_file_change, atomic_write_bytes, before_file_change
 
 OWNERSHIP_MODES = frozenset({"whole", "partial", "shared"})
@@ -71,7 +73,7 @@ def _validate_record_path(rel: Path, root: Path) -> Path:
         current = current / part
         if current.is_symlink():
             raise ValueError(
-                f"Refusing to record symlinked manifest path: {rel} "
+                f"Refusing to record symlinked manifest path: {rel.as_posix()} "
                 f"(symlinked at {current.relative_to(root).as_posix()})"
             )
     return _validate_rel_path(rel, root)
@@ -96,6 +98,41 @@ def _ensure_safe_manifest_removal(root: Path, path: Path) -> None:
         current /= part
         if current.is_symlink():
             raise ValueError(f"Refusing deletion through symlinked manifest directory: {current}")
+
+
+def _prune_empty_parents(root: Path, parent: Path, stop_dirs: set[Path]) -> None:
+    """Remove empty parents without following links, stopping at a boundary."""
+    root_abs = root.absolute()
+    stop = {Path(d).absolute() for d in stop_dirs} | {root_abs}
+    current = parent.absolute()
+    if current in stop or ".." in root_abs.parts:
+        return
+    try:
+        with ExitStack() as resources:
+            if root_abs == root_abs.parent:
+                files = resources.enter_context(FileHelper(root_abs))
+            else:
+                parent_files = resources.enter_context(FileHelper(root_abs.parent))
+                files = resources.enter_context(parent_files.child_directory_root(root_abs.name))
+            while current not in stop:
+                try:
+                    relative = current.relative_to(root_abs)
+                    if not relative.parts or ".." in relative.parts:
+                        break
+                    empty = files.is_empty_dir(relative)
+                except (ValueError, OSError, FileHelperError, RuntimeError):
+                    break
+                if not empty:
+                    break
+                before_file_change(current, removal=True)
+                try:
+                    files.rmdir(relative)
+                except (OSError, FileHelperError, RuntimeError):
+                    break
+                after_file_change(current)
+                current = current.parent
+    except (OSError, FileHelperError, RuntimeError):
+        return
 
 
 def _ensure_safe_manifest_directory(root: Path, directory: Path) -> None:
@@ -453,14 +490,7 @@ class IntegrationManifest:
             removed.append(path)
             after_file_change(path)
             # Clean up empty parent directories up to project root or stop_dirs
-            parent = path.parent
-            while parent not in stop_set:
-                try:
-                    _ensure_safe_manifest_removal(root, parent)
-                    parent.rmdir()  # only succeeds if empty
-                except (ValueError, OSError):
-                    break
-                parent = parent.parent
+            _prune_empty_parents(root, path.parent, stop_set)
 
         # Remove the manifest file itself
         manifest = root / ".specify" / "integrations" / f"{self.key}.manifest.json"
@@ -485,14 +515,8 @@ class IntegrationManifest:
                 # manifest still on disk its parent is non-empty, so the first
                 # rmdir() raises and breaks immediately.
                 skipped.append(manifest)
-            parent = manifest.parent
-            while manifest_present and parent != root:
-                try:
-                    _ensure_safe_manifest_removal(root, parent)
-                    parent.rmdir()
-                except (ValueError, OSError):
-                    break
-                parent = parent.parent
+            if manifest_present:
+                _prune_empty_parents(root, manifest.parent, {root})
 
         return removed, skipped
 
