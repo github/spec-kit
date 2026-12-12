@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -218,6 +220,53 @@ def main(argv: list[str] | None = None) -> int:
         return int(exc.code) if isinstance(exc.code, int) else 1
 
     if args.paths_only:
+        # This read-only resolution is the only place that treats a saved pointer
+        # to a directory that is gone (renumbered or deleted specs dir) as no
+        # feature context (#5566). setup-plan and setup-tasks keep their
+        # historical create-the-directory behavior, and an explicit
+        # SPECIFY_FEATURE_DIRECTORY may still name a directory that does not
+        # exist yet. Fail before printing any path so callers never see
+        # FEATURE_DIR under a missing directory.
+        if not os.environ.get(
+            "SPECIFY_FEATURE_DIRECTORY", ""
+        ) and (paths.repo_root / ".specify" / "feature.json").is_file():
+            try:
+                feature_dir_mode = paths.feature_dir.stat().st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                feature_dir_present = False
+            except (OSError, ValueError) as exc:
+                # Probe with stat() rather than is_dir(): pathlib's is_dir()
+                # only re-raises OSError other than ENOENT/ENOTDIR (e.g.
+                # PermissionError when an ancestor denies search permission,
+                # ENAMETOOLONG for an overlong component) through Python 3.13;
+                # on 3.14+ it swallows every OSError and returns False, which
+                # would misreport an inaccessible directory as missing (#5667).
+                # stat() raises for all filesystem errors on every supported
+                # Python, so a directory that exists but cannot be probed must
+                # not crash with a traceback nor pass as missing.
+                # A saved pointer holding a JSON "\u0000" escapes OSError
+                # entirely: stat() raises ValueError (embedded null byte)
+                # before any syscall happens. Such a string cannot name a
+                # path on any supported platform, so report it like the
+                # other inaccessible states (#5667).
+                reason = (
+                    getattr(exc, "strerror", None) or str(exc) or exc.__class__.__name__
+                )
+                print(
+                    f"ERROR: Cannot access feature directory {paths.feature_dir}: "
+                    f"{reason}. Fix the permissions or set SPECIFY_FEATURE_DIRECTORY.",
+                    file=sys.stderr,
+                )
+                return 1
+            else:
+                feature_dir_present = stat.S_ISDIR(feature_dir_mode)
+            if not feature_dir_present:
+                print(
+                    "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY "
+                    "or run the specify command to create .specify/feature.json.",
+                    file=sys.stderr,
+                )
+                return 1
         _print_paths_only(paths, args.json_mode)
         return 0
 
