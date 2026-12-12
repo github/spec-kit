@@ -488,8 +488,8 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             "alwaysApply: true\n---\n",
         ),
         (
-            '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false\n  end"\n---\n\n# Rules\n',
-            '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\n---\n',
+            '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false\n"\n---\n\n# Rules\n',
+            '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n"\n---\n',
         ),
         (
             "---\ndescription: [Rules\nalwaysApply: false\n---\n\n# Rules\n",
@@ -508,10 +508,6 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             "---\nglobs: *.ts\nalwaysApply: true\nalwaysApply: true\n---\n",
         ),
         (
-            '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\nalwaysApply: false\n---\n\n# Rules\n',
-            '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\nalwaysApply: true\n---\n',
-        ),
-        (
             "---\nglobs: *.ts\n\"alwaysApply\": false\n---\n\n# Rules\n",
             "---\nglobs: *.ts\n\"alwaysApply\": true\n---\n",
         ),
@@ -526,6 +522,30 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         (
             "---\nglobs: *.ts\nalwaysApply: 'false'\n---\n\n# Rules\n",
             "---\nglobs: *.ts\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nrule: [a,\nalwaysApply: false\n]\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nrule: [a,\nalwaysApply: true\n]\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply:true\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\n'alwaysApply': false\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\n'alwaysApply': true\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply: \"false\" # note\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true # note\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply: # note\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true # note\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply:\n  # note\nother: 1\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true\n  # note\nother: 1\n---\n",
         ),
     ],
     ids=[
@@ -576,11 +596,16 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "tab-after-colon",
         "deep-nesting",
         "invalid-yaml-duplicate-lines",
-        "invalid-yaml-true-in-quoted-value",
         "invalid-yaml-quoted-key",
         "invalid-yaml-no-space-after-colon",
         "invalid-yaml-empty-value",
         "invalid-yaml-quoted-value",
+        "invalid-yaml-line-in-flow-sequence",
+        "invalid-yaml-no-space-true",
+        "invalid-yaml-single-quoted-key",
+        "invalid-yaml-quoted-value-comment",
+        "invalid-yaml-empty-value-comment",
+        "invalid-yaml-comment-line-after-empty-value",
     ],
 )
 def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
@@ -625,6 +650,16 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "---\n- *.ts\n---\n",
         "---\nglobs: *.ts\nalwaysApply:\n  true\n---\n",
         "---\nglobs: *.ts\nalwaysApply: false#c\n---\n",
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false\n  end"\n---\n',
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\nalwaysApply: false\n---\n',
+        "---\nglobs: *.ts\nalwaysApply: true\n  more\n---\n",
+        "---\nglobs: *.ts\nalwaysApply: |\n  false\n---\n",
+        "---\nglobs: *.ts\nalwaysApply:\n- a\n---\n",
+        "---\nglobs: *.ts\nalwaysApply: &a\nother: *a\n---\n",
+        "---\nglobs: *.ts\nalwaysApply: no way\n---\n",
+        "---\nglobs: *.ts\nalwaysApply:\n\n# note\n  true\n---\n",
+        "---\n{globs: *.ts, alwaysApply: false}\n---\n",
+        "---\n-\n- *.ts\n---\n",
     ],
     ids=[
         "scalar-root",
@@ -644,6 +679,16 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "invalid-yaml-sequence-root",
         "invalid-yaml-value-on-next-line",
         "invalid-yaml-hash-without-space",
+        "invalid-yaml-indented-line-after-key",
+        "invalid-yaml-true-in-quoted-value",
+        "invalid-yaml-true-with-indented-line",
+        "invalid-yaml-block-scalar-value",
+        "invalid-yaml-empty-value-before-sequence",
+        "invalid-yaml-anchor-only-value",
+        "invalid-yaml-multi-word-value",
+        "invalid-yaml-comment-before-indented-value",
+        "invalid-yaml-flow-root",
+        "invalid-yaml-bare-dash-root",
     ],
 )
 def test_python_mdc_frontmatter_leaves_unrepairable_matching_bash(
