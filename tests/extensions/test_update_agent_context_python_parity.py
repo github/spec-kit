@@ -465,6 +465,44 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             "---\n=: 1\nalwaysApply: false\n---\n\n# Rules\n",
             "---\n=: 1\nalwaysApply: true\n---\n",
         ),
+        (
+            "---\ndescription: TypeScript rules\nglobs: *.ts,*.tsx\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\ndescription: TypeScript rules\nglobs: *.ts,*.tsx\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nglobs: **/*.ts\n---\n\n# Rules\n",
+            "---\nglobs: **/*.ts\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\ndescription: Use this: always\nalwaysApply: false # note\n---\n\n# Rules\n",
+            "---\ndescription: Use this: always\nalwaysApply: true # note\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n",
+        ),
+        (
+            "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\nglobs: *.ts\n"
+            "---\n\n# Rules\n",
+            "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\nglobs: *.ts\n"
+            "alwaysApply: true\n---\n",
+        ),
+        (
+            '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false\n  end"\n---\n\n# Rules\n',
+            '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\n---\n',
+        ),
+        (
+            "---\ndescription: [Rules\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\ndescription: [Rules\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\tfalse\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: true\n---\n",
+        ),
     ],
     ids=[
         "indented-true-only",
@@ -504,6 +542,15 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "merge-key-scalar-value",
         "merge-tag-on-always-apply-key",
         "value-key",
+        "invalid-yaml-glob-false",
+        "invalid-yaml-glob-missing",
+        "invalid-yaml-colon-in-value",
+        "invalid-yaml-true",
+        "invalid-yaml-indented-true-only",
+        "invalid-yaml-line-in-quoted-value",
+        "invalid-yaml",
+        "tab-after-colon",
+        "deep-nesting",
     ],
 )
 def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
@@ -530,32 +577,26 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
 @pytest.mark.parametrize(
     "frontmatter",
     [
-        "---\ndescription: [Rules\nalwaysApply: false\n---\n",
         "---\nRules for Cursor\n---\n",
         "---\n- alwaysApply: false\n---\n",
         "---\n{description: Rules, alwaysApply}\n---\n",
         "---\n{alwaysApply, description: Rules}\n---\n",
         "---\ndescription: Rules\n? alwaysApply\n---\n",
-        "---\nalwaysApply:\tfalse\n---\n",
         "---\nf: &f false\n&k alwaysApply: *f\n*k : *f\nalwaysApply: false\n---\n",
         "---\na: !!int abc\nalwaysApply: false\n---\n",
-        "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: false\n---\n",
         "---\na: !!bool maybe\nalwaysApply: false\n---\n",
         "---\na: !!timestamp abc\nalwaysApply: false\n---\n",
         "---\na: !!float ''\nalwaysApply: false\n---\n",
         "---\na: " + ":".join(["1"] * 200) + ".5\nalwaysApply: false\n---\n",
     ],
     ids=[
-        "invalid-yaml",
         "scalar-root",
         "sequence-root",
         "flow-key-without-colon",
         "flow-key-without-colon-before-key",
         "explicit-key-without-value",
-        "tab-after-colon",
         "alias-key",
         "invalid-int-tag",
-        "deep-nesting",
         "invalid-bool-tag",
         "invalid-timestamp-tag",
         "empty-float-tag",

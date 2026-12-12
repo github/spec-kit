@@ -227,10 +227,12 @@ def ensure_mdc_frontmatter(content: str) -> str:
     Cursor only auto-loads ``.mdc`` rule files that carry frontmatter with
     ``alwaysApply: true``. Prepend it when missing. Otherwise parse the
     frontmatter with PyYAML and set the root ``alwaysApply`` key in place, so
-    the rest of the frontmatter keeps its bytes. A frontmatter that PyYAML
-    cannot load as a mapping, or whose repair it cannot confirm, stays
-    unchanged, with a warning on stderr. The check reads a merge key (``<<``)
-    as a plain key and does not expand it.
+    the rest of the frontmatter keeps its bytes. When PyYAML cannot parse the
+    frontmatter, as with an unquoted glob such as ``globs: *.ts``, only an
+    ``alwaysApply`` line at column 0 changes, or the key is appended. A
+    frontmatter that is not a mapping, or whose repair the check cannot
+    confirm, stays unchanged, with a warning on stderr. The check reads a
+    merge key (``<<``) as a plain key and does not expand it.
     """
     import yaml
 
@@ -260,8 +262,20 @@ def ensure_mdc_frontmatter(content: str) -> str:
     try:
         root = yaml.compose(fm_text, Loader=yaml.SafeLoader)
     except (yaml.YAMLError, RecursionError):
-        print(warning, file=sys.stderr)
-        return content
+        hits = list(
+            re.finditer(
+                r"(?m)^alwaysApply[ \t]*:([^\r\n]*?)([ \t]*(?:#[^\r\n]*)?)(?=\r?$)",
+                fm_text,
+            )
+        )
+        if any(hit.group(1).strip() == "true" for hit in hits):
+            return content
+        if hits:
+            start, end = hits[0].span()
+            new_text = fm_text[:start] + new_key + hits[0].group(2) + fm_text[end:]
+        else:
+            new_text = fm_text + newline + new_key
+        return f"{leading}{opening}{new_text}{closing}{sep}{rest}"
 
     if root is None:
         if fm_text.strip():

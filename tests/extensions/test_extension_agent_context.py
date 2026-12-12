@@ -944,14 +944,57 @@ _MDC_ROOT_KEY_CASES = [
         "---\n=: 1\nalwaysApply: true\n---\n",
         id="value-key",
     ),
+    pytest.param(
+        "---\ndescription: TypeScript rules\nglobs: *.ts,*.tsx\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\ndescription: TypeScript rules\nglobs: *.ts,*.tsx\nalwaysApply: true\n---\n",
+        id="invalid-yaml-glob-false",
+    ),
+    pytest.param(
+        "---\nglobs: **/*.ts\n---\n\nUser notes\n",
+        "---\nglobs: **/*.ts\nalwaysApply: true\n---\n",
+        id="invalid-yaml-glob-missing",
+    ),
+    pytest.param(
+        "---\ndescription: Use this: always\nalwaysApply: false # note\n---\n\nUser notes\n",
+        "---\ndescription: Use this: always\nalwaysApply: true # note\n---\n",
+        id="invalid-yaml-colon-in-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n",
+        id="invalid-yaml-true",
+    ),
+    pytest.param(
+        "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\nglobs: *.ts\n"
+        "---\n\nUser notes\n",
+        "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\nglobs: *.ts\n"
+        "alwaysApply: true\n---\n",
+        id="invalid-yaml-indented-true-only",
+    ),
+    pytest.param(
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false\n  end"\n---\n\nUser notes\n',
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\n---\n',
+        id="invalid-yaml-line-in-quoted-value",
+    ),
+    pytest.param(
+        "---\ndescription: [Rules\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\ndescription: [Rules\nalwaysApply: true\n---\n",
+        id="invalid-yaml",
+    ),
+    pytest.param(
+        "---\nalwaysApply:\tfalse\n---\n\nUser notes\n",
+        "---\nalwaysApply: true\n---\n",
+        id="tab-after-colon",
+    ),
+    pytest.param(
+        "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: true\n---\n",
+        id="deep-nesting",
+    ),
 ]
 
 _MDC_UNREPAIRABLE_WARNING = "agent-context: unable to set alwaysApply: true"
 _MDC_UNREPAIRABLE_CASES = [
-    pytest.param(
-        "---\ndescription: [Rules\nalwaysApply: false\n---\n",
-        id="invalid-yaml",
-    ),
     pytest.param("---\nRules for Cursor\n---\n", id="scalar-root"),
     pytest.param("---\n- alwaysApply: false\n---\n", id="sequence-root"),
     pytest.param(
@@ -965,16 +1008,11 @@ _MDC_UNREPAIRABLE_CASES = [
         "---\ndescription: Rules\n? alwaysApply\n---\n",
         id="explicit-key-without-value",
     ),
-    pytest.param("---\nalwaysApply:\tfalse\n---\n", id="tab-after-colon"),
     pytest.param(
         "---\nf: &f false\n&k alwaysApply: *f\n*k : *f\nalwaysApply: false\n---\n",
         id="alias-key",
     ),
     pytest.param("---\na: !!int abc\nalwaysApply: false\n---\n", id="invalid-int-tag"),
-    pytest.param(
-        "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: false\n---\n",
-        id="deep-nesting",
-    ),
     pytest.param(
         "---\na: !!bool maybe\nalwaysApply: false\n---\n",
         id="invalid-bool-tag",
