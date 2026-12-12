@@ -30,6 +30,11 @@ import pytest
             "test_switch_already_installed_custom_events_skips_event_overwrite_preflight[installed-no-force]",
             "custom-switch-agent",
         ),
+        (
+            "tests/specify_cli/events/test_context_delivery.py::"
+            "test_json_nested_native_matcher_filter_contract",
+            "fake-nested",
+        ),
     ],
 )
 def test_context_test_restores_registry_and_caches(target_node_id, agent_key):
