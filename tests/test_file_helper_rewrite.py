@@ -8,10 +8,12 @@ import subprocess
 import sys
 import types
 from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from specify_cli import _file_handles
+from specify_cli import _file_handles, file_helper
 from specify_cli.file_helper import (
     FileHelper, FileHelperError, SymlinkDeniedError, UnsupportedPathError,
 )
@@ -87,6 +89,17 @@ def test_access_grants_an_accessible_entry(tmp_path):
         assert files.access(REL, os.R_OK | os.W_OK)
         assert files.access("parent", os.X_OK)
         assert files.access(tmp_path, os.W_OK)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the retained root handle withholds delete sharing")
+def test_access_refuses_a_root_replaced_by_another_directory(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    with FileHelper(root) as files:
+        root.rename(tmp_path / "moved")
+        root.mkdir()
+        with pytest.raises(FileHelperError):
+            files.access(".", os.R_OK)
 
 
 @pytest.mark.skipif(
@@ -189,6 +202,36 @@ def test_open_rewrite_keeps_the_mode(tmp_path):
         os.write(fd, b"new")
     assert path.read_bytes() == b"new"
     assert stat.S_IMODE(path.stat().st_mode) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX set-user-ID and set-group-ID bits")
+def test_open_rewrite_leaves_setid_clearing_to_the_os(tmp_path):
+    # POSIX lets a write by a process without privilege clear these bits. The
+    # helper keeps that behaviour rather than restoring them: its result must
+    # match a plain write to an identical file, with permission bits unchanged.
+    path = _seed(tmp_path)
+    control = tmp_path / "control"
+    control.write_bytes(path.read_bytes())
+    for target in (path, control):
+        target.chmod(0o6750)
+    before = stat.S_IMODE(path.stat().st_mode)
+    if not before & (stat.S_ISUID | stat.S_ISGID):
+        pytest.skip("The filesystem did not keep the set-user-ID or set-group-ID bit")
+    assert stat.S_IMODE(control.stat().st_mode) == before
+
+    fd = os.open(control, os.O_WRONLY)
+    try:
+        os.write(fd, b"new")
+        os.ftruncate(fd, 3)
+    finally:
+        os.close(fd)
+    with FileHelper(tmp_path) as files, files.open_rewrite(REL) as fd:
+        FileHelper.rewrite_descriptor(fd, b"new")
+
+    after = stat.S_IMODE(path.stat().st_mode)
+    assert path.read_bytes() == b"new"
+    assert after & 0o777 == before & 0o777
+    assert after == stat.S_IMODE(control.stat().st_mode)
 
 
 def test_open_rewrite_closes_the_descriptor(tmp_path):
@@ -633,7 +676,7 @@ def test_windows_create_private_bytes_sets_an_owner_only_protected_acl(tmp_path)
     # SDDL abbreviates well-known accounts (the built-in Administrator is "LA"),
     # so compare resolved SIDs rather than the descriptor string.
     script = (
-        f"$acl = Get-Acl -LiteralPath '{tmp_path / REL}'; "
+        f"$acl = Get-Acl -LiteralPath '{str(tmp_path / REL).replace(chr(39), chr(39) * 2)}'; "
         "$sid = [System.Security.Principal.SecurityIdentifier]; "
         "$acl.GetOwner($sid).Value; "
         "$acl.AreAccessRulesProtected; "
@@ -695,6 +738,74 @@ def test_access_is_not_redirected_by_a_parent_swapped_after_resolution(tmp_path,
     with FileHelper(tmp_path) as files, pytest.raises(OSError) as raised:
         files.access(REL, os.R_OK)
     assert raised.value.errno in _NOFOLLOW_REFUSALS
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs Windows junctions")
+def test_access_is_not_redirected_by_a_parent_junctioned_after_resolution(tmp_path, monkeypatch):
+    path = _seed(tmp_path, b"inside")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "file").write_bytes(b"outside")
+    original = FileHelper._path
+
+    def swap_after(self, *args, **kwargs):
+        resolved = original(self, *args, **kwargs)
+        path.parent.rename(tmp_path / "moved")
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(path.parent), str(outside)],
+            check=True, capture_output=True,
+        )
+        return resolved
+
+    monkeypatch.setattr(FileHelper, "_path", swap_after)
+    with FileHelper(tmp_path) as files, pytest.raises(OSError) as raised:
+        files.access(REL, os.R_OK)
+    assert raised.value.errno == errno.ELOOP
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the retained root handle withholds delete sharing")
+def test_access_of_a_missing_root_raises(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    with FileHelper(root) as files:
+        root.rmdir()
+        with pytest.raises(FileNotFoundError):
+            files.access(".", os.R_OK)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks")
+def test_access_refuses_a_root_replaced_by_a_symlink(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    with FileHelper(root) as files:
+        root.rename(tmp_path / "moved")
+        root.symlink_to(other, target_is_directory=True)
+        with pytest.raises(OSError) as raised:
+            files.access(".", os.R_OK)
+    assert raised.value.errno in _NOFOLLOW_REFUSALS
+
+
+def test_access_of_the_root(tmp_path):
+    with FileHelper(tmp_path) as files:
+        assert files.access(".", os.R_OK)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permission bits and an unprivileged user",
+)
+def test_access_of_a_readable_root_without_search_permission(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    with FileHelper(root) as files:
+        root.chmod(0o444)
+        try:
+            assert files.access(".", os.R_OK) is os.access(root, os.R_OK)
+            assert files.access(".", os.R_OK)
+        finally:
+            root.chmod(0o755)
 
 
 def test_stat_of_the_root(tmp_path):
@@ -1210,6 +1321,142 @@ def test_rewrite_descriptor_retries_short_writes(tmp_path, monkeypatch):
         monkeypatch.undo()
     assert len(calls) > 1
     assert target.read_bytes() == b"replacement\n"
+
+
+@pytest.mark.parametrize("failure", [None, "parent", "leaf", "mode"])
+def test_windows_stat_uses_parent_relative_lookup(tmp_path, monkeypatch, failure):
+    path = _seed(tmp_path)
+    expected = path.stat()
+    pinned = []
+    seen = []
+
+    @contextmanager
+    def pin(target, *, directory, parent=None, traverse=False):
+        assert directory and traverse
+        if parent is None:
+            assert target == tmp_path.resolve()
+            actual = target
+        else:
+            assert parent == len(pinned) + 10
+            assert target.parts == (target.name,)
+            actual = pinned[-1] / target
+        if failure == "parent" and actual.name == "parent":
+            raise OSError("injected parent failure")
+        pinned.append(actual)
+        seen.append(("dir", actual))
+        try:
+            yield len(pinned) + 10
+        finally:
+            assert pinned.pop() == actual
+
+    @contextmanager
+    def open_entry(parent, name):
+        assert parent == 12 and name == "file"
+        assert pinned == [tmp_path.resolve(), (tmp_path / "parent").resolve()]
+        if failure == "leaf":
+            raise OSError("injected leaf failure")
+        seen.append(("entry", name))
+        try:
+            yield 99
+        finally:
+            seen.append(("close_entry", 99))
+
+    def check_mode(handle, target):
+        assert handle == 99 and target == path.resolve()
+        if failure == "mode":
+            raise UnsupportedPathError("injected reparse")
+        return stat.S_IFREG
+
+    def no_path_stat(*args, **kwargs):
+        pytest.fail("Windows non-root stat must query the opened child handle, not pathname")
+
+    files = FileHelper(tmp_path)
+    monkeypatch.setattr(file_helper, "os", SimpleNamespace(**{**vars(os), "name": "nt", "stat": no_path_stat}))
+    monkeypatch.setattr(file_helper, "_windows_handle", pin)
+    monkeypatch.setattr(file_helper, "_windows_entry", open_entry)
+    monkeypatch.setattr(FileHelper, "_windows_entry_mode", staticmethod(check_mode))
+    monkeypatch.setattr(file_helper, "_windows_stat", lambda handle: expected if handle == 99 else None)
+
+    with files:
+        if failure == "mode":
+            with pytest.raises(UnsupportedPathError, match="injected reparse"):
+                files.stat(REL)
+        elif failure:
+            with pytest.raises(OSError, match="injected"):
+                files.stat(REL)
+        else:
+            assert files.stat(REL) is expected
+            assert seen == [
+                ("dir", tmp_path.resolve()),
+                ("dir", (tmp_path / "parent").resolve()),
+                ("entry", "file"),
+                ("close_entry", 99),
+            ]
+    assert pinned == []
+
+
+@pytest.mark.parametrize("failure", [None, "parent", "leaf"])
+def test_windows_open_rewrite_uses_parent_relative_lookup(tmp_path, monkeypatch, failure):
+    path = _seed(tmp_path)
+    pinned = []
+    events = []
+
+    @contextmanager
+    def pin(target, *, directory, parent=None, traverse=False):
+        assert directory and traverse
+        if parent is None:
+            assert target == tmp_path.resolve()
+            actual = target
+        else:
+            assert parent == len(pinned) + 10
+            assert target.parts == (target.name,)
+            actual = pinned[-1] / target
+        if failure == "parent" and actual.name == "parent":
+            raise OSError("injected parent failure")
+        pinned.append(actual)
+        events.append(("pin", actual))
+        try:
+            yield len(pinned) + 10
+        finally:
+            assert pinned.pop() == actual
+            events.append(("unpin", actual))
+
+    @contextmanager
+    def open_leaf(target, *, create=True, parent=None):
+        assert create is False
+        assert target == Path("file")
+        assert parent == 12
+        assert pinned == [tmp_path.resolve(), (tmp_path / "parent").resolve()]
+        if failure == "leaf":
+            raise OSError("injected leaf failure")
+        fd = os.open(path, os.O_WRONLY)
+        try:
+            yield fd
+        finally:
+            os.close(fd)
+            events.append(("close", target))
+
+    files = FileHelper(tmp_path)
+    monkeypatch.setattr(file_helper, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    monkeypatch.setattr(file_helper, "_windows_handle", pin)
+    monkeypatch.setattr(file_helper, "_windows_overwrite_fd", open_leaf)
+    with files:
+        if failure:
+            with pytest.raises(OSError, match="injected"):
+                with files.open_rewrite(REL):
+                    pytest.fail("Failed open must not enter body")
+        else:
+            with files.open_rewrite(REL) as fd:
+                FileHelper.rewrite_descriptor(fd, b"updated")
+            assert path.read_bytes() == b"updated"
+            assert events == [
+                ("pin", tmp_path.resolve()),
+                ("pin", (tmp_path / "parent").resolve()),
+                ("close", Path("file")),
+                ("unpin", (tmp_path / "parent").resolve()),
+                ("unpin", tmp_path.resolve()),
+            ]
+    assert pinned == []
 
 
 def test_create_private_bytes_retries_short_writes(tmp_path, monkeypatch):
