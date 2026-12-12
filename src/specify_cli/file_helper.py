@@ -466,6 +466,13 @@ class FileHelper:
         destination = self._path(path, allow_missing=True)
         destination.mkdir(parents=parents, exist_ok=exist_ok)
 
+    def is_empty_dir(self, path: Path | str) -> bool:
+        """Check whether a scoped directory contains any entries."""
+        destination = self._path(path)
+        self._require_directory(destination)
+        with os.scandir(destination) as entries:
+            return next(entries, None) is None
+
     def iterdir(
         self, path: Path | str, *, select: Callable[[str], bool] | None = None,
     ) -> tuple[Path, ...]:
@@ -916,6 +923,40 @@ class FileHelper:
             yield self._root_anchor
 
     @contextmanager
+    def child_directory_root(self, name: str) -> Iterator["FileHelper"]:
+        """Establish a direct, non-link child as a separately retained root.
+
+        The child is opened relative to this helper's retained root before its
+        pathname is used to construct the new helper. Both handles must select
+        the same directory; an unavailable deletion anchor is an error.
+        """
+        parts = Path(name).parts
+        if len(parts) != 1 or parts[0] != name or parts[0] in (".", "..") or Path(name).anchor:
+            raise PathEscapeError(f"Expected a direct child directory name: {name}")
+        with self._deletion_root() as parent:
+            with self._child_deletion_directory(parent, name) as selected:
+                with FileHelper(self.root / name, allow_symlinks=self.allow_symlinks) as child:
+                    with child._deletion_root():
+                        if isinstance(selected, int):
+                            anchor = child._root_anchor
+                            if not isinstance(anchor, int) or not os.path.samestat(
+                                os.fstat(selected), os.fstat(anchor)
+                            ):
+                                raise FileHelperError(f"Child root changed during establishment: {name}")
+                        else:
+                            reference = child._windows_root_handle
+                            identity = child._windows_root_id
+                            if reference is None or identity is None or _windows_file_id(
+                                selected.handle, kind=identity.kind
+                            ) != _windows_file_id(reference, kind=identity.kind):
+                                raise FileHelperError(f"Child root changed during establishment: {name}")
+                        self._require_rmdir_directory(
+                            self._canonical_root / name,
+                            self._deletion_entry_mode(self._canonical_root / name, parent=parent),
+                        )
+                    yield child
+
+    @contextmanager
     def _child_deletion_directory(
         self, parent: int | _WindowsDirectory, name: str, *, readable: bool = False
     ) -> Iterator[int | _WindowsDirectory]:
@@ -1075,6 +1116,35 @@ class FileHelper:
                     directories.discard(selected.path)
                 else:
                     os.unlink(selected.path.name, dir_fd=selected_parent)
+
+    def _require_rmdir_directory(self, path: Path, mode: int) -> None:
+        if stat.S_ISLNK(mode):
+            if not self.allow_symlinks:
+                raise SymlinkDeniedError(f"Refusing to delete symlink: {path}")
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path))
+        if stat.S_ISREG(mode):
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path))
+        if not stat.S_ISDIR(mode):
+            raise UnsupportedPathError(f"Unsupported filesystem object: {path}")
+
+    def rmdir(self, path: Path | str) -> None:
+        """Remove an empty directory without unlinking files or leaf links."""
+        with self._deletion_root() as root:
+            destination = self._path(path, follow_leaf=False, root_handle=root)
+            if destination == self._canonical_root:
+                raise FileHelperError(f"Refusing to delete the established root: {self.root}")
+            with self._deletion_directory(destination.parent, root=root) as parent:
+                if isinstance(parent, int):
+                    self._require_rmdir_directory(
+                        destination, self._deletion_entry_mode(destination, parent=parent)
+                    )
+                    os.rmdir(destination.name, dir_fd=parent)
+                else:
+                    with _windows_entry(parent.handle, destination.name, deleting=True) as handle:
+                        self._require_rmdir_directory(
+                            destination, self._windows_entry_mode(handle, destination)
+                        )
+                        _windows_delete(handle)
 
     def delete(self, path: Path | str, *, recursive: bool = False) -> None:
         """Delete an entry; recursive deletion never follows descendant links."""

@@ -40,6 +40,16 @@ def switch_copilot_commands_template(tmp_path_factory):
     )
 
 
+@pytest.fixture
+def isolated_registry():
+    """Restore derived agent caches after removing test-only integrations."""
+    from specify_cli.integrations.installer import _refresh_configs
+
+    with pytest.MonkeyPatch.context() as registry:
+        yield registry
+    _refresh_configs()
+
+
 def _init_codex_switch_project(tmp_path, target_state, script="sh"):
     project = _init_project(tmp_path, "claude")
     if target_state != "new":
@@ -1530,3 +1540,171 @@ def test_unregister_agent_keeps_another_agents_resource_with_same_skill_name(tmp
     assert old.read_text() == "reference"
     hashes = manager.registry.get("res")["skill_resource_hashes"]["project"]
     assert old.relative_to(project).as_posix() in hashes
+
+
+def test_switch_early_branch_same_default_with_force_runs_preflight_before_writes(
+    tmp_path, monkeypatch
+):
+    import typer
+    import specify_cli.integrations.command_switch as command_switch
+
+    project = _init_project(tmp_path, "claude")
+    integration_json = project / ".specify" / "integration.json"
+    data = json.loads(integration_json.read_text(encoding="utf-8"))
+    data.setdefault("integration_settings", {}).setdefault("claude", {})["script"] = "ps"
+    integration_json.write_text(json.dumps(data), encoding="utf-8")
+    seen_calls = []
+
+    def fail_preflight(
+        _integration,
+        _project_root,
+        _options,
+        selected_script,
+        _action,
+        *,
+        force=False,
+        check_events=True,
+    ):
+        seen_calls.append((selected_script, force, check_events))
+        raise typer.Exit(1)
+
+    def forbid_set_default(*_args, **_kwargs):
+        pytest.fail("_set_default_integration_or_exit must not run when preflight fails")
+
+    monkeypatch.setattr(command_switch, "_preflight_setup_or_exit", fail_preflight)
+    monkeypatch.setattr(command_switch, "_set_default_integration_or_exit", forbid_set_default)
+
+    result = _run_in_project(
+        project, ["integration", "switch", "claude", "--force", "--script", "sh"]
+    )
+    assert result.exit_code == 1
+    assert seen_calls == [("ps", True, False)]
+
+
+def test_switch_early_branch_installed_target_runs_preflight_before_writes(
+    tmp_path, monkeypatch
+):
+    import typer
+    import specify_cli.integrations.command_switch as command_switch
+
+    project = _init_project(tmp_path, "claude")
+    install_result = _run_in_project(project, ["integration", "install", "codex", "--script", "ps"])
+    assert install_result.exit_code == 0, install_result.output
+    seen_calls = []
+
+    def fail_preflight(
+        _integration,
+        _project_root,
+        _options,
+        selected_script,
+        _action,
+        *,
+        force=False,
+        check_events=True,
+    ):
+        seen_calls.append((selected_script, force, check_events))
+        raise typer.Exit(1)
+
+    def forbid_set_default(*_args, **_kwargs):
+        pytest.fail("_set_default_integration_or_exit must not run when preflight fails")
+
+    monkeypatch.setattr(command_switch, "_preflight_setup_or_exit", fail_preflight)
+    monkeypatch.setattr(command_switch, "_set_default_integration_or_exit", forbid_set_default)
+
+    result = _run_in_project(project, ["integration", "switch", "codex", "--script", "sh"])
+    assert result.exit_code == 1
+    assert seen_calls == [("ps", False, False)]
+
+
+@pytest.mark.parametrize(
+    ("target_state", "flags"),
+    [
+        ("installed", []),
+        ("installed", ["--force"]),
+        ("default", ["--force"]),
+        ("default", ["--refresh-shared-infra"]),
+    ],
+    ids=["installed-no-force", "installed-force", "default-force", "default-refresh"],
+)
+def test_switch_already_installed_custom_events_skips_event_overwrite_preflight(
+    tmp_path, isolated_registry, target_state, flags
+):
+    """Switching to an already-installed custom-events target does not run event install preflight."""
+    from specify_cli.integrations import INTEGRATION_REGISTRY
+    from specify_cli.integrations.base import MarkdownIntegration
+
+    class _ModifiedCustomEventsIntegration(MarkdownIntegration):
+        key = "custom-switch-agent"
+        config = {
+            "name": "Custom Switch Agent",
+            "folder": ".custom-switch/",
+            "commands_subdir": "commands",
+            "install_url": None,
+            "requires_cli": False,
+            "events": {
+                "session_start": {"command": "speckit.custom.boot"},
+            },
+        }
+        registrar_config = {
+            "dir": ".custom-switch/commands",
+            "format": "markdown",
+            "args": "$ARGUMENTS",
+            "extension": ".md",
+        }
+        multi_install_safe = True
+        CANONICAL_TO_NATIVE = {"session_start": "native_session_start"}
+        events_config_file = ".custom-switch/events.ext"
+        events_format = "custom"
+
+        def __init__(self) -> None:
+            self.setup_preflight_calls = 0
+            self.event_preflight_calls = 0
+
+        def preflight_setup(self, project_root, parsed_options=None, *, script_type=None) -> None:
+            self.setup_preflight_calls += 1
+
+        def preflight_custom_events(self, project_root, filtered, *, force=False) -> None:
+            self.event_preflight_calls += 1
+            target = project_root / self.events_config_file
+            if target.exists() and not force:
+                raise ValueError(f"{self.events_config_file} was modified locally")
+
+        def install_custom_events(self, project_root, manifest, filtered, *, force=False):
+            target = project_root / self.events_config_file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("// generated\n", encoding="utf-8")
+            manifest.record_existing(self.events_config_file)
+            return [target]
+
+        def remove_custom_events(self, project_root, manifest, *, force=False, check_only=False):
+            return False
+
+    custom = _ModifiedCustomEventsIntegration()
+    isolated_registry.setitem(INTEGRATION_REGISTRY, custom.key, custom)
+
+    project = _init_project(tmp_path, "claude")
+    install_result = _run_in_project(
+        project, ["integration", "install", custom.key, "--script", "sh"]
+    )
+    assert install_result.exit_code == 0, install_result.output
+
+    if target_state == "default":
+        use_result = _run_in_project(project, ["integration", "use", custom.key])
+        assert use_result.exit_code == 0, use_result.output
+
+    # Locally modify the custom event file
+    event_file = project / custom.events_config_file
+    modified_content = "// locally modified custom event handler\n"
+    event_file.write_text(modified_content, encoding="utf-8")
+
+    custom.setup_preflight_calls = 0
+    custom.event_preflight_calls = 0
+
+    result = _run_in_project(project, ["integration", "switch", custom.key, *flags])
+
+    assert result.exit_code == 0, result.output
+    assert custom.setup_preflight_calls == 1
+    assert custom.event_preflight_calls == 0
+    assert event_file.read_text(encoding="utf-8") == modified_content
+    state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+    assert state["default_integration"] == custom.key

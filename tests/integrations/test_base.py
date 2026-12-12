@@ -1349,6 +1349,7 @@ class TestDispatchCommandSettings:
     ):
         calls = []
         monkeypatch.setattr("subprocess.run", _fake_run(calls))
+        monkeypatch.setattr("specify_cli.integrations.base.dispatch_which", lambda name: name)
         integration = _LegacyStrictBuilder()
 
         result = integration.dispatch_command(
@@ -1370,6 +1371,7 @@ class TestDispatchCommandSettings:
     def test_only_requested_settings_are_forwarded(self, monkeypatch, tmp_path):
         calls = []
         monkeypatch.setattr("subprocess.run", _fake_run(calls))
+        monkeypatch.setattr("specify_cli.integrations.base.dispatch_which", lambda name: name)
 
         _TranslatingIntegration().dispatch_command(
             "speckit.plan", project_root=tmp_path, reasoning_effort="high"

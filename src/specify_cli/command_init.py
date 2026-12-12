@@ -712,6 +712,46 @@ def register(app: typer.Typer) -> None:
             console.print(f"[red]Error:[/red] Cannot create project root: {_escape_markup(str(exc))}")
             raise typer.Exit(1) from exc
 
+        def _cleanup_failed_init_dir(exc: BaseException) -> None:
+            exit_code = getattr(exc, "exit_code", getattr(exc, "code", 1))
+            if (
+                exit_code not in (0, None)
+                and not here and not dir_existed_before
+                and initial_directory_state(project_path) is None
+                and not lifecycle_owns_rollback()
+            ):
+                # Deny-mode, handle-based removal beneath the trusted parent;
+                # best effort, so the step's own error stands (an
+                # already-missing target raises FileNotFoundError).
+                try:
+                    with FileHelper(project_path.parent) as files:
+                        files.delete(project_path.name, recursive=True)
+                except (OSError, FileHelperError):
+                    pass
+
+        try:
+            integration_parsed_options: dict[str, Any] = {}
+            if integration_options:
+                extra = _parse_integration_options(
+                    resolved_integration, integration_options
+                )
+                if extra:
+                    integration_parsed_options.update(extra)
+
+            from .integrations._helpers import _preflight_setup_or_exit
+
+            events_map = _preflight_setup_or_exit(
+                resolved_integration,
+                project_path,
+                integration_parsed_options or None,
+                selected_script,
+                "initialize",
+                force=force,
+            )
+        except (typer.Exit, SystemExit) as exc:
+            _cleanup_failed_init_dir(exc)
+            raise
+
         with Live(
             tracker.render(), console=console, refresh_per_second=8, transient=_transient
         ) as live:
@@ -736,22 +776,6 @@ def register(app: typer.Typer) -> None:
                     resolved_integration.key,
                     project_path,
                     version=get_speckit_version(),
-                )
-
-                integration_parsed_options: dict[str, Any] = {}
-                if integration_options:
-                    extra = _parse_integration_options(
-                        resolved_integration, integration_options
-                    )
-                    if extra:
-                        integration_parsed_options.update(extra)
-
-                from .events import resolve_events
-                events_map = resolve_events(
-                    resolved_integration.key,
-                    resolved_integration.config,
-                    project_path,
-                    integration_parsed_options or None,
                 )
                 # Into an existing directory, journal every write up to the
                 # manifest and state commit, so a failure restores it instead
@@ -783,6 +807,7 @@ def register(app: typer.Typer) -> None:
                         script_type=selected_script,
                         raw_options=integration_options,
                         events=events_map,
+                        force=force,
                     )
                     manifest.save()
                     integration_settings = _with_integration_setting(
@@ -1052,21 +1077,7 @@ def register(app: typer.Typer) -> None:
                 # here (e.g. a shared-infrastructure OSError becomes
                 # typer.Exit(1)); remove a directory this run created, as the
                 # generic failure path below does.
-                exit_code = getattr(exc, "exit_code", getattr(exc, "code", 1))
-                if (
-                    exit_code not in (0, None)
-                    and not here and not dir_existed_before
-                    and initial_directory_state(project_path) is None
-                    and not lifecycle_owns_rollback()
-                ):
-                    # Deny-mode, handle-based removal beneath the trusted
-                    # parent; best effort, so the step's own error stands
-                    # (an already-missing target raises FileNotFoundError).
-                    try:
-                        with FileHelper(project_path.parent) as files:
-                            files.delete(project_path.name, recursive=True)
-                    except (OSError, FileHelperError):
-                        pass
+                _cleanup_failed_init_dir(exc)
                 raise
             except Exception as e:
                 tracker.error("final", str(e))
