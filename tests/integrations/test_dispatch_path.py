@@ -503,18 +503,24 @@ def test_workflow_reports_unrepresentable_path(tmp_path, monkeypatch, isolated_r
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX execvpe with an empty PATH")
-def test_empty_path_does_not_redirect_missing_explicit_override(tmp_path, monkeypatch):
+def test_empty_path_allows_project_local_relative_override_and_rejects_missing(tmp_path, monkeypatch):
     project = tmp_path / "project"
     caller = tmp_path / "caller"
     project.mkdir()
     caller.mkdir()
     executable = project / "agent"
-    executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    executable.write_text("#!/bin/sh\nprintf project-agent\n", encoding="utf-8")
     executable.chmod(0o755)
     impl = FakeNamedIntegration()
-    monkeypatch.setattr(impl, "build_exec_args", lambda *a, **k: ["./agent"])
     monkeypatch.chdir(caller)
     monkeypatch.setenv("PATH", "")
+
+    monkeypatch.setattr(impl, "build_exec_args", lambda *a, **k: ["./agent"])
+    result = impl.dispatch_command("plan", project_root=project, stream=False)
+    assert result["exit_code"] == 0
+    assert result["stdout"] == "project-agent"
+
+    monkeypatch.setattr(impl, "build_exec_args", lambda *a, **k: ["./missing"])
     with pytest.raises(FileNotFoundError):
         impl.dispatch_command("plan", project_root=project, stream=False)
 
@@ -862,3 +868,144 @@ def test_windows_base_missing_fully_qualified_executable_reports_os_error(tmp_pa
     with pytest.raises(FileNotFoundError) as error:
         impl.dispatch_command("plan", project_root=tmp_path, stream=False)
     assert error.value.winerror == 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable scripts")
+@pytest.mark.parametrize("codex_on_path", [True, False])
+def test_project_local_codex_executable_from_nested_dir(tmp_path, monkeypatch, codex_on_path):
+    from specify_cli.integrations.codex import CodexIntegration
+    from specify_cli.workflows.base import StepContext, StepStatus
+    from specify_cli.workflows.step.command import CommandStep
+    from specify_cli.workflows.step.prompt import PromptStep
+
+    root = tmp_path / "project"
+    nested = root / "nested"
+    bin_dir = root / "bin"
+    nested.mkdir(parents=True)
+    bin_dir.mkdir(parents=True)
+    shim = bin_dir / "codex"
+    shim.write_text("#!/bin/sh\nprintf project-codex\n", encoding="utf-8")
+    shim.chmod(0o755)
+
+    if codex_on_path:
+        path_bin = tmp_path / "path_bin"
+        path_bin.mkdir()
+        decoy = path_bin / "codex"
+        decoy.write_text("#!/bin/sh\nprintf wrong-path-codex\nexit 1\n", encoding="utf-8")
+        decoy.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{path_bin}:/bin")
+    else:
+        monkeypatch.setenv("PATH", "/bin")
+
+    monkeypatch.setenv("SPECKIT_INTEGRATION_CODEX_EXECUTABLE", "./bin/codex")
+    monkeypatch.chdir(nested)
+
+    context = StepContext(project_root=str(root), default_integration="codex")
+    cmd_result = CommandStep().execute(
+        {"id": "plan", "command": "speckit.plan", "capture": True}, context
+    )
+    assert cmd_result.status == StepStatus.COMPLETED, cmd_result.error
+    assert cmd_result.output["dispatched"] is True
+    assert cmd_result.output["stdout"] == "project-codex"
+
+    prompt_result = PromptStep().execute(
+        {"id": "ask", "prompt": "hello", "capture": True}, context
+    )
+    assert prompt_result.status == StepStatus.COMPLETED, prompt_result.error
+    assert prompt_result.output["dispatched"] is True
+    assert prompt_result.output["stdout"] == "project-codex"
+
+    direct_result = CodexIntegration().dispatch_command(
+        "speckit.plan", project_root=root, stream=False
+    )
+    assert direct_result["exit_code"] == 0
+    assert direct_result["stdout"] == "project-codex"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable scripts")
+def test_relative_codex_executable_prefers_caller_over_project(tmp_path, monkeypatch):
+    from specify_cli.integrations.codex import CodexIntegration
+    from specify_cli.workflows.base import StepContext, StepStatus
+    from specify_cli.workflows.step.command import CommandStep
+    from specify_cli.workflows.step.prompt import PromptStep
+
+    root = tmp_path / "project"
+    nested = root / "nested"
+    for directory, label in ((root / "bin", "project-codex"), (nested / "bin", "caller-codex")):
+        directory.mkdir(parents=True)
+        shim = directory / "codex"
+        shim.write_text(f"#!/bin/sh\nprintf {label}\n", encoding="utf-8")
+        shim.chmod(0o755)
+
+    monkeypatch.setenv("PATH", "/bin")
+    monkeypatch.setenv("SPECKIT_INTEGRATION_CODEX_EXECUTABLE", "./bin/codex")
+    monkeypatch.chdir(nested)
+
+    context = StepContext(project_root=str(root), default_integration="codex")
+    cmd_result = CommandStep().execute(
+        {"id": "plan", "command": "speckit.plan", "capture": True}, context
+    )
+    assert cmd_result.status == StepStatus.COMPLETED, cmd_result.error
+    assert cmd_result.output["stdout"] == "caller-codex"
+
+    prompt_result = PromptStep().execute(
+        {"id": "ask", "prompt": "hello", "capture": True}, context
+    )
+    assert prompt_result.status == StepStatus.COMPLETED, prompt_result.error
+    assert prompt_result.output["stdout"] == "caller-codex"
+
+    direct_result = CodexIntegration().dispatch_command(
+        "speckit.plan", project_root=root, stream=False
+    )
+    assert direct_result["exit_code"] == 0
+    assert direct_result["stdout"] == "caller-codex"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable scripts")
+def test_missing_relative_and_bare_codex_executables_fail_cleanly(tmp_path, monkeypatch):
+    from specify_cli.integrations.codex import CodexIntegration
+    from specify_cli.workflows.base import StepContext, StepStatus
+    from specify_cli.workflows.step.command import CommandStep
+    from specify_cli.workflows.step.prompt import PromptStep
+
+    root = tmp_path / "project"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    # Bare executable at project root must never be picked up by a bare command lookup.
+    bare_decoy = root / "codex"
+    bare_decoy.write_text("#!/bin/sh\nprintf wrong-bare\n", encoding="utf-8")
+    bare_decoy.chmod(0o755)
+
+    monkeypatch.chdir(nested)
+    monkeypatch.setenv("PATH", "./missing")
+    monkeypatch.delenv("SPECKIT_INTEGRATION_CODEX_EXECUTABLE", raising=False)
+    context = StepContext(project_root=str(root), default_integration="codex")
+
+    bare_cmd = CommandStep().execute({"id": "plan", "command": "speckit.plan"}, context)
+    assert bare_cmd.status == StepStatus.FAILED
+    assert bare_cmd.output["dispatched"] is False
+    assert "CLI not found or not installed" in (bare_cmd.error or "")
+
+    bare_prompt = PromptStep().execute({"id": "ask", "prompt": "hello"}, context)
+    assert bare_prompt.status == StepStatus.FAILED
+    assert bare_prompt.output["dispatched"] is False
+
+    with pytest.raises(FileNotFoundError):
+        CodexIntegration().dispatch_command("speckit.plan", project_root=root, stream=False)
+
+    # Missing explicit relative override must also fail cleanly even if codex is on PATH.
+    path_bin = tmp_path / "path_bin"
+    path_bin.mkdir()
+    path_codex = path_bin / "codex"
+    path_codex.write_text("#!/bin/sh\nprintf path-codex\n", encoding="utf-8")
+    path_codex.chmod(0o755)
+    monkeypatch.setenv("PATH", str(path_bin))
+    monkeypatch.setenv("SPECKIT_INTEGRATION_CODEX_EXECUTABLE", "./bin/missing")
+
+    rel_cmd = CommandStep().execute({"id": "plan", "command": "speckit.plan"}, context)
+    assert rel_cmd.status == StepStatus.FAILED
+    assert rel_cmd.output["dispatched"] is False
+    assert "CLI not found or not installed" in (rel_cmd.error or "")
+
+    with pytest.raises(FileNotFoundError):
+        CodexIntegration().dispatch_command("speckit.plan", project_root=root, stream=False)

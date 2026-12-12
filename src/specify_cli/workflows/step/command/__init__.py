@@ -6,7 +6,10 @@ import inspect
 from pathlib import Path
 from typing import Any
 
-from specify_cli.integrations._context import dispatch_which
+from specify_cli.integrations._context import (
+    dispatch_which,
+    lookup_dispatch_executable,
+)
 from specify_cli.integrations.base import (
     DispatchSettingsError,
     check_dispatch_settings,
@@ -393,7 +396,13 @@ class CommandStep(StepBase):
         # Try the integration key first (covers most agents), then fall back
         # to exec_args[0] for agents whose executable differs.
         cli_path = dispatch_which(impl.key)
-        fallback_cli_path = dispatch_which(exec_args[0]) if exec_args else None
+        fallback_cli_path = (
+            lookup_dispatch_executable(
+                exec_args[0], which=dispatch_which, project_root=project_root
+            )
+            if exec_args
+            else None
+        )
         if cli_path is None and fallback_cli_path is None:
             return None
 
