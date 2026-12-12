@@ -467,6 +467,7 @@ def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, I
             try:
                 # Check that this filesystem supports exclusive hard-link
                 # creation while the original is still at its normal path.
+                (recovery / ".gitignore").write_text("*\n", encoding="utf-8")
                 os.link(temporary, staged)
                 try:
                     path.rename(original)
@@ -491,6 +492,7 @@ def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, I
                 if path.exists() or path.is_symlink():
                     staged.unlink(missing_ok=True)
                 if not original.exists() and not original.is_symlink():
+                    (recovery / ".gitignore").unlink(missing_ok=True)
                     recovery.rmdir()
         finally:
             temporary.unlink(missing_ok=True)
@@ -569,18 +571,15 @@ def main() -> int:
     try:
         root = get_project_root(Path(__file__)).resolve()
         feature = _feature(root)
-        if args.apply is None:
-            result = _execute(root, feature, None)
-        else:
-            lock = feature / ".tracking-publish.lock"
-            try:
-                lock.mkdir()
-            except FileExistsError as exc:
-                raise TrackingError("A tracking publish lock exists for this feature.") from exc
-            try:
-                result = _execute(root, feature, args.apply)
-            finally:
-                lock.rmdir()
+        lock = feature / ".tracking-publish.lock"
+        try:
+            lock.mkdir()
+        except FileExistsError as exc:
+            raise TrackingError("A tracking publish lock exists for this feature.") from exc
+        try:
+            result = _execute(root, feature, args.apply)
+        finally:
+            lock.rmdir()
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

@@ -2,6 +2,7 @@
 
 import importlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -142,6 +143,8 @@ def test_preview_publish_and_reuse(tracking_module, project, github, monkeypatch
     status, output = run("--apply", preview["confirmation"])
     assert status == 0
     assert json.loads(output.out)["issues"]["milestone-validation"] == f"{ISSUES_URL}/2"
+    recovery = Path(json.loads(output.out)["previous_tracking_map"])
+    subprocess.run(["git", "check-ignore", "-q", str(recovery)], cwd=root, check=True)
     assert "- Epic: " + ISSUES_URL + "/1" in tracking.read_text()
     assert "- Issue: " + ISSUES_URL + "/3" in tracking.read_text()
     assert "#milestone-validation" in github.issues[1]["body"]
@@ -423,6 +426,9 @@ def test_publish_lock_remains_owned_by_another_run(tracking_module, project, git
     path.mkdir()
     (path / "owner").touch()
     preview = tracking_module._execute(root, feature, None)
+    monkeypatch.setattr("sys.argv", ["milestone_issues.py"])
+    assert tracking_module.main() == 1
+    assert "publish lock exists" in capsys.readouterr().err
     monkeypatch.setattr("sys.argv", ["milestone_issues.py", "--apply", preview["confirmation"]])
     assert tracking_module.main() == 1
     assert "publish lock exists" in capsys.readouterr().err
@@ -532,6 +538,7 @@ def test_reused_issue_preview_flags_obsolete_mapping(tracking_module, project, g
     assert not issues[2]["missing_tracking_links"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="ordinary Windows handles deny renaming an open file")
 def test_open_descriptor_edits_remain_in_reported_map(tracking_module, project, github):
     root, feature = project
     path = feature / "tracking.md"
