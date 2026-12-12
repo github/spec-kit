@@ -1820,6 +1820,26 @@ def test_uninstalling_reinitialized_default_falls_back_to_external_adapter(tmp_p
     assert KEY in read_records(project) and KEY in INTEGRATION_REGISTRY
 
 
+def test_fresh_preset_process_resyncs_external_manifest(tmp_path, server, tasks_preset_src):
+    from specify_cli.integrations.manifest import IntegrationManifest
+
+    publish(server)
+    project = catalog_project(tmp_path, server)
+    install(project)
+    executable = Path(sys.executable).parent / ("specify.exe" if os.name == "nt" else "specify")
+    rel = ".sample-agent/skills/speckit-tasks/SKILL.md"
+    for args in (["add", "--dev", str(tasks_preset_src)], ["remove", "tasks-preset"]):
+        result = subprocess.run(
+            [str(executable), "preset", *args], cwd=project, capture_output=True,
+            text=True, encoding="utf-8", timeout=30, check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        content = (project / rel).read_bytes()
+        assert (b"Preset tasks body" in content) == (args[0] == "add")
+        manifest = IntegrationManifest.load(KEY, project)
+        assert manifest.files[rel] == hashlib.sha256(content).hexdigest()
+
+
 @pytest.mark.parametrize("damaged_uninstall", [False, True])
 @pytest.mark.parametrize("failed_commit", [False, True])
 def test_extension_and_preset_contributions_follow_active_external_adapter(
@@ -1889,6 +1909,54 @@ def test_extension_and_preset_contributions_follow_active_external_adapter(
     assert "Sample preset guidance" in (project / ".claude/skills/speckit-specify/SKILL.md").read_text(encoding="utf-8")
     assert KEY not in read_records(project)
     assert json.loads((project / ".specify/integration.json").read_text())["integration"] == "claude"
+
+
+def test_partial_refresh_commits_successful_registrations_with_external_adapter(tmp_path, server, monkeypatch):
+    from specify_cli.presets import PresetManager
+
+    publish(server)
+    project = catalog_project(tmp_path, server)
+    result = run(project, ["integration", "install", "claude", "--script", "py"])
+    assert result.exit_code == 0, result.output
+    install(project)
+    result = run(project, ["extension", "add", "git"])
+    assert result.exit_code == 0, result.output
+    skill = project / ".sample-agent/skills/speckit-git-commit/SKILL.md"
+    assert not skill.exists()
+
+    def fail_presets(*args, **kwargs):
+        raise OSError("preset registration failed")
+
+    monkeypatch.setattr(PresetManager, "register_enabled_presets_for_agent", fail_presets)
+    result = run(project, ["integration", "refresh", KEY])
+    assert result.exit_code == 1, result.output
+    assert "Refresh incomplete" in result.output
+    assert "Refreshed extensions" not in result.output
+    assert skill.is_file()
+    registry = json.loads((project / ".specify/extensions/.registry").read_bytes())
+    assert KEY in registry["extensions"]["git"]["registered_commands"]
+
+
+def test_refresh_preserves_unrelated_adapter_package_when_installed_state_has_drifted(tmp_path, server):
+    publish(server)
+    project = catalog_project(tmp_path, server)
+    result = run(project, ["integration", "install", "claude", "--script", "py"])
+    assert result.exit_code == 0, result.output
+    install(project)
+    state_path = project / ".specify" / "integration.json"
+    state = json.loads(state_path.read_bytes())
+    state["installed_integrations"] = ["claude"]
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    state_before = state_path.read_bytes()
+    records_before = read_records(project)
+    package = project / ".specify" / "integrations" / "packages" / KEY / "__init__.py"
+    package_before = package.read_bytes()
+
+    result = run(project, ["integration", "refresh", "claude"])
+    assert result.exit_code == 0, result.output
+    assert state_path.read_bytes() == state_before
+    assert read_records(project) == records_before
+    assert package.read_bytes() == package_before
 
 
 def test_uninstall_cleans_up_contributions_of_stale_adapter_record(tmp_path, server):

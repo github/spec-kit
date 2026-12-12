@@ -1,0 +1,686 @@
+"""Tests for ``specify integration refresh`` (issue #5732)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from contextlib import nullcontext
+from pathlib import Path
+
+import pytest
+import yaml
+
+from specify_cli.integrations._lifecycle import _journalled
+from specify_cli.integrations.manifest import IntegrationManifest
+from tests.conftest import strip_ansi
+from tests.specify_cli.integrations._helpers import (
+    _init_project,
+    _run_in_project,
+    _symlink_or_skip,
+)
+
+
+def _make_dev_extension(
+    root: Path, ext_id: str = "my-ext", *, extra_commands: tuple[dict, ...] = ()
+) -> Path:
+    ext_dir = root / ext_id
+    (ext_dir / "commands").mkdir(parents=True)
+    (ext_dir / "commands" / "hello.md").write_text(
+        "---\ndescription: Sample extension command\n---\nHello from extension\n",
+        encoding="utf-8",
+    )
+    manifest = {
+        "schema_version": "1.0",
+        "extension": {
+            "id": ext_id,
+            "name": "My Extension",
+            "version": "1.0.0",
+            "description": "Test extension",
+        },
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {
+            "commands": [
+                {
+                    "name": f"speckit.{ext_id}.hello",
+                    "file": "commands/hello.md",
+                    "description": "Sample extension command",
+                },
+                *extra_commands,
+            ]
+        },
+    }
+    (ext_dir / "extension.yml").write_text(yaml.dump(manifest), encoding="utf-8")
+    return ext_dir
+
+
+class TestIntegrationRefresh:
+    def test_refresh_registers_extension_for_non_default_codex_without_changing_default(
+        self, tmp_path: Path
+    ) -> None:
+        project = _init_project(tmp_path, "claude")
+        result = _run_in_project(project, ["integration", "install", "codex", "--script", "sh"])
+        assert result.exit_code == 0, result.output
+
+        ext_src = _make_dev_extension(tmp_path)
+        result = _run_in_project(project, ["extension", "add", "--dev", str(ext_src)])
+        assert result.exit_code == 0, result.output
+
+        # Precondition: active claude has the skill, inactive codex does not.
+        assert (project / ".claude" / "skills" / "speckit-my-ext-hello" / "SKILL.md").exists()
+        codex_skill = project / ".agents" / "skills" / "speckit-my-ext-hello" / "SKILL.md"
+        assert not codex_skill.exists()
+
+        plan_template = project / ".specify" / "templates" / "plan-template.md"
+        common_sh = project / ".specify" / "scripts" / "bash" / "common.sh"
+        plan_before = plan_template.read_bytes()
+        common_before = common_sh.read_bytes()
+        integration_before = (project / ".specify" / "integration.json").read_text(encoding="utf-8")
+        init_opts_before = (project / ".specify" / "init-options.json").read_text(encoding="utf-8")
+
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert result.exit_code == 0, result.output
+        assert "Refreshed extensions and presets for codex" in strip_ansi(result.output)
+
+        assert codex_skill.exists()
+        assert "Hello from extension" in codex_skill.read_text(encoding="utf-8")
+
+        ext_reg = json.loads(
+            (project / ".specify" / "extensions" / ".registry").read_text(encoding="utf-8")
+        )
+        registered = ext_reg["extensions"]["my-ext"]["registered_commands"]
+        assert "claude" in registered
+        assert "codex" in registered
+
+        # Default integration, init-options, and shared templates/scripts must be untouched.
+        assert (project / ".specify" / "integration.json").read_text(encoding="utf-8") == integration_before
+        assert (project / ".specify" / "init-options.json").read_text(encoding="utf-8") == init_opts_before
+        assert plan_template.read_bytes() == plan_before
+        assert common_sh.read_bytes() == common_before
+
+    def test_refresh_respects_skills_mode_on_non_default_command_backed_integration(
+        self, tmp_path: Path
+    ) -> None:
+        project = _init_project(tmp_path, "claude")
+        result = _run_in_project(
+            project,
+            [
+                "integration",
+                "install",
+                "copilot",
+                "--force",
+                "--script",
+                "sh",
+                "--integration-options",
+                "--skills",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+
+        ext_src = _make_dev_extension(tmp_path)
+        result = _run_in_project(project, ["extension", "add", "--dev", str(ext_src)])
+        assert result.exit_code == 0, result.output
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 0, result.output
+
+        assert (project / ".github" / "skills" / "speckit-my-ext-hello" / "SKILL.md").exists()
+        assert not (project / ".github" / "agents" / "speckit.my-ext.hello.agent.md").exists()
+        # Default stays claude.
+        init_opts = json.loads((project / ".specify" / "init-options.json").read_text(encoding="utf-8"))
+        assert init_opts["ai"] == "claude"
+
+    def test_refresh_registers_command_mode_integration_when_skills_agent_is_default(
+        self, tmp_path: Path
+    ) -> None:
+        project = _init_project(tmp_path, "codex")
+        result = _run_in_project(
+            project,
+            [
+                "integration",
+                "install",
+                "copilot",
+                "--force",
+                "--script",
+                "sh",
+                "--integration-options",
+                "--commands",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+
+        ext_src = _make_dev_extension(tmp_path)
+        result = _run_in_project(project, ["extension", "add", "--dev", str(ext_src)])
+        assert result.exit_code == 0, result.output
+
+        copilot_cmd = project / ".github" / "agents" / "speckit.my-ext.hello.agent.md"
+        assert not copilot_cmd.exists()
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 0, result.output
+
+        assert copilot_cmd.exists()
+        assert not (project / ".github" / "skills" / "speckit-my-ext-hello").exists()
+        integration_data = json.loads(
+            (project / ".specify" / "integration.json").read_text(encoding="utf-8")
+        )
+        assert integration_data["default_integration"] == "codex"
+
+    @staticmethod
+    def _codex_refresh_project(tmp_path: Path, allow_symlinks: bool) -> Path:
+        project = _init_project(tmp_path, "claude")
+        for args in (["integration", "install", "codex", "--script", "sh"],
+                     ["extension", "add", "--dev", str(_make_dev_extension(tmp_path))]):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+        opts = project / ".specify/init-options.json"
+        opts.write_text(json.dumps({**json.loads(opts.read_bytes()), "allow_symlinks": allow_symlinks}),
+                        encoding="utf-8")
+        return project
+
+    @pytest.mark.parametrize("agent", ["codex", "copilot"])
+    @pytest.mark.parametrize("missing", [False, True])
+    def test_refresh_reports_unreadable_source_and_registers_valid_command(self, tmp_path, missing, agent):
+        project = _init_project(tmp_path, "claude")
+        extension = _make_dev_extension(tmp_path, extra_commands=({
+            "name": "speckit.my-ext.other", "file": "commands/other.md", "description": "Other",
+        },))
+        (extension / "commands/other.md").write_bytes(b"Valid command")
+        install = ["integration", "install", agent, "--script", "sh"]
+        if agent == "copilot":
+            install.extend(["--force", "--integration-options", "--skills"])
+        for args in (install,
+                     ["extension", "add", "--dev", str(extension)]):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+        source = project / ".specify/extensions/my-ext/commands/hello.md"
+        if missing:
+            source.unlink()
+        else:
+            source.write_bytes(b"\xff")
+
+        result = _run_in_project(project, ["integration", "refresh", agent])
+        assert result.exit_code == 1, result.output
+        assert "hello.md" in strip_ansi(result.output)
+        assert "Refreshed extensions" not in result.output
+        skills = project / (".agents/skills" if agent == "codex" else ".github/skills")
+        assert not (skills / "speckit-my-ext-hello/SKILL.md").exists()
+        assert (skills / "speckit-my-ext-other/SKILL.md").is_file()
+
+    @pytest.mark.parametrize("missing", [
+        "presets/tasks-preset/commands/speckit.tasks.md",
+        "presets/tasks-preset/preset.yml",
+        "extensions/my-ext/extension.yml",
+    ])
+    def test_skills_refresh_reports_missing_enabled_sources(self, tmp_path, tasks_preset_src, missing):
+        project = _init_project(tmp_path, "claude")
+        for args in (
+            ["integration", "install", "copilot", "--force", "--script", "sh",
+             "--integration-options", "--skills"],
+            ["preset", "add", "--dev", str(tasks_preset_src)],
+            ["extension", "add", "--dev", str(_make_dev_extension(tmp_path))],
+        ):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+        (project / ".specify" / missing).unlink()
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert Path(missing).name in strip_ansi(result.output)
+        assert "Refreshed extensions" not in result.output
+
+    @pytest.mark.parametrize("parent", [".agents", ".agents/skills"])
+    @pytest.mark.parametrize("allow_symlinks", [False, True])
+    def test_refresh_rejects_linked_parent_before_mkdir(self, tmp_path, parent, allow_symlinks):
+        project = self._codex_refresh_project(tmp_path, allow_symlinks)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        directory = project / parent
+        directory.rename(tmp_path / "original")
+        _symlink_or_skip(directory, outside, directory=True)
+
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert list(outside.iterdir()) == []
+        assert result.exit_code == 1, result.output
+
+    @pytest.mark.parametrize(("link_kind", "allow_symlinks"), [
+        ("directory", False), ("directory", True), ("hardlink", False), ("hardlink", True),
+    ])
+    def test_refresh_protects_edited_skill_through_link(self, tmp_path, link_kind, allow_symlinks):
+        project = self._codex_refresh_project(tmp_path, allow_symlinks)
+        rel = ".agents/skills/speckit-plan/SKILL.md"
+        original_hash = IntegrationManifest.load("codex", project).files[rel]
+        plan = project / rel
+        plan.write_bytes(b"local plan edits")
+        link = plan.parent.parent / "speckit-my-ext-hello"
+        if link_kind == "hardlink":
+            link.mkdir()
+            try:
+                (link / "SKILL.md").hardlink_to(plan)
+            except OSError as exc:
+                pytest.skip(f"Hard links unavailable: {exc}")
+        else:
+            _symlink_or_skip(link, plan.parent, directory=True)
+        registry = project / ".specify/extensions/.registry"
+        before = registry.read_bytes()
+
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert plan.read_bytes() == b"local plan edits"
+        assert result.exit_code == 1, result.output
+        assert (link / "SKILL.md").samefile(plan)
+        assert registry.read_bytes() == before
+        assert IntegrationManifest.load("codex", project).files[rel] == original_hash
+
+    def test_refresh_protects_file_identity_after_rename(self, tmp_path):
+        from specify_cli.file_helper import FileHelper
+        from specify_cli.integrations._file_changes import write_text
+        from specify_cli.integrations._refresh import protect_edits, refresh_files, track_refresh
+
+        project = tmp_path.resolve()
+        edited = project / "edited.md"
+        edited.write_bytes(b"local edits")
+        with track_refresh() as result, FileHelper(project) as files, refresh_files(files):
+            protect_edits(project, {"edited.md"})
+            renamed = edited.rename(project / "renamed.md")
+            with pytest.raises(OSError, match="Preserving local edits"):
+                write_text(renamed, "replacement")
+            assert result.failed
+            assert renamed.read_bytes() == b"local edits"
+
+    def test_refresh_registers_presets_and_resyncs_manifest_preserving_edits(
+        self, tmp_path: Path, tasks_preset_src: Path
+    ) -> None:
+        project = _init_project(tmp_path, "claude")
+        result = _run_in_project(project, ["integration", "install", "codex", "--script", "sh"])
+        assert result.exit_code == 0, result.output
+        result = _run_in_project(project, ["preset", "add", "--dev", str(tasks_preset_src)])
+        assert result.exit_code == 0, result.output
+
+        edited_rel = ".agents/skills/speckit-plan/SKILL.md"
+        before_plan_hash = IntegrationManifest.load("codex", project).files[edited_rel]
+        (project / edited_rel).write_bytes(b"User-edited plan skill\n")
+
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert result.exit_code == 0, result.output
+
+        tasks_rel = ".agents/skills/speckit-tasks/SKILL.md"
+        content = (project / tasks_rel).read_bytes()
+        assert b"Preset tasks body" in content
+
+        manifest = IntegrationManifest.load("codex", project)
+        assert manifest.files[tasks_rel] == hashlib.sha256(content).hexdigest()
+        assert manifest.files[edited_rel] == before_plan_hash
+        assert edited_rel in manifest.check_modified()
+
+    def test_refresh_accepts_active_preset_override(self, tmp_path, tasks_preset_src):
+        project = _init_project(tmp_path, "codex")
+        result = _run_in_project(project, ["preset", "add", "--dev", str(tasks_preset_src)])
+        assert result.exit_code == 0, result.output
+        tasks = project / ".agents/skills/speckit-tasks/SKILL.md"
+        assert b"Preset tasks body" in tasks.read_bytes()
+
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert result.exit_code == 0, result.output
+        tasks.write_bytes(b"local tasks edits")
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert result.exit_code == 1, result.output
+        assert tasks.read_bytes() == b"local tasks edits"
+
+    def test_preset_removal_resyncs_restored_skill(self, tmp_path, tasks_preset_src):
+        project = _init_project(tmp_path, "codex")
+        rel = ".agents/skills/speckit-tasks/SKILL.md"
+        for args in (["preset", "add", "--dev", str(tasks_preset_src)],
+                     ["preset", "remove", "tasks-preset"]):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+            manifest = IntegrationManifest.load("codex", project)
+            assert manifest.files[rel] == hashlib.sha256((project / rel).read_bytes()).hexdigest()
+
+    def test_refresh_tracks_partial_preset_batch(self, tmp_path, tasks_preset_src):
+        project = _init_project(tmp_path, "claude")
+        config = tasks_preset_src / "preset.yml"
+        data = yaml.safe_load(config.read_bytes())
+        data["provides"]["templates"].append(
+            {"type": "command", "name": "speckit.plan", "file": "commands/speckit.plan.md"}
+        )
+        config.write_text(yaml.safe_dump(data), encoding="utf-8")
+        (tasks_preset_src / "commands/speckit.plan.md").write_bytes(b"Preset plan body")
+        for args in (["integration", "install", "codex", "--script", "sh"],
+                     ["preset", "add", "--dev", str(tasks_preset_src)]):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+
+        skills = project / ".agents/skills"
+        plan = skills / "speckit-plan/SKILL.md"
+        plan.write_bytes(b"local plan edits")
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert result.exit_code == 1, result.output
+        assert plan.read_bytes() == b"local plan edits"
+        assert b"Preset tasks body" in (skills / "speckit-tasks/SKILL.md").read_bytes()
+        registry = json.loads((project / ".specify/presets/.registry").read_bytes())
+        commands = registry["presets"]["tasks-preset"]["registered_commands"]
+        assert commands["codex"] == ["speckit.tasks"]
+
+    def test_refresh_preserves_edited_preset_destination(self, tmp_path, tasks_preset_src):
+        project = _init_project(tmp_path, "claude")
+        for args in (["integration", "install", "codex", "--script", "sh"],
+                     ["preset", "add", "--dev", str(tasks_preset_src)]):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+
+        rel = ".agents/skills/speckit-tasks/SKILL.md"
+        original_hash = IntegrationManifest.load("codex", project).files[rel]
+        (project / rel).write_bytes(b"local tasks edits")
+
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert (project / rel).read_bytes() == b"local tasks edits"
+        assert IntegrationManifest.load("codex", project).files[rel] == original_hash
+        assert result.exit_code == 1, result.output
+        assert "local edits" in " ".join(strip_ansi(result.output).split())
+
+    def test_refresh_tracks_partial_copilot_batch_and_continues(self, tmp_path, monkeypatch):
+        from specify_cli.agents import CommandRegistrar
+
+        project = self._init_claude_and_command_copilot_with_ext(
+            tmp_path,
+            extra_commands=({
+                "name": "speckit.my-ext.later",
+                "file": "commands/hello.md",
+                "description": "Second command",
+            },),
+        )
+        other = _make_dev_extension(tmp_path, "other-ext")
+        result = _run_in_project(project, ["extension", "add", "--dev", str(other)])
+        assert result.exit_code == 0, result.output
+        original = CommandRegistrar._write_registered_output
+
+        def fail_later(dest, *args, **kwargs):
+            if dest.name == "speckit.my-ext.later.agent.md":
+                raise OSError("simulated write failure")
+            original(dest, *args, **kwargs)
+
+        monkeypatch.setattr(CommandRegistrar, "_write_registered_output", staticmethod(fail_later))
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        registry = json.loads((project / ".specify/extensions/.registry").read_bytes())["extensions"]
+        assert registry["my-ext"]["registered_commands"]["copilot"] == ["speckit.my-ext.hello"]
+        assert registry["other-ext"]["registered_commands"]["copilot"] == ["speckit.other-ext.hello"]
+        assert result.exit_code == 1, result.output
+        assert "simulated write failure" in " ".join(strip_ansi(result.output).split())
+        assert "Refreshed extensions" not in result.output
+        agent = project / ".github/agents/speckit.my-ext.hello.agent.md"
+        prompt = project / ".github/prompts/speckit.my-ext.hello.prompt.md"
+        assert agent.is_file() and prompt.is_file()
+        result = _run_in_project(project, ["extension", "remove", "my-ext", "--force"])
+        assert result.exit_code == 0, result.output
+        assert not agent.exists() and not prompt.exists()
+
+    def test_refresh_requires_installed_integration(self, tmp_path: Path) -> None:
+        project = _init_project(tmp_path, "claude")
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert result.exit_code == 1
+        assert "not installed" in strip_ansi(result.output)
+
+    @staticmethod
+    def _init_claude_and_command_copilot_with_ext(
+        tmp_path: Path, *, extra_commands: tuple[dict, ...] = ()
+    ) -> Path:
+        project = _init_project(tmp_path, "claude")
+        result = _run_in_project(
+            project,
+            [
+                "integration",
+                "install",
+                "copilot",
+                "--force",
+                "--script",
+                "sh",
+                "--integration-options",
+                "--commands",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+
+        ext_src = _make_dev_extension(tmp_path, extra_commands=extra_commands)
+        result = _run_in_project(project, ["extension", "add", "--dev", str(ext_src)])
+        assert result.exit_code == 0, result.output
+        return project
+
+    @pytest.mark.parametrize(
+        ("blocked_name", "journalled"),
+        [("goodbye", False), ("bye", False), ("bye", True)],
+    )
+    def test_refresh_preflights_all_copilot_prompts_before_registering_extension(
+        self, tmp_path: Path, blocked_name: str, journalled: bool
+    ) -> None:
+        project = self._init_claude_and_command_copilot_with_ext(
+            tmp_path,
+            extra_commands=(
+                {
+                    "name": "speckit.my-ext.goodbye",
+                    "file": "commands/hello.md",
+                    "description": "Second extension command",
+                    "aliases": ["speckit.my-ext.bye"],
+                },
+            ),
+        )
+        registry = project / ".specify" / "extensions" / ".registry"
+        registry_before = registry.read_bytes()
+        agents_dir = project / ".github" / "agents"
+        prompts_dir = project / ".github" / "prompts"
+        blocked_prompt = prompts_dir / f"speckit.my-ext.{blocked_name}.prompt.md"
+        if journalled:
+            opts_path = project / ".specify" / "init-options.json"
+            opts = json.loads(opts_path.read_bytes())
+            opts_path.write_text(json.dumps({**opts, "allow_symlinks": True}), encoding="utf-8")
+            target = project / "existing-local-prompt.md"
+            target.write_text("keep local target", encoding="utf-8")
+            _symlink_or_skip(blocked_prompt, target)
+            journal = _journalled(project, [], [], {"retained": False})
+            expected_warning = "Symlinked integration path"
+            remove_blocker = blocked_prompt.unlink
+        else:
+            blocked_prompt.mkdir(parents=True)
+            journal = nullcontext()
+            expected_warning = "Expected a regular file"
+            remove_blocker = blocked_prompt.rmdir
+        existing_prompt = prompts_dir / "speckit.my-ext.hello.prompt.md"
+        existing_prompt.write_text("keep existing prompt", encoding="utf-8")
+
+        with journal:
+            result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert expected_warning in " ".join(strip_ansi(result.output).split())
+        assert registry.read_bytes() == registry_before
+        assert list(agents_dir.glob("speckit.my-ext.*")) == []
+        assert existing_prompt.read_text(encoding="utf-8") == "keep existing prompt"
+        assert sorted(prompts_dir.glob("speckit.my-ext.*")) == sorted([existing_prompt, blocked_prompt])
+        if journalled:
+            assert blocked_prompt.is_symlink()
+            assert target.read_text(encoding="utf-8") == "keep local target"
+        else:
+            assert blocked_prompt.is_dir()
+
+        remove_blocker()
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 0, result.output
+        names = ["speckit.my-ext.hello", "speckit.my-ext.goodbye", "speckit.my-ext.bye"]
+        registered = json.loads(registry.read_bytes())["extensions"]["my-ext"]["registered_commands"]
+        assert registered["copilot"] == names
+        for name in names:
+            assert (agents_dir / f"{name}.agent.md").is_file()
+            assert (prompts_dir / f"{name}.prompt.md").read_text(encoding="utf-8") == f"---\nagent: {name}\n---\n"
+
+        result = _run_in_project(project, ["extension", "remove", "my-ext", "--force"])
+        assert result.exit_code == 0, result.output
+        assert list(agents_dir.glob("speckit.my-ext.*")) == []
+        assert list(prompts_dir.glob("speckit.my-ext.*")) == []
+
+    def test_refresh_refuses_symlinked_copilot_prompt_file_outside_project(
+        self, tmp_path: Path
+    ) -> None:
+        project = self._init_claude_and_command_copilot_with_ext(tmp_path)
+        prompts_dir = project / ".github" / "prompts"
+        prompts_dir.mkdir(parents=True, exist_ok=True)
+        outside = tmp_path / "outside.txt"
+        outside.write_text("keep me\n", encoding="utf-8")
+        _symlink_or_skip(prompts_dir / "speckit.my-ext.hello.prompt.md", outside)
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert outside.read_text(encoding="utf-8") == "keep me\n"
+        normalized_output = " ".join(strip_ansi(result.output).split())
+        assert "Refusing symlink" in normalized_output
+
+    def test_refresh_refuses_symlinked_copilot_prompts_dir_outside_project(
+        self, tmp_path: Path
+    ) -> None:
+        import shutil
+
+        project = self._init_claude_and_command_copilot_with_ext(tmp_path)
+        prompts_dir = project / ".github" / "prompts"
+        if prompts_dir.exists():
+            shutil.rmtree(prompts_dir)
+        outside_dir = tmp_path / "outside-prompts"
+        outside_dir.mkdir()
+        _symlink_or_skip(prompts_dir, outside_dir, directory=True)
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert list(outside_dir.iterdir()) == []
+        normalized_output = " ".join(strip_ansi(result.output).split())
+        assert "Refusing symlink" in normalized_output
+
+    @pytest.mark.parametrize(("owner", "rel"), [
+        ("copilot", ".github/agents/speckit.plan.agent.md"),
+        ("claude", ".claude/skills/speckit-plan/SKILL.md"),
+    ])
+    def test_refresh_preserves_edited_copilot_prompt_target(self, tmp_path: Path, owner: str, rel: str) -> None:
+        project = self._init_claude_and_command_copilot_with_ext(tmp_path)
+        opts_path = project / ".specify/init-options.json"
+        options = json.loads(opts_path.read_bytes())
+        options["allow_symlinks"] = True
+        opts_path.write_text(json.dumps(options), encoding="utf-8")
+
+        original_hash = IntegrationManifest.load(owner, project).files[rel]
+        edited = project / rel
+        edited.write_bytes(b"local plan edits")
+        prompt = project / ".github/prompts/speckit.my-ext.hello.prompt.md"
+        _symlink_or_skip(prompt, edited)
+        registry = project / ".specify/extensions/.registry"
+        before = registry.read_bytes()
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert edited.read_bytes() == b"local plan edits"
+        assert result.exit_code == 1, result.output
+        warning = "Preserving local edits" if owner == "copilot" else "tracked by claude"
+        assert warning in " ".join(strip_ansi(result.output).split())
+        assert prompt.is_symlink()
+        assert not (project / ".github/agents/speckit.my-ext.hello.agent.md").exists()
+        assert registry.read_bytes() == before
+        assert IntegrationManifest.load(owner, project).files[rel] == original_hash
+
+    def test_prompt_write_rechecks_target_and_removal_only_unlinks_prompt(self, tmp_path: Path) -> None:
+        from specify_cli.agents import CommandRegistrar
+        from specify_cli.file_helper import FileHelper
+        from specify_cli.integrations._file_changes import unlink
+        from specify_cli.integrations._refresh import protect_edits, refresh_files, track_refresh
+
+        project = tmp_path.resolve()
+        prompt = project / ".github/prompts/speckit.demo.prompt.md"
+        prompt.parent.mkdir(parents=True)
+        target = project / "edited.md"
+        target.write_bytes(b"local edits")
+        with track_refresh(), FileHelper(project, allow_symlinks=True) as files, refresh_files(files):
+            protect_edits(project, {"edited.md"})
+            files.preflight_write(prompt)
+            _symlink_or_skip(prompt, target)
+            with pytest.raises(OSError, match="Preserving local edits"):
+                CommandRegistrar.write_copilot_prompt(project, "speckit.demo", files=files)
+            unlink(prompt)
+            assert not prompt.is_symlink()
+            assert target.read_bytes() == b"local edits"
+
+    def test_refresh_with_allow_symlinks_blocks_escaping_copilot_prompt_and_allows_contained(
+        self, tmp_path: Path
+    ) -> None:
+        project = _init_project(tmp_path, "claude")
+        result = _run_in_project(
+            project,
+            [
+                "integration",
+                "install",
+                "copilot",
+                "--force",
+                "--script",
+                "sh",
+                "--integration-options",
+                "--commands",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+
+        # Enable allow_symlinks in project init-options.json (mirrors `init --allow-symlinks`).
+        opts_path = project / ".specify" / "init-options.json"
+        opts = json.loads(opts_path.read_text(encoding="utf-8"))
+        opts["allow_symlinks"] = True
+        opts_path.write_text(json.dumps(opts, indent=2) + "\n", encoding="utf-8")
+
+        ext_src = _make_dev_extension(tmp_path)
+        result = _run_in_project(project, ["extension", "add", "--dev", str(ext_src)])
+        assert result.exit_code == 0, result.output
+
+        prompts_dir = project / ".github" / "prompts"
+        prompts_dir.mkdir(parents=True, exist_ok=True)
+        prompt_link = prompts_dir / "speckit.my-ext.hello.prompt.md"
+
+        # Contained symlink target inside the project is allowed and updated.
+        contained = project / ".github" / "contained.prompt.md"
+        contained.write_text("stale\n", encoding="utf-8")
+        _symlink_or_skip(prompt_link, contained)
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 0, result.output
+        assert contained.read_text(encoding="utf-8") == "---\nagent: speckit.my-ext.hello\n---\n"
+
+        # Escaping symlink target outside the project must still be rejected.
+        prompt_link.unlink()
+        outside = tmp_path / "outside.txt"
+        outside.write_text("keep me\n", encoding="utf-8")
+        _symlink_or_skip(prompt_link, outside)
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert outside.read_text(encoding="utf-8") == "keep me\n"
+        normalized_output = " ".join(strip_ansi(result.output).split())
+        assert "outside root" in normalized_output
+
+    def test_refresh_preset_refuses_symlinked_copilot_prompt_outside_project(
+        self, tmp_path: Path, tasks_preset_src: Path
+    ) -> None:
+        project = _init_project(tmp_path, "claude")
+        result = _run_in_project(
+            project,
+            [
+                "integration",
+                "install",
+                "copilot",
+                "--force",
+                "--script",
+                "sh",
+                "--integration-options",
+                "--commands",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        result = _run_in_project(project, ["preset", "add", "--dev", str(tasks_preset_src)])
+        assert result.exit_code == 0, result.output
+
+        prompts_dir = project / ".github" / "prompts"
+        prompts_dir.mkdir(parents=True, exist_ok=True)
+        prompt_link = prompts_dir / "speckit.tasks.prompt.md"
+        prompt_link.unlink(missing_ok=True)
+        outside = tmp_path / "outside-preset.txt"
+        outside.write_text("keep preset safe\n", encoding="utf-8")
+        _symlink_or_skip(prompt_link, outside)
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert outside.read_text(encoding="utf-8") == "keep preset safe\n"

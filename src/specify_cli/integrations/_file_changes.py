@@ -11,8 +11,13 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+from ._refresh import check_refresh_destination
+
 file_change_observer: ContextVar[Callable[[Path, bool, bool], None] | None] = ContextVar(
     "integration_file_change_observer", default=None
+)
+file_write_validator: ContextVar[Callable[[Path], Path] | None] = ContextVar(
+    "integration_file_write_validator", default=None
 )
 directory_creation_observer: ContextVar[Callable[[Path], None] | None] = ContextVar(
     "integration_directory_creation_observer", default=None
@@ -26,6 +31,7 @@ def make_directories(path: Path) -> None:
     failed operation's rollback can remove them without touching one that
     appeared from elsewhere in the meantime.
     """
+    check_refresh_destination(path)
     observer = directory_creation_observer.get()
     if observer is None:
         path.mkdir(parents=True, exist_ok=True)
@@ -54,9 +60,18 @@ def directory_created(path: Path) -> None:
 
 
 def before_file_change(path: Path, *, removal: bool = False) -> None:
+    check_refresh_destination(path, removal=removal)
     observer = file_change_observer.get()
     if observer is not None:
         observer(path, True, removal)
+
+
+def preflight_file_write(path: Path) -> None:
+    """Check the active journal's write-path policy without taking a snapshot."""
+    check_refresh_destination(path)
+    validator = file_write_validator.get()
+    if validator is not None:
+        validator(path)
 
 
 def after_file_change(path: Path) -> None:

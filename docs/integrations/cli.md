@@ -262,6 +262,20 @@ Sets the default integration without uninstalling any other installed integratio
 It also registers enabled extension and preset commands or skills for the new
 default, including contributions installed while another integration was active.
 
+## Refresh an Integration
+
+```bash
+specify integration refresh <key>
+```
+
+Re-registers enabled extensions and presets for an installed integration without
+changing the project's default integration or overwriting core templates.
+Refresh preserves locally edited files tracked by the integration manifest.
+If a destination conflicts with local edits or registration fails, refresh
+continues with the remaining extensions and presets, keeps successful changes,
+and exits with status 1. Review the warnings, resolve conflicts, and rerun
+the command.
+
 ## Upgrade an Integration
 
 ```bash
@@ -277,7 +291,7 @@ specify integration upgrade [<key>]
 
 Reinstalls an installed integration with updated templates and commands (e.g., after upgrading Spec Kit). Defaults to the default integration; if a key is provided, it must be one of the installed integrations. Detects locally modified files and blocks the upgrade unless `--force` is used. Stale files from the previous install that are no longer needed are removed automatically. Shared templates stay aligned with the default integration even when upgrading a non-default integration.
 
-Enabled extensions and presets are re-registered only when upgrading the currently active (default) integration. A non-default upgrade still refreshes that integration's core commands, but does not re-register its extension or preset layers — `use`/`switch` that integration afterward to rescaffold them.
+Enabled extensions and presets are re-registered automatically only when upgrading the currently active (default) integration. A non-default upgrade still refreshes that integration's core commands, but does not re-register its extension or preset layers — run `specify integration refresh <key>` afterward to register them without changing the default (or `use`/`switch` that integration).
 
 If the generated-file manifest is missing, upgrade reports that there is nothing
 to upgrade and leaves the installed adapter package, generated files, and local
@@ -560,4 +574,4 @@ Use `upgrade` when you've upgraded Spec Kit and want to refresh an installed int
 
 ### Do extensions and presets I install apply to every installed integration?
 
-No. Extensions (`specify extension add`) and presets (`specify preset add`) register their command overrides for the currently active (default) integration only, even if other integrations are installed. A non-default integration does not receive those artifacts until it becomes the default: `specify integration use <key>` (or `switch <key>`) rescaffolds every enabled extension and preset for the newly active integration. `specify integration upgrade` follows the same rule — it only re-registers extensions and presets when upgrading the active integration.
+No. Extensions (`specify extension add`) and presets (`specify preset add`) register their command overrides for the currently active (default) integration only, even if other integrations are installed. To register enabled extensions and presets for another installed integration without changing the default, run `specify integration refresh <key>`. Otherwise, `specify integration use <key>` (or `switch <key>`) rescaffolds every enabled extension and preset when activating that integration as the default. `specify integration upgrade` also only re-registers extensions and presets automatically when upgrading the active integration.

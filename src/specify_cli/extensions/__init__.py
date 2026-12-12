@@ -1608,7 +1608,8 @@ class ExtensionManager:
         from ..agents import CommandRegistrar
         from ..integrations import get_integration
         from ..integrations.base import IntegrationBase
-        from ..integrations._file_changes import changing_file, unlink, write_text
+        from ..integrations._file_changes import changing_file, make_directories, unlink, write_text
+        from ..integrations._refresh import report_registration_error
 
         written: List[str] = []
         opts = load_init_options(self.project_root)
@@ -1653,15 +1654,18 @@ class ExtensionManager:
             # the resolved file stays within the extension directory.
             cmd_path = Path(cmd_file_rel)
             if cmd_path.is_absolute():
+                report_registration_error(selected_ai, ValueError(f"Absolute command source: {cmd_file_rel}"))
                 continue
             try:
                 ext_root = extension_dir.resolve()
                 source_file = (ext_root / cmd_path).resolve()
                 source_file.relative_to(ext_root)  # raises ValueError if outside
-            except (OSError, ValueError):
+            except (OSError, ValueError, RuntimeError) as exc:
+                report_registration_error(selected_ai, ValueError(f"Invalid command source '{cmd_file_rel}': {exc}"))
                 continue
 
             if not source_file.is_file():
+                report_registration_error(selected_ai, FileNotFoundError(f"Missing command source '{cmd_file_rel}'"))
                 continue
 
             # Derive skill name from command name using the same hyphenated
@@ -1702,21 +1706,14 @@ class ExtensionManager:
                 # Skipped when force=True (upgrade path).
                 continue
 
-            # Create skill directory; track whether we created it so we can clean
-            # up safely if reading the source file subsequently fails.
-            created_now = not skill_subdir.exists()
-            skill_subdir.mkdir(parents=True, exist_ok=True)
-
-            # Parse the command file — guard against IsADirectoryError / decode errors
             try:
                 content = source_file.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                if created_now:
-                    try:
-                        skill_subdir.rmdir()  # undo the mkdir; dir is empty at this point
-                    except OSError:
-                        pass  # best-effort cleanup
+            except (OSError, UnicodeDecodeError) as exc:
+                report_registration_error(
+                    selected_ai, ValueError(f"Could not read command source '{cmd_file_rel}': {exc}")
+                )
                 continue
+            make_directories(skill_subdir)
             frontmatter, body = registrar.parse_frontmatter(content)
             copy_mode = bool(cmd_info.get("resources"))
             if not copy_mode:
@@ -1765,7 +1762,7 @@ class ExtensionManager:
 
             if use_dev_symlink:
                 try:
-                    cache_file.parent.mkdir(parents=True, exist_ok=True)
+                    make_directories(cache_file.parent)
                     write_text(cache_file, skill_content, encoding="utf-8")
                     if skill_file.exists() or skill_file.is_symlink():
                         unlink(skill_file)
@@ -4105,7 +4102,12 @@ class ExtensionManager:
         return removed
 
     def register_enabled_extensions_for_agent(
-        self, agent_name: str, *, force: bool = False, overwrite_modified: bool = False,
+        self,
+        agent_name: str,
+        *,
+        force: bool = False,
+        overwrite_modified: bool = False,
+        files: Any = None,
     ) -> None:
         """Register installed, enabled extensions for ``agent_name``.
 
@@ -4126,7 +4128,7 @@ class ExtensionManager:
             written_resource_hashes,
         )
 
-        registrar = CommandRegistrar(self.project_root)
+        registrar = CommandRegistrar(self.project_root, files=files)
         agent_config = registrar.AGENT_CONFIGS.get(agent_name)
         init_options = load_init_options(self.project_root)
         if not isinstance(init_options, dict):
@@ -4163,6 +4165,9 @@ class ExtensionManager:
 
             manifest = self.get_extension(ext_id)
             if manifest is None:
+                from ..integrations._refresh import report_registration_error
+
+                report_registration_error(agent_name, ValueError(f"Missing or invalid {ext_id}/extension.yml"))
                 continue
 
             ext_dir = self.extensions_dir / ext_id
@@ -4200,6 +4205,7 @@ class ExtensionManager:
                         agent_name, manifest, ext_dir, self.project_root,
                         previous_resource_hashes=previous_resource_hashes,
                         resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+                        files=files,
                     )
                     if agent_name == "generic":
                         registered = self._complete_generic_refresh(
@@ -4479,8 +4485,28 @@ class ExtensionManager:
                 # Best-effort per extension: warn and move on so a single bad
                 # extension cannot silently drop the others. See #2950.
                 from .. import _print_cli_warning
+                from ..agents import PartialCommandRegistrationError
 
-                if generic_snapshot is None:
+                retained = False
+                if generic_snapshot is None and isinstance(ext_err, PartialCommandRegistrationError):
+                    previous = metadata.get("registered_commands")
+                    commands = dict(previous) if isinstance(previous, dict) else {}
+                    owned = self._valid_name_list(commands.get(agent_name))
+                    commands[agent_name] = list(dict.fromkeys(owned + ext_err.names))
+                    try:
+                        # The registrar delivers resources only after publishing
+                        # and recording each command. Keep both together.
+                        partial = {"registered_commands": commands}
+                        if resource_hashes != previous_resource_hashes:
+                            partial["skill_resource_hashes"] = resource_hashes
+                        self.registry.update(ext_id, partial)
+                        retained = True
+                    except Exception as error:
+                        ext_err = ExtensionError(
+                            f"{ext_err}; failed to record partial registration: {error}"
+                        )
+
+                if generic_snapshot is None and not retained:
                     # No snapshot to restore: remove the resource copies this
                     # attempt created, or the next refresh would skip them as
                     # unowned and removal could never clean them up.
@@ -4624,10 +4650,18 @@ class CommandRegistrar:
 
     AGENT_CONFIGS = _AgentRegistrar.AGENT_CONFIGS
 
-    def __init__(self, project_root: Path | None = None, *, include_generic: bool = True):
+    def __init__(
+        self,
+        project_root: Path | None = None,
+        *,
+        include_generic: bool = True,
+        files: Any = None,
+    ):
         from ..agents import CommandRegistrar as _Registrar
 
-        self._registrar = _Registrar(project_root, include_generic=include_generic)
+        self._registrar = _Registrar(
+            project_root, include_generic=include_generic, files=files
+        )
         self.AGENT_CONFIGS = self._registrar.AGENT_CONFIGS
 
     # Delegate static/utility methods
@@ -4644,10 +4678,12 @@ class CommandRegistrar:
         return _Registrar.render_frontmatter(fm)
 
     @staticmethod
-    def _write_copilot_prompt(project_root, cmd_name: str) -> None:
+    def _write_copilot_prompt(
+        project_root, cmd_name: str, *, files: Any = None
+    ) -> None:
         from ..agents import CommandRegistrar as _Registrar
 
-        _Registrar.write_copilot_prompt(project_root, cmd_name)
+        _Registrar.write_copilot_prompt(project_root, cmd_name, files=files)
 
     def _render_markdown_command(self, frontmatter, body, ext_id):
         # Preserve extension-specific comment format for backward compatibility
@@ -4674,6 +4710,7 @@ class CommandRegistrar:
         *, previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        files: Any = None,
     ) -> List[str]:
         """Register extension commands for a specific agent."""
         if agent_name not in self.AGENT_CONFIGS:
@@ -4692,6 +4729,7 @@ class CommandRegistrar:
             version=manifest.version,
             previous_resource_hashes=previous_resource_hashes,
             resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+            files=files,
         )
 
     def register_commands_for_all_agents(
@@ -4705,6 +4743,7 @@ class CommandRegistrar:
         *, previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        files: Any = None,
     ) -> Dict[str, List[str]]:
         """Register extension commands for all detected agents."""
         context_note = f"\n<!-- Extension: {manifest.id} -->\n<!-- Config: .specify/extensions/{manifest.id}/ -->\n"
@@ -4722,6 +4761,7 @@ class CommandRegistrar:
             version=manifest.version,
             previous_resource_hashes=previous_resource_hashes,
             resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+            files=files,
         )
 
     def unregister_commands(

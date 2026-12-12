@@ -832,6 +832,35 @@ def test_generic_refresh_missing_source_requires_output_or_prior_ownership(
     assert manager.remove("sample")
 
 
+def test_generic_refresh_does_not_claim_rolled_back_commands(tmp_path, generic_extension, monkeypatch):
+    from specify_cli.integrations._refresh import track_refresh
+
+    project = generic_project(tmp_path, skills=False)
+    manager = ExtensionManager(project)
+    manager.install_from_directory(generic_extension, "1.0.0")
+    config = manager.extensions_dir / "sample/extension.yml"
+    manifest = yaml.safe_load(config.read_bytes())
+    for name in ("new", "other"):
+        manifest["provides"]["commands"].append({
+            "name": f"speckit.sample.{name}", "file": "commands/run.md", "description": name,
+        })
+    config.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    metadata = manager.registry.get("sample")
+    original = Path.write_text
+
+    def fail_last(path, *args, **kwargs):
+        if path.name == "speckit.sample.other.md":
+            raise OSError("last command failed")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_last)
+    with track_refresh() as result:
+        manager.register_enabled_extensions_for_agent("generic")
+    assert result.failed
+    assert not (project / ".custom/commands/speckit.sample.new.md").exists()
+    assert manager.registry.get("sample") == metadata
+
+
 @pytest.mark.parametrize("skills", [False, True])
 @pytest.mark.parametrize("first_present", [False, True])
 @pytest.mark.parametrize("dev_symlink", [False, True])

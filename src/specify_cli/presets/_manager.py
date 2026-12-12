@@ -164,9 +164,10 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         self.presets_dir = project_root / ".specify" / "presets"
         self.registry = PresetRegistry(self.presets_dir)
 
-    def _command_registrar(self):
+    def _command_registrar(self, *, files: Any = None):
         from ..agents import CommandRegistrar
-        return CommandRegistrar(self.project_root, include_generic=False)
+        active_files = files if files is not None else getattr(self, "_registration_files", None)
+        return CommandRegistrar(self.project_root, include_generic=False, files=active_files)
 
     def check_compatibility(
         self,
@@ -361,6 +362,36 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
 
         return unmet
 
+    def _snapshot_integrations(self, *registrations):
+        """Capture clean tracked files before a preset replaces or restores them."""
+        from ..integrations import get_integration
+        from ..integrations._helpers import _snapshot_manifest_before_registration
+        from ..integrations.installer import project_integrations
+
+        active = resolve_active_agent_for_registration(self.project_root)
+        agents = {active} if isinstance(active, str) else set()
+        for registration in registrations:
+            if isinstance(registration, dict):
+                agents.update(registration)
+        if not agents:
+            return {}
+        with project_integrations(self.project_root):
+            return {
+                agent: _snapshot_manifest_before_registration(self.project_root, agent)
+                for agent in agents if get_integration(agent) is not None
+            }
+
+    @staticmethod
+    def _resync_integrations(snapshots):
+        from ..integrations._helpers import _resync_manifest_after_registration
+
+        for agent, (manifest, clean) in snapshots.items():
+            if manifest is not None:
+                _resync_manifest_after_registration(
+                    manifest, agent, unmodified_files=clean,
+                    continuing="Continuing without refreshing manifest hashes.",
+                )
+
     def install_from_directory(
         self,
         source_dir: Path,
@@ -410,6 +441,8 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         try:
             if installed:
                 self.remove(manifest.id)
+            # A forced removal may have saved the restored base hashes.
+            snapshots = self._snapshot_integrations()
             if dest_dir.exists():
                 shutil.rmtree(dest_dir)
             shutil.copytree(source_dir, dest_dir, ignore=ignore_fn)
@@ -494,6 +527,8 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                     f"Agent command files may not reflect the current priority stack.",
                     stacklevel=2,
                 )
+
+        self._resync_integrations(snapshots)
 
         # TODO: constitution-sync is a named preset with core-owned side effects.
         # Give synchronization an explicit owner without changing its opt-in
@@ -711,6 +746,8 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         registered_commands = metadata.get("registered_commands", {}) if metadata else {}
         pack_dir = self.presets_dir / pack_id
 
+        snapshots = self._snapshot_integrations(registered_commands, registered_skills)
+
         # Record which historical agents this preset's registered_commands
         # actually targeted, *before* any filtering below, so post-removal
         # reconciliation can restore a surviving lower-priority preset's
@@ -922,6 +959,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                     stacklevel=2,
                 )
 
+        self._resync_integrations(snapshots)
         if removed_constitution:
             try:
                 self._reconcile_constitution()

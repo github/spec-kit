@@ -642,11 +642,61 @@ class FileHelper:
     ) -> None:
         self.create_bytes(path, content.encode(encoding), mode=mode)
 
-    def write_bytes(self, path: Path | str, content: bytes, *, mode: int = 0o644) -> None:
-        """Atomically create/replace a file, preserving any allowed leaf link."""
+    @property
+    def canonical_root(self) -> Path:
+        """Root used for absolute paths passed to destination validators."""
+        return self._canonical_root
+
+    def file_identity(self, path: Path) -> tuple[int, int] | None:
+        """Identify an existing regular file without following the leaf link."""
+        try:
+            entry = self.change_destination(path, removal=True).lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(entry.st_mode) or not entry.st_ino:
+            return None
+        return entry.st_dev, entry.st_ino
+
+    def change_destination(self, path: Path, *, removal: bool = False) -> Path:
+        """Check a pending mutation, preserving the lexical leaf for unlink."""
+        if removal:
+            parts = self._parts(path)
+            if not parts or ".." in parts:
+                raise PathEscapeError(f"Invalid removal path: {path}")
+            return self._path(Path(*parts[:-1]), allow_missing=True) / parts[-1]
+        destination = self._path(path, allow_missing=True)
+        try:
+            entry = destination.lstat()
+        except FileNotFoundError:
+            return destination
+        # Legacy registrars mutate the inode in place. Another name for it
+        # may be a protected file or may even be outside the project.
+        if stat.S_ISREG(entry.st_mode) and entry.st_nlink > 1:
+            raise UnsupportedPathError(f"Refusing to modify hard-linked file: {destination}")
+        return destination
+
+    def _write_destination(
+        self, path: Path | str, validate_destination: Callable[[Path], None] | None,
+    ) -> Path:
         destination = self._path(path, allow_missing=True)
         if destination.exists():
             self._require_file(destination)
+        if validate_destination is not None:
+            validate_destination(destination)
+        return destination
+
+    def preflight_write(
+        self, path: Path | str, *, validate_destination: Callable[[Path], None] | None = None,
+    ) -> None:
+        """Check policy, file type and any caller restrictions on the resolved target."""
+        self._write_destination(path, validate_destination)
+
+    def write_bytes(
+        self, path: Path | str, content: bytes, *, mode: int = 0o644,
+        validate_destination: Callable[[Path], None] | None = None,
+    ) -> None:
+        """Atomically create/replace a file, preserving any allowed leaf link."""
+        destination = self._write_destination(path, validate_destination)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
         with ExitStack() as staging:
@@ -755,9 +805,12 @@ class FileHelper:
                 raise
 
     def write_text(
-        self, path: Path | str, content: str, *, encoding: str = "utf-8", mode: int = 0o644
+        self, path: Path | str, content: str, *, encoding: str = "utf-8", mode: int = 0o644,
+        validate_destination: Callable[[Path], None] | None = None,
     ) -> None:
-        self.write_bytes(path, content.encode(encoding), mode=mode)
+        self.write_bytes(
+            path, content.encode(encoding), mode=mode, validate_destination=validate_destination
+        )
 
     def overwrite_text(
         self, path: Path | str, content: str, *, encoding: str = "utf-8"
