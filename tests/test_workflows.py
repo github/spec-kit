@@ -2246,7 +2246,7 @@ class TestCommandStep:
             "command": "speckit.specify",
             "input": {"args": "{{ inputs.name }}"},
         }
-        with patch("specify_cli.workflows.step.command.shutil.which", return_value=None):
+        with patch("specify_cli.workflows.step.command.dispatch_which", return_value=None):
             result = step.execute(config, ctx)
         assert result.status == StepStatus.FAILED
         assert result.output["command"] == "speckit.specify"
@@ -2268,14 +2268,15 @@ class TestCommandStep:
         monkeypatch.delenv(
             "SPECKIT_INTEGRATION_DOCKER_AGENT_EXTRA_ARGS", raising=False
         )
-        monkeypatch.setattr(
-            "shutil.which",
-            lambda name: (
-                "/usr/bin/docker-agent"
-                if name in {"docker-agent", "/usr/bin/docker-agent"}
-                else None
-            ),
-        )
+        def find_docker(name):
+            return "/usr/bin/docker-agent" if name in {"docker-agent", "/usr/bin/docker-agent"} else None
+
+        for module in (
+            "specify_cli.integrations._context",
+            "specify_cli.integrations.base",
+            "specify_cli.workflows.step.command",
+        ):
+            monkeypatch.setattr(f"{module}.dispatch_which", find_docker)
         monkeypatch.setattr("subprocess.run", fake_run)
 
         step = CommandStep()
@@ -2366,14 +2367,15 @@ class TestCommandStep:
         monkeypatch.delenv(
             "SPECKIT_INTEGRATION_DOCKER_AGENT_EXTRA_ARGS", raising=False
         )
-        monkeypatch.setattr(
-            "shutil.which",
-            lambda name: (
-                "/usr/bin/docker-agent"
-                if name in {"docker-agent", "/usr/bin/docker-agent"}
-                else None
-            ),
-        )
+        def find_docker(name):
+            return "/usr/bin/docker-agent" if name in {"docker-agent", "/usr/bin/docker-agent"} else None
+
+        for module in (
+            "specify_cli.integrations._context",
+            "specify_cli.integrations.base",
+            "specify_cli.workflows.step.command",
+        ):
+            monkeypatch.setattr(f"{module}.dispatch_which", find_docker)
         monkeypatch.setattr("subprocess.run", fake_run)
 
         config = {
@@ -2469,8 +2471,9 @@ class TestCommandStep:
         mock_result.stdout = ""
         mock_result.stderr = ""
 
-        with patch("specify_cli.workflows.step.command.shutil.which",
+        with patch("specify_cli.workflows.step.command.dispatch_which",
                     lambda name: "/usr/bin/acli" if name == "acli" else None), \
+             patch("specify_cli.integrations.base.dispatch_which", return_value="/usr/bin/acli"), \
              patch("subprocess.run", return_value=mock_result):
             result = step.execute(config, ctx)
 
@@ -2573,7 +2576,7 @@ class TestCommandStep:
         # resolvable integration + installed CLI so, absent the guard, dispatch
         # would actually be attempted and the crash would fire.
         ctx = StepContext(default_integration="claude")
-        with patch("specify_cli.workflows.step.command.shutil.which",
+        with patch("specify_cli.workflows.step.command.dispatch_which",
                    return_value="/usr/bin/claude"):
             for bad in (None, ["a", "b"], 5, {"x": 1}):
                 result = step.execute(
@@ -2644,7 +2647,7 @@ class TestCommandStep:
             "integration": "gemini",
             "input": {},
         }
-        with patch("specify_cli.workflows.step.command.shutil.which", return_value=None):
+        with patch("specify_cli.workflows.step.command.dispatch_which", return_value=None):
             result = step.execute(config, ctx)
         assert result.output["integration"] == "gemini"
 
@@ -2676,7 +2679,7 @@ class TestCommandStep:
             "model": "opus-4",
             "input": {},
         }
-        with patch("specify_cli.workflows.step.command.shutil.which", return_value=None):
+        with patch("specify_cli.workflows.step.command.dispatch_which", return_value=None):
             result = step.execute(config, ctx)
         assert result.output["model"] == "opus-4"
 
@@ -2693,7 +2696,7 @@ class TestCommandStep:
             "options": {"thinking-budget": 32768},
             "input": {},
         }
-        with patch("specify_cli.workflows.step.command.shutil.which", return_value=None):
+        with patch("specify_cli.workflows.step.command.dispatch_which", return_value=None):
             result = step.execute(config, ctx)
         assert result.output["options"]["max-tokens"] == 8000
         assert result.output["options"]["thinking-budget"] == 32768
@@ -2715,7 +2718,7 @@ class TestCommandStep:
             "command": "speckit.specify",
             "input": {"args": "{{ inputs.name }}"},
         }
-        with patch("specify_cli.workflows.step.command.shutil.which", return_value=None):
+        with patch("specify_cli.workflows.step.command.dispatch_which", return_value=None):
             result = step.execute(config, ctx)
         assert result.status == StepStatus.FAILED
         assert result.output["dispatched"] is False
@@ -2744,8 +2747,8 @@ class TestCommandStep:
         mock_result.stdout = '{"result": "done"}'
         mock_result.stderr = ""
 
-        with patch("specify_cli.workflows.step.command.shutil.which", return_value="/usr/local/bin/claude"), \
-             patch("specify_cli.integrations.base.shutil.which", return_value="/usr/local/bin/claude"), \
+        with patch("specify_cli.workflows.step.command.dispatch_which", return_value="/usr/local/bin/claude"), \
+             patch("specify_cli.integrations.base.dispatch_which", return_value="/usr/local/bin/claude"), \
              patch("subprocess.run", return_value=mock_result) as mock_run:
             result = step.execute(config, ctx)
 
@@ -2796,8 +2799,8 @@ class TestCommandStep:
         mock_result.stdout = ""
         mock_result.stderr = ""
 
-        with patch("specify_cli.workflows.step.command.shutil.which", return_value="/usr/local/bin/claude"), \
-             patch("specify_cli.integrations.base.shutil.which", return_value="/usr/local/bin/claude"), \
+        with patch("specify_cli.workflows.step.command.dispatch_which", return_value="/usr/local/bin/claude"), \
+             patch("specify_cli.integrations.base.dispatch_which", return_value="/usr/local/bin/claude"), \
              patch("subprocess.run", return_value=mock_result) as mock_run:
             result = CommandStep().execute(config, ctx)
 
@@ -2834,7 +2837,8 @@ class TestCommandStep:
         mock_result.stdout = '{"result": "done"}'
         mock_result.stderr = ""
 
-        with patch("specify_cli.workflows.step.command.shutil.which", side_effect=fake_which), \
+        with patch("specify_cli.workflows.step.command.dispatch_which", side_effect=fake_which), \
+             patch("specify_cli.integrations.base.dispatch_which", return_value="/opt/claude"), \
              patch("subprocess.run", return_value=mock_result) as mock_run:
             result = step.execute(config, ctx)
 
@@ -2868,8 +2872,8 @@ class TestCommandStep:
         mock_result.stdout = ""
         mock_result.stderr = "API error"
 
-        with patch("specify_cli.workflows.step.command.shutil.which", return_value="/usr/local/bin/claude"), \
-             patch("specify_cli.integrations.base.shutil.which", return_value="/usr/local/bin/claude"), \
+        with patch("specify_cli.workflows.step.command.dispatch_which", return_value="/usr/local/bin/claude"), \
+             patch("specify_cli.integrations.base.dispatch_which", return_value="/usr/local/bin/claude"), \
              patch("subprocess.run", return_value=mock_result):
             result = step.execute(config, ctx)
 
@@ -2896,7 +2900,7 @@ class TestPromptStep:
             "type": "prompt",
             "prompt": "Review {{ inputs.file }} for security issues",
         }
-        with patch("specify_cli.workflows.step.prompt.shutil.which", return_value=None):
+        with patch("specify_cli.workflows.step.prompt.dispatch_which", return_value=None):
             result = step.execute(config, ctx)
         assert result.status == StepStatus.FAILED
         assert result.output["prompt"] == "Review auth.py for security issues"
@@ -2930,7 +2934,7 @@ class TestPromptStep:
             "prompt": "Summarize the codebase",
             "integration": "gemini",
         }
-        with patch("specify_cli.workflows.step.prompt.shutil.which", return_value=None):
+        with patch("specify_cli.workflows.step.prompt.dispatch_which", return_value=None):
             result = step.execute(config, ctx)
         assert result.output["integration"] == "gemini"
 
@@ -2947,7 +2951,7 @@ class TestPromptStep:
             "prompt": "hello",
             "model": "opus-4",
         }
-        with patch("specify_cli.workflows.step.prompt.shutil.which", return_value=None):
+        with patch("specify_cli.workflows.step.prompt.dispatch_which", return_value=None):
             result = step.execute(config, ctx)
         assert result.output["model"] == "opus-4"
 
@@ -2973,7 +2977,7 @@ class TestPromptStep:
         mock_result.stdout = ""
         mock_result.stderr = ""
 
-        with patch("specify_cli.workflows.step.prompt.shutil.which",
+        with patch("specify_cli.workflows.step.prompt.dispatch_which",
                     lambda name: "/usr/bin/acli" if name == "acli" else None), \
              patch("subprocess.run", return_value=mock_result):
             result = step.execute(config, ctx)
@@ -3007,7 +3011,7 @@ class TestPromptStep:
         mock_result.stderr = ""
 
         with patch(
-            "specify_cli.workflows.step.prompt.shutil.which",
+            "specify_cli.workflows.step.prompt.dispatch_which",
             lambda name: resolved,
         ), patch("subprocess.run", return_value=mock_result) as run:
             result = step.execute(config, ctx)
@@ -3038,7 +3042,7 @@ class TestPromptStep:
         mock_result.stdout = "Here is the explanation"
         mock_result.stderr = ""
 
-        with patch("specify_cli.workflows.step.prompt.shutil.which", return_value="/usr/local/bin/claude"), \
+        with patch("specify_cli.workflows.step.prompt.dispatch_which", return_value="/usr/local/bin/claude"), \
              patch("subprocess.run", return_value=mock_result):
             result = step.execute(config, ctx)
 
@@ -3075,7 +3079,7 @@ class TestPromptStep:
         mock_result.stdout = "Here is the explanation"
         mock_result.stderr = ""
 
-        with patch("specify_cli.workflows.step.prompt.shutil.which", side_effect=fake_which), \
+        with patch("specify_cli.workflows.step.prompt.dispatch_which", side_effect=fake_which), \
              patch("subprocess.run", return_value=mock_result) as mock_run:
             result = step.execute(config, ctx)
 
@@ -3269,7 +3273,7 @@ class TestPromptStep:
         # too large to convert to float raises OverflowError.
         for bad in ("30", True, float("nan"), 0, -5, ["30"], 10**400):
             with patch(
-                "specify_cli.workflows.step.prompt.shutil.which",
+                "specify_cli.workflows.step.prompt.dispatch_which",
                 return_value="/opt/claude",
             ):
                 result = step.execute(
@@ -3307,7 +3311,7 @@ class TestPromptStep:
         mock_result.stderr = ""
 
         with patch("specify_cli.integrations.get_integration", mock_get_integration), \
-             patch("specify_cli.workflows.step.prompt.shutil.which", return_value="/opt/dummy"), \
+             patch("specify_cli.workflows.step.prompt.dispatch_which", return_value="/opt/dummy"), \
              patch("subprocess.run", return_value=mock_result):
             step.execute(
                 {"id": "p", "type": "prompt", "prompt": "hi", "integration": "dummy"},
@@ -7331,7 +7335,7 @@ steps:
 """
         definition = WorkflowDefinition.from_string(yaml_str)
         engine = WorkflowEngine(project_dir)
-        with patch("specify_cli.workflows.step.command.shutil.which", return_value=None):
+        with patch("specify_cli.workflows.step.command.dispatch_which", return_value=None):
             state = engine.execute(definition, {"name": "login"})
 
         assert state.status == RunStatus.FAILED
@@ -8477,7 +8481,7 @@ steps:
 """)
         engine = WorkflowEngine(project_dir)
         with patch(
-            "specify_cli.workflows.step.command.shutil.which",
+            "specify_cli.workflows.step.command.dispatch_which",
             return_value=None,
         ):
             state = engine.execute(definition, run_id="cafef00d")
@@ -12452,14 +12456,15 @@ steps:
         monkeypatch.delenv(
             "SPECKIT_INTEGRATION_DOCKER_AGENT_EXTRA_ARGS", raising=False
         )
-        monkeypatch.setattr(
-            "shutil.which",
-            lambda name: (
-                "/usr/bin/docker-agent"
-                if name in {"docker-agent", "/usr/bin/docker-agent"}
-                else None
-            ),
-        )
+        def find_docker(name):
+            return "/usr/bin/docker-agent" if name in {"docker-agent", "/usr/bin/docker-agent"} else None
+
+        for module in (
+            "specify_cli.integrations._context",
+            "specify_cli.integrations.base",
+            "specify_cli.workflows.step.command",
+        ):
+            monkeypatch.setattr(f"{module}.dispatch_which", find_docker)
         monkeypatch.setattr("subprocess.run", fake_run)
 
         definition = WorkflowDefinition.from_string(self._WF_RUNTIME_CONFIG)
@@ -12502,14 +12507,15 @@ steps:
         monkeypatch.delenv(
             "SPECKIT_INTEGRATION_DOCKER_AGENT_EXTRA_ARGS", raising=False
         )
-        monkeypatch.setattr(
-            "shutil.which",
-            lambda name: (
-                "/usr/bin/docker-agent"
-                if name in {"docker-agent", "/usr/bin/docker-agent"}
-                else None
-            ),
-        )
+        def find_docker(name):
+            return "/usr/bin/docker-agent" if name in {"docker-agent", "/usr/bin/docker-agent"} else None
+
+        for module in (
+            "specify_cli.integrations._context",
+            "specify_cli.integrations.base",
+            "specify_cli.workflows.step.command",
+        ):
+            monkeypatch.setattr(f"{module}.dispatch_which", find_docker)
         monkeypatch.setattr(
             "subprocess.run",
             lambda *args, **kwargs: type("Result", (), {"returncode": 1})(),

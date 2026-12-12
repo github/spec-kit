@@ -2775,6 +2775,97 @@ class TestSharedDispatcherRefcount:
 class TestSafeWriteDestination:
     """#12: write targets are validated before any bytes are written."""
 
+    def test_linked_parent_outside_project_is_allowed(self, tmp_path):
+        real_parent = tmp_path / "real"
+        project = real_parent / "project"
+        project.mkdir(parents=True)
+        alias = tmp_path / "alias"
+        try:
+            alias.symlink_to(real_parent, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("Directory links are unavailable")
+        linked_project = alias / "project"
+        integration = CopilotIntegration()
+        manifest = IntegrationManifest(integration.key, linked_project)
+        events = {"session_start": [{"command": "speckit.boot"}]}
+        install_integration_events(integration, linked_project, manifest, events)
+        assert (project / ".github/hooks/speckit.json").is_file()
+        remove_integration_events(integration, linked_project, manifest)
+        assert not (project / ".github/hooks/speckit.json").exists()
+
+    def test_parent_traversal_is_rejected(self, tmp_path):
+        from specify_cli.events import _ensure_safe_destination
+
+        with pytest.raises(ValueError, match="(?i)outside|escape|canonical"):
+            _ensure_safe_destination(tmp_path / ".." / "outside.json", tmp_path)
+        with pytest.raises(ValueError, match="(?i)canonical"):
+            _ensure_safe_destination(tmp_path / ".github" / ".." / "hooks.json", tmp_path)
+
+    def test_symlinked_project_root_is_rejected(self, tmp_path):
+        from specify_cli.events import _ensure_safe_destination
+
+        target = tmp_path / "real"
+        target.mkdir()
+        root = tmp_path / "linked-project"
+        try:
+            root.symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("Directory links are unavailable")
+        with pytest.raises(ValueError, match="(?i)symlink"):
+            _ensure_safe_destination(root / ".github/hooks/speckit.json", root)
+
+    @pytest.mark.parametrize("kind", ["dangling-root", "dangling-parent", "file-root"])
+    def test_invalid_linked_project_root_is_rejected(self, tmp_path, kind):
+        from specify_cli.events import _ensure_safe_destination
+
+        target = tmp_path / "target"
+        if kind == "file-root":
+            target.write_text("data")
+        link = tmp_path / "link"
+        try:
+            link.symlink_to(target, target_is_directory=kind != "file-root")
+        except (OSError, NotImplementedError):
+            pytest.skip("Links are unavailable")
+        root = link / "project" if kind == "dangling-parent" else link
+        with pytest.raises(ValueError, match="(?i)symlink"):
+            _ensure_safe_destination(root / "config.json", root)
+
+    def test_missing_project_root_is_allowed(self, tmp_path):
+        from specify_cli.events import _ensure_safe_destination
+
+        root = tmp_path / "missing" / "project"
+        _ensure_safe_destination(root / "config.json", root)
+        assert not root.exists()
+
+    def test_filesystem_root_is_allowed(self, tmp_path):
+        from specify_cli.events import _ensure_safe_destination
+
+        root = Path(tmp_path.anchor)
+        _ensure_safe_destination(root / "speckit-nonexistent-root-probe.json", root)
+
+    def test_noncanonical_project_root_is_rejected(self, tmp_path):
+        from specify_cli.events import _ensure_safe_destination
+
+        root = tmp_path / "sub" / ".."
+        with pytest.raises(ValueError, match="(?i)canonical"):
+            _ensure_safe_destination(root / "config.json", root)
+
+    @pytest.mark.parametrize("directory", [".github", ".specify"])
+    def test_symlink_inside_project_is_rejected(self, tmp_path, directory):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        try:
+            (tmp_path / directory).symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("Directory links are unavailable")
+        integration = CopilotIntegration()
+        with pytest.raises(ValueError, match="(?i)symlink|escapes|outside"):
+            install_integration_events(
+                integration, tmp_path, IntegrationManifest(integration.key, tmp_path),
+                {"session_start": [{"command": "speckit.boot"}]},
+            )
+        assert not any(outside.iterdir())
+
     def test_symlinked_config_dir_rejected(self, tmp_path):
         integration = ClaudeIntegration()
         # Create a symlinked .claude directory pointing outside the project.
@@ -2790,6 +2881,63 @@ class TestSafeWriteDestination:
             )
         # No content written through the symlink.
         assert not (outside / "settings.json").exists()
+
+    @pytest.mark.parametrize("operation", ["remove", "disable"])
+    @pytest.mark.parametrize("config_state", ["absent", "dangling", "present"])
+    def test_copilot_cleanup_with_symlinked_config_parent(self, tmp_path, operation, config_state):
+        project = tmp_path / "project"
+        outside = tmp_path / "outside"
+        (project / ".github").mkdir(parents=True)
+        outside.mkdir()
+        hooks = project / ".github/hooks"
+        try:
+            hooks.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("Directory links are unavailable")
+        config = outside / "speckit.json"
+        content = '{"hooks": {"sessionStart": [{"__speckit_event__": true}]}}'
+        if config_state == "present":
+            config.write_text(content, encoding="utf-8")
+        elif config_state == "dangling":
+            try:
+                config.symlink_to(outside / "missing.json")
+            except (OSError, NotImplementedError):
+                pytest.skip("File links are unavailable")
+        integration = CopilotIntegration()
+        manifest = IntegrationManifest(integration.key, project)
+
+        def cleanup():
+            if operation == "remove":
+                remove_integration_events(integration, project, manifest)
+            else:
+                install_integration_events(integration, project, manifest, {})
+
+        if config_state == "present":
+            with pytest.raises(ValueError, match="(?i)symlink|escapes|outside"):
+                cleanup()
+            assert config.read_text(encoding="utf-8") == content
+        else:
+            cleanup()
+            assert not config.exists()
+            assert config.is_symlink() is (config_state == "dangling")
+        assert hooks.is_symlink()
+
+    @pytest.mark.parametrize("operation", ["remove", "disable"])
+    def test_copilot_cleanup_with_dangling_config_symlink(self, tmp_path, operation):
+        config = tmp_path / ".github/hooks/speckit.json"
+        config.parent.mkdir(parents=True)
+        try:
+            config.symlink_to(tmp_path / "missing.json")
+        except (OSError, NotImplementedError):
+            pytest.skip("File links are unavailable")
+        integration = CopilotIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        if operation == "remove":
+            remove_integration_events(integration, tmp_path, manifest)
+        else:
+            install_integration_events(integration, tmp_path, manifest, {})
+        assert config.is_symlink()
+        assert not config.exists()
 
     def test_toml_teardown_rejects_symlinked_config(self, tmp_path):
         """R3: TOML teardown validates the destination before read/write, so a
@@ -2857,6 +3005,77 @@ class TestSafeWriteDestination:
         with pytest.raises(ValueError, match="(?i)symlink|escapes|outside"):
             remove_integration_events(integration, tmp_path, manifest)
         assert outside.read_text() == "// external"
+
+
+class TestNativeEventDirectoryCleanup:
+    @pytest.mark.parametrize("operation", ["remove", "disable"])
+    @pytest.mark.parametrize("user_file", [False, True])
+    def test_prunes_empty_parents_but_preserves_user_files(self, tmp_path, operation, user_file):
+        integration = CopilotIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        events = {"session_start": [{"command": "speckit.boot"}]}
+        install_integration_events(integration, tmp_path, manifest, events)
+        preserved = tmp_path / ".github" / "user.txt"
+        if user_file:
+            preserved.write_text("user content")
+        if operation == "remove":
+            remove_integration_events(integration, tmp_path, manifest)
+        else:
+            install_integration_events(integration, tmp_path, manifest, {})
+        assert not (tmp_path / ".github/hooks").exists()
+        assert (tmp_path / ".github").exists() is user_file
+        if user_file:
+            assert preserved.read_text() == "user content"
+
+    @pytest.mark.parametrize("user_file", [False, True])
+    def test_prunes_owned_opencode_plugin_parents(self, tmp_path, user_file):
+        integration = OpencodeIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        install_integration_events(
+            integration, tmp_path, manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        preserved = tmp_path / ".opencode/user.txt"
+        if user_file:
+            preserved.write_text("user content")
+        remove_integration_events(integration, tmp_path, manifest)
+        assert not (tmp_path / ".opencode/plugin").exists()
+        assert (tmp_path / ".opencode").exists() is user_file
+        if user_file:
+            assert preserved.read_text() == "user content"
+
+    def test_pruning_does_not_follow_replaced_directory_link(self, tmp_path, monkeypatch):
+        import specify_cli.events as events_module
+
+        integration = CopilotIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        install_integration_events(
+            integration, tmp_path, manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        user_file = outside / "user.txt"
+        user_file.write_text("user content")
+        probe = tmp_path / "link-probe"
+        try:
+            probe.symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("Directory links are unavailable")
+        probe.unlink()
+        hook_dir = tmp_path / ".github/hooks"
+        original = events_module._remove_json_entries
+
+        def remove_then_swap(path, **kwargs):
+            deleted = original(path, **kwargs)
+            hook_dir.rmdir()
+            hook_dir.symlink_to(outside, target_is_directory=True)
+            return deleted
+
+        monkeypatch.setattr(events_module, "_remove_json_entries", remove_then_swap)
+        remove_integration_events(integration, tmp_path, manifest)
+        assert hook_dir.is_symlink()
+        assert user_file.read_text() == "user content"
 
 
 # -- Validation & lifecycle (Tier 4) -----------------------------------------
@@ -3749,3 +3968,175 @@ class TestNonDestructiveRefresh:
         # The pre-existing config was NOT destroyed before the failure
         # (install handles cleanup atomically; refresh no longer pre-strips).
         assert config_path.read_text() == original
+
+
+class TestMalformedHooksPreservation:
+    """Malformed ``hooks`` structures warn and skip without overwriting or deleting."""
+
+    MALFORMED_PAYLOADS = [
+        pytest.param(b'{"hooks": []}', id="hooks-list"),
+        pytest.param(b'{"hooks": null}', id="hooks-null"),
+        pytest.param(b'{"hooks": {"PreToolUse": {"command": "x"}}}', id="entry-not-list"),
+        pytest.param(
+            b'{"hooks": {"PreToolUse": [{"type": "command", "command": "old", "__speckit_event__": true}], "unrelated": {"not": "a list"}}}',
+            id="marked-plus-non-list-sibling",
+        ),
+    ]
+
+    @pytest.mark.parametrize("payload", MALFORMED_PAYLOADS)
+    @pytest.mark.parametrize("integration_cls", [ClaudeIntegration, CursorAgentIntegration])
+    def test_merge_json_fragment_skips_malformed_hooks(
+        self, tmp_path, caplog, payload, integration_cls
+    ):
+        integration = integration_cls()
+        config_path = tmp_path / integration.events_config_file
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_bytes(payload)
+        manifest = IntegrationManifest(integration.key, tmp_path)
+
+        caplog.clear()
+        created = install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"pre_tool_use": [{"command": "speckit.tdd.validate"}]},
+        )
+
+        assert config_path not in created
+        assert config_path.read_bytes() == payload
+        assert integration.events_config_file not in manifest.files
+        assert any(
+            "Malformed 'hooks' structure" in rec.message and str(config_path) in rec.message
+            for rec in caplog.records
+        )
+
+    @pytest.mark.parametrize("payload", MALFORMED_PAYLOADS)
+    @pytest.mark.parametrize("operation", ["remove", "disable"])
+    def test_remove_json_entries_skips_malformed_hooks(
+        self, tmp_path, caplog, payload, operation
+    ):
+        integration = ClaudeIntegration()
+        config_path = tmp_path / integration.events_config_file
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_bytes(payload)
+        manifest = IntegrationManifest(integration.key, tmp_path)
+
+        caplog.clear()
+        if operation == "remove":
+            remove_integration_events(integration, tmp_path, manifest)
+        else:
+            install_integration_events(integration, tmp_path, manifest, {})
+
+        assert config_path.is_file()
+        assert config_path.read_bytes() == payload
+        assert any(
+            "Malformed 'hooks' structure" in rec.message and str(config_path) in rec.message
+            for rec in caplog.records
+        )
+
+
+class TestAtomicEventRemovalPreflight:
+    """remove_integration_events preflights all cleanup targets before mutating hooks."""
+
+    def test_remove_checks_dispatcher_before_stripping_native_hooks(self, tmp_path):
+        from tests.specify_cli.integrations._helpers import _symlink_or_skip
+
+        integration = ClaudeIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"pre_tool_use": [{"command": "speckit.tdd.validate"}]},
+        )
+        config_path = tmp_path / ".claude/settings.json"
+        dispatcher = tmp_path / ".specify/events.py"
+        original_config = config_path.read_bytes()
+
+        outside = tmp_path / "outside.py"
+        outside.write_text("# user\n", encoding="utf-8")
+        dispatcher.unlink()
+        _symlink_or_skip(dispatcher, outside)
+
+        with pytest.raises(ValueError, match=r"\.specify/events\.py"):
+            remove_integration_events(integration, tmp_path, manifest)
+
+        assert config_path.read_bytes() == original_config
+        assert outside.read_text(encoding="utf-8") == "# user\n"
+        assert ".claude/settings.json" in manifest.files
+        assert ".specify/events.py" in manifest.files
+
+    def test_remove_checks_opencode_plugin_before_stripping_config(self, tmp_path):
+        from tests.specify_cli.integrations._helpers import _symlink_or_skip
+
+        integration = OpencodeIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        config_path = tmp_path / "opencode.json"
+        plugin_path = tmp_path / ".opencode/plugin/speckit-events.ts"
+        original_config = config_path.read_bytes()
+
+        outside = tmp_path / "outside.ts"
+        outside.write_text("// external\n", encoding="utf-8")
+        plugin_path.unlink()
+        _symlink_or_skip(plugin_path, outside)
+
+        with pytest.raises(ValueError, match="speckit-events\\.ts"):
+            remove_integration_events(integration, tmp_path, manifest)
+
+        assert config_path.read_bytes() == original_config
+        assert outside.read_text(encoding="utf-8") == "// external\n"
+        assert "opencode.json" in manifest.files
+        assert ".opencode/plugin/speckit-events.ts" in manifest.files
+
+    def test_preflight_event_cleanup_include_plugin_flag(self, tmp_path):
+        from specify_cli.events import preflight_event_cleanup
+        from tests.specify_cli.integrations._helpers import _symlink_or_skip
+
+        integration = OpencodeIntegration()
+        manifest = IntegrationManifest(integration.key, tmp_path)
+        install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        plugin_path = tmp_path / ".opencode/plugin/speckit-events.ts"
+        outside = tmp_path / "outside.ts"
+        outside.write_text("// external\n", encoding="utf-8")
+        plugin_path.unlink()
+        _symlink_or_skip(plugin_path, outside)
+
+        # include_plugin defaults to False (events-disable path)
+        preflight_event_cleanup(integration, tmp_path, manifest)
+
+        # include_plugin=True (teardown path) rejects the symlinked plugin
+        with pytest.raises(ValueError, match="speckit-events\\.ts"):
+            preflight_event_cleanup(integration, tmp_path, manifest, include_plugin=True)
+
+    def test_preflight_and_install_reject_reserved_context_handler_on_stop(self, tmp_path):
+        from specify_cli.events import ADDITIONAL_CONTEXT_HANDLER, preflight_integration_events
+
+        integration = ClaudeIntegration()
+        override = tmp_path / ".specify" / "integration-events.yml"
+        override.parent.mkdir(parents=True)
+        override.write_text(
+            "integrations:\n"
+            "  claude:\n"
+            "    events:\n"
+            f"      stop:\n        command: {ADDITIONAL_CONTEXT_HANDLER}\n",
+            encoding="utf-8",
+        )
+        events = resolve_events("claude", integration.config, tmp_path, None)
+        with pytest.raises(ValueError, match=r"__speckit_additional_context__.*session_start.*stop"):
+            preflight_integration_events(integration, tmp_path)
+        manifest = IntegrationManifest("claude", tmp_path)
+        with pytest.raises(ValueError, match=r"__speckit_additional_context__.*session_start.*stop"):
+            install_integration_events(integration, tmp_path, manifest, events)
+        assert not (tmp_path / ".claude" / "settings.json").exists()
+        assert not (tmp_path / ".specify" / "events.py").exists()
