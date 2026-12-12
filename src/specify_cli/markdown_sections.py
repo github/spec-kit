@@ -195,9 +195,8 @@ def replace_section(
         and not content.endswith(("\n", "\r"))
         and not replacement.startswith(("\n", "\r"))
     ):
-        last_newline = content.rfind("\n")
-        separator = "\r\n" if last_newline > 0 and content[last_newline - 1] == "\r" else "\n"
-        replacement = separator + replacement
+        last_newline = re.search(r"(\r\n|\r|\n)[^\r\n]*\Z", content)
+        replacement = (last_newline[1] if last_newline else "\n") + replacement
     if (
         replacement
         and body_end < len(content)
