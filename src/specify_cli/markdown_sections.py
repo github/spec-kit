@@ -61,6 +61,7 @@ _CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)")
 def _link_labels(text: str) -> str:
     parts: list[str] = []
     openings: list[int] = []
+    last_link_opening = -1
     cursor = 0
     while cursor < len(text):
         code = _CODE_SPAN.match(text, cursor)
@@ -68,7 +69,7 @@ def _link_labels(text: str) -> str:
             parts.append(code[0])
             cursor = code.end()
             continue
-        if text.startswith(("\\[", "\\]", "\\`", "\\\\"), cursor):
+        if text.startswith(("\\!", "\\[", "\\]", "\\`", "\\\\"), cursor):
             parts.append(text[cursor:cursor + 2])
             cursor += 2
             continue
@@ -76,7 +77,14 @@ def _link_labels(text: str) -> str:
         if text[cursor] == "[":
             openings.append(len(parts))
         opening = openings.pop() if text[cursor] == "]" and openings else None
-        if opening is not None and text.startswith("](", cursor):
+        # A completed link rules out enclosing links. Images can still
+        # contain a link or be enclosed by one.
+        is_image = opening is not None and opening > 0 and parts[opening - 1] == "!"
+        if (
+            opening is not None
+            and (is_image or opening > last_link_opening)
+            and text.startswith("](", cursor)
+        ):
             depth = 1
             end = cursor + 2
             while end < len(text) and depth:
@@ -90,6 +98,8 @@ def _link_labels(text: str) -> str:
                 end += 1
             if depth == 0:
                 parts[opening] = ""
+                if not is_image:
+                    last_link_opening = opening
                 cursor = end
                 continue
         parts.append(text[cursor])
