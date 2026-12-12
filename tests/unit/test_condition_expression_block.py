@@ -771,7 +771,7 @@ def test_the_probe_reports_what_the_evaluator_reports():
         # _resolve_dot_path keys on [w-]+, so a key literally named "2bad" resolves.
         ("inputs.2bad", False),
         ("inputs.tags[foo]", True),
-        ("inputs.matrix[0][1]", True),
+        ("inputs.matrix[0][1]", False),
         # Round 7: an operand one level down, which the single-term gate never saw.
         ("inputs.a === inputs.b", True),
         ("bogus", True),
@@ -827,12 +827,7 @@ def test_filter_wiring_errors_are_still_rejections(condition):
         ("42", True),
         ("3.14", True),
         ("-7", True),
-        # `1e3` has no "." so the evaluator calls int() on it, which fails; it then
-        # falls through to a path lookup and resolves to None. The gate used to
-        # decide this for itself with a float() test that accepted `1e3`, and the
-        # correction turned a truthy condition false. Now the evaluator reaches the
-        # dot-path resolution with `1e3` and reports it, so the two cannot disagree.
-        ("1e3", False),
+        ("1e3", True),
         ("'one'", True),
         ('"one"', True),
         # Two literals, not one: the evaluator requires the opening quote's match to
@@ -861,7 +856,6 @@ def test_literal_handling_comes_from_the_evaluator(condition, resolvable):
         # to None however the index is written.
         "inputs[0]",
         "steps[1]",
-        "1e3",
         "'a' 'b'",
     ],
 )
@@ -1006,6 +1000,27 @@ def test_both_sides_of_a_boolean_are_reported():
     assert _collect_leaves("true or bogus") == ["bogus"]
     assert _collect_leaves("false and bogus") == ["bogus"]
     assert _unresolvable_term("false and bogus") is not None
+
+
+def test_every_operand_of_a_comparison_chain_is_reported():
+    """Validation visits chain operands that runtime may skip (#5071).
+
+    A chained comparison short-circuits at the first false pair, like
+    ``and``; the diagnostics walk the parse tree instead, so the final
+    operand's name and a misused filter in a later operand are still
+    reported -- including inside a parenthesized comparison, which ends the
+    chain for evaluation but stays transparent to the walk.
+    """
+    chain = "5 <= inputs.n <= bogus"
+    assert _collect_leaves(chain) == ["inputs.n", "bogus"]
+    assert _unresolvable_term(chain) is not None
+    assert _evaluator_rejects("0 <= inputs.n <= (inputs.x | nosuchfilter)") is not None
+    assert _evaluator_rejects(
+        "(inputs.a < (inputs.x | nosuchfilter)) < inputs.b"
+    ) is not None
+    assert _evaluator_rejects("0 <= inputs.n <= (inputs.items | length)") is None
+    grouped = "(1 < inputs.a) < inputs.b"
+    assert _collect_leaves(grouped) == ["inputs.a", "inputs.b"]
 
 
 def test_a_long_boolean_chain_is_validated_without_exhausting_the_stack():

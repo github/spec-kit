@@ -3,6 +3,7 @@
 import codecs
 import errno
 import os
+import secrets
 import stat
 import sys
 import tempfile
@@ -136,6 +137,15 @@ def _strip_extended_length_prefix(path: _PathType) -> _PathType:
     if raw.startswith("\\\\?\\"):
         return type(path)(raw[len("\\\\?\\"):])
     return path
+
+
+def _windows_extended_path(path: _PathType) -> _PathType:
+    raw = str(path)
+    if raw.startswith("\\\\?\\"):
+        return path
+    if raw.startswith("\\\\"):
+        return type(path)("\\\\?\\UNC\\" + raw[2:])
+    return type(path)("\\\\?\\" + raw)
 
 
 class FileHelperError(ValueError):
@@ -476,6 +486,17 @@ class FileHelper:
         if not stat.S_ISDIR(path.stat().st_mode):
             raise NotADirectoryError(path)
 
+    def _windows_parent(self, stack: ExitStack, directory: Path) -> int:
+        """Pin each resolved directory from the root using parent-relative handles."""
+        parent = stack.enter_context(_windows_handle(
+            self._canonical_root, directory=True, traverse=True,
+        ))
+        for part in directory.relative_to(self._canonical_root).parts:
+            parent = stack.enter_context(_windows_handle(
+                Path(part), directory=True, parent=parent, traverse=True,
+            ))
+        return parent
+
     @property
     def canonical_root(self) -> Path:
         """``root`` with OS and link aliases resolved, as fixed on construction."""
@@ -550,22 +571,22 @@ class FileHelper:
             return os.access(destination.name, mode, dir_fd=directory)
 
     def stat(self, path: Path | str) -> os.stat_result:
-        """Return the metadata of an existing entry, resolving only allowed links."""
+        """Return the metadata of an existing entry, resolving only allowed links.
+
+        The leaf is queried relative to its parent directory once that directory
+        is opened through the anchored hierarchy (``dir_fd`` on POSIX, parent
+        handle on Windows), so a parent swapped after that open cannot redirect
+        the lookup.
+        """
         destination = self._path(path)
         if destination == self._canonical_root:
             return os.stat(destination, follow_symlinks=False)
-        # Stat through the anchored parent so a swapped ancestor cannot redirect it.
         if os.name == "nt":
-            parts = destination.relative_to(self._canonical_root).parts
             with ExitStack() as stack:
-                parent = stack.enter_context(_windows_handle(
-                    self._canonical_root, directory=True, traverse=True,
-                ))
-                for part in parts[:-1]:
-                    parent = stack.enter_context(_windows_handle(
-                        Path(part), directory=True, parent=parent, traverse=True,
-                    ))
-                return os.stat(destination, follow_symlinks=False)
+                parent = self._windows_parent(stack, destination.parent)
+                with _windows_entry(parent, destination.name) as handle:
+                    self._windows_entry_mode(handle, destination)
+                    return _windows_stat(handle)
         unsupported = "Anchored stat is unsupported on this platform"
         if os.stat not in os.supports_dir_fd or os.stat not in os.supports_follow_symlinks:
             raise OSError(errno.ENOTSUP, unsupported)
@@ -673,16 +694,9 @@ class FileHelper:
         self._require_file(destination)
         with ExitStack() as stack:
             if os.name == "nt":
-                parts = destination.relative_to(self._canonical_root).parts
-                parent = stack.enter_context(_windows_handle(
-                    self._canonical_root, directory=True, traverse=True,
-                ))
-                for part in parts[:-1]:
-                    parent = stack.enter_context(_windows_handle(
-                        Path(part), directory=True, parent=parent, traverse=True,
-                    ))
+                parent = self._windows_parent(stack, destination.parent)
                 handle = stack.enter_context(_windows_handle(
-                    Path(parts[-1]), directory=False, parent=parent,
+                    Path(destination.name), directory=False, parent=parent,
                 ))
                 fd = stack.enter_context(windows_read_fd(handle))
             else:
@@ -886,17 +900,112 @@ class FileHelper:
         destination = self._path(path, allow_missing=True)
         if destination.exists():
             self._require_file(destination)
-        fd, temporary = tempfile.mkstemp(prefix=f".{destination.name}.", dir=destination.parent)
-        temporary_path = Path(temporary)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        with ExitStack() as staging:
+            fd, stage, parent_fd = self._open_atomic_stage(destination, flags, mode, staging)
+            published = False
+            try:
+                try:
+                    with os.fdopen(fd, "wb", closefd=False) as stream:
+                        stream.write(content)
+                    if parent_fd is not None:
+                        os.fchmod(fd, mode)
+                finally:
+                    os.close(fd)
+                if parent_fd is None:
+                    stage.chmod(mode)
+                if self._path(path, allow_missing=True) != destination:
+                    raise FileHelperError(f"Destination changed during write: {path}")
+                if parent_fd is None:
+                    os.replace(stage, destination)
+                else:
+                    os.replace(stage, destination, src_dir_fd=parent_fd)
+                published = True
+            finally:
+                if not published:
+                    self._unlink_atomic_stage(stage, parent_fd)
+
+    def _open_atomic_stage(
+        self, destination: Path, flags: int, mode: int, staging: ExitStack,
+    ) -> tuple[int, Path, int | None]:
+        mode &= 0o600
+        extended_parent = None
+        for _ in range(10):
+            name = f".{secrets.token_hex(8)}.tmp"
+            if name == destination.name.rstrip(" .").casefold():
+                continue
+            stage = (extended_parent or destination.parent) / name
+            try:
+                return os.open(stage, flags, mode), stage, None
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                # The Windows CRT can report an overlong path as ENOENT.
+                length_error = exc.errno == errno.ENAMETOOLONG or (
+                    os.name == "nt" and exc.errno == errno.ENOENT
+                )
+                if not length_error or len(name) <= len(destination.name):
+                    raise
+                if os.name == "nt":
+                    if extended_parent is not None or not destination.parent.is_dir():
+                        raise
+                    parent_info = destination.parent.stat()
+                    # Keep file-only ACL inheritance and avoid requiring directory creation rights.
+                    extended_parent = _windows_extended_path(destination.parent)
+                    # The extended spelling bypasses Win32 name normalization.
+                    if not os.path.samestat(parent_info, extended_parent.stat()):
+                        raise FileHelperError(
+                            f"Extended staging path does not match destination parent: {destination.parent}"
+                        )
+                    continue
+                if not {os.rename, os.unlink} <= os.supports_dir_fd:
+                    raise
+            break
+        else:
+            raise FileExistsError(errno.EEXIST, "Could not allocate a staging file", str(destination))
+
+        # A parent-relative sibling keeps direct inheritance and avoids the
+        # absolute path limit without shrinking the name to the leaf budget.
+        parent = staging.enter_context(self._posix_directory(
+            destination.parent, unsupported_message="Directory-relative staging is unsupported",
+        ))
+        for _ in range(10):
+            name = "." + secrets.token_hex(7)[:13]  # POSIX minimum NAME_MAX is 14.
+            if name == destination.name.rstrip(" .").casefold():
+                continue
+            stage = Path(name)
+            try:
+                return os.open(stage, flags, mode, dir_fd=parent), stage, parent
+            except FileExistsError:
+                continue
+        raise FileExistsError(errno.EEXIST, "Could not allocate a staging file", str(destination))
+
+    @staticmethod
+    def _unlink_atomic_stage(stage: Path, parent: int | None) -> None:
+        if parent is not None:
+            try:
+                os.unlink(stage, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+            return
         try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(content)
-            temporary_path.chmod(mode)
-            if self._path(path, allow_missing=True) != destination:
-                raise FileHelperError(f"Destination changed during write: {path}")
-            os.replace(temporary_path, destination)
-        finally:
-            temporary_path.unlink(missing_ok=True)
+            stage.unlink(missing_ok=True)
+        except PermissionError:
+            if os.name != "nt":
+                raise
+            mode = stat.S_IMODE(stage.stat().st_mode)
+            if mode & stat.S_IWRITE:
+                raise
+            stage.chmod(mode | stat.S_IWRITE)
+            try:
+                stage.unlink(missing_ok=True)
+            except OSError as exc:
+                try:
+                    stage.chmod(mode)
+                except OSError as restore_error:
+                    exc.add_note(f"Could not restore atomic stage permissions: {restore_error}")
+                raise
 
     def write_text(
         self, path: Path | str, content: str, *, encoding: str = "utf-8", mode: int = 0o644
@@ -943,16 +1052,17 @@ class FileHelper:
     def rewrite_descriptor(fd: int, content: bytes) -> None:
         """Replace everything in the open file ``fd`` with ``content``, flushed to disk.
 
-        Only for a descriptor from ``open_rewrite``. It writes from offset 0
-        whatever the current offset, truncates after writing (so the old bytes'
-        space is reused rather than freed first), then ``fsync``s, adding
+        Intended only for a descriptor from ``open_rewrite``; where ``fd``
+        came from is not checked. It writes from offset 0 whatever the current
+        offset, truncates after writing (so the old bytes' space is reused
+        rather than freed first), then ``fsync``s, adding
         ``F_FULLFSYNC`` on macOS where the filesystem supports it: the same
-        write and flush that ``create_private_bytes`` uses. An append-mode
-        descriptor is refused before anything is written, since its writes
-        ignore the seek and the truncate would then cut them off. On POSIX the
-        write may clear the set-user-ID and set-group-ID bits; they are not
-        restored. A failure can leave partial content; restoring it is the
-        caller's job.
+        write and flush that ``create_private_bytes`` uses. On POSIX
+        only, an append-mode descriptor is refused before anything is written,
+        since its writes ignore the seek and the truncate would then cut them
+        off; Windows has no such check. On POSIX the write may clear the
+        set-user-ID and set-group-ID bits; they are not restored. A failure
+        can leave partial content; restoring it is the caller's job.
         """
         if os.name != "nt":
             import fcntl
@@ -969,6 +1079,14 @@ class FileHelper:
         """Anchor the resolved hierarchy before opening a non-truncating leaf."""
         with ExitStack() as stack:
             if os.name == "nt":
+                if not create:
+                    if destination == self._canonical_root:
+                        raise UnsupportedPathError(f"Expected a regular file: {destination}")
+                    parent = self._windows_parent(stack, destination.parent)
+                    yield stack.enter_context(
+                        _windows_overwrite_fd(Path(destination.name), create=False, parent=parent)
+                    )
+                    return
                 parts = destination.relative_to(self._canonical_root).parts
                 current = self._canonical_root
                 stack.enter_context(_windows_handle(current, directory=True))

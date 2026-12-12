@@ -17,10 +17,8 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import requires_bash
-from tests.parity_helpers import collation_range_locale
 from tests.extensions.git.test_git_extension import (
     _GIT_ENV,
-    HAS_PWSH,
     _add_prompt_probe_remote,
     _init_git,
     _probe_log,
@@ -29,6 +27,8 @@ from tests.extensions.git.test_git_extension import (
     _setup_project,
     _write_config,
 )
+from tests.parity_helpers import collation_range_locale
+from tests.powershell_helpers import HAS_PWSH
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 EXT_PY = PROJECT_ROOT / "extensions" / "git" / "scripts" / "python"
@@ -949,6 +949,145 @@ class TestAutoCommitParity:
         assert "Not a Git repository" in p.stderr
 
 
+def _run_variant(variant: str, script: str, cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    if variant == "bash":
+        return _run_bash(f"{script}.sh", cwd, *args)
+    if variant == "python":
+        return _run_py(script, cwd, *args)
+    return _run_pwsh(f"{script}.ps1", cwd, *args)
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        pytest.param("bash", marks=requires_bash),
+        pytest.param(
+            "pwsh", marks=pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+        ),
+        pytest.param(
+            "pwsh-crlf", marks=pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+        ),
+        "python",
+    ],
+)
+class TestGitConfigYamlComments:
+    """YAML comments in git-config.yml are not part of the configured values."""
+
+    @staticmethod
+    def _subject(project: Path) -> str:
+        return subprocess.run(
+            ["git", "log", "-1", "--format=%s"],
+            cwd=project,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    @staticmethod
+    def _write_yaml(variant: str, project: Path, config: str) -> None:
+        _write_config(project, config, newline="\r\n" if variant == "pwsh-crlf" else "\n")
+
+    def _auto_commit(self, variant: str, project: Path, config: str) -> str:
+        self._write_yaml(variant, project, f"auto_commit:\n{config}")
+        (project / "change.txt").write_text("dirty\n", encoding="utf-8")
+        result = _run_variant(variant, "auto-commit", project, "after_specify")
+        assert result.returncode == 0, result.stdout + result.stderr
+        return self._subject(project)
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            "  default: true  # all commands\n",
+            "  after_specify:\n    enabled: true  # this command\n",
+        ],
+        ids=["default", "enabled"],
+    )
+    def test_true_with_trailing_comment_commits(
+        self, tmp_path: Path, variant: str, config: str
+    ):
+        project = _setup_py_project(tmp_path)
+        assert (
+            self._auto_commit(variant, project, config)
+            == "[Spec Kit] Auto-commit after specify"
+        )
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            "  default: false  # true enables all\n",
+            "  default: true\n  after_specify:\n    enabled: false  # not this one\n",
+            "  after_specify:\n    enabled: false\n    # enabled: true\n",
+        ],
+        ids=["default", "enabled", "commented-out-enabled"],
+    )
+    def test_disabled_event_with_comment_does_not_commit(
+        self, tmp_path: Path, variant: str, config: str
+    ):
+        project = _setup_py_project(tmp_path)
+        assert self._auto_commit(variant, project, config) == "seed"
+
+    def test_documented_example_commits(self, tmp_path: Path, variant: str):
+        """The config shown in speckit.git.commit.md works when copied as is."""
+        project = _setup_py_project(tmp_path)
+        config = (
+            "  default: false          # Global toggle\n"
+            "  after_specify:\n"
+            "    enabled: true          # Override per-command\n"
+            '    message: "[Spec Kit] Add specification"\n'
+        )
+        assert (
+            self._auto_commit(variant, project, config)
+            == "[Spec Kit] Add specification"
+        )
+
+    MESSAGES = pytest.mark.parametrize(
+        "value,expected",
+        [
+            ('"Add spec"  # shown in the log', "Add spec"),
+            ("""'Add spec'  # it's "quoted" here""", "Add spec"),
+            ("Add spec  # shown in the log", "Add spec"),
+            ('"Close #12 and #13"', "Close #12 and #13"),
+            ('"Close #12"  # not #13', "Close #12"),
+            ("Fix#12", "Fix#12"),
+            ("# no message yet", None),
+        ],
+        ids=[
+            "double-quoted",
+            "single-quoted",
+            "unquoted",
+            "hash-in-quotes",
+            "hash-in-quotes-and-comment",
+            "hash-without-space",
+            "only-a-comment",
+        ],
+    )
+
+    @MESSAGES
+    def test_auto_commit_message(
+        self, tmp_path: Path, variant: str, value: str, expected: str | None
+    ):
+        project = _setup_py_project(tmp_path)
+        config = (
+            "  after_specify:\n"
+            "    enabled: true\n"
+            f"    message: {value}\n"
+            '    # message: "Old message"\n'
+        )
+        assert self._auto_commit(variant, project, config) == (
+            expected or "[Spec Kit] Auto-commit after specify"
+        )
+
+    @MESSAGES
+    def test_init_commit_message(
+        self, tmp_path: Path, variant: str, value: str, expected: str | None
+    ):
+        project = _setup_py_project(tmp_path, git=False)
+        self._write_yaml(variant, project, f"init_commit_message: {value}\n")
+        result = _run_variant(variant, "initialize-repo", project)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._subject(project) == (expected or "[Spec Kit] Initial commit")
+
+
 class TestGitCommonPython:
     """Unit tests for git_common.py (imported directly)."""
 
@@ -1131,3 +1270,157 @@ class TestCreateFeatureBranchPythonLegacyPipe:
         )
         assert overlong_err.returncode == 1
         assert overlong_err.stdout.strip() == b""
+
+
+class TestOtherGitPythonScriptsLegacyPipe:
+    @staticmethod
+    def _clean_git_env(tmp_path: Path, **extra: str) -> dict[str, str]:
+        empty_cfg = tmp_path / "empty.gitconfig"
+        if not empty_cfg.exists():
+            empty_cfg.write_text("", encoding="utf-8")
+        env = dict(os.environ)
+        env.pop("PYTHONUTF8", None)
+        env.update(
+            {
+                **_GIT_ENV,
+                "GIT_CONFIG_GLOBAL": str(empty_cfg),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "PYTHONIOENCODING": "cp1252",
+                "LC_ALL": "C",
+                "PYTHONCOERCECLOCALE": "0",
+                **extra,
+            }
+        )
+        return env
+
+    @staticmethod
+    def _run_script_raw(
+        project: Path, script_file: str, env: dict[str, str], *args: str
+    ) -> subprocess.CompletedProcess[bytes]:
+        script = (
+            project
+            / ".specify"
+            / "extensions"
+            / "git"
+            / "scripts"
+            / "python"
+            / script_file
+        )
+        return subprocess.run(
+            [sys.executable, str(script), *args],
+            cwd=project,
+            capture_output=True,
+            env=env,
+        )
+
+    def test_auto_commit_commits_untracked_utf8_paths_under_cp1252(
+        self, tmp_path: Path
+    ):
+        project = _setup_py_project(tmp_path / "proj")
+        env = self._clean_git_env(tmp_path)
+        subprocess.run(
+            ["git", "config", "core.quotepath", "false"],
+            cwd=project,
+            env=env,
+            check=True,
+        )
+        _write_config(
+            project,
+            "auto_commit:\n  after_specify:\n    enabled: true\n",
+        )
+        spec_dir = project / "specs" / "001-后台信息架构"
+        spec_dir.mkdir(parents=True)
+        (spec_dir / "spec.md").write_text("# Spec\n", encoding="utf-8")
+
+        result = self._run_script_raw(
+            project, "auto_commit.py", env, "after_specify"
+        )
+        stderr_text = result.stderr.decode("cp1252")
+
+        assert result.returncode == 0, stderr_text
+        assert "Traceback" not in stderr_text
+        assert "[OK] Changes committed after specify" in stderr_text
+        committed = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "show", "--name-only", "--format="],
+            cwd=project,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        assert "specs/001-后台信息架构/spec.md" in committed.stdout.decode("utf-8")
+
+    def test_auto_commit_reports_utf8_git_failure_cleanly_over_cp1252_pipe(
+        self, tmp_path: Path
+    ):
+        project = _setup_py_project(tmp_path / "proj")
+        env = self._clean_git_env(tmp_path)
+        subprocess.run(
+            ["git", "config", "commit.gpgsign", "true"],
+            cwd=project,
+            env=env,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "config", "gpg.program", "missing-后台-\u201cgpg\u201d"],
+            cwd=project,
+            env=env,
+            check=True,
+        )
+        _write_config(
+            project,
+            "auto_commit:\n  after_specify:\n    enabled: true\n",
+        )
+        (project / "dirty.txt").write_text("change\n", encoding="utf-8")
+
+        result = self._run_script_raw(
+            project, "auto_commit.py", env, "after_specify"
+        )
+        stderr_text = result.stderr.decode("cp1252")
+
+        assert result.returncode == 1
+        assert "Traceback" not in stderr_text
+        assert "[specify] Error: git commit failed:" in stderr_text
+        assert "\\u540e\\u53f0" in stderr_text
+
+    def test_initialize_repo_reports_utf8_git_failure_cleanly_over_cp1252_pipe(
+        self, tmp_path: Path
+    ):
+        project = _setup_py_project(tmp_path / "proj", git=False)
+        env = self._clean_git_env(
+            tmp_path,
+            GIT_CONFIG_COUNT="2",
+            GIT_CONFIG_KEY_0="commit.gpgsign",
+            GIT_CONFIG_VALUE_0="true",
+            GIT_CONFIG_KEY_1="gpg.program",
+            GIT_CONFIG_VALUE_1="missing-后台-\u201cgpg\u201d",
+        )
+
+        result = self._run_script_raw(project, "initialize_repo.py", env)
+        stderr_text = result.stderr.decode("cp1252")
+
+        assert result.returncode == 1
+        assert "Traceback" not in stderr_text
+        assert "[specify] Error: git commit failed:" in stderr_text
+        assert "\\u540e\\u53f0" in stderr_text
+
+    def test_git_common_check_feature_branch_survives_cp1252_stderr(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        import io
+
+        sys.path.insert(0, str(EXT_PY))
+        try:
+            import git_common
+
+            buf = io.BytesIO()
+            narrow_stderr = io.TextIOWrapper(buf, encoding="cp1252")
+            monkeypatch.setattr(git_common.sys, "stderr", narrow_stderr)
+
+            assert git_common.check_feature_branch("main-后台", True) is False
+            narrow_stderr.flush()
+        finally:
+            sys.path.remove(str(EXT_PY))
+            sys.modules.pop("git_common", None)
+
+        rendered = buf.getvalue().decode("cp1252")
+        assert "ERROR: Not on a feature branch. Current branch: main-\\u540e\\u53f0" in rendered

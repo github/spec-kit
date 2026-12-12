@@ -4,9 +4,11 @@
 explicitly established root. Project-command boundaries now validate persisted
 policy, and init-options bootstrap I/O uses the helper. Other existing command
 filesystem operations are **not yet migrated**: loading policy alone does not
-enforce symlink behavior on those operations. Shared infrastructure, registration,
-managed storage, catalogs, scripts and runtime operations retain their existing
-behavior until their dependent migration stages.
+enforce symlink behavior on those operations. Shared infrastructure uses the
+helper for atomic script, template, and managed `.gitignore` content writes;
+other shared infrastructure operations, registration, managed storage, catalogs,
+scripts and runtime operations retain their existing behavior until their
+dependent migration stages.
 
 Only `specify init --allow-symlinks` exposes the setting; init defaults to deny
 and persists the literal JSON boolean `allow_symlinks` in
@@ -253,11 +255,14 @@ descriptor-relative or change their documented concurrency limitations.
 - `read_bytes(path)` / `read_text(path, encoding="utf-8")` read regular files.
 - `stat(path)` returns the metadata of an existing entry after the normal policy
   walk: allowed contained links, including a leaf link, are resolved, and the
-  resolved entry itself is not followed. The entry is queried relative to the
-  anchored parent hierarchy, so a parent swapped after resolution cannot
-  redirect it. The root itself is queried without following a link, so a root
-  replaced by a link after construction is not followed. Missing entries raise
-  `FileNotFoundError`. It is a
+  resolved entry itself is not followed. On both POSIX and Windows the entry is
+  queried relative to its parent directory once that directory is opened through
+  the anchored hierarchy (`dir_fd` on POSIX; native parent-relative handle
+  open on Windows without following a leaf link, rejecting non-symlink reparse
+  points), so a parent swapped or given an attribute-only reparse update after
+  opening cannot redirect the query. The root itself is queried without
+  following a link, so a root replaced by a link after construction is not
+  followed. Missing entries raise `FileNotFoundError`. It is a
   point-in-time query, not an anchor: callers that act on the result must
   re-check identity on the descriptor they act through.
 - `access(path, mode)` answers `os.access` for an existing entry found and
@@ -357,9 +362,18 @@ descriptor-relative or change their documented concurrency limitations.
   file and says so in the note.
 - `write_bytes(path, content, mode=0o644)` / `write_text(...)` atomically
   create or update files with existing parents. Text variants also accept
-  `encoding="utf-8"`. Replacement files use the supplied mode; metadata and
-  hard-link identity are not preserved. Atomic means same-directory
-  `os.replace`, not crash durability.
+  `encoding="utf-8"`. A short, exclusively created sibling stages the write.
+  If the staging path exceeds a path limit, POSIX retries with a random sibling
+  opened relative to the parent directory where supported. Windows retries
+  with an extended path only if it identifies the validated parent. Both keep
+  the stage directly in the destination directory for normal inheritance and
+  do not require subdirectory creation.
+  On POSIX, the initial mode is restricted to the requested owner read/write
+  bits and filtered by the process umask. After writing, the supplied mode is
+  applied with `chmod` using the platform's supported semantics. Metadata and
+  hard-link identity are not preserved. Atomic means same-filesystem
+  replacement with `os.replace`, not crash durability or protection from
+  concurrent path changes.
 - `overwrite_text(path, content, encoding="utf-8")` is a **non-atomic** text
   upsert with existing parents, used for configuration compatibility. It uses
   the same accessed-path/link/containment checks as other operations, follows
@@ -400,23 +414,28 @@ descriptor-relative or change their documented concurrency limitations.
   rewrites that must keep the file's identity, owner, permission bits, ACL and
   hard links. POSIX may clear the set-user-ID and set-group-ID bits when the
   caller writes or truncates through it, as for any unprivileged write; the
-  helper keeps that OS behaviour and does not restore them. It uses
-  `overwrite_text`'s anchored, non-truncating open, but never creates: POSIX
-  omits `O_CREAT` and Windows does not fall back to creation, so a leaf
-  removed after resolution raises `FileNotFoundError`. The opened file type is
+  helper keeps that OS behaviour and does not restore them. It anchors the
+  resolved parent hierarchy and opens the non-truncating leaf relative to its
+  parent on both POSIX (`dir_fd`) and Windows (`NtCreateFile` relative to the
+  pinned `FILE_TRAVERSE` / `FILE_READ_ATTRIBUTES` parent handle with
+  `OBJ_DONT_REPARSE`), and never creates: POSIX omits `O_CREAT` and Windows uses
+  `FILE_OPEN` without creation fallback, so a leaf removed after resolution
+  raises `FileNotFoundError`. The opened file type is
   checked with `fstat` before the descriptor is yielded. The helper closes the
   descriptor on exit, so callers must not close it; wrap it with
   `closefd=False`. Writing, truncating, flushing and any rollback belong to the
   caller; nothing is written or truncated by the helper. There is no newline
   translation on either platform.
-- `rewrite_descriptor(fd, content)` (static) replaces the whole content of a
-  descriptor returned by `open_rewrite`: it seeks to offset 0, writes every
-  byte (retrying short writes), truncates to the new length after writing, then
-  `fsync`s, adding `F_FULLFSYNC` on macOS where the filesystem supports it. An
-  append-mode descriptor is refused (`EINVAL`) before anything is written,
-  since its writes ignore the seek and the truncate would cut them off. Like
-  any write, it may clear the set-user-ID and set-group-ID bits on POSIX, and
-  they are not restored. It shares that write loop and flush policy with
+- `rewrite_descriptor(fd, content)` (static) replaces the whole content of an
+  open descriptor. It is intended only for descriptors returned by
+  `open_rewrite`, and does not check where a descriptor came from. It seeks to
+  offset 0, writes every byte (retrying short writes), truncates to the new
+  length after writing, then `fsync`s, adding `F_FULLFSYNC` on macOS where the
+  filesystem supports it. On POSIX only, an append-mode descriptor is refused
+  (`EINVAL`) before anything is written, since its writes ignore the seek and
+  the truncate would cut them off. Windows has no such check. Like any write,
+  it may clear the set-user-ID and set-group-ID bits on POSIX, and they are not
+  restored. It shares that write loop and flush policy with
   `create_private_bytes`, so a caller's in-place rewrite and its private backup
   have the same durability. A failure can leave partial content; restoring it
   is the caller's job.
@@ -555,18 +574,21 @@ its replacement: creation stays with the opened directory, even if it is
 renamed out of the root. This is not a guarantee of stable namespace membership
 under concurrent renames, nor does parent anchoring make every leaf preflight
 atomic with the subsequent open.
-On Windows, exclusive creation (including `create_private_bytes`), text
-overwrite and `open_rewrite` still open their leaf by pathname after pinning
-the parent hierarchy, and `stat` queries its leaf the same way; `access` opens
-its leaf relative to its pinned parent instead.
-Attribute-only reparse updates can redirect those opens and queries; they do not have the read path's
-parent-relative handle protection.
+On Windows, exclusive creation (including `create_private_bytes`) and text
+overwrite still open their leaf by pathname after pinning the parent
+hierarchy. Attribute-only reparse updates can redirect those opens; they do
+not have the read path's parent-relative handle protection. `stat` and
+`open_rewrite` open each parent and their leaf relative to the pinned parent
+handle, matching the read path's protection against parent swaps and
+attribute-only reparse updates, and `access` opens its leaf relative to its
+pinned parent.
 The helper does not constrain subprocesses or third-party code.
 
-Existing safe-write mechanisms informed this helper, but existing shared
-infrastructure warning/skip behavior and development-mode link creation are
-unchanged. Migrate one owned operation boundary at a time, carrying original
-paths and an explicit root/policy into the helper before any early resolution.
+Shared infrastructure content writes always use deny mode. The caller retains
+its destination preflight, warning/skip decisions, script modes, and file-change
+hooks. Development-mode link creation is unchanged. Migrate one owned operation
+boundary at a time, carrying original paths and an explicit root/policy into
+the helper before any early resolution.
 Linked command directories and development-mode registration remain dependent
 stages. Tree copying is deferred: install callers must retain selection of
 included entries and establish separate trusted source and destination
