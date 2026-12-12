@@ -18,6 +18,15 @@ from ._manifest import (
 from ._registry import PresetRegistry
 
 
+def _is_frontmatter_fence(line: str) -> bool:
+    """Return whether ``line`` is a frontmatter delimiter (``---`` on its own line).
+
+    Trailing whitespace is tolerated, as in ``CommandRegistrar.parse_frontmatter``.
+    Leading whitespace is not: an indented ``---`` can be scalar content.
+    """
+    return line.rstrip() == "---"
+
+
 class PresetResolver:
     """Resolves template names to file paths using a priority stack.
 
@@ -521,6 +530,7 @@ class PresetResolver:
 
         Returns layers from highest priority (checked first) to lowest priority.
         Each layer is a dict with 'path', 'source', and 'strategy' keys.
+        Preset layers also include 'preset_id'.
 
         Args:
             template_name: Template name (e.g., "spec-template")
@@ -603,10 +613,12 @@ class PresetResolver:
                         try:
                             cmd_content = candidate.read_text(encoding="utf-8")
                             lines = cmd_content.splitlines(keepends=True)
-                            if lines and lines[0].rstrip("\r\n") == "---":
+                            if lines and _is_frontmatter_fence(
+                                lines[0].removeprefix("\ufeff")
+                            ):
                                 fence_end = -1
                                 for fi, fline in enumerate(lines[1:], start=1):
-                                    if fline.rstrip("\r\n") == "---":
+                                    if _is_frontmatter_fence(fline):
                                         fence_end = fi
                                         break
                                 if fence_end > 0:
@@ -634,7 +646,8 @@ class PresetResolver:
                         "path": candidate,
                         "source": f"{pack_id} v{version}",
                         "strategy": strategy,
-                        **({"selector": entry["selector"], "preset_id": pack_id}
+                        "preset_id": pack_id,
+                        **({"selector": entry["selector"]}
                            if strategy == "replace-section" and entry else {}),
                     })
 
@@ -878,16 +891,18 @@ class PresetResolver:
         def _split_frontmatter(text: str) -> tuple:
             """Return (frontmatter_block_with_fences, body) or (None, text).
 
-            Uses line-based fence detection (fence must be ``---`` on its
-            own line) to avoid false matches on ``---`` inside YAML values.
+            Uses line-based fence detection (fence is ``---`` on its own line,
+            trailing whitespace allowed) to avoid false matches on ``---``
+            inside YAML values.
             """
-            lines = text.splitlines(keepends=True)
-            if not lines or lines[0].rstrip("\r\n") != "---":
+            frontmatter_text = text.removeprefix("\ufeff")
+            lines = frontmatter_text.splitlines(keepends=True)
+            if not lines or not _is_frontmatter_fence(lines[0]):
                 return None, text
 
             fence_end = -1
             for i, line in enumerate(lines[1:], start=1):
-                if line.rstrip("\r\n") == "---":
+                if _is_frontmatter_fence(line):
                     fence_end = i
                     break
 

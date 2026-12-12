@@ -77,27 +77,27 @@ The agent records the scorecard, rationale, and verdict in `decision.md`.
 | Verdict | What it means | What to do |
 | --- | --- | --- |
 | `go` | The problem and evidence are adequate and a concept is recommended | Decide whether to act; optionally hand a software idea to SDD |
-| `needs-clarification` | Specific unknowns still block a defensible decision | Refine the affected artifacts with the missing information |
+| `needs-clarification` | Specific unknowns still block a defensible decision | Answer the blocking questions and rerun the stage named in `decision.md` |
 | `kill` | The idea is not worth pursuing now | Keep the recorded rationale; stopping is a successful outcome |
 
 All five artifacts live under `.specify/assessments/offline-mode/`. None of the
 assessment commands modify source code.
 
-## Resolve unknowns by refining the artifacts
+## Resolve unknowns by revisiting the named stage
 
-The usual flow runs each command once. When an artifact contains
-`[NEEDS CLARIFICATION: ...]`, edit that Markdown file directly or ask the agent
-in free-form chat to incorporate the missing information:
+For a `needs-clarification` verdict, read the blocking questions and **Revisit
+stage** entry in `decision.md`. Supply the missing facts and rerun the named
+stage with the same slug. For example, if the decision calls for stronger
+research evidence, supply it when rerunning:
 
 ```text
-Update .specify/assessments/offline-mode/problem.md with these confirmed success metrics: <your metrics>. Update any dependent wording and revise decision.md if this resolves the blocker. Preserve source and confidence tags.
+/speckit-assess-research slug=offline-mode
 ```
 
-Do not automatically regenerate the entire stage. Ask the agent to review
-whether the new facts clear the blocker and revise the downstream scorecard,
-verdict, or handoff accordingly. Rerunning a command is an exception, such as
-replacing a discarded draft, and existing artifacts must not be overwritten
-without confirmation.
+The stage applies its usual prompts and evidence conventions. Interactive runs
+ask before overwriting an existing artifact. Automated runs refuse to overwrite
+it. Once the updated artifacts answer the blocking questions, rerun
+`/speckit-assess-decide slug=offline-mode` to reassess the verdict.
 
 ## Optional handoff to SDD
 
