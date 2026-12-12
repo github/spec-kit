@@ -579,3 +579,63 @@ def test_interrupted_publish_restores_canonical_map(tracking_module, project, gi
     with pytest.raises(KeyboardInterrupt):
         tracking_module._execute(root, feature, preview["confirmation"])
     assert path.read_text() == TRACKING
+
+
+def test_literal_fence_inside_pre_does_not_hide_following_heading(tracking_module):
+    assert tracking_module._anchors("<pre>\n```\n</pre>\n## Real\n") == {"real"}
+
+
+@pytest.mark.parametrize("marker", ["- ", "1. ", "- - "])
+def test_list_marker_fence_hides_example_tasks(tracking_module, marker):
+    pad = " " * len(marker)
+    text = f"{marker}~~~markdown\n{pad}- [ ] T001 example\n{pad}~~~\n- [ ] T001 real\n"
+    assert tracking_module._task_numbers(text) == {"T001": 4}
+
+
+@pytest.mark.parametrize(("start", "end"), [
+    ("<div>", "</div>\n"), ("<custom-tag data-name='value'>", "</custom-tag>\n"),
+    ("<?instruction", "?>"), ("<!DOCTYPE", ">"), ("<![CDATA[", "]]>"),
+])
+def test_html_blocks_hide_example_headings(tracking_module, start, end):
+    assert tracking_module._anchors(f"{start}\n## Example\n{end}\n\n## Real") == {"real"}
+
+
+def test_restart_after_killed_publication_restores_map(tracking_module, project, github, monkeypatch):
+    import sys
+
+    root, feature = project
+    # Stop inside publication while holding the production lock and after claiming the map.
+    script = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import milestone_issues as m
+root, feature = map(Path, sys.argv[2:])
+sys.argv = ["milestone_issues.py", "--apply", "confirmed"]
+m.get_project_root = lambda _: root
+m._feature = lambda _: feature
+def interrupted(*args):
+    folder = feature / ".tracking-recovery-test"
+    folder.mkdir()
+    (folder / "staged").touch()
+    (feature / "tracking.md").rename(folder / "tracking.md")
+    os._exit(17)
+m._execute = interrupted
+m.main()
+"""
+    child = subprocess.run([sys.executable, "-c", script, str(SCRIPTS), str(root), str(feature)])
+    assert child.returncode == 17
+    assert not (feature / "tracking.md").exists()
+    monkeypatch.setattr("sys.argv", ["milestone_issues.py"])
+    assert tracking_module.main() == 0
+    assert (feature / "tracking.md").read_text() == TRACKING
+
+
+def test_preview_refuses_active_process_lock(tracking_module, project, github, monkeypatch, capsys):
+    root, feature = project
+    monkeypatch.setattr("sys.argv", ["milestone_issues.py"])
+    with tracking_module._publication_lock(root, feature):
+        assert tracking_module.main() == 1
+        assert "publish lock exists" in capsys.readouterr().err
+        assert not github.issues
+    assert tracking_module.main() == 0

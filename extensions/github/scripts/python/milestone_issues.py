@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -78,17 +79,35 @@ _LIST_MARKER = re.compile(r"^ *(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?=\S)")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
+_HTML_BLOCK = re.compile(
+    r"^</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|"
+    r"details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|"
+    r"head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|"
+    r"option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)"
+    r"(?=\s|/?>|$)", re.I,
+)
+_HTML_TAG_LINE = re.compile(
+    r"""^(?:</[a-z][a-z0-9-]*\s*>|<[a-z][a-z0-9-]*(?:\s+[a-z_:][\w.:_-]*"""
+    r"""(?:\s*=\s*(?:'[^']*'|"[^"]*"|[^\s"'=<>`]+))?)*\s*/?>)\s*$""", re.I,
+)
+
+
 def _markdown_lines(text: str):
     """Yield numbered Markdown lines outside code blocks and HTML comments."""
     fence = ""
     fence_indent = 0
     in_comment = False
-    raw_tag = ""
+    html_end = None
+    paragraph = False
     list_indents: list[int] = []
     for number, line in enumerate(text.splitlines(), 1):
         expanded = line.expandtabs(4)
         stripped = expanded.lstrip(" ")
         indent = len(expanded) - len(stripped)
+        if html_end is not None:
+            if (not html_end and not stripped) or (html_end and html_end in stripped.lower()):
+                html_end = None
+            continue
         if fence:
             if not stripped or indent >= fence_indent:
                 token = _FENCE.match(expanded[fence_indent:])
@@ -98,6 +117,7 @@ def _markdown_lines(text: str):
             # A fence inside a list ends when the document leaves that item.
             fence = ""
         if not stripped:
+            paragraph = False
             continue
         if not in_comment:
             while list_indents and indent < list_indents[-1]:
@@ -105,18 +125,33 @@ def _markdown_lines(text: str):
             container_indent = list_indents[-1] if list_indents else 0
             if indent - container_indent >= 4:
                 continue
-            token = _FENCE.match(expanded[container_indent:])
-            if token:
+            content = expanded[container_indent:]
+            while item := _LIST_MARKER.match(content):
+                container_indent += item.end()
+                list_indents.append(container_indent)
+                content = content[item.end():]
+            token = _FENCE.match(content)
+            if token and not (token[1].startswith("`") and "`" in token[2]):
                 fence, fence_indent = token[1], container_indent
+                paragraph = False
                 continue
-        if not in_comment and not raw_tag:
-            raw = re.match(r"^ {0,3}<(pre|script|style|textarea)(?:\s|>|$)", line, re.I)
+            start = content.lstrip(" ")
+            raw = re.match(r"^<(pre|script|style|textarea)(?=\s|>|$)", start, re.I)
             if raw:
-                raw_tag = raw[1].lower()
-        if raw_tag:
-            if f"</{raw_tag}>" in line.lower():
-                raw_tag = ""
-            continue
+                html_end = f"</{raw[1].lower()}>"
+            elif start.startswith("<?"):
+                html_end = "?>"
+            elif start.startswith("<![CDATA["):
+                html_end = "]]>"
+            elif re.match(r"^<![A-Z]", start):
+                html_end = ">"
+            elif _HTML_BLOCK.match(start) or (not paragraph and _HTML_TAG_LINE.fullmatch(start)):
+                html_end = ""
+            if html_end is not None:
+                if html_end and html_end in start.lower():
+                    html_end = None
+                paragraph = False
+                continue
         visible = []
         while line:
             if in_comment:
@@ -136,9 +171,7 @@ def _markdown_lines(text: str):
                 in_comment = bool(start)
         active = "".join(visible)
         if active.strip():
-            item = _LIST_MARKER.match(active.expandtabs(4))
-            if item:
-                list_indents.append(item.end())
+            paragraph = not re.match(r"^ {0,3}#{1,6}(?:\s|$)", active)
             yield number, active
 
 
@@ -564,6 +597,30 @@ def _execute(root: Path, feature: Path, apply: str | None) -> dict:
     return {"repository": repo, "issues": issues, "previous_tracking_map": str(previous) if previous else None}
 
 
+@contextmanager
+def _publication_lock(root: Path, feature: Path):
+    # A stable inode in the worktree's Git directory survives abrupt termination;
+    # the OS releases its lock when the last descriptor closes.
+    if (feature / ".tracking-publish.lock").exists():
+        raise TrackingError("A tracking publish lock exists for this feature.")
+    git_dir = Path(_run("git", "rev-parse", "--absolute-git-dir", root=root).strip())
+    key = hashlib.sha256(os.fsencode(feature.resolve())).hexdigest()
+    with (git_dir / f"speckit-tracking-{key}.lock").open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError) as exc:
+            raise TrackingError("A tracking publish lock exists for this feature.") from exc
+        yield
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", metavar="CONFIRMATION", help="Publish the exact preview after confirmation.")
@@ -571,15 +628,8 @@ def main() -> int:
     try:
         root = get_project_root(Path(__file__)).resolve()
         feature = _feature(root)
-        lock = feature / ".tracking-publish.lock"
-        try:
-            lock.mkdir()
-        except FileExistsError as exc:
-            raise TrackingError("A tracking publish lock exists for this feature.") from exc
-        try:
+        with _publication_lock(root, feature):
             result = _execute(root, feature, args.apply)
-        finally:
-            lock.rmdir()
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

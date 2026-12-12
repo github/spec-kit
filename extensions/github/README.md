@@ -83,7 +83,10 @@ other authors are listed for review and cannot supply tracking URLs.
 GitHub's returned URLs are saved to the local map. If publishing stops
 partway, preview again to discover the issues already created. Correct a
 stale or mismatched URL in the map before retrying. A local publish lock
-prevents overlapping runs in the same checkout. Coordinate publishing
+in the Git directory prevents overlapping previews and publishes and is released
+when the process exits, including after forced termination. If an older version
+left a `.tracking-publish.lock` directory in the feature, confirm no older
+process is running before removing that directory and retrying. Coordinate publishing
 across separate checkouts of the same feature.
 
 Choose one tracking command per feature. Legacy task issues lack feature
