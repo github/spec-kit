@@ -503,7 +503,7 @@ class _PresetSkillMethods:
                 except (OSError, PresetValidationError):
                     continue
                 aliases_by_pack[pack_id] = {
-                    t["name"]: t.get("aliases", []) for t in manifest.templates if t.get("type") == "command"
+                    t["name"]: (t.get("aliases") or []) for t in manifest.templates if t.get("type") == "command"
                 }
             names = list(self._skill_names_for_command(cmd_name))
             for alias in aliases_by_pack[pack_id].get(cmd_name, []):
@@ -682,7 +682,7 @@ class _PresetSkillMethods:
         prefix = get_invocation_prefix(selected_ai, separator == "-")
         return IntegrationBase.resolve_command_refs(body, separator, prefix)
 
-    def _build_extension_skill_restore_index(self) -> Dict[str, Dict[str, Any]]:
+    def _build_extension_skill_restore_index(self, *, include_disabled: bool = False) -> Dict[str, Dict[str, Any]]:
         """Index extension-backed skill restore data by skill directory name."""
         from ..extensions import ExtensionManifest, ValidationError
 
@@ -690,7 +690,7 @@ class _PresetSkillMethods:
         extensions_dir = self.project_root / ".specify" / "extensions"
         restore_index: Dict[str, Dict[str, Any]] = {}
 
-        for _priority, ext_id, _metadata in resolver._get_all_extensions_by_priority():
+        for _priority, ext_id, _metadata in resolver._get_all_extensions_by_priority(include_disabled=include_disabled):
             ext_dir = extensions_dir / ext_id
             manifest_path = ext_dir / "extension.yml"
             if not manifest_path.is_file():
@@ -736,7 +736,7 @@ class _PresetSkillMethods:
                 if legacy_skill_name != modern_skill_name:
                     restore_index.setdefault(legacy_skill_name, restore_info)
 
-                for alias in cmd_info.get("aliases", []):
+                for alias in (cmd_info.get("aliases") or []):
                     if isinstance(alias, str):
                         alias_name, _ = self._skill_names_for_command(alias)
                         restore_index.setdefault(alias_name, {**restore_info, "command_name": alias})
@@ -873,7 +873,7 @@ class _PresetSkillMethods:
             copy_targets = {skill_name}
             if copy_mode and agent_config.get("extension") == "/SKILL.md":
                 with FileHelper(skills_dir) as files:
-                    for alias in cmd_tmpl.get("aliases", []):
+                    for alias in (cmd_tmpl.get("aliases") or []):
                         if alias in base_aliases:
                             alias_name, _ = self._skill_names_for_command(alias)
                             if alias_name not in copy_targets and files.directory_exists(alias_name):
@@ -1210,7 +1210,7 @@ class _PresetSkillMethods:
             return (
                 name.startswith("speckit-") and candidate.as_posix() == name
                 and ".." not in candidate.parts and "\\" not in name
-                and name in self._build_extension_skill_restore_index()
+                and name in self._build_extension_skill_restore_index(include_disabled=True)
             )
         if candidate.name != name:
             return False

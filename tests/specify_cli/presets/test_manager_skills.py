@@ -3320,16 +3320,17 @@ class TestWrapStrategy:
 
 @pytest.mark.parametrize("strategy", ["append", "prepend", "wrap"])
 @pytest.mark.parametrize(
-    ("agent", "mode", "artifact"),
+    ("agent", "mode", "artifact", "disable_base"),
     [
-        ("claude", True, ".claude/skills/speckit-res-run/SKILL.md"),
-        ("codex", False, ".agents/skills/speckit-res-run/SKILL.md"),
-        ("copilot", True, ".github/skills/speckit-res-run/SKILL.md"),
-        ("copilot", False, ".github/agents/speckit.res.run.agent.md"),
+        ("claude", True, ".claude/skills/speckit-res-run/SKILL.md", False),
+        ("codex", False, ".agents/skills/speckit-res-run/SKILL.md", False),
+        ("codex", False, ".agents/skills/speckit-res-run/SKILL.md", True),
+        ("copilot", True, ".github/skills/speckit-res-run/SKILL.md", False),
+        ("copilot", False, ".github/agents/speckit.res.run.agent.md", False),
     ],
 )
 def test_preset_composes_extension_copy_mode_command(
-    project_dir, temp_dir, agent, mode, artifact, strategy, monkeypatch,
+    project_dir, temp_dir, agent, mode, artifact, disable_base, strategy, monkeypatch,
 ):
     from specify_cli.extensions import ExtensionManager
 
@@ -3429,6 +3430,12 @@ def test_preset_composes_extension_copy_mode_command(
         assert "Overlay text." in alias_content
         assert (alias / "references/r.md").is_file()
         assert "Read references/r.md and run scripts/run.sh --json." in alias_content
+
+    if disable_base:
+        ExtensionManager(project_dir).registry.update("res", {"enabled": False})
+        manager.remove("overlay")
+        assert not (output.parent.parent / "speckit-res/group-alias/SKILL.md").exists()
+        return
 
     if agent == "codex" and strategy == "prepend":
         import shutil
@@ -3530,3 +3537,41 @@ def test_preset_remove_warns_when_extension_resource_missing(project_dir, temp_d
     assert "Fix or remove that file" not in message
     assert skill_file.read_text() == preset_content
     assert manager.registry.get("override") is None
+
+
+def test_null_aliases_recompose_native_skill_after_lower_preset_removal(project_dir, temp_dir):
+    from specify_cli.extensions import ExtensionManager
+
+    (project_dir / ".specify/init-options.json").write_text('{"ai":"codex","ai_skills":false}')
+    skills = project_dir / ".agents/skills"
+    skills.mkdir(parents=True)
+    ext = temp_dir / "base"
+    (ext / "commands").mkdir(parents=True)
+    (ext / "commands/run.md").write_text("---\ndescription: Base\n---\nBase command")
+    (ext / "resource.txt").write_text("resource")
+    (ext / "extension.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0", "extension": {"id": "res", "name": "Base", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"}, "provides": {"commands": [{
+            "name": "speckit.res.run", "file": "commands/run.md", "resources": ["resource.txt"],
+        }]},
+    }))
+    ExtensionManager(project_dir).install_from_directory(ext, "0.1.0")
+    manager = PresetManager(project_dir)
+    for pack, priority in [("lower", 20), ("upper", 1)]:
+        preset = temp_dir / pack
+        (preset / "commands").mkdir(parents=True)
+        (preset / "commands/run.md").write_text(f"---\ndescription: Overlay\n---\n{pack} fragment")
+        (preset / "preset.yml").write_text(yaml.safe_dump({
+            "schema_version": "1.0", "preset": {"id": pack, "name": pack, "description": "test", "version": "1.0.0"},
+            "requires": {"speckit_version": ">=0.1.0"}, "provides": {"templates": [{
+                "type": "command", "name": "speckit.res.run", "file": "commands/run.md",
+                "strategy": "prepend", "aliases": None,
+            }]},
+        }))
+        manager.install_from_directory(preset, "0.1.0", priority=priority)
+    skill = skills / "speckit-res-run/SKILL.md"
+    assert "lower fragment" in skill.read_text()
+    manager.remove("lower")
+    content = skill.read_text()
+    assert "upper fragment" in content and "Base command" in content
+    assert "lower fragment" not in content

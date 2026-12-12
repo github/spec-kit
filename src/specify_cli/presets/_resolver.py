@@ -170,7 +170,7 @@ class PresetResolver:
             return entry, (candidate if candidate.is_file() else None)
         return None, None
 
-    def _get_all_extensions_by_priority(self) -> list[tuple[int, str, dict | None]]:
+    def _get_all_extensions_by_priority(self, *, include_disabled: bool = False) -> list[tuple[int, str, dict | None]]:
         """Build unified list of registered and unregistered extensions sorted by priority.
 
         Registered extensions use their stored priority; unregistered directories
@@ -203,12 +203,11 @@ class PresetResolver:
 
         all_extensions: list[tuple[int, str, dict | None]] = []
 
-        # Only include enabled extensions in the result
+        # Resolution excludes disabled extensions. Cleanup can inspect their manifests.
         for ext_id, metadata in all_registered:
             if not self._is_safe_registry_id(ext_id):
                 continue
-            # Skip disabled extensions
-            if not metadata.get("enabled", True):
+            if not include_disabled and not metadata.get("enabled", True):
                 continue
             priority = normalize_priority(metadata.get("priority") if metadata else None)
             all_extensions.append((priority, ext_id, metadata))
@@ -677,7 +676,7 @@ class PresetResolver:
                     "strategy": "replace",
                     "extension_id": ext_id,
                     "extension_dir": ext_dir,
-                    **({"skill_resources": entry["resources"], "skill_aliases": entry.get("aliases", [])} if (
+                    **({"skill_resources": entry["resources"], "skill_aliases": (entry.get("aliases") or [])} if (
                         template_type == "command" and entry and entry.get("resources")
                     ) else {}),
                 })
