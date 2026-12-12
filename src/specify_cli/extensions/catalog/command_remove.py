@@ -12,7 +12,7 @@ from rich.markup import escape as _escape_markup
 
 from .. import _commands
 from . import catalog_app
-from ._helpers import load_catalog_command_config
+from ._helpers import _COLLECTION_TYPES, inspect_catalog_entries, load_catalog_command_config
 
 
 @catalog_app.command("remove")
@@ -45,17 +45,87 @@ def catalog_remove(
                 f"expected a mapping, got {type(entry).__name__}"
             )
             raise typer.Exit(1)
-    safe_name = _escape_markup(name)
-    original_count = len(catalogs)
-    catalogs = [
-        catalog
-        for catalog in catalogs
-        if catalog.get("name") != name
+    try:
+        inspected = inspect_catalog_entries(catalogs)
+    except ValueError as error:
+        _commands.console.print(f"[red]Error:[/red] {_escape_markup(str(error))}")
+        raise typer.Exit(1)
+
+    target = name.strip()
+
+    def _match_indices(indices: list[int]) -> tuple[set[int], str]:
+        exact_indices = [
+            index for index in indices if catalogs[index].get("name") == name
+        ]
+        if exact_indices:
+            return set(exact_indices), _escape_markup(name)
+        display_indices = [
+            index
+            for index in indices
+            if target and inspected[index].display_name == target
+        ]
+        safe_label = _escape_markup(target or name)
+        if len(display_indices) > 1:
+            _commands.console.print(
+                f"[red]Error:[/red] Multiple catalog entries match '{safe_label}'. "
+                "Specify the exact stored name or edit .specify/extension-catalogs.yml."
+            )
+            raise typer.Exit(1)
+        return set(display_indices), safe_label
+
+    listed_indices = [
+        index
+        for index, info in enumerate(inspected)
+        if info.is_listed and info.collection_url_error is None
+    ]
+    hidden_indices = [
+        index
+        for index, info in enumerate(inspected)
+        if not info.is_listed and info.collection_url_error is None
     ]
 
-    if len(catalogs) == original_count:
+    exact_all = [
+        index
+        for index, catalog in enumerate(catalogs)
+        if not isinstance(catalog.get("name"), _COLLECTION_TYPES)
+        and catalog.get("name") == name
+    ]
+    malformed_exact = [
+        index
+        for index in exact_all
+        if inspected[index].collection_url_error is not None
+    ]
+    if malformed_exact:
+        if len(exact_all) == 1:
+            # Allow repairing a uniquely named row with a malformed collection URL
+            # by exact stored name without converting the URL to a string.
+            remove_indices = {exact_all[0]}
+            safe_name = _escape_markup(name)
+        else:
+            err = inspected[malformed_exact[0]].collection_url_error
+            assert err is not None
+            _commands.console.print(f"[red]Error:[/red] {_escape_markup(str(err))}")
+            raise typer.Exit(1)
+    else:
+        # Listed (non-blank URL) entries take precedence over hidden blank-URL rows.
+        remove_indices, safe_name = _match_indices(listed_indices)
+        if not remove_indices:
+            remove_indices, safe_name = _match_indices(hidden_indices)
+
+    if not remove_indices:
+        for info in inspected:
+            err = info.collection_name_error or info.collection_url_error
+            if err is not None:
+                _commands.console.print(
+                    f"[red]Error:[/red] {_escape_markup(str(err))}"
+                )
+                raise typer.Exit(1)
         _commands.console.print(f"[red]Error:[/red] Catalog '{safe_name}' not found.")
         raise typer.Exit(1)
+
+    catalogs = [
+        catalog for index, catalog in enumerate(catalogs) if index not in remove_indices
+    ]
 
     if catalogs:
         config["catalogs"] = catalogs
