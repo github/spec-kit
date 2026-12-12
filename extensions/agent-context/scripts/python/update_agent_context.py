@@ -228,11 +228,13 @@ def ensure_mdc_frontmatter(content: str) -> str:
     ``alwaysApply: true``. Prepend it when missing. Otherwise parse the
     frontmatter with PyYAML and set the root ``alwaysApply`` key in place, so
     the rest of the frontmatter keeps its bytes. When PyYAML cannot parse the
-    frontmatter, as with an unquoted glob such as ``globs: *.ts``, only an
-    ``alwaysApply`` line at column 0 changes, or the key is appended. A
-    frontmatter that is not a mapping, or whose repair the check cannot
-    confirm, stays unchanged, with a warning on stderr. The check reads a
-    merge key (``<<``) as a plain key and does not expand it.
+    frontmatter, as with an unquoted glob such as ``globs: *.ts``, the value of
+    each ``alwaysApply`` line at column 0 changes, or the key is appended. The
+    frontmatter stays unchanged, with a warning on stderr, when such a value is
+    not one plain or quoted token, or when the first line is indented or starts
+    a sequence or a flow collection. It also stays unchanged, with the warning,
+    when it is not a mapping, or when the check cannot confirm the repair. The
+    check reads a merge key (``<<``) as a plain key and does not expand it.
     """
     import yaml
 
@@ -262,19 +264,41 @@ def ensure_mdc_frontmatter(content: str) -> str:
     try:
         root = yaml.compose(fm_text, Loader=yaml.SafeLoader)
     except (yaml.YAMLError, RecursionError):
-        hits = list(
-            re.finditer(
-                r"(?m)^alwaysApply[ \t]*:([^\r\n]*?)([ \t]*(?:#[^\r\n]*)?)(?=\r?$)",
-                fm_text,
-            )
-        )
-        if any(hit.group(1).strip() == "true" for hit in hits):
+        first = re.search(r"(?m)^([ \t]*)([^ \t\r\n#])(.?)", fm_text)
+        if first and (
+            first.group(1)
+            or first.group(2) in "[{"
+            or (first.group(2) == "-" and not first.group(3).strip())
+        ):
+            print(warning, file=sys.stderr)
             return content
-        if hits:
-            start, end = hits[0].span()
-            new_text = fm_text[:start] + new_key + hits[0].group(2) + fm_text[end:]
-        else:
-            new_text = fm_text + newline + new_key
+        lines = list(
+            re.finditer(r"(?m)^([\"']?)alwaysApply\1[ \t]*:([^\r\n]*)", fm_text)
+        )
+        edits = []
+        for line in lines:
+            after = line.group(2)
+            comment = re.search(r"[ \t]#", after)
+            value = (after[: comment.start()] if comment else after).strip(" \t")
+            if value == "true":
+                continue
+            if value:
+                clear = re.fullmatch(r"[^\s\"'{}\[\],#]+|\"[^\"\\]*\"|'[^']*'", value)
+            else:
+                clear = not re.match(
+                    r"(?:[ \t]*(?:#[^\r\n]*)?\r?\n)+[ \t]+\S", fm_text[line.end() :]
+                )
+            if not clear:
+                print(warning, file=sys.stderr)
+                return content
+            start = line.start(2)
+            end = start + len(after) - len(after.lstrip(" \t")) + len(value) if value else start
+            edits.append((start, end, " true"))
+        if not lines:
+            edits.append((len(fm_text), len(fm_text), newline + new_key))
+        new_text = fm_text
+        for start, end, insert in reversed(edits):
+            new_text = new_text[:start] + insert + new_text[end:]
         return f"{leading}{opening}{new_text}{closing}{sep}{rest}"
 
     if root is None:
