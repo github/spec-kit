@@ -211,7 +211,7 @@ class TestBrokenPackages:
         )
         (package / "helpers.py").write_text("X = 1\n")
         self.assert_only_healthy_loaded(project_dir)
-        assert not [n for n in sys.modules if n.startswith(PREFIX) and "bad" in n]
+        assert not [n for n in sys.modules if n.startswith(PREFIX + "bad_")]
 
     def test_syntax_error(self, project_dir):
         self.healthy(project_dir)

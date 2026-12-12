@@ -19,14 +19,23 @@ def _coerce_number(value: Any) -> Any:
     return value
 
 
+def _is_number(value: Any) -> bool:
+    """Return True for int/float values, excluding ``bool`` (a subclass of ``int``)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _coerce_numeric_pair(left: Any, right: Any) -> tuple[Any, Any]:
     """Return both operands as numbers if both look numeric, else unchanged.
 
     Coercing only when *both* convert keeps a numeric string paired with a
     plain string as two strings, rather than an int-vs-str mismatch.
+    Leaving ``bool`` values uncoerced keeps boolean comparisons aligned with
+    Python's semantics: ``"0" == False`` and ``"1" == True`` are ``False``,
+    ``True == 1`` remains ``True``, and ordering a string against a boolean
+    (such as ``"2" > True``) raises ``TypeError`` and yields ``False``.
     """
     cl, cr = _coerce_number(left), _coerce_number(right)
-    if isinstance(cl, (int, float)) and isinstance(cr, (int, float)):
+    if _is_number(cl) and _is_number(cr):
         return cl, cr
     return left, right
 

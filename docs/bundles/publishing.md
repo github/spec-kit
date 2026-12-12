@@ -3,7 +3,8 @@
 Publish a versioned bundle artifact, test its distribution path, then submit
 metadata through a Bundle Submission issue. Use the same issue flow for new
 entries, version updates, and repairs. Do not hand-edit the community catalog
-or its documentation table as a substitute for submission.
+as a substitute for submission. The documentation directory is generated from
+the catalog, not maintained separately.
 
 Community publication is not code certification. Maintainers check metadata,
 links, artifact consistency, and submitted installation evidence; they do not
@@ -120,10 +121,11 @@ mismatching checksum fails validation; it is not silently replaced.
    and testing attestations. It does not execute downloaded content or audit
    the code.
 4. On success, automation proposes a draft pull request updating
-   `bundles/catalog.community.json` and `docs/community/bundles.md`. It records
+   `bundles/catalog.community.json`. It records
    the actual downloaded archive's SHA-256 and keeps `verified: false`.
 5. A maintainer reviews the catalog changes and merges them when approved.
-   The entry becomes discoverable with `specify bundle search`.
+   The entry becomes discoverable with `specify bundle search` and appears in
+   the generated community directory and detail pages on the documentation site.
 
 Confirmed submission defects receive `validation-failed` with correction
 details. Permission, network, or tooling blockers are reported as blocked,
