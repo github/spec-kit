@@ -291,6 +291,26 @@ def test_overlong_feature_dir_component_is_not_reported_as_missing(
     assert "FEATURE_DIR" not in result.stdout, result.stdout
 
 
+def test_null_byte_pointer_is_reported_as_access(project: Path) -> None:
+    """A saved feature_directory holding a JSON "\\u0000" cannot name a path:
+    the python port's stat() probe raises ValueError (embedded null byte)
+    before any syscall, which used to escape as a traceback (#5667)."""
+    _point_at(project, "specs/\u0000gone")
+
+    result = _paths_only(project, "python")
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    stderr = result.stderr
+    assert ACCESS_ERROR_PREFIX in stderr, stderr
+    # The reason is str(exc): CPython's stat guard words it
+    # "embedded null character in path" (os.stat) where other syscalls say
+    # "embedded null byte", so only pin the "null" part.
+    assert "null" in stderr, stderr
+    assert "not found" not in stderr, stderr
+    assert "Traceback" not in stderr, stderr
+    assert "FEATURE_DIR" not in result.stdout, result.stdout
+
+
 # The shell twins must classify the same filesystem states the same way the
 # python port does (#5667). The bash port hardcodes the POSIX strerror-style
 # reason; the pwsh reason comes from the CLR/OS (e.g. "Access to the path ...
@@ -644,4 +664,41 @@ def test_two_hop_dangling_chain_is_missing(project: Path, port: str) -> None:
     assert result.returncode == 1, result.stderr + result.stdout
     assert MISSING_POINTER_ERROR in result.stderr, result.stderr
     # The symptom: a FEATURE_DIR printed under the nonexistent chain target.
+    assert "FEATURE_DIR" not in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("port", PORTS)
+def test_symlink_cycle_is_reported_as_access(project: Path, port: str) -> None:
+    """A target cycle "a -> b -> a" resolves to no directory anywhere, so
+    --paths-only must report it as inaccessible, not present (#5667).
+
+    The PowerShell walk used to keep the historical present verdict when it
+    met a cycle (and at its 40-hop cap) on Windows, so --paths-only printed
+    FEATURE_DIR under a path that never resolves. Both stop conditions now
+    report access on both platforms, like bash's ELOOP and the python
+    twin's OSError. Hosts that cannot create symlinks (Windows needs an
+    elevated or developer-mode shell) self-skip: creating the cycle is the
+    only privileged step, so the skip is about link creation, not the
+    classification."""
+    specs = project / "specs"
+    specs.mkdir()
+    cycle_a = specs / "001-cycle-a"
+    cycle_b = specs / "001-cycle-b"
+    try:
+        cycle_a.symlink_to(cycle_b, target_is_directory=True)
+        cycle_b.symlink_to(cycle_a, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this platform cannot create a symlink here")
+    _point_at(project, "specs/001-cycle-a")
+
+    result = _paths_only(project, port)
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    stderr = result.stderr
+    assert ACCESS_ERROR_PREFIX in stderr, stderr
+    assert _stderr_has_feature_path(stderr, cycle_a), stderr
+    if port == "bash":
+        assert "Too many levels of symbolic links" in stderr, stderr
+    assert "not found" not in stderr, stderr
+    assert "Traceback" not in stderr, stderr
     assert "FEATURE_DIR" not in result.stdout, result.stdout

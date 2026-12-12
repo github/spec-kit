@@ -234,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
                 feature_dir_mode = paths.feature_dir.stat().st_mode
             except (FileNotFoundError, NotADirectoryError):
                 feature_dir_present = False
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 # Probe with stat() rather than is_dir(): pathlib's is_dir()
                 # only re-raises OSError other than ENOENT/ENOTDIR (e.g.
                 # PermissionError when an ancestor denies search permission,
@@ -244,7 +244,14 @@ def main(argv: list[str] | None = None) -> int:
                 # stat() raises for all filesystem errors on every supported
                 # Python, so a directory that exists but cannot be probed must
                 # not crash with a traceback nor pass as missing.
-                reason = exc.strerror or exc.__class__.__name__
+                # A saved pointer holding a JSON "\u0000" escapes OSError
+                # entirely: stat() raises ValueError (embedded null byte)
+                # before any syscall happens. Such a string cannot name a
+                # path on any supported platform, so report it like the
+                # other inaccessible states (#5667).
+                reason = (
+                    getattr(exc, "strerror", None) or str(exc) or exc.__class__.__name__
+                )
                 print(
                     f"ERROR: Cannot access feature directory {paths.feature_dir}: "
                     f"{reason}. Fix the permissions or set SPECIFY_FEATURE_DIRECTORY.",
