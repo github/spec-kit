@@ -415,6 +415,11 @@ class FileHelper:
             raise NotADirectoryError(path)
 
     @staticmethod
+    def existing_symlink_target(link: Path) -> Path | None:
+        """Identify a live link target for provenance checks, without modifying it."""
+        return link.resolve(strict=True) if link.is_symlink() else None
+
+    @staticmethod
     def same_existing_file(left: Path, right: Path) -> bool:
         """Compare existing filesystem identities, including case aliases."""
         try:

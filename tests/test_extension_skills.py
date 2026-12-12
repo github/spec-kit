@@ -4494,6 +4494,39 @@ def test_per_agent_cleanup_preserves_user_replaced_native_skill(project_dir, tem
     manager.install_from_directory(_create_extension_dir(temp_dir), "0.1.0")
     replaced = skills / "speckit-test-ext-hello/SKILL.md"
     replaced.write_text("Custom skill")
+    legacy = skills / "speckit.test-ext.hello/SKILL.md"
+    legacy.parent.mkdir()
+    legacy.write_text("Custom legacy skill")
     manager.unregister_agent_artifacts("claude")
+    assert legacy.read_text() == "Custom legacy skill"
     assert replaced.read_text() == "Custom skill"
     assert not (skills / "speckit-test-ext-world/SKILL.md").exists()
+
+
+def test_uninstall_legacy_source_cache_alias_preserves_unrelated_link(project_dir, temp_dir):
+    if not _can_create_symlink(temp_dir):
+        pytest.skip("symlinks unavailable")
+    _create_init_options(project_dir, ai="claude", ai_skills=False)
+    skills = _create_skills_dir(project_dir)
+    ext = _create_extension_dir_with_aliases(temp_dir, "test-ext", [
+        ("hello", ["speckit.test-ext.alias", "speckit.test-ext.custom"]),
+    ])
+    manager = ExtensionManager(project_dir)
+    manager.install_from_directory(ext, "1.0.0", link_commands=True)
+    alias = skills / "speckit-test-ext-alias/SKILL.md"
+    cache = ext / ".specify-dev/agent-commands/claude" / alias.relative_to(skills)
+    cache.parent.mkdir(parents=True)
+    cache.write_bytes(alias.read_bytes())
+    alias.unlink()
+    alias.symlink_to(cache)
+    custom = skills / "speckit-test-ext-custom/SKILL.md"
+    # Even inside the right source cache, user content lacks extension provenance.
+    unrelated = ext / ".specify-dev/agent-commands/claude" / custom.relative_to(skills)
+    unrelated.parent.mkdir(parents=True)
+    unrelated.write_text("custom")
+    custom.unlink()
+    custom.symlink_to(unrelated)
+    assert manager.remove("test-ext")
+    assert not alias.is_symlink()
+    assert custom.is_symlink() and custom.read_text() == "custom"
+    assert cache.is_file()

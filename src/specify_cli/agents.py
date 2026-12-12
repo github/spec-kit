@@ -646,6 +646,40 @@ class CommandRegistrar:
         return hashes.get(relative) == hashlib.sha256(path.read_bytes()).hexdigest()
 
     @classmethod
+    def _legacy_dev_cache_is_owned(
+        cls, link: Path, installed_dir: Path, extension_id: str, agent: str, output: str,
+    ) -> bool:
+        """Verify an old source-tree link using its layout, manifest and rendered provenance."""
+        from .file_helper import FileHelper
+
+        try:
+            target = FileHelper.existing_symlink_target(link)
+            if target is None:
+                return False
+            for relative in (
+                Path(".specify-dev", "agent-commands", agent, output, "SKILL.md"),
+                Path(".specify-dev", "extension-skills", output, "SKILL.md"),
+            ):
+                if target.parts[-len(relative.parts):] != relative.parts:
+                    continue
+                source = target.parents[len(relative.parts) - 1]
+                with FileHelper(source) as original, FileHelper(installed_dir) as installed:
+                    if original.read_bytes("extension.yml") != installed.read_bytes("extension.yml"):
+                        return False
+                    fm, _ = cls.parse_frontmatter(original.read_text(relative, single_link=True))
+                metadata = fm.get("metadata")
+                if not isinstance(metadata, dict):
+                    return False
+                provenance = metadata.get("source")
+                if provenance == f"extension:{extension_id}":
+                    return True
+                owner, _, command = provenance.partition(":") if isinstance(provenance, str) else ("", "", "")
+                return owner == extension_id and bool(command) and not relative_extension_path_violation(command)
+        except (OSError, ValueError, RuntimeError):
+            return False
+        return False
+
+    @classmethod
     def _skill_output_is_overwritable(
         cls,
         dest_file: Path,
@@ -655,6 +689,7 @@ class CommandRegistrar:
         output_name: str,
         project_root: Path,
         dev_source_dir: Path | None,
+        *, verify_legacy_cache: bool = False,
     ) -> bool:
         """Allow a new destination or an output owned by this extension."""
         from .extensions import ExtensionManager
@@ -685,7 +720,9 @@ class CommandRegistrar:
                             root_dir / ".specify-dev" / "agent-commands" / agent_name / output_name / "SKILL.md",
                             root_dir / ".specify-dev" / "extension-skills" / output_name / "SKILL.md",
                         )
-                    )
+                    ) or (verify_legacy_cache and cls._legacy_dev_cache_is_owned(
+                        dest_file, source_dir, extension_id, agent_name, output_name
+                    ))
             fm, _ = cls.parse_frontmatter(content)
         except (OSError, ValueError, RuntimeError):
             return False
@@ -1651,6 +1688,7 @@ class CommandRegistrar:
                                 source_dir = project_root / ".specify/extensions" / extension_id
                                 if not self._skill_output_is_overwritable(
                                     cmd_file, source_dir, extension_id, agent_name, name, project_root, None,
+                                    verify_legacy_cache=True,
                                 ):
                                     continue
                             before_file_change(cmd_file, removal=True)
