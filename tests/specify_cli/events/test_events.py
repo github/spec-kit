@@ -4118,3 +4118,25 @@ class TestAtomicEventRemovalPreflight:
         # include_plugin=True (teardown path) rejects the symlinked plugin
         with pytest.raises(ValueError, match="speckit-events\\.ts"):
             preflight_event_cleanup(integration, tmp_path, manifest, include_plugin=True)
+
+    def test_preflight_and_install_reject_reserved_context_handler_on_stop(self, tmp_path):
+        from specify_cli.events import ADDITIONAL_CONTEXT_HANDLER, preflight_integration_events
+
+        integration = ClaudeIntegration()
+        override = tmp_path / ".specify" / "integration-events.yml"
+        override.parent.mkdir(parents=True)
+        override.write_text(
+            "integrations:\n"
+            "  claude:\n"
+            "    events:\n"
+            f"      stop:\n        command: {ADDITIONAL_CONTEXT_HANDLER}\n",
+            encoding="utf-8",
+        )
+        events = resolve_events("claude", integration.config, tmp_path, None)
+        with pytest.raises(ValueError, match=r"__speckit_additional_context__.*session_start.*stop"):
+            preflight_integration_events(integration, tmp_path)
+        manifest = IntegrationManifest("claude", tmp_path)
+        with pytest.raises(ValueError, match=r"__speckit_additional_context__.*session_start.*stop"):
+            install_integration_events(integration, tmp_path, manifest, events)
+        assert not (tmp_path / ".claude" / "settings.json").exists()
+        assert not (tmp_path / ".specify" / "events.py").exists()

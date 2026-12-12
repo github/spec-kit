@@ -456,3 +456,75 @@ def test_base_windows_successful_lookup_keeps_main_suffix_order(windows_lookup, 
         result = impl.dispatch_command("plan", stream=False)
     assert result["exit_code"] == 0
     assert calls == [[sibling]]
+
+
+def test_windows_explicit_relative_override_falls_back_to_project_root(windows_lookup):
+    env, files, _, _ = windows_lookup
+    env["PATHEXT"] = ".CMD;.EXE"
+    location = dispatch.DispatchLocation(r"C:\project\nested", {"C:": r"C:\project\nested"})
+    project_root = r"C:\project"
+    project_cmd = r"C:\project\.\bin\codex.CMD"
+    files.add(ntpath.normcase(project_cmd))
+
+    with dispatch.integration_dispatch(location):
+        # Project-local fallback resolves backslash and forward-slash relative overrides via PATHEXT.
+        assert dispatch.dispatch_which(r".\bin\codex", project_root=project_root) == project_cmd
+        fwd = dispatch.dispatch_which("./bin/codex", project_root=project_root)
+        assert fwd is not None and ntpath.normcase(fwd) == ntpath.normcase(project_cmd)
+        assert dispatch.dispatch_which(r".\bin\missing", project_root=project_root) is None
+
+        # Caller-relative executable still wins when present in both caller and project.
+        caller_exe = r"C:\project\nested\.\bin\codex.EXE"
+        files.add(ntpath.normcase(caller_exe))
+        assert dispatch.dispatch_which(r".\bin\codex", project_root=project_root) == caller_exe
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "codex",
+        r"C:bin\codex",
+        r"D:bin\codex",
+        r"\bin\codex",
+        "/bin/codex",
+        r"C:\missing\codex",
+        r"\\server\share\codex",
+    ],
+)
+def test_windows_bare_and_non_relative_paths_never_fall_back_to_project_root(
+    windows_lookup, command
+):
+    env, files, _, _ = windows_lookup
+    env["Path"] = r"C:\empty"
+    env["PATHEXT"] = ".CMD;.EXE"
+    env["NoDefaultCurrentDirectoryInExePath"] = "1"
+    location = dispatch.DispatchLocation(
+        r"C:\caller", {"C:": r"C:\caller", "D:": r"D:\other"}
+    )
+    project_root = r"C:\project"
+    files.update(
+        map(
+            ntpath.normcase,
+            [
+                r"C:\project\codex.CMD",
+                r"C:\project\bin\codex.CMD",
+                r"C:\project\.\bin\codex.CMD",
+            ],
+        )
+    )
+    with dispatch.integration_dispatch(location):
+        assert dispatch.dispatch_which(command, project_root=project_root) is None
+
+
+def test_windows_311_explicit_relative_override_falls_back_to_project_root(windows_lookup):
+    env, files, fake_sys, _ = windows_lookup
+    fake_sys.version_info = (3, 11)
+    env["PATHEXT"] = ".CMD;.EXE"
+    location = dispatch.DispatchLocation(r"C:\project\nested", {"C:": r"C:\project\nested"})
+    project_root = r"C:\project"
+    project_cmd = r"C:\project\.\bin\codex.cmd"
+    files.add(ntpath.normcase(project_cmd))
+
+    with dispatch.integration_dispatch(location):
+        assert dispatch.dispatch_which(r".\bin\codex.cmd", project_root=project_root) == project_cmd
+        assert dispatch.dispatch_which(r".\bin\codex", project_root=project_root) is None

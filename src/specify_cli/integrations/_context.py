@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import shutil
 import sys
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
+from os import PathLike, fspath
 from pathlib import PureWindowsPath
-from collections.abc import Callable, Iterator
 
 ADDITIONAL_CONTEXT_ENV = "SPECKIT_ADDITIONAL_CONTEXT"
 
@@ -205,16 +207,78 @@ def _windows_exact_executable(candidate: str) -> str | None:
     return None
 
 
+def _is_explicit_relative_path(command: str) -> bool:
+    """Return True when *command* is a relative path with a directory component."""
+    if os.name == "nt":
+        drive, tail = os.path.splitdrive(command)
+        return (
+            not drive
+            and not tail.startswith(("/", "\\"))
+            and bool(os.path.dirname(tail))
+        )
+    return bool(os.path.dirname(command)) and not os.path.isabs(command)
+
+
+def _qualified_lookup(executable: str, env: dict[str, str]) -> str | None:
+    if os.name != "nt":
+        return shutil.which(executable)
+    # Python 3.11 checks a qualified name directly; modern which()
+    # applies PATHEXT even when the name has a directory component.
+    if sys.version_info < (3, 12):
+        return _windows_exact_executable(executable)
+    for name in _windows_names(executable, env):
+        found = _windows_exact_executable(name)
+        if found is not None:
+            return found
+    return None
+
+
+def _accepts_project_root(lookup: Callable[..., str | None]) -> bool:
+    if lookup is _DEFAULT_DISPATCH_WHICH:
+        return True
+    side_effect = getattr(lookup, "side_effect", None)
+    target = side_effect if callable(side_effect) else lookup
+    try:
+        parameters = inspect.signature(target).parameters
+    except (TypeError, ValueError):
+        return False
+    if any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ):
+        return True
+    parameter = parameters.get("project_root")
+    return parameter is not None and parameter.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+
+
+def lookup_dispatch_executable(
+    command: str,
+    *,
+    which: Callable[..., str | None] | None = None,
+    project_root: PathLike[str] | str | None = None,
+) -> str | None:
+    """Invoke *which* (defaulting to :func:`dispatch_which`) with *project_root* when supported."""
+    lookup = dispatch_which if which is None else which
+    if project_root is not None and _accepts_project_root(lookup):
+        return lookup(command, project_root=project_root)
+    return lookup(command)
+
+
 def resolve_dispatch_executable(
     command: str,
     *,
-    which: Callable[[str], str | None] | None = None,
+    which: Callable[..., str | None] | None = None,
+    project_root: PathLike[str] | str | None = None,
 ) -> str | None:
     """Resolve *command* for subprocess execution under the active dispatch."""
     if _dispatch.get() is None:
         return command
-    lookup = dispatch_which if which is None else which
-    resolved = lookup(command)
+    resolved = lookup_dispatch_executable(
+        command, which=which, project_root=project_root
+    )
     if resolved:
         return resolved
     if empty_path_bare_command(command) or fully_qualified_windows_executable(command):
@@ -222,25 +286,36 @@ def resolve_dispatch_executable(
     return None
 
 
-def dispatch_which(command: str) -> str | None:
+def dispatch_which(
+    command: str,
+    *,
+    project_root: PathLike[str] | str | None = None,
+) -> str | None:
     """Find exactly the executable the integration dispatch will start."""
     dispatch = _dispatch.get()
     if dispatch is None:
-        return shutil.which(command)
+        found = shutil.which(command)
+        if (
+            found is None
+            and project_root is not None
+            and _is_explicit_relative_path(command)
+        ):
+            root = fspath(project_root)
+            if root:
+                return shutil.which(os.path.join(root, command))
+        return found
     location, env = dispatch.location, dispatch.environment
     dirname = os.path.dirname(command)
     if dirname or (os.name == "nt" and os.path.splitdrive(command)[0]):
         executable = _anchored(command, location)
-        if os.name != "nt":
-            return shutil.which(executable)
-        # Python 3.11 checks a qualified name directly; modern which()
-        # applies PATHEXT even when the name has a directory component.
-        if sys.version_info < (3, 12):
-            return _windows_exact_executable(executable)
-        for name in _windows_names(executable, env):
-            found = _windows_exact_executable(name)
-            if found is not None:
-                return found
+        found = _qualified_lookup(executable, env)
+        if found is not None:
+            return found
+        if project_root is not None and _is_explicit_relative_path(command):
+            root = fspath(project_root)
+            if root:
+                project_executable = os.path.join(_anchored(root, location), command)
+                return _qualified_lookup(project_executable, env)
         return None
     path_key = next((key for key in env if env_key_matches(key, "PATH")), None)
     path = env.get(path_key) if path_key else None
@@ -268,3 +343,6 @@ def dispatch_which(command: str) -> str | None:
             if found is not None:
                 return found
     return None
+
+
+_DEFAULT_DISPATCH_WHICH = dispatch_which

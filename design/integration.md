@@ -128,7 +128,11 @@ environment or working-directory changes are made.
 
 Base command dispatch, Copilot's override and prompt dispatch use the shared
 integration environment. Base and prompt dispatch use the shared executable
-lookup; Copilot retains its existing executable probe and subprocess launch.
+lookup: bare command names and relative PATH entries stay caller-anchored, while
+explicit relative executable overrides (paths with a directory component that
+are neither absolute nor drive- or root-qualified) resolve caller-first and fall
+back to the project root when absent from the caller's directory. Copilot
+retains its existing executable probe and subprocess launch.
 On Windows that launch does not use the child PATH or cwd to locate the CLI,
 so its selection can still differ from workflow preflight. An explicit relative
 Copilot executable override remains relative to the child working directory on
