@@ -25,13 +25,22 @@ $repoRoot = Find-ProjectRoot -StartDir $PSScriptRoot
 if (-not $repoRoot) { $repoRoot = Get-Location }
 Set-Location -LiteralPath $repoRoot
 
+# Drop a trailing YAML comment from a scalar value. A "#" inside a quoted value,
+# or not preceded by whitespace, is part of the value.
+function Remove-YamlComment {
+    param([string]$Value)
+    if ($Value -match '^("(?:[^"\\]|\\.)*"|''(?:[^'']|'''')*'')\s+#') { return $matches[1] }
+    if ($Value -match '^["'']') { return $Value }
+    return $Value -replace '(^|\s+)#.*$', ''
+}
+
 # Read commit message from extension config, fall back to default
 $commitMsg = "[Spec Kit] Initial commit"
 $configFile = Join-Path $repoRoot ".specify/extensions/git/git-config.yml"
 if (Test-Path -LiteralPath $configFile) {
     foreach ($line in Get-Content -LiteralPath $configFile -Encoding UTF8) {
         if ($line -match '^init_commit_message:\s*(.+)$') {
-            $val = $matches[1].Trim() -replace '^["'']' -replace '["'']$'
+            $val = (Remove-YamlComment $matches[1]).Trim() -replace '^["'']' -replace '["'']$'
             if ($val) { $commitMsg = $val }
             break
         }

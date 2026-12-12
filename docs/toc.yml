@@ -8,6 +8,8 @@
       href: overview/history.md
     - name: Core Commands
       href: overview/core.md
+    - name: Environment Variables
+      href: env-vars.md
     - name: MCP Server
       href: overview/mcp.md
     - name: Artifacts

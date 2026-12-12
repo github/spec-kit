@@ -1683,10 +1683,10 @@ def test_agentic_workflow_setup_uv_pins_match_action_lock(name):
     )
     expected = {
         "repo": "astral-sh/setup-uv",
-        "version": "v10.4.0",
-        "sha": "1db35dd8eee11c5894872e0b383ae6c406cf738d",
+        "version": "v10.4.2",
+        "sha": "36300bab3f61b84e19f32b6bd26b7897f3c7e951",
     }
-    assert action_lock["entries"]["astral-sh/setup-uv@v10.4.0"] == expected
+    assert action_lock["entries"]["astral-sh/setup-uv@v10.4.2"] == expected
     expected_ref = f'{expected["repo"]}@{expected["sha"]}'
     assert _workflow_step(source["steps"], "Setup uv")["uses"] == expected_ref
     assert _workflow_step(compiled["jobs"]["agent"]["steps"], "Setup uv")["uses"] == expected_ref
@@ -1725,7 +1725,7 @@ def test_bug_test_workflow_provisions_python_dependencies():
     positions = [names.index(name) for name in expected_names]
     assert positions == sorted(positions)
     assert _workflow_step(steps, "Setup uv")["uses"] == (
-        "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d"
+        "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951"
     )
     python_step = _workflow_step(steps, "Set up Python")
     assert python_step["uses"] == (

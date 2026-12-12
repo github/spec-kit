@@ -52,7 +52,7 @@ Command steps can pass per-step runtime configuration to `omp --print` (see
     profile: work
     thinking: high
     tools: "read,bash"
-  model: "gpt-5"
+  model: "gpt-6.2-sol"
 ```
 
 `tools` selects which tools OMP enables; it is not an exclusive allowlist or a

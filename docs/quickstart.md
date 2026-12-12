@@ -13,6 +13,7 @@ These are independent processes, not prerequisites for this guide.
 
 > [!NOTE]
 > Automation scripts are provided as Bash (`.sh`), PowerShell (`.ps1`), and Python (`.py`) variants. Interactive `specify init` prompts you to choose one; non-interactive runs (no TTY, or `--non-interactive`) default to a shell variant for your OS. Pass `--script sh|ps|py` to select explicitly.
+> Running the PowerShell scripts requires [PowerShell 7+](installation.md#installing-powershell-7-or-later).
 
 The process steps here use GitHub Copilot's default skills mode (`/speckit-*`).
 For other agents or modes, see

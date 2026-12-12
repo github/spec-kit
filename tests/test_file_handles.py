@@ -708,10 +708,90 @@ def test_read_handle_retains_existing_access_and_sharing(kernel, directory):
     assert closed == [123]
 
 
-@pytest.mark.parametrize("options", [{"overwrite": True}, {"create_attributes": 0}])
-def test_relative_read_handles_reject_mutating_modes(options):
-    with pytest.raises(ValueError, match="Relative Windows handle opens"):
-        _file_handles._open_windows_handle(Path("file"), directory=False, parent=51, **options)
+@pytest.mark.parametrize("create", [False, True])
+def test_relative_handles_reject_creation_modes(create):
+    if create:
+        with pytest.raises(ValueError, match="Relative Windows handle opens"):
+            with _file_handles._windows_overwrite_fd(Path("file"), create=True, parent=51):
+                pass
+    else:
+        with pytest.raises(ValueError, match="Relative Windows handle opens"):
+            _file_handles._open_windows_handle(
+                Path("file"), directory=False, parent=51, create_attributes=0
+            )
+
+
+@pytest.mark.parametrize("failure", [None, "status", "reparse", "type", "info"])
+def test_relative_overwrite_handle_uses_native_child_open(monkeypatch, failure):
+    closed = []
+
+    def create_path(*args):
+        pytest.fail("A relative overwrite must not reopen an absolute pathname")
+
+    def create_child(output, access, attributes, status, allocation, file_attributes,
+                     sharing, disposition, options, ea, ea_length):
+        assert attributes._obj.RootDirectory == 51
+        assert attributes._obj.Attributes == 0x1040
+        assert attributes._obj.ObjectName.contents.Buffer == "file"
+        assert access == 0x40100080
+        assert sharing == 3 and disposition == 1 and options == 0x200060
+        assert file_attributes == 0
+        if failure == "status":
+            return -1073741790
+        output._obj.value = 77
+        return 0
+
+    def info(handle, info_class, buffer, size):
+        assert handle == 77 and info_class == 9
+        attributes = ctypes.cast(buffer, ctypes.POINTER(wintypes.DWORD))
+        attributes[0] = 0
+        if failure == "reparse":
+            attributes[0] |= 0x400
+        if failure == "type":
+            attributes[0] |= 0x10
+        return failure != "info"
+
+    def close(handle):
+        closed.append(handle)
+        return True
+
+    def load(name, **kwargs):
+        if name == "ntdll":
+            return SimpleNamespace(NtCreateFile=create_child, RtlNtStatusToDosError=lambda _: 5)
+        return SimpleNamespace(
+            CreateFileW=create_path, GetFileInformationByHandleEx=info, CloseHandle=close,
+        )
+
+    monkeypatch.setattr(ctypes, "WinDLL", load, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    monkeypatch.setattr(ctypes, "WinError", lambda code: PermissionError(code, "native denied"), raising=False)
+    if failure:
+        with pytest.raises(OSError):
+            _file_handles._open_windows_handle(Path("file"), directory=False, overwrite=True, parent=51)
+        assert closed == ([] if failure == "status" else [77])
+    else:
+        handle = _file_handles._open_windows_handle(
+            Path("file"), directory=False, overwrite=True, parent=51
+        )
+        assert handle == 77 and closed == []
+
+
+def test_relative_overwrite_fd_never_creates_on_missing_leaf(monkeypatch):
+    seen = []
+
+    def open_handle(path, **kwargs):
+        seen.append((path, kwargs))
+        raise FileNotFoundError("missing")
+
+    def unexpected_probe():
+        raise AssertionError("open_rewrite must not probe creation attributes")
+
+    monkeypatch.setattr(_file_handles, "_open_windows_handle", open_handle)
+    monkeypatch.setattr(_file_handles, "_windows_creation_attributes", unexpected_probe)
+    with pytest.raises(FileNotFoundError):
+        with _file_handles._windows_overwrite_fd(Path("file"), create=False, parent=51):
+            pytest.fail("Missing leaf must not yield a descriptor")
+    assert seen == [(Path("file"), {"directory": False, "overwrite": True, "parent": 51})]
 
 
 @pytest.mark.parametrize("mask", [0, 0o200, 0o400, 0o600])
@@ -1407,6 +1487,139 @@ def test_windows_read_anchors_children_after_attribute_only_junction_change(tmp_
     else:
         assert content == b"inside"
     assert changed
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows attribute-only junction changes required")
+@pytest.mark.parametrize("allow", [False, True])
+@pytest.mark.parametrize("level", ["root", "parent"])
+def test_windows_stat_anchors_children_after_attribute_only_junction_change(tmp_path, monkeypatch, allow, level):
+    root = tmp_path / "project"
+    root.mkdir()
+    root = root.resolve()
+    directory = root / "directory"
+    directory.mkdir()
+    selected = directory / "file"
+    selected.write_bytes(b"inside")
+    outside = tmp_path / "outside"
+    outside_directory = outside / "directory" if level == "root" else outside
+    outside_directory.mkdir(parents=True)
+    (outside_directory / "file").write_bytes(b"outside-longer")
+    locations = {}
+    changed = False
+
+    @contextmanager
+    def exchange(path, **kwargs):
+        nonlocal changed
+        parent = kwargs.get("parent")
+        actual = path if parent is None else locations[parent] / path
+        with _file_handles._windows_handle(path, **kwargs) as handle:
+            locations[handle] = actual
+            try:
+                if kwargs.get("traverse") and actual == (root if level == "root" else directory):
+                    displaced = directory if level == "root" else selected
+                    displaced.rename(tmp_path / "retained")
+                    _set_windows_symlink_reparse(actual, outside, junction=True, access=0x100)
+                    changed = True
+                    # Pathname stat now follows the converted parent outside the root.
+                    assert os.stat(selected, follow_symlinks=False).st_size == len(b"outside-longer")
+                yield handle
+            finally:
+                locations.pop(handle)
+
+    monkeypatch.setattr(file_helper, "_windows_handle", exchange)
+    try:
+        info = FileHelper(root, allow_symlinks=allow).stat(selected)
+    except (OSError, ValueError):
+        pass
+    else:
+        assert info.st_size == len(b"inside")
+    assert changed
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows attribute-only junction changes required")
+@pytest.mark.parametrize("allow", [False, True])
+@pytest.mark.parametrize("level", ["root", "parent"])
+def test_windows_open_rewrite_anchors_children_after_attribute_only_junction_change(
+    tmp_path, monkeypatch, allow, level
+):
+    root = tmp_path / "project"
+    root.mkdir()
+    root = root.resolve()
+    directory = root / "directory"
+    directory.mkdir()
+    selected = directory / "file"
+    selected.write_bytes(b"inside")
+    outside = tmp_path / "outside"
+    outside_directory = outside / "directory" if level == "root" else outside
+    outside_directory.mkdir(parents=True)
+    (outside_directory / "file").write_bytes(b"outside")
+    locations = {}
+    changed = False
+
+    @contextmanager
+    def exchange(path, **kwargs):
+        nonlocal changed
+        parent = kwargs.get("parent")
+        actual = path if parent is None else locations[parent] / path
+        with _file_handles._windows_handle(path, **kwargs) as handle:
+            locations[handle] = actual
+            try:
+                if kwargs.get("traverse") and actual == (root if level == "root" else directory):
+                    displaced = directory if level == "root" else selected
+                    displaced.rename(tmp_path / "retained")
+                    _set_windows_symlink_reparse(actual, outside, junction=True, access=0x100)
+                    changed = True
+                    # Pathname lookup now resolves to the external target.
+                    assert selected.read_bytes() == b"outside"
+                yield handle
+            finally:
+                locations.pop(handle)
+
+    monkeypatch.setattr(file_helper, "_windows_handle", exchange)
+    try:
+        with FileHelper(root, allow_symlinks=allow).open_rewrite(selected) as fd:
+            FileHelper.rewrite_descriptor(fd, b"rewritten")
+    except (OSError, ValueError):
+        pass
+    assert changed
+    assert (outside_directory / "file").read_bytes() == b"outside"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows reparse changes required")
+@pytest.mark.parametrize("allow", [False, True])
+def test_windows_open_rewrite_refuses_in_place_reparse_leaf(tmp_path, monkeypatch, allow):
+    root = tmp_path / "project"
+    root.mkdir()
+    root = root.resolve()
+    selected = root / "file"
+    # Empty: NTFS refuses a symlink reparse point on a file with data
+    # (ERROR_INVALID_REPARSE_DATA), so the swap below would never happen.
+    selected.write_bytes(b"")
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"outside")
+    changed = False
+
+    @contextmanager
+    def exchange(path, **kwargs):
+        nonlocal changed
+        with _file_handles._windows_handle(path, **kwargs) as handle:
+            if kwargs.get("parent") is None and kwargs["directory"] and kwargs.get("traverse"):
+                try:
+                    _set_windows_symlink_reparse(selected, outside)
+                except OSError as exc:
+                    if exc.winerror in (50, 1314):
+                        pytest.skip(f"Symlink reparse updates unavailable: {exc}")
+                    raise
+                assert selected.read_bytes() == b"outside"
+                changed = True
+            yield handle
+
+    monkeypatch.setattr(file_helper, "_windows_handle", exchange)
+    with pytest.raises((OSError, UnsupportedPathError)):
+        with FileHelper(root, allow_symlinks=allow).open_rewrite(selected):
+            pytest.fail("Reparse leaf must not open for rewrite")
+    assert changed
+    assert outside.read_bytes() == b"outside"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Native Windows attribute-only junction changes required")
