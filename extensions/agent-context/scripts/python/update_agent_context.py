@@ -232,13 +232,14 @@ def ensure_mdc_frontmatter(content: str) -> str:
     ``alwaysApply`` key line at column 0 gets the value ``true``, or the key is
     appended when no such line exists. A key line inside a multi-line quoted
     value or flow collection also changes. The frontmatter stays unchanged,
-    with a warning on stderr, when its first content line is indented or starts
-    a sequence or a flow collection. The same applies when a key line has a
-    value that is not one plain or quoted token, when the next content line is
-    indented, or when an empty value comes before a sequence entry. The
-    frontmatter also stays unchanged, with the warning, when it is not a
-    mapping, or when the check cannot confirm the repair. The check reads a
-    merge key (``<<``) as a plain key and does not expand it.
+    with a warning on stderr, when it holds a ``---`` or ``...`` line, or when
+    its first content line is indented or starts a sequence or a flow
+    collection. The same applies when a key line has a value that is not one
+    plain or quoted token, when the next content line is indented, or when an
+    empty value comes before a sequence entry. The frontmatter also stays
+    unchanged, with the warning, when it is not a mapping, or when the check
+    cannot confirm the repair. The check reads a merge key (``<<``) as a plain
+    key and does not expand it.
     """
     import yaml
 
@@ -269,10 +270,13 @@ def ensure_mdc_frontmatter(content: str) -> str:
         root = yaml.compose(fm_text, Loader=yaml.SafeLoader)
     except (yaml.YAMLError, RecursionError):
         first = re.search(r"(?m)^([ \t]*)([^ \t\r\n#])(.?)", fm_text)
-        if first and (
-            first.group(1)
-            or first.group(2) in "[{"
-            or (first.group(2) == "-" and not first.group(3).strip())
+        if re.search(r"(?m)^(?:---|\.\.\.)(?:\s|$)", fm_text) or (
+            first
+            and (
+                first.group(1)
+                or first.group(2) in "[{"
+                or (first.group(2) == "-" and not first.group(3).strip())
+            )
         ):
             print(warning, file=sys.stderr)
             return content
@@ -280,7 +284,7 @@ def ensure_mdc_frontmatter(content: str) -> str:
             re.finditer(r"(?m)^([\"']?)alwaysApply\1[ \t]*:([^\r\n]*)", fm_text)
         )
         next_line = re.compile(
-            r"(?:[ \t]*(?:#[^\r\n]*)?\r?\n)+([ \t]+[^\s#]|-(?:\s|$))"
+            r"(?:[ \t]*(?:#[^\r\n]*)?\r?\n)+([ \t]+[^ \t\r\n#]|-(?:\s|$))"
         )
         token = re.compile(
             r"[^\s\"'{}\[\],#&*!|>%@`][^\s\"'{}\[\],#]*|\"[^\"\\]*\"|'[^']*'"
