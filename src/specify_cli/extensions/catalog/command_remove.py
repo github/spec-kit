@@ -90,11 +90,22 @@ def catalog_remove(
         if not isinstance(catalog.get("name"), _COLLECTION_TYPES)
         and catalog.get("name") == name
     ]
-    if len(exact_all) == 1 and inspected[exact_all[0]].collection_url_error is not None:
-        # Allow repairing a uniquely named row with a malformed collection URL
-        # by exact stored name without converting the URL to a string.
-        remove_indices = {exact_all[0]}
-        safe_name = _escape_markup(name)
+    malformed_exact = [
+        index
+        for index in exact_all
+        if inspected[index].collection_url_error is not None
+    ]
+    if malformed_exact:
+        if len(exact_all) == 1:
+            # Allow repairing a uniquely named row with a malformed collection URL
+            # by exact stored name without converting the URL to a string.
+            remove_indices = {exact_all[0]}
+            safe_name = _escape_markup(name)
+        else:
+            err = inspected[malformed_exact[0]].collection_url_error
+            assert err is not None
+            _commands.console.print(f"[red]Error:[/red] {_escape_markup(str(err))}")
+            raise typer.Exit(1)
     else:
         # Listed (non-blank URL) entries take precedence over hidden blank-URL rows.
         remove_indices, safe_name = _match_indices(listed_indices)

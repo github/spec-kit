@@ -485,22 +485,47 @@ class TestExtensionCatalogRemoveCLI:
         ]
 
     @pytest.mark.parametrize(
-        ("entries", "target"),
+        ("entries", "target", "expected_index"),
         [
-            ([{"name": " broken ", "url": ["https://bad.example.com"]}], "broken"),
+            ([{"name": " broken ", "url": ["https://bad.example.com"]}], "broken", 0),
             (
                 [
                     {"name": "broken", "url": ["https://bad-1.example.com"]},
                     {"name": "broken", "url": ["https://bad-2.example.com"]},
                 ],
                 "broken",
+                0,
+            ),
+            (
+                [
+                    {"name": "team", "url": ["https://bad.example.com"]},
+                    {"name": "team", "url": "https://example.com/team.json"},
+                ],
+                "team",
+                0,
+            ),
+            (
+                [
+                    {"name": "team", "url": "https://example.com/team.json"},
+                    {"name": "team", "url": ["https://bad.example.com"]},
+                ],
+                "team",
+                1,
+            ),
+            (
+                [
+                    {"name": "team", "url": "   "},
+                    {"name": "team", "url": ["https://bad.example.com"]},
+                ],
+                "team",
+                1,
             ),
         ],
     )
     def test_remove_rejects_malformed_url_when_not_uniquely_matched_by_exact_name(
-        self, tmp_path, entries, target
+        self, tmp_path, entries, target, expected_index
     ):
-        """Padded-only or duplicate exact-name rows with malformed URLs remain rejected."""
+        """Padded-only or duplicate (including mixed-validity) exact-name rows with malformed URLs remain rejected."""
         project = self._make_project(tmp_path)
         config_path = project / ".specify" / "extension-catalogs.yml"
         original = yaml.safe_dump({"catalogs": entries}, sort_keys=False).encode("utf-8")
@@ -511,7 +536,10 @@ class TestExtensionCatalogRemoveCLI:
         assert result.exit_code == 1, result.output
         assert config_path.read_bytes() == original
         output = _normalize_cli_output(result.output)
-        assert "Invalid catalog entry at index 0: 'url' must be a scalar value, got list" in output
+        assert (
+            f"Invalid catalog entry at index {expected_index}: 'url' must be a scalar value, got list"
+            in output
+        )
         assert "Removed catalog" not in output
 
     def test_remove_prefers_exact_raw_name_over_padded_collision(self, tmp_path):
