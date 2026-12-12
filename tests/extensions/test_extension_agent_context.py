@@ -972,8 +972,8 @@ _MDC_ROOT_KEY_CASES = [
         id="invalid-yaml-indented-true-only",
     ),
     pytest.param(
-        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false\n  end"\n---\n\nUser notes\n',
-        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\n---\n',
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false\n"\n---\n\nUser notes\n',
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n"\n---\n',
         id="invalid-yaml-line-in-quoted-value",
     ),
     pytest.param(
@@ -997,11 +997,6 @@ _MDC_ROOT_KEY_CASES = [
         id="invalid-yaml-duplicate-lines",
     ),
     pytest.param(
-        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\nalwaysApply: false\n---\n\nUser notes\n',
-        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\nalwaysApply: true\n---\n',
-        id="invalid-yaml-true-in-quoted-value",
-    ),
-    pytest.param(
         "---\nglobs: *.ts\n\"alwaysApply\": false\n---\n\nUser notes\n",
         "---\nglobs: *.ts\n\"alwaysApply\": true\n---\n",
         id="invalid-yaml-quoted-key",
@@ -1020,6 +1015,36 @@ _MDC_ROOT_KEY_CASES = [
         "---\nglobs: *.ts\nalwaysApply: 'false'\n---\n\nUser notes\n",
         "---\nglobs: *.ts\nalwaysApply: true\n---\n",
         id="invalid-yaml-quoted-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nrule: [a,\nalwaysApply: false\n]\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nrule: [a,\nalwaysApply: true\n]\n---\n",
+        id="invalid-yaml-line-in-flow-sequence",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply:true\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true\n---\n",
+        id="invalid-yaml-no-space-true",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\n'alwaysApply': false\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\n'alwaysApply': true\n---\n",
+        id="invalid-yaml-single-quoted-key",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: \"false\" # note\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true # note\n---\n",
+        id="invalid-yaml-quoted-value-comment",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: # note\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true # note\n---\n",
+        id="invalid-yaml-empty-value-comment",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply:\n  # note\nother: 1\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true\n  # note\nother: 1\n---\n",
+        id="invalid-yaml-comment-line-after-empty-value",
     ),
 ]
 
@@ -1082,6 +1107,46 @@ _MDC_UNREPAIRABLE_CASES = [
     pytest.param(
         "---\nglobs: *.ts\nalwaysApply: false#c\n---\n",
         id="invalid-yaml-hash-without-space",
+    ),
+    pytest.param(
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false\n  end"\n---\n',
+        id="invalid-yaml-indented-line-after-key",
+    ),
+    pytest.param(
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\nalwaysApply: false\n---\n',
+        id="invalid-yaml-true-in-quoted-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: true\n  more\n---\n",
+        id="invalid-yaml-true-with-indented-line",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: |\n  false\n---\n",
+        id="invalid-yaml-block-scalar-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply:\n- a\n---\n",
+        id="invalid-yaml-empty-value-before-sequence",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: &a\nother: *a\n---\n",
+        id="invalid-yaml-anchor-only-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: no way\n---\n",
+        id="invalid-yaml-multi-word-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply:\n\n# note\n  true\n---\n",
+        id="invalid-yaml-comment-before-indented-value",
+    ),
+    pytest.param(
+        "---\n{globs: *.ts, alwaysApply: false}\n---\n",
+        id="invalid-yaml-flow-root",
+    ),
+    pytest.param(
+        "---\n-\n- *.ts\n---\n",
+        id="invalid-yaml-bare-dash-root",
     ),
 ]
 

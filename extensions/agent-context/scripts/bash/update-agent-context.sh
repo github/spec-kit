@@ -386,13 +386,17 @@ def ensure_mdc_frontmatter(content):
     ``alwaysApply: true``. Prepend it when missing. Otherwise parse the
     frontmatter with PyYAML and set the root ``alwaysApply`` key in place, so
     the rest of the frontmatter keeps its bytes. When PyYAML cannot parse the
-    frontmatter, as with an unquoted glob such as ``globs: *.ts``, the value of
-    each ``alwaysApply`` line at column 0 changes, or the key is appended. The
-    frontmatter stays unchanged, with a warning on stderr, when such a value is
-    not one plain or quoted token, or when the first line is indented or starts
-    a sequence or a flow collection. It also stays unchanged, with the warning,
-    when it is not a mapping, or when the check cannot confirm the repair. The
-    check reads a merge key (``<<``) as a plain key and does not expand it.
+    frontmatter, as with an unquoted glob such as ``globs: *.ts``, each
+    ``alwaysApply`` key line at column 0 gets the value ``true``, or the key is
+    appended when no such line exists. A key line inside a multi-line quoted
+    value or flow collection also changes. The frontmatter stays unchanged,
+    with a warning on stderr, when its first content line is indented or starts
+    a sequence or a flow collection. The same applies when a key line has a
+    value that is not one plain or quoted token, when the next content line is
+    indented, or when an empty value comes before a sequence entry. The
+    frontmatter also stays unchanged, with the warning, when it is not a
+    mapping, or when the check cannot confirm the repair. The check reads a
+    merge key (``<<``) as a plain key and does not expand it.
     """
     import yaml
 
@@ -433,30 +437,32 @@ def ensure_mdc_frontmatter(content):
         lines = list(
             re.finditer(r"(?m)^([\"']?)alwaysApply\1[ \t]*:([^\r\n]*)", fm_text)
         )
-        edits = []
+        next_line = re.compile(
+            r"(?:[ \t]*(?:#[^\r\n]*)?\r?\n)+([ \t]+[^\s#]|-(?:\s|$))"
+        )
+        token = re.compile(
+            r"[^\s\"'{}\[\],#&*!|>%@`][^\s\"'{}\[\],#]*|\"[^\"\\]*\"|'[^']*'"
+        )
+        pieces = []
+        pos = 0
         for line in lines:
             after = line.group(2)
             comment = re.search(r"[ \t]#", after)
             value = (after[: comment.start()] if comment else after).strip(" \t")
-            if value == "true":
-                continue
-            if value:
-                clear = re.fullmatch(r"[^\s\"'{}\[\],#]+|\"[^\"\\]*\"|'[^']*'", value)
-            else:
-                clear = not re.match(
-                    r"(?:[ \t]*(?:#[^\r\n]*)?\r?\n)+[ \t]+\S", fm_text[line.end() :]
-                )
-            if not clear:
+            follow = next_line.match(fm_text, line.end())
+            if (follow and (not value or follow.group(1)[0] != "-")) or (
+                value and not token.fullmatch(value)
+            ):
                 print(warning, file=sys.stderr)
                 return content
+            if value == "true" and after[:1] in (" ", "\t"):
+                continue
             start = line.start(2)
-            end = start + len(after) - len(after.lstrip(" \t")) + len(value) if value else start
-            edits.append((start, end, " true"))
+            pieces += [fm_text[pos:start], " true"]
+            pos = start + len(after) - len(after.lstrip(" \t")) + len(value) if value else start
+        new_text = "".join(pieces) + fm_text[pos:]
         if not lines:
-            edits.append((len(fm_text), len(fm_text), newline + new_key))
-        new_text = fm_text
-        for start, end, insert in reversed(edits):
-            new_text = new_text[:start] + insert + new_text[end:]
+            new_text += newline + new_key
         return f"{leading}{opening}{new_text}{closing}{sep}{rest}"
 
     if root is None:
