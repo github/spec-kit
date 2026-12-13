@@ -1239,7 +1239,7 @@ class TestJunieIntegration(MarkdownIntegrationTests):
             == "[Run scripts/a.sh or speckit-git-commit](<scripts/my speckit.git.commit.sh>)"
         )
         assert hyphenate_command_refs("[Run](</speckit.git.commit>)") == "[Run](</speckit-git-commit>)"
-        assert hyphenate_command_refs("[Run](<speckit.git.commit>)") == "[Run](<speckit-git-commit>)"
+        assert hyphenate_command_refs("[Run](<speckit.git.commit>)") == "[Run](<speckit.git.commit>)"
         assert hyphenate_command_refs("Use <speckit.git.commit>") == "Use <speckit-git-commit>"
         assert (
             hyphenate_command_refs("Run scripts/my\\ speckit.git.commit.sh then speckit.plan")
@@ -1364,6 +1364,32 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         text = '[Run](<scripts/my speckit.git.commit.sh>\n "' + "line speckit.plan\n" * 1000
         text += 'end"\n)\nRun speckit.plan'
         assert hyphenate_command_refs(text) == text.replace("speckit.plan", "speckit-plan")
+
+    @pytest.mark.parametrize(
+        ("source_id", "extension_id"),
+        [
+            ("git", "git"),
+            ("my-preset", None),
+        ],
+    )
+    def test_registrar_preserves_bare_angle_dest_and_rewrites_escaped_slash_command(
+        self, tmp_path, source_id, extension_id
+    ):
+        """Both extension and preset registration keep bare <file> link destinations and hyphenate \\/speckit.*."""
+        text = self._register_junie_command(
+            tmp_path,
+            source_id,
+            (
+                "Read [Guide](<my speckit.git.commit.md>).\n"
+                "[Ref]: <my speckit.git.commit.md>\n"
+                "Run \\/speckit.git.commit (or \\/speckit.plan) after reading.\n"
+            ),
+            extension_id=extension_id,
+        )
+        assert "[Guide](<my speckit.git.commit.md>)" in text
+        assert "[Ref]: <my speckit.git.commit.md>" in text
+        assert "speckit-git-commit-md" not in text
+        assert "Run \\/speckit-git-commit (or \\/speckit-plan) after reading." in text
 
     @pytest.mark.parametrize(
         ("source_id", "extension_id", "expected_script_dir"),

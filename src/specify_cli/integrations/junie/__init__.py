@@ -132,6 +132,14 @@ def _find_inline_bracket_end(line: str, open_idx: int) -> int:
     open_ch = line[open_idx]
     closer = ")" if open_ch == "(" else "]"
     n = len(line)
+    if (
+        open_ch == "("
+        and open_idx >= 1
+        and line[open_idx - 1] == "]"
+        and open_idx + 1 < n
+        and line[open_idx + 1] == "<"
+    ):
+        return -1
     idx = open_idx + 1
     while idx < n:
         ch = line[idx]
@@ -373,7 +381,7 @@ def _find_markdown_angle_link_dest_end(
         if ch == "\\" or (ch == "/" and j > lt_idx + 1):
             has_dir_sep = True
         j += 1
-    if j >= n or line[j] != ">" or not has_dir_sep:
+    if j >= n or line[j] != ">" or j == lt_idx + 1 or (line[lt_idx + 1] == "/" and not has_dir_sep):
         return -1
 
     tail = j + 1
@@ -568,6 +576,12 @@ def _hyphenate_line(
                         and not (
                             prev == "_"
                             and _is_emphasis_underline_before_slash(line, i)
+                        )
+                        and not (
+                            ch == "/"
+                            and prev == "\\"
+                            and not _is_escaped(line, i - 1)
+                            and (i - 1 == 0 or line[i - 2] in _SEP_LEADING_BOUNDARY)
                         )
                     )
                     or _is_drive_prefix(line, i)
