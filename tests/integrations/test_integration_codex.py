@@ -1668,14 +1668,14 @@ class TestCodexNoModelInvocationOwnership:
         real_roll_back = CodexIntegration._roll_back_policies
         swapped = []
 
-        def roll_back(root, written):
+        def roll_back(root, written, manifest):
             # A policy setup created, rather than rewrote.
             rel = next(entry[0] for entry in written if entry[1] is None)
             agents = (root / rel).parent
             agents.rename(outside)
             agents.symlink_to(outside, target_is_directory=True)
             swapped.append(outside / "openai.yaml")
-            real_roll_back(root, written)
+            real_roll_back(root, written, manifest)
 
         monkeypatch.setattr(CodexIntegration, "_roll_back_policies", staticmethod(roll_back))
         with pytest.raises(OSError, match="disk full"):
@@ -1741,6 +1741,60 @@ class TestCodexNoModelInvocationOwnership:
         assert (project / ".specify" / "integration.json").read_bytes() == state
         assert sorted((project / ".claude" / "skills").glob("*/SKILL.md")) == claude_skills
         assert not list((project / ".agents" / "skills").glob("*/SKILL.md"))
+
+    @pytest.mark.parametrize("command", ["switch", "install"])
+    @pytest.mark.parametrize(
+        ("change", "kept"),
+        [
+            # An edit is kept; a policy it still holds is removed, so a retry
+            # does not take that policy for the user's own.
+            ("edit", b"interface:\n  display_name: Mine\n"),
+            ("edit-keeping-policy", b"interface:\n  display_name: Mine\n"),
+            # Another file put in its place is not setup's, policy included.
+            (
+                "replace",
+                b"interface:\n  display_name: Mine\npolicy:\n  allow_implicit_invocation: false\n",
+            ),
+        ],
+    )
+    def test_failed_cli_setup_keeps_a_policy_changed_before_the_failure(
+        self, tmp_path, monkeypatch, command, change, kept
+    ):
+        from specify_cli.file_helper import FileHelper
+        from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
+
+        # Built-in integrations only, so no lifecycle journal: setup's own
+        # rollback runs, then the command's forced teardown.
+        project = _init_project(tmp_path, "claude")
+        real_create_bytes = FileHelper.create_bytes
+        changed = []
+        mine = b"interface:\n  display_name: Mine\n"
+        policy = b"policy:\n  allow_implicit_invocation: false\n"
+
+        def create_bytes(self, rel, *args, **kwargs):
+            if _is_policy_write(rel, "speckit-tasks"):
+                path = next((project / ".agents" / "skills").glob("*/agents/openai.yaml"))
+                if change == "replace":
+                    theirs = path.with_name("theirs")
+                    theirs.write_bytes(mine + policy)
+                    os.replace(theirs, path)
+                else:
+                    path.write_bytes(mine + (policy if change == "edit-keeping-policy" else b""))
+                changed.append(path)
+                raise OSError("disk full")
+            return real_create_bytes(self, rel, *args, **kwargs)
+
+        monkeypatch.setattr(FileHelper, "create_bytes", create_bytes)
+        result = _run_in_project(project, [
+            "integration", command, "codex", "--script", "sh",
+            "--integration-options", "--no-model-invocation",
+        ])
+        monkeypatch.undo()
+
+        assert result.exit_code != 0, result.output
+        assert "disk full" in result.output
+        assert changed
+        assert changed[0].read_bytes() == kept
 
     def test_leftover_backup_beside_a_deleted_file_stops_setup(self, tmp_path):
         path = self._seed(tmp_path)
@@ -2107,14 +2161,14 @@ class TestCodexNoModelInvocationOwnership:
 
         real_roll_back = CodexIntegration._roll_back_policies
 
-        def replace_then_roll_back(root, written):
+        def replace_then_roll_back(root, written, manifest):
             # Someone else's empty file, created while the partial one still
             # exists so it cannot reuse its inode. Empty bytes are a prefix
             # of anything setup writes.
             replacement = failing.with_name("theirs")
             replacement.write_bytes(b"")
             os.replace(replacement, failing)
-            real_roll_back(root, written)
+            real_roll_back(root, written, manifest)
 
         monkeypatch.setattr(FileHelper, "create_bytes", create_partly)
         monkeypatch.setattr(

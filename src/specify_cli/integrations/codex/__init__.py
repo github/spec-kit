@@ -897,17 +897,25 @@ class CodexIntegration(SkillsIntegration):
             from .._lifecycle import lifecycle_owns_rollback  # lazy: avoids circular import
 
             if not lifecycle_owns_rollback():
-                self._roll_back_policies(root, written)
+                self._roll_back_policies(root, written, manifest)
             raise
         return created
 
     @staticmethod
-    def _roll_back_policies(root: Path, written: list[_Written]) -> None:
+    def _roll_back_policies(
+        root: Path, written: list[_Written], manifest: IntegrationManifest,
+    ) -> None:
         """Undo the policy writes of a setup that failed part-way.
 
         A file that no longer holds what setup wrote is left alone, as is a
         created file that is no longer the entry setup created. Only runs
         outside a lifecycle transaction, so nothing journals it.
+
+        The caller's forced teardown deletes every tracked ``whole`` file, so
+        ``manifest`` is updated for each created policy left in place: one
+        edited since (the same device and inode) is tracked as ``partial``, so
+        the teardown removes only the policy and keeps the edits, and another
+        file put in its place is untracked. A deleted policy is untracked too.
         """
         for rel, original, new, new_dir, identity in reversed(written):
             try:
@@ -930,15 +938,23 @@ class CodexIntegration(SkillsIntegration):
                     except FileNotFoundError:  # never published
                         current = None
                     if current is not None:
-                        if identity is None or _entry_identity(helper, rel) != identity:
+                        now = _entry_identity(helper, rel)
+                        if identity is None or now != identity:
                             logger.warning(
                                 "Leaving %s in place: it is not the file setup created", rel,
                             )
+                            # Writing in place changes only the change time.
+                            if identity is not None and now is not None and now[:2] == identity[:2]:
+                                manifest.set_ownership(rel, "partial")
+                            else:
+                                manifest.remove(rel)
                             continue
                         if current != new:
                             logger.warning("Leaving %s in place: it changed after it was written", rel)
+                            manifest.set_ownership(rel, "partial")
                             continue
                         helper.delete(rel)
+                    manifest.remove(rel)
                     if new_dir:
                         try:
                             helper.delete(parent)
