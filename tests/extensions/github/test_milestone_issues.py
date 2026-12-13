@@ -410,6 +410,10 @@ def test_monorepo_uses_worktree_paths(tracking_module, project, github, monkeypa
             check=True,
         )
     monkeypatch.setenv("SPECIFY_FEATURE_DIRECTORY", ("../../" if sibling_feature else "") + FEATURE)
+    if sibling_feature:
+        with pytest.raises(tracking_module.TrackingError):
+            tracking_module._feature(nested)
+        return
     assert tracking_module._feature(nested) == feature.resolve()
     preview = tracking_module._execute(nested, feature.resolve(), None)
     worktree_path = feature.relative_to(root).as_posix()
@@ -613,7 +617,7 @@ import milestone_issues as m
 root, feature = map(Path, sys.argv[2:])
 sys.argv = ["milestone_issues.py", "--apply", "confirmed"]
 m.get_project_root = lambda _: root
-m._feature = lambda _: feature
+m._feature = lambda _, files: feature
 def interrupted(*args):
     folder = feature / ".tracking-recovery-test"
     folder.mkdir()
@@ -668,3 +672,52 @@ def test_recovery_retires_marker_after_canonical_map_already_restored(tracking_m
     assert path.read_text() == "editor update"
     assert original.read_text() == "previous"
     assert not (folder / "staged").exists()
+
+
+def test_feature_rejects_sibling_project_inside_same_worktree(tracking_module, project, monkeypatch):
+    root, feature = project
+    nested = root / "apps/web"
+    (nested / ".specify").mkdir(parents=True)
+    monkeypatch.setenv("SPECIFY_FEATURE_DIRECTORY", str(feature))
+    with pytest.raises(tracking_module.TrackingError):
+        tracking_module._feature(nested)
+
+
+def test_feature_rejects_symlink_under_default_policy(tracking_module, project, monkeypatch):
+    root, feature = project
+    alias = root / "feature-alias"
+    try:
+        alias.symlink_to(feature, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    monkeypatch.setenv("SPECIFY_FEATURE_DIRECTORY", "feature-alias")
+    with pytest.raises((tracking_module.TrackingError, ValueError)):
+        tracking_module._feature(root)
+
+
+def test_contained_feature_symlink_obeys_enabled_policy(tracking_module, project, monkeypatch):
+    root, feature = project
+    alias = root / "feature-alias"
+    try:
+        alias.symlink_to(feature, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    (root / ".specify/init-options.json").write_text('{"allow_symlinks": true}')
+    monkeypatch.setenv("SPECIFY_FEATURE_DIRECTORY", "feature-alias")
+    assert tracking_module._feature(root) == alias
+
+
+def test_feature_artifact_symlink_denied_before_api(tracking_module, project, github, monkeypatch):
+    root, feature = project
+    plan = feature / "plan.md"
+    content = plan.read_text()
+    plan.unlink()
+    target = root / "plan-outside.md"
+    target.write_text(content)
+    try:
+        plan.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(ValueError):
+        tracking_module._execute(root, feature, None)
+    assert not github.issues

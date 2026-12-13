@@ -10,6 +10,7 @@ import json
 import os
 import re
 import stat
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -335,15 +336,29 @@ def _repository_root(root: Path) -> Path:
     return Path(_run("git", "rev-parse", "--show-toplevel", root=root).strip()).resolve()
 
 
-def _feature(root: Path) -> Path:
+def _feature(root: Path, files=None) -> Path:
+    from specify_cli._file_policy import project_files
+
+    if files is None:
+        with project_files(root) as owner:
+            return _feature(root, owner)
     raw = os.environ.get("SPECIFY_FEATURE_DIRECTORY") or read_feature_json_feature_directory(root)
     if not raw:
         raise TrackingError("Select the active feature with SPECIFY_FEATURE_DIRECTORY or feature.json.")
-    feature = (root / raw).resolve()
-    repo_root = _repository_root(root)
-    if feature == repo_root or not feature.is_relative_to(repo_root) or not feature.is_dir():
-        raise TrackingError("The feature must be an existing directory inside the Git worktree.")
-    return feature
+    feature = Path(raw)
+    if feature.is_absolute():
+        try:
+            feature = feature.relative_to(root)
+        except ValueError as exc:
+            raise TrackingError("The feature must be inside the selected project.") from exc
+    if not feature.parts or ".." in feature.parts:
+        raise TrackingError("The feature must be inside the selected project.")
+    try:
+        if not files.directory_exists(feature):
+            raise TrackingError("The feature must be an existing directory inside the selected project.")
+        return root / feature
+    except ValueError as exc:
+        raise TrackingError(f"Invalid feature directory: {exc}") from exc
 
 
 def _marker(feature_path: str, issue_id: str) -> str:
@@ -437,40 +452,47 @@ def _plan(
     return {"epic": new_issue("epic", title, body), **planned}
 
 
-def _restore_interrupted_map(path: Path) -> None:
+def _restore_interrupted_map(path: Path, files=None) -> None:
     """Restore a claimed map without overwriting a subsequent editor save."""
-    if path.is_symlink():
-        return
-    candidates = [
-        folder / path.name for folder in path.parent.glob(".tracking-recovery-*")
-        if not folder.is_symlink() and (folder / "staged").is_file()
-        and not (folder / path.name).is_symlink() and (folder / path.name).is_file()
-    ]
-    if not path.exists():
+    if files is None:
+        from specify_cli._file_policy import project_files
+
+        with project_files(path.parent) as owner:
+            return _restore_interrupted_map(path, owner)
+    candidates = []
+    for folder in files.iterdir(path.parent, select=lambda name: name.startswith(".tracking-recovery-")):
+        try:
+            files.stat(folder / "staged")
+            files.stat(folder / path.name)
+        except (FileNotFoundError, ValueError):
+            continue
+        candidates.append(folder / path.name)
+    try:
+        files.stat(path)
+    except FileNotFoundError:
         if len(candidates) > 1:
             raise TrackingError(f"Multiple interrupted tracking maps require reconciliation: {candidates}")
         if not candidates:
             return
         try:
-            os.link(candidates[0], path)
+            files.link_noreplace(candidates[0], path)
         except FileExistsError:
             return
-    # The canonical map is available. Also finish a prior recovery that
-    # stopped between linking the map and retiring its claim. Keep the
-    # original inode available to editors with an open descriptor.
-    if path.is_file() and not path.is_symlink():
-        for original in candidates:
-            (original.parent / "staged").unlink(missing_ok=True)
+    for original in candidates:
+        try:
+            files.delete(original.parent / "staged")
+        except FileNotFoundError:
+            pass
 
 
-def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, Issue]) -> tuple[dict[str, str], Path | None]:
+def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, Issue], files) -> tuple[dict[str, str], Path | None]:
     _, milestones = _read_map(tracking)
     lines = tracking.splitlines()
     results = {}
     for key, issue in plan.items():
         url = issue.url
         if not url:
-            if path.read_text(encoding="utf-8") != tracking:
+            if files.read_text(path) != tracking:
                 raise TrackingError("tracking.md changed during publishing. Preview again to recover issue URLs.")
             created = json.loads(_run(
                 "gh", "api", "--hostname", "github.com", "--method", "POST",
@@ -484,63 +506,54 @@ def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, I
     lines[2] = f"- Epic: {results['epic']}"
     for milestone in milestones:
         lines[milestone.issue_line] = f"- Issue: {results[f'milestone-{milestone.id}']}"
-    if path.read_text(encoding="utf-8") != tracking:
+    if files.read_text(path) != tracking:
         raise TrackingError("tracking.md changed during publishing. Preview again to recover issue URLs.")
     rendered = "\n".join(lines) + "\n"
     if tracking == rendered:
         return results, None
-    # Write atomically. If a call failed earlier, the next preview recovers
-    # every issue that was created by its feature-qualified marker.
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", newline="\n", dir=path.parent, delete=False,
-    ) as stream:
-        temporary = Path(stream.name)
+    recovery = path.parent / f".tracking-recovery-{secrets.token_hex(16)}"
+    files.mkdir(recovery)
+    original = recovery / path.name
+    staged = recovery / "staged"
+    files.create_text(recovery / ".gitignore", "*\n")
+    files.create_text(staged, rendered, mode=stat.S_IMODE(files.stat(path).st_mode))
+    try:
+        files.move_noreplace(path, original)
         try:
-            stream.write(rendered)
-            stream.close()
-            temporary.chmod(stat.S_IMODE(path.stat().st_mode))
-            # Claim the current directory entry before comparing its contents.
-            # Install with link's exclusive-create semantics so a concurrent
-            # editor that recreates the path keeps its own version.
-            recovery = Path(tempfile.mkdtemp(prefix=".tracking-recovery-", dir=path.parent))
-            original = recovery / path.name
-            staged = recovery / "staged"
+            if files.read_text(original) != tracking:
+                raise TrackingError("tracking.md changed during publishing.")
+            files.link_noreplace(staged, path)
+        except BaseException as exc:
             try:
-                # Check that this filesystem supports exclusive hard-link
-                # creation while the original is still at its normal path.
-                (recovery / ".gitignore").write_text("*\n", encoding="utf-8")
-                os.link(temporary, staged)
-                try:
-                    path.rename(original)
-                    if original.is_symlink() or original.read_text(encoding="utf-8") != tracking:
-                        raise TrackingError("tracking.md changed during publishing.")
-                    os.link(staged, path)
-                except BaseException as exc:
-                    if not original.exists() and not original.is_symlink():
-                        raise
-                    try:
-                        os.link(original, path, follow_symlinks=False)
-                    except FileExistsError:
-                        # Keep both the editor's new entry and the displaced
-                        # inode. Never overwrite either during recovery.
-                        raise TrackingError(
-                            f"tracking.md changed during publishing. Prior file preserved at {original}."
-                        ) from exc
-                    original.unlink()
-                    raise
-                # An editor may still hold the old inode open after publication.
-            finally:
-                if path.exists() or path.is_symlink():
-                    staged.unlink(missing_ok=True)
-                if not original.exists() and not original.is_symlink():
-                    (recovery / ".gitignore").unlink(missing_ok=True)
-                    recovery.rmdir()
-        finally:
-            temporary.unlink(missing_ok=True)
+                files.link_noreplace(original, path)
+            except FileExistsError:
+                raise TrackingError(
+                    f"tracking.md changed during publishing. Prior file preserved at {original}."
+                ) from exc
+            files.delete(original)
+            raise
+    finally:
+        try:
+            files.stat(path)
+        except FileNotFoundError:
+            pass
+        else:
+            try:
+                files.delete(staged)
+            except FileNotFoundError:
+                pass
     return results, original
 
 
-def _execute(root: Path, feature: Path, apply: str | None) -> dict:
+def _execute(root: Path, feature: Path, apply: str | None, files=None) -> dict:
+    from specify_cli._file_policy import project_files
+
+    if files is None:
+        with project_files(root) as owner:
+            return _execute(root, feature, apply, owner)
+    relative_feature = feature.relative_to(root)
+    if not files.directory_exists(relative_feature):
+        raise TrackingError("The feature directory is unavailable.")
     match = REMOTE.fullmatch(_run("git", "config", "--get", "remote.origin.url", root=root).strip())
     if not match:
         raise TrackingError("origin must point to a repository on github.com.")
@@ -548,15 +561,23 @@ def _execute(root: Path, feature: Path, apply: str | None) -> dict:
     repo_root = _repository_root(root)
     feature_path = feature.relative_to(repo_root).as_posix()
     path = feature / "tracking.md"
-    _restore_interrupted_map(path)
+    if path.is_symlink():
+        raise TrackingError("Create a regular tracking.md file for the active feature first.")
+    # Validate the original spelling against the project policy before any recovery I/O.
+    for name in (*DOCS, "tracking.md"):
+        try:
+            files.stat(relative_feature / name)
+        except FileNotFoundError:
+            pass
+    _restore_interrupted_map(path, files)
     if path.is_symlink() or not path.is_file():
         raise TrackingError("Create a regular tracking.md file for the active feature first.")
-    tracking = path.read_text(encoding="utf-8")
+    tracking = files.read_text(relative_feature / "tracking.md")
     _, milestones = _read_map(tracking)
     for file in DOCS:
         if not (feature / file).is_file():
             raise TrackingError(f"The active feature is missing {file}.")
-    docs = {file: (feature / file).read_text(encoding="utf-8") for file in DOCS}
+    docs = {file: files.read_text(relative_feature / file) for file in DOCS}
     commit = _run("git", "rev-parse", "--verify", "HEAD", root=repo_root).strip()
     branch = _run("git", "symbolic-ref", "--short", "HEAD", root=repo_root).strip()
     for name in (*DOCS, "tracking.md"):
@@ -601,7 +622,7 @@ def _execute(root: Path, feature: Path, apply: str | None) -> dict:
         return {**preview, "confirmation": confirmation}
     if apply != confirmation:
         raise TrackingError("The issue plan changed. Preview it again before publishing.")
-    issues, previous = _publish(root, repo, path, tracking, plan)
+    issues, previous = _publish(root, repo, path, tracking, plan, files)
     return {"repository": repo, "issues": issues, "previous_tracking_map": str(previous) if previous else None}
 
 
@@ -635,9 +656,12 @@ def main() -> int:
     args = parser.parse_args()
     try:
         root = get_project_root(Path(__file__)).resolve()
-        feature = _feature(root)
-        with _publication_lock(root, feature):
-            result = _execute(root, feature, args.apply)
+        from specify_cli._file_policy import project_files
+
+        with project_files(root) as files:
+            feature = _feature(root, files)
+            with _publication_lock(root, feature):
+                result = _execute(root, feature, args.apply, files)
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

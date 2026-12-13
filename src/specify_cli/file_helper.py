@@ -491,6 +491,14 @@ class FileHelper:
             entries.append(returned_parent / name)
         return tuple(entries)
 
+    def link_noreplace(self, source: Path | str, destination: Path | str) -> None:
+        """Create a hard link within the policy boundary without replacing a destination."""
+        source_path = self._path(source, follow_leaf=False)
+        if not stat.S_ISREG(self._entry_mode(source_path)):
+            raise UnsupportedPathError(f"Expected a regular file: {source_path}")
+        destination_path = self._path(destination, allow_missing=True, follow_leaf=False)
+        os.link(source_path, destination_path, follow_symlinks=False)
+
     def move_noreplace(self, source: Path | str, destination: Path | str) -> None:
         """Atomically move a staged file or directory without clobbering a destination."""
         source_path = self._path(source, follow_leaf=False)
