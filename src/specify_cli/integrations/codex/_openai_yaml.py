@@ -40,32 +40,71 @@ class Yaml12Loader(yaml.SafeLoader):
     def __init__(self, stream: Any) -> None:
         super().__init__(stream)
         self._own_keys_checked: set[yaml.Node] = set()
+        self._prepared: set[yaml.Node] = set()
         self._merged_sizes: dict[yaml.Node, int] = {}
         self._merged_total = 0
 
+    def construct_document(self, node: yaml.Node) -> Any:
+        if isinstance(node, yaml.MappingNode):
+            self._keep_text_spelling(node)
+        return super().construct_document(node)
+
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        if isinstance(node, yaml.MappingNode):
+            self._prepare_mapping(node)
+        return super().construct_mapping(node, deep=deep)
+
+    def _prepare_mapping(self, node: yaml.MappingNode) -> None:
+        """Check ``node``'s keys and flatten its merges, once per node."""
         # A dict keeps one of two keys Python treats as equal, such as ``true``
         # and ``1``, or a key given twice; rewriting would drop the other.
         # serde_yaml rejects a repeated key too. A key an explicit ``!!merge``
         # brings in may be overridden by the same key, so the mapping's own
         # keys must be distinct, and once merged keys are added, keys that
         # are equal must also have the same type.
-        if isinstance(node, yaml.MappingNode):
-            self._check_own_keys(node)
-            if any(key.tag == _MERGE_TAG for key, _ in node.value):
-                self._merged_total += self._merged_size(node)
-            if self._merged_total > _MAX_MERGED_KEYS:
-                raise yaml.constructor.ConstructorError(
-                    None, None,
-                    f"found merges that expand to more than {_MAX_MERGED_KEYS} keys",
-                    node.start_mark,
-                )
-            self.flatten_mapping(node)  # merged keys first, then the mapping's own
-            self._check_keys(
-                [key for key, _ in node.value],
-                lambda previous, key_node: previous.tag != key_node.tag,
+        if node in self._prepared:
+            return
+        self._prepared.add(node)
+        self._check_own_keys(node)
+        if any(key.tag == _MERGE_TAG for key, _ in node.value):
+            self._merged_total += self._merged_size(node)
+        if self._merged_total > _MAX_MERGED_KEYS:
+            raise yaml.constructor.ConstructorError(
+                None, None,
+                f"found merges that expand to more than {_MAX_MERGED_KEYS} keys",
+                node.start_mark,
             )
-        return super().construct_mapping(node, deep=deep)
+        self.flatten_mapping(node)  # merged keys first, then the mapping's own
+        self._check_keys(
+            [key for key, _ in node.value],
+            lambda previous, key_node: previous.tag != key_node.tag,
+        )
+
+    def _keep_text_spelling(self, root: yaml.MappingNode) -> None:
+        """Load Codex's text fields that resolve to booleans as their source text.
+
+        serde_yaml reads a text field as the scalar's text, so Codex sees
+        ``default_prompt: TRUE`` as ``TRUE``; constructed as ``True``, it would
+        be written back as ``true``. Numbers keep their text through ``Int``
+        and ``Float``. Each such value is replaced in its own mapping by a
+        string node, so an alias of it elsewhere, such as a boolean policy
+        field, still loads as a boolean.
+        """
+        self._prepare_mapping(root)
+        interface = _mapping_value(root, "interface")
+        if isinstance(interface, yaml.MappingNode):
+            self._prepare_mapping(interface)
+            _bools_as_text(interface, _INTERFACE_TEXT)
+        dependencies = _mapping_value(root, "dependencies")
+        if not isinstance(dependencies, yaml.MappingNode):
+            return
+        self._prepare_mapping(dependencies)
+        tools = _mapping_value(dependencies, "tools")
+        if isinstance(tools, yaml.SequenceNode):
+            for tool in tools.value:
+                if isinstance(tool, yaml.MappingNode):
+                    self._prepare_mapping(tool)
+                    _bools_as_text(tool, _TOOL_TEXT)
 
     def flatten_mapping(self, node: yaml.MappingNode) -> None:
         """Put the keys ``node`` merges in ahead of its own, as the merge spec orders them.
@@ -186,6 +225,30 @@ class Yaml12Loader(yaml.SafeLoader):
             if previous is not None and collide(previous, key_node):
                 raise _collision(key_node)
             seen.setdefault(key, key_node)
+
+
+_STR_TAG = "tag:yaml.org,2002:str"
+_BOOL_TAG = "tag:yaml.org,2002:bool"
+
+
+def _mapping_value(node: yaml.MappingNode, key: str) -> yaml.Node | None:
+    """The value of text key ``key`` in a flattened mapping; a later pair wins, as on construction."""
+    for key_node, value_node in reversed(node.value):
+        if key_node.tag == _STR_TAG and key_node.value == key:
+            return value_node
+    return None
+
+
+def _bools_as_text(node: yaml.MappingNode, fields: tuple[str, ...]) -> None:
+    for index, (key_node, value_node) in enumerate(node.value):
+        if (
+            key_node.tag == _STR_TAG and key_node.value in fields
+            and isinstance(value_node, yaml.ScalarNode) and value_node.tag == _BOOL_TAG
+        ):
+            node.value[index] = (key_node, yaml.ScalarNode(
+                _STR_TAG, value_node.value, value_node.start_mark, value_node.end_mark,
+                style=value_node.style,
+            ))
 
 
 def _collision(key_node: yaml.Node) -> yaml.constructor.ConstructorError:

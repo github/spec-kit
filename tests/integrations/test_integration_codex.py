@@ -1001,6 +1001,52 @@ class TestCodexNoModelInvocationOwnership:
         get_integration("codex").teardown(tmp_path, manifest)
         assert path.read_bytes() == content
 
+    @pytest.mark.parametrize("word", ["True", "TRUE", "false", "FALSE"])
+    def test_round_trip_keeps_the_text_of_booleans_in_text_fields(self, tmp_path, word):
+        content = (
+            f"interface:\n  default_prompt: {word}\n"
+            f"dependencies:\n  tools:\n  - type: mcp\n    command: {word}\n"
+            f"custom: {word}\n"
+        ).encode("utf-8")
+        path = self._seed(tmp_path, content)
+        manifest = self._setup(tmp_path)
+        data = self._yaml(path)
+        # serde_yaml reads a text field as the scalar's own text.
+        assert data["interface"]["default_prompt"] == word
+        assert data["dependencies"]["tools"][0]["command"] == word
+        assert data["custom"] is (word.lower() == "true")
+
+        path.write_bytes(content + b"policy:\n  allow_implicit_invocation: false\n")
+        get_integration("codex").teardown(tmp_path, manifest)
+        data = self._yaml(path)
+        assert data["interface"]["default_prompt"] == word
+        assert data["dependencies"]["tools"][0]["command"] == word
+        assert "policy" not in data
+
+    def test_boolean_text_field_aliased_by_the_policy_keeps_both_meanings(self, tmp_path):
+        import yaml
+        from specify_cli.integrations.codex._openai_yaml import Yaml12Loader
+
+        content = b"interface:\n  default_prompt: &f FALSE\npolicy:\n  allow_implicit_invocation: *f\n"
+        loaded = yaml.load(content.decode("utf-8"), Loader=Yaml12Loader)
+        assert loaded["interface"]["default_prompt"] == "FALSE"
+        assert loaded["policy"]["allow_implicit_invocation"] is False
+        path = self._seed(tmp_path, content)
+        manifest = self._setup(tmp_path)
+        assert self.PLAN_REL not in manifest.files  # the user's own policy is left alone
+        assert path.read_bytes() == content
+
+    def test_boolean_merged_into_a_text_field_is_kept_as_text(self, tmp_path):
+        content = (
+            b"base: &b\n  default_prompt: TRUE\n"
+            b"interface:\n  !!merge <<: *b\n  display_name: Plan\n"
+        )
+        path = self._seed(tmp_path, content)
+        self._setup(tmp_path)
+        data = self._yaml(path)
+        assert data["interface"]["default_prompt"] == "TRUE"
+        assert data["base"]["default_prompt"] is True  # not a Codex text field
+
     def test_int_and_string_keys_with_the_same_text_are_both_kept(self, tmp_path):
         content = b"custom:\n  1: a\n  '1': b\n"
         path = self._seed(tmp_path, content)
