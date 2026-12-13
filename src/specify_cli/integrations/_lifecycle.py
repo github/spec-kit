@@ -251,6 +251,8 @@ class _FileJournal:
         self.snapshotted_flags: dict[Path, int | None] = {}
         # Files whose bytes rollback restored without all of their metadata.
         self.incomplete_restores: list[Path] = []
+        # Files left as the operation wrote them: rollback ran out of descriptors.
+        self.unopened_restores: list[Path] = []
         # Attributes a pinned snapshot captured, charged to the budget, for
         # ``observe`` to keep rather than read (and charge) a second time.
         self.pinned_xattrs: dict[Path, dict[str, bytes] | None] = {}
@@ -670,20 +672,23 @@ def _restore_file_in_place(
     snapshot can fail to open for want of one. Then ``release_pin`` gives up
     the file's pin, which the verified write descriptor now stands in for,
     and the open is retried once, with a duplicate of that descriptor then
-    holding the inode until the times are set; if it still fails, ``"unopened"`` is
-    returned with nothing written, and the caller keeps the file as it is.
+    holding the inode until the times are set. If it still fails, or the
+    live file itself cannot be opened for want of a descriptor,
+    ``"unopened"`` is returned with nothing written, and the caller keeps
+    the file as it is rather than unlinking it for a recreate that would
+    need descriptors too.
     """
     if is_original is None:
         return "untouched"
     try:
         files = FileHelper(path.parent)
-    except (OSError, FileHelperError):
-        return "untouched"
+    except (OSError, FileHelperError) as exc:
+        return "unopened" if _descriptors_exhausted(exc) else "untouched"
     with files, ExitStack() as held:
         try:
             entry = files.stat(path.name)
-        except (OSError, FileHelperError):
-            return "untouched"
+        except (OSError, FileHelperError) as exc:
+            return "unopened" if _descriptors_exhausted(exc) else "untouched"
         if checked is not None and _stat_state(entry) != checked:
             return "modified"
         if not is_original(entry):
@@ -693,8 +698,8 @@ def _restore_file_in_place(
             # file is known to be the snapshotted one.
             try:
                 descriptor = stack.enter_context(files.open_rewrite(path.name))
-            except (OSError, FileHelperError):
-                return "untouched"
+            except (OSError, FileHelperError) as exc:
+                return "unopened" if _descriptors_exhausted(exc) else "untouched"
             opened = os.fstat(descriptor)
             # The whole entry, not just its identity: an in-place edit between
             # the stat above and this open keeps the inode. Compared through a
@@ -726,10 +731,12 @@ def _restore_file_in_place(
                 os.ftruncate(descriptor, 0)
                 _copy_descriptor(incoming, descriptor)
             unheld = False
-            if released:
+            if released and os.name != "nt":
                 # With the pin gone, hold the inode until the times are set
                 # below, after the write descriptor closes, so a file that
-                # reuses its number cannot pass for the restored one.
+                # reuses its number cannot pass for the restored one. Windows
+                # takes no pins, and a handle open there would move the
+                # last-write time again when it closes.
                 try:
                     held.callback(os.close, os.dup(descriptor))
                 except OSError:
@@ -758,9 +765,14 @@ def _open_snapshot(stack: ExitStack, saved: Path) -> int | None:
             stack.enter_context(opening.pop_all())
             return incoming
     except OSError as exc:
-        if exc.errno in (errno.EMFILE, errno.ENFILE):
+        if _descriptors_exhausted(exc):
             return None
         raise
+
+
+def _descriptors_exhausted(exc: BaseException) -> bool:
+    """Whether ``exc`` reports the process or system out of file descriptors."""
+    return isinstance(exc, OSError) and exc.errno in (errno.EMFILE, errno.ENFILE)
 
 
 def _restore_times(files: FileHelper, name: str, restored: os.stat_result, original: os.stat_result) -> bool:
@@ -982,8 +994,11 @@ def _restore_snapshots(root: Path, journal: _FileJournal) -> list[Path]:
             if restored == "modified":
                 conflicts.append(path)
                 continue
+            if restored == "unopened":
+                journal.unopened_restores.append(path)
+                continue
             if (
-                restored in ("incomplete", "unopened")
+                restored == "incomplete"
                 or _still_has_identity(path, journal.unverified_files.get(path))
                 or (restored == "untouched" and _still_has_identity(path, journal.snapshotted_files.get(path)))
             ):
@@ -1180,12 +1195,19 @@ def _journalled(
                 directory_token = None
                 conflicts = _restore_snapshots(root, journal)
                 incomplete = journal.incomplete_restores
-                outcome["retained"] = bool(conflicts or incomplete)
+                unopened = journal.unopened_restores
+                outcome["retained"] = bool(conflicts or incomplete or unopened)
                 if conflicts:
                     console.print(
                         "[yellow]Warning:[/yellow] Preserved concurrent edits or incomplete writes to "
                         f"{escape(str(conflicts))}. Recovery snapshots retained at {escape(str(backup))}"
                         f"{escape(_snapshot_index(journal, conflicts))}"
+                    )
+                if unopened:
+                    console.print(
+                        f"[yellow]Warning:[/yellow] Ran out of file descriptors; left {escape(str(unopened))} "
+                        "as the failed operation wrote them. Copy them back from the recovery snapshots "
+                        f"retained at {escape(str(backup))}{escape(_snapshot_index(journal, unopened))}"
                     )
                 if incomplete:
                     console.print(

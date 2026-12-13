@@ -1859,8 +1859,12 @@ def test_builtin_journal_survives_running_out_of_descriptors_while_restoring(tmp
         if name == targets[0].name:
             # With the pin given up and the write descriptor closed, some
             # descriptor must still hold the restored inode.
+            import resource
+
+            soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+            limit = 65536 if soft == resource.RLIM_INFINITY else min(soft, 65536)
             held = False
-            for descriptor in range(3, 1024):
+            for descriptor in range(3, limit):
                 try:
                     held = held or os.path.samestat(os.fstat(descriptor), restored)
                 except OSError:
@@ -1885,10 +1889,47 @@ def test_builtin_journal_survives_running_out_of_descriptors_while_restoring(tmp
     output = " ".join(capsys.readouterr().out.split())
     if persistent:
         assert targets[0].read_text(encoding="utf-8") == "generated\n"
-        assert _INCOMPLETE_WARNING in output and "writes/0 is" in output
+        assert "Ran out of file descriptors" in output and "writes/0 is" in output
+        assert _INCOMPLETE_WARNING not in output
         assert len(backups) == 1 and (backups[0] / "writes" / "0").read_text(encoding="utf-8") == "original\n"
         shutil.rmtree(backups[0])
     else:
         assert targets[0].read_text(encoding="utf-8") == "original\n"
         assert _INCOMPLETE_WARNING not in output
         assert held_at_times == [True]
+
+
+def test_builtin_journal_keeps_a_file_it_cannot_open_for_want_of_a_descriptor(tmp_path, monkeypatch, capsys):
+    """A live file that cannot be opened for want of a descriptor is kept, not unlinked and recreated."""
+    import errno
+
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.integrations import _lifecycle
+    from specify_cli.integrations._file_changes import write_text
+
+    backups = _record_rollback_backups(monkeypatch)
+    project = tmp_path / "plain"
+    target = project / ".specify" / "templates" / "plan.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("original\n", encoding="utf-8")
+    identity = (target.stat().st_dev, target.stat().st_ino)
+    real_open_rewrite = FileHelper.open_rewrite
+
+    def open_rewrite(self, path):
+        if str(path) == target.name:
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real_open_rewrite(self, path)
+
+    with pytest.raises(OSError, match="disk full"):
+        with _lifecycle.builtin_journal(project, "claude", {}):
+            write_text(target, "generated\n")
+            monkeypatch.setattr(FileHelper, "open_rewrite", open_rewrite)
+            raise OSError("disk full")
+
+    assert target.read_text(encoding="utf-8") == "generated\n"
+    if os.name != "nt":
+        assert (target.stat().st_dev, target.stat().st_ino) == identity
+    output = " ".join(capsys.readouterr().out.split())
+    assert "Ran out of file descriptors" in output and "writes/0 is" in output
+    assert len(backups) == 1 and (backups[0] / "writes" / "0").read_text(encoding="utf-8") == "original\n"
+    shutil.rmtree(backups[0])
