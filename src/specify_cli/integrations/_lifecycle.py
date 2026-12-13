@@ -669,7 +669,8 @@ def _restore_file_in_place(
     Restoring needs more descriptors at once than snapshotting did, so the
     snapshot can fail to open for want of one. Then ``release_pin`` gives up
     the file's pin, which the verified write descriptor now stands in for,
-    and the open is retried once; if it still fails, ``"unopened"`` is
+    and the open is retried once, with a duplicate of that descriptor then
+    holding the inode until the times are set; if it still fails, ``"unopened"`` is
     returned with nothing written, and the caller keeps the file as it is.
     """
     if is_original is None:
@@ -678,7 +679,7 @@ def _restore_file_in_place(
         files = FileHelper(path.parent)
     except (OSError, FileHelperError):
         return "untouched"
-    with files:
+    with files, ExitStack() as held:
         try:
             entry = files.stat(path.name)
         except (OSError, FileHelperError):
@@ -711,10 +712,12 @@ def _restore_file_in_place(
             # Open the snapshot before truncating: one this process cannot read
             # (a group-readable source another user owns, say) must raise with
             # the live file, and every hard link to it, still intact.
+            released = False
             with ExitStack() as snapshot:
                 incoming = _open_snapshot(snapshot, saved)
                 if incoming is None and release_pin is not None:
                     release_pin()
+                    released = True
                     incoming = _open_snapshot(snapshot, saved)
                 if incoming is None:
                     return "unopened"
@@ -722,6 +725,15 @@ def _restore_file_in_place(
                 original = os.fstat(incoming)
                 os.ftruncate(descriptor, 0)
                 _copy_descriptor(incoming, descriptor)
+            unheld = False
+            if released:
+                # With the pin gone, hold the inode until the times are set
+                # below, after the write descriptor closes, so a file that
+                # reuses its number cannot pass for the restored one.
+                try:
+                    held.callback(os.close, os.dup(descriptor))
+                except OSError:
+                    unheld = True
             complete = _restore_metadata(descriptor, files, path.name, original, attributes)
             if file_flags is not None:
                 current = getattr(os.fstat(descriptor), "st_flags", file_flags)
@@ -732,7 +744,7 @@ def _restore_file_in_place(
         # The check after setting the times also catches a path unlinked or
         # replaced during the copy, which no longer names the restored file;
         # whatever is there is left alone and reported.
-        if not _restore_times(files, path.name, opened, original):
+        if unheld or not _restore_times(files, path.name, opened, original):
             complete = False
         return "restored" if complete else "incomplete"
 

@@ -1852,6 +1852,22 @@ def test_builtin_journal_survives_running_out_of_descriptors_while_restoring(tmp
         real_init(self, *args, **kwargs)
         journals.append(self)
 
+    real_restore_times = _lifecycle._restore_times
+    held_at_times = []
+
+    def restore_times(files, name, restored, original):
+        if name == targets[0].name:
+            # With the pin given up and the write descriptor closed, some
+            # descriptor must still hold the restored inode.
+            held = False
+            for descriptor in range(3, 1024):
+                try:
+                    held = held or os.path.samestat(os.fstat(descriptor), restored)
+                except OSError:
+                    continue
+            held_at_times.append(held)
+        return real_restore_times(files, name, restored, original)
+
     monkeypatch.setattr(_lifecycle._FileJournal, "__init__", record_journal)
     with pytest.raises(OSError, match="disk full"):
         with _lifecycle.builtin_journal(project, "claude", {}):
@@ -1859,6 +1875,7 @@ def test_builtin_journal_survives_running_out_of_descriptors_while_restoring(tmp
                 write_text(target, "generated\n")
             assert all(target in journals[0].pinned_files for target in targets)
             monkeypatch.setattr(FileHelper, "open_read", open_read)
+            monkeypatch.setattr(_lifecycle, "_restore_times", restore_times)
             raise OSError("disk full")
 
     # The second file's pin was spent once it was restored; the first file's
@@ -1874,3 +1891,4 @@ def test_builtin_journal_survives_running_out_of_descriptors_while_restoring(tmp
     else:
         assert targets[0].read_text(encoding="utf-8") == "original\n"
         assert _INCOMPLETE_WARNING not in output
+        assert held_at_times == [True]
