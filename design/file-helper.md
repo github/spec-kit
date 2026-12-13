@@ -271,7 +271,8 @@ descriptor-relative or change their documented concurrency limitations.
   where `faccessat2` is missing); Windows pins the parent hierarchy first. The
   root is checked against the one established on construction: on POSIX by
   path, after a no-follow `lstat` shows it is still that directory, and on
-  Windows through a non-reparse handle. A missing root raises and a root
+  Windows through a non-reparse handle whose file ID matches the retained
+  root's (that handle allows renaming). A missing root raises and a root
   replaced by a link or another directory is refused. The POSIX root check is
   not atomic, since querying `.` under a descriptor would also need search
   permission: a root swapped for a link after the check can be answered for its

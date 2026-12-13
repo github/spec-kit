@@ -91,7 +91,6 @@ def test_access_grants_an_accessible_entry(tmp_path):
         assert files.access(tmp_path, os.W_OK)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the retained root handle withholds delete sharing")
 def test_access_refuses_a_root_replaced_by_another_directory(tmp_path):
     root = tmp_path / "root"
     root.mkdir()
@@ -100,6 +99,27 @@ def test_access_refuses_a_root_replaced_by_another_directory(tmp_path):
         root.mkdir()
         with pytest.raises(FileHelperError):
             files.access(".", os.R_OK)
+
+
+@pytest.mark.parametrize("retained", [True, False])
+def test_windows_root_check_refuses_another_identity(tmp_path, monkeypatch, retained):
+    # Simulates the identity queries, so this runs everywhere; the test above
+    # renames a real root on Windows.
+    with FileHelper(tmp_path) as files:
+        identity = _file_handles._WindowsFileIdentity("file_id_128", 1, b"root")
+        object.__setattr__(files, "_windows_root_handle", 1 if retained else None)
+        object.__setattr__(files, "_windows_root_id", identity if retained else None)
+        monkeypatch.setattr(
+            file_helper, "_windows_file_id",
+            lambda handle, kind=None: identity._replace(file_id=b"root" if handle == 1 else b"new"),
+        )
+        root_stat = os.stat(tmp_path)
+        monkeypatch.setattr(file_helper, "_windows_stat", lambda handle: (
+            root_stat if handle == 1 else os.stat(tmp_path.parent)
+        ))
+        files._require_established_windows_root(1)
+        with pytest.raises(FileHelperError, match="Established root changed"):
+            files._require_established_windows_root(2)
 
 
 @pytest.mark.skipif(
@@ -580,7 +600,9 @@ def test_windows_create_private_bytes_leaves_no_file_if_no_descriptor_is_made(
     assert (tmp_path / REL).read_bytes() == b"content"
 
 
-def _simulate_windows_create(monkeypatch, calls, *, marked=True, volume_flags=0x8):
+def _simulate_windows_create(
+    monkeypatch, calls, *, marked=True, volume_flags=0x8, volume_query=True
+):
     """Fake the Windows calls ``_windows_create_private_fd`` makes, so it runs everywhere."""
     import ctypes
 
@@ -594,6 +616,8 @@ def _simulate_windows_create(monkeypatch, calls, *, marked=True, volume_flags=0x
             return 1234
 
         def GetVolumeInformationByHandleW(self, handle, *args):
+            if not volume_query:
+                return 0
             args[4]._obj.value = volume_flags  # lpFileSystemFlags
             return 1
 
@@ -661,6 +685,20 @@ def test_windows_private_fd_refuses_a_volume_without_persistent_acls(tmp_path, m
     # Refused before a descriptor exists; the empty file is removed through its handle.
     assert [call[0] for call in calls] == [
         "CreateFileW", "SetFileInformationByHandle", "CloseHandle",
+    ]
+
+
+def test_windows_private_fd_refuses_when_the_volume_check_fails(tmp_path, monkeypatch):
+    calls = []
+    _simulate_windows_create(monkeypatch, calls, volume_query=False)
+    with pytest.raises(OSError, match="denied") as raised:
+        _file_handles._windows_create_private_fd(tmp_path / "file")
+    notes = getattr(raised.value, "__notes__", [])
+    assert any("Could not check that the volume" in note for note in notes)
+    # Refused before a descriptor exists; the empty file is removed through its handle.
+    assert calls[1:] == [
+        ("SetFileInformationByHandle", 1234, 4, b"\x01"),
+        ("CloseHandle", 1234),
     ]
 
 
