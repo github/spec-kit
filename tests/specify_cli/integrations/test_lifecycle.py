@@ -1811,3 +1811,66 @@ def test_write_descriptor_rejects_a_write_that_makes_no_progress(monkeypatch):
         _lifecycle._write_descriptor(1, b"content")
     assert raised.value.errno == errno.EIO
     assert calls == [7]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows takes no pins")
+@pytest.mark.parametrize("persistent", [False, True], ids=["retried", "exhausted"])
+def test_builtin_journal_survives_running_out_of_descriptors_while_restoring(tmp_path, monkeypatch, capsys, persistent):
+    """A snapshot that cannot be opened for want of a descriptor never aborts the rollback.
+
+    Pins of files already restored are given up first, then the file's own
+    pin, and the open is retried; if descriptors are still exhausted, the file
+    is kept as it is, reported, and its snapshot retained.
+    """
+    import errno
+
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.integrations import _lifecycle
+    from specify_cli.integrations._file_changes import write_text
+
+    backups = _record_rollback_backups(monkeypatch)
+    project = tmp_path / "plain"
+    targets = [project / ".specify" / "templates" / f"{name}.md" for name in ("plan", "spec")]
+    targets[0].parent.mkdir(parents=True)
+    for target in targets:
+        target.write_text("original\n", encoding="utf-8")
+    real_open_read = FileHelper.open_read
+    pins_held = []
+
+    def open_read(self, path):
+        # The first file's snapshot, which rollback restores last.
+        if Path(self.root).name == "writes" and str(path) == "0":
+            pins_held.append([target in journals[0].pinned_files for target in targets])
+            if persistent or len(pins_held) == 1:
+                raise OSError(errno.EMFILE, "Too many open files")
+        return real_open_read(self, path)
+
+    journals = []
+    real_init = _lifecycle._FileJournal.__init__
+
+    def record_journal(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        journals.append(self)
+
+    monkeypatch.setattr(_lifecycle._FileJournal, "__init__", record_journal)
+    with pytest.raises(OSError, match="disk full"):
+        with _lifecycle.builtin_journal(project, "claude", {}):
+            for target in targets:
+                write_text(target, "generated\n")
+            assert all(target in journals[0].pinned_files for target in targets)
+            monkeypatch.setattr(FileHelper, "open_read", open_read)
+            raise OSError("disk full")
+
+    # The second file's pin was spent once it was restored; the first file's
+    # own pin was given up only for the retry.
+    assert pins_held == [[True, False], [False, False]]
+    assert targets[1].read_text(encoding="utf-8") == "original\n"
+    output = " ".join(capsys.readouterr().out.split())
+    if persistent:
+        assert targets[0].read_text(encoding="utf-8") == "generated\n"
+        assert _INCOMPLETE_WARNING in output and "writes/0 is" in output
+        assert len(backups) == 1 and (backups[0] / "writes" / "0").read_text(encoding="utf-8") == "original\n"
+        shutil.rmtree(backups[0])
+    else:
+        assert targets[0].read_text(encoding="utf-8") == "original\n"
+        assert _INCOMPLETE_WARNING not in output

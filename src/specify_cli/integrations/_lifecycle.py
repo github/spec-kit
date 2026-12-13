@@ -642,7 +642,7 @@ def _prune_new_parents(root: Path, journal: _FileJournal, path: Path) -> None:
 def _restore_file_in_place(
     path: Path, saved: Path, is_original: Callable[[os.stat_result], bool] | None,
     attributes: dict[str, bytes] | None, file_flags: int | None = None,
-    checked: tuple[int, ...] | None = None,
+    checked: tuple[int, ...] | None = None, release_pin: Callable[[], None] | None = None,
 ) -> str:
     """Write a snapshot back into the file it was taken from.
 
@@ -665,6 +665,12 @@ def _restore_file_in_place(
     it. ``file_flags`` are the file's BSD flags when
     snapshotted; Python has no descriptor form of ``chflags()``, so changed
     flags are reported, not set back. A failed byte write raises.
+
+    Restoring needs more descriptors at once than snapshotting did, so the
+    snapshot can fail to open for want of one. Then ``release_pin`` gives up
+    the file's pin, which the verified write descriptor now stands in for,
+    and the open is retried once; if it still fails, ``"unopened"`` is
+    returned with nothing written, and the caller keeps the file as it is.
     """
     if is_original is None:
         return "untouched"
@@ -705,7 +711,13 @@ def _restore_file_in_place(
             # Open the snapshot before truncating: one this process cannot read
             # (a group-readable source another user owns, say) must raise with
             # the live file, and every hard link to it, still intact.
-            with FileHelper(saved.parent) as backup, backup.open_read(saved.name) as incoming:
+            with ExitStack() as snapshot:
+                incoming = _open_snapshot(snapshot, saved)
+                if incoming is None and release_pin is not None:
+                    release_pin()
+                    incoming = _open_snapshot(snapshot, saved)
+                if incoming is None:
+                    return "unopened"
                 # Before reading the snapshot, which can move its access time.
                 original = os.fstat(incoming)
                 os.ftruncate(descriptor, 0)
@@ -723,6 +735,20 @@ def _restore_file_in_place(
         if not _restore_times(files, path.name, opened, original):
             complete = False
         return "restored" if complete else "incomplete"
+
+
+def _open_snapshot(stack: ExitStack, saved: Path) -> int | None:
+    """Open ``saved`` for reading on ``stack``, or None when no descriptor is free."""
+    try:
+        with ExitStack() as opening:
+            backup = opening.enter_context(FileHelper(saved.parent))
+            incoming = opening.enter_context(backup.open_read(saved.name))
+            stack.enter_context(opening.pop_all())
+            return incoming
+    except OSError as exc:
+        if exc.errno in (errno.EMFILE, errno.ENFILE):
+            return None
+        raise
 
 
 def _restore_times(files: FileHelper, name: str, restored: os.stat_result, original: os.stat_result) -> bool:
@@ -896,7 +922,13 @@ def _snapshot_index(journal: _FileJournal, paths: list[Path]) -> str:
 
 def _restore_snapshots(root: Path, journal: _FileJournal) -> list[Path]:
     conflicts = []
+    handled = None
     for path, (saved, written_identity) in reversed(tuple(journal.changes.items())):
+        if handled is not None:
+            # Each path is restored once, so its pin is spent: free the
+            # descriptor for the restores still to come.
+            journal._unpin(handled)
+        handled = path
         journal.safe_path(path)
         # The entry the content check below sees. Everything rollback does to
         # the path afterwards first confirms it still holds this entry, so a
@@ -933,13 +965,13 @@ def _restore_snapshots(root: Path, journal: _FileJournal) -> list[Path]:
             is_original = partial(journal.is_original, path) if path in journal.snapshotted_files else None
             restored = _restore_file_in_place(
                 path, saved, is_original, journal.snapshotted_xattrs.get(path),
-                journal.snapshotted_flags.get(path), checked,
+                journal.snapshotted_flags.get(path), checked, partial(journal._unpin, path),
             )
             if restored == "modified":
                 conflicts.append(path)
                 continue
             if (
-                restored == "incomplete"
+                restored in ("incomplete", "unopened")
                 or _still_has_identity(path, journal.unverified_files.get(path))
                 or (restored == "untouched" and _still_has_identity(path, journal.snapshotted_files.get(path)))
             ):
