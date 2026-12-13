@@ -177,8 +177,11 @@ def _publish_new(helper: FileHelper, rel: str, content: bytes) -> tuple[int, int
     The bytes are written in a private staging directory beside ``rel`` and
     moved into place without replacing anything, so a failed write leaves
     nothing at ``rel`` for a retry or the lifecycle journal to mistake for a
-    user file. Every step goes through the helper, so a directory swapped
-    for a symlink since planning cannot redirect it. Returns the identity of
+    user file. Every step goes through the helper, which revalidates the
+    path, so a directory swapped for a symlink before a step is refused. The
+    final move is by pathname without anchored parents, so a parent replaced
+    concurrently with it is not detected (see "Safety limits and migration"
+    in ``design/file-helper.md``). Returns the identity of
     the published file, or ``None`` if the entry at ``rel`` is not provably
     the one moved there; rollback deletes only a file whose identity matches.
     """
