@@ -987,3 +987,72 @@ def test_windows_private_directory_pins_while_a_handle_on_the_created_object_is_
         _file_handles._windows_api().CloseHandle(handle)
     _file_handles._windows_remove_directory_if_same(path, identity)
     assert not path.exists()
+
+
+@pytest.mark.parametrize("removed", [True, False])
+def test_windows_pinned_remove_keeps_the_directory_open_until_the_check(
+    tmp_path, monkeypatch, removed
+):
+    # Closing the pin before the identity-checked reopen would free the file ID
+    # for reuse by a replacement, so a handle reopened from the pin must stay
+    # open across the handoff, and be closed only after the removal.
+    events = []
+    identity = object()
+    path = tmp_path / "private"
+
+    def reopen(handle, *, access, sharing):
+        assert handle == "pin"
+        assert access == 0x80  # FILE_READ_ATTRIBUTES only, no DELETE.
+        assert sharing & 0x4  # FILE_SHARE_DELETE: the removal is not blocked.
+        events.append("open keeper")
+        return "keeper"
+
+    def remove_if_same(target, expected):
+        assert (target, expected) == (path, identity)
+        events.append("remove")
+        if not removed:
+            raise FileHelperError(f"Left {target}: another directory has taken its name")
+
+    monkeypatch.setattr(file_helper, "_windows_reopen", reopen)
+    monkeypatch.setattr(file_helper, "_close_windows_handle", lambda handle: events.append(f"close {handle}"))
+    monkeypatch.setattr(file_helper, "_windows_remove_directory_if_same", remove_if_same)
+    pin = file_helper.PinnedDirectory(path, _handle="pin", _identity=identity)
+    if removed:
+        pin.remove()
+    else:
+        with pytest.raises(FileHelperError, match="taken its name"):
+            pin.remove()
+    assert events == ["open keeper", "close pin", "remove", "close keeper"]
+    assert pin._handle is None
+
+
+def test_windows_pinned_remove_refuses_once_released(tmp_path, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("a released pin must not reopen or remove anything")
+
+    monkeypatch.setattr(file_helper, "_windows_reopen", unexpected)
+    monkeypatch.setattr(file_helper, "_windows_remove_directory_if_same", unexpected)
+    pin = file_helper.PinnedDirectory(tmp_path / "private", _handle=None, _identity=object())
+    with pytest.raises(FileHelperError, match="no longer pinned"):
+        pin.remove()
+
+
+def test_windows_creation_directory_pins_parents_without_listing_access(tmp_path, monkeypatch):
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    opened = []
+
+    @contextmanager
+    def handle(path, *, directory, pin=True, parent=None, traverse=False):
+        # A parent that allows creation and traversal but denies listing.
+        if not traverse:
+            raise PermissionError(13, "listing denied", str(path))
+        opened.append(path)
+        yield 1
+
+    with FileHelper(tmp_path) as files:
+        root = files._canonical_root
+        monkeypatch.setattr(file_helper, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+        monkeypatch.setattr(file_helper, "_windows_handle", handle)
+        with files._creation_directory(root / "a" / "b") as directory:
+            assert directory == root / "a" / "b"
+    assert opened == [root, root / "a", root / "a" / "b"]

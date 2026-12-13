@@ -23,7 +23,7 @@ from specify_cli._file_handles import (
     _windows_create_private_fd, _windows_remove_directory_if_same,
     _windows_delete, _windows_directory_names, _windows_entry, _windows_file_id,
     _windows_handle, _windows_mode, _windows_overwrite_fd, _windows_readlink,
-    _windows_stat, rename_noreplace, windows_read_fd,
+    _windows_reopen, _windows_stat, rename_noreplace, windows_read_fd,
 )
 
 
@@ -116,12 +116,24 @@ class PinnedDirectory:
         """Remove the directory, which must be empty by now, then release it.
 
         On Windows the pin is released first and the directory is removed only
-        if what its name opens is still the directory pinned.
+        if what its name opens is still the directory pinned. A handle reopened
+        from the pin, with read-attributes access only and full sharing, stays
+        open across that handoff, so the directory's file ID cannot be freed
+        and reused by a replacement before the check. Once released, the pin no
+        longer says which directory is ours, so this refuses.
         """
         try:
             if self._identity is not None:
-                self.release()
-                _windows_remove_directory_if_same(self.path, self._identity)
+                if self._handle is None:
+                    raise FileHelperError(
+                        f"Released private directory is no longer pinned: {self.path}"
+                    )
+                keeper = _windows_reopen(self._handle, access=0x80, sharing=0x7)
+                try:
+                    self.release()
+                    _windows_remove_directory_if_same(self.path, self._identity)
+                finally:
+                    _close_windows_handle(keeper)
             elif self._is_created_directory():
                 os.rmdir(self.path)
         finally:
@@ -1014,10 +1026,12 @@ class FileHelper:
             parts = directory.relative_to(self._canonical_root).parts
             with ExitStack() as stack:
                 current = self._canonical_root
-                stack.enter_context(_windows_handle(current, directory=True))
+                # Traverse rather than list access: creating an entry needs no
+                # listing, and FILE_TRAVERSE still takes part in sharing checks.
+                stack.enter_context(_windows_handle(current, directory=True, traverse=True))
                 for part in parts:
                     current = current / part
-                    stack.enter_context(_windows_handle(current, directory=True))
+                    stack.enter_context(_windows_handle(current, directory=True, traverse=True))
                 yield current
             return
 
