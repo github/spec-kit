@@ -912,10 +912,13 @@ class CodexIntegration(SkillsIntegration):
         outside a lifecycle transaction, so nothing journals it.
 
         The caller's forced teardown deletes every tracked ``whole`` file, so
-        ``manifest`` is updated for each created policy left in place: one
-        edited since (the same device and inode) is tracked as ``partial``, so
-        the teardown removes only the policy and keeps the edits, and another
-        file put in its place is untracked. A deleted policy is untracked too.
+        ``manifest`` is updated for each policy left in place: a rewrite that
+        could not be undone, a created file edited since (the same device and
+        inode) or one whose identity was never proven is tracked as
+        ``partial``, so the teardown removes only the policy and keeps the
+        rest, and another file put in its place is untracked. A deleted policy
+        is untracked too. A file deleted and recreated under a reused inode is
+        taken for an edit.
         """
         for rel, original, new, new_dir, identity in reversed(written):
             try:
@@ -923,6 +926,7 @@ class CodexIntegration(SkillsIntegration):
                     try:
                         _replace_file(root, rel, original, expected=new)
                     except (OSError, ValueError) as exc:
+                        manifest.set_ownership(rel, "partial")  # possibly edited since
                         logger.warning(
                             "Could not undo the policy written to %s: %s; restore "
                             "its earlier policy.allow_implicit_invocation setting by hand",
@@ -943,8 +947,10 @@ class CodexIntegration(SkillsIntegration):
                             logger.warning(
                                 "Leaving %s in place: it is not the file setup created", rel,
                             )
-                            # Writing in place changes only the change time.
-                            if identity is not None and now is not None and now[:2] == identity[:2]:
+                            # Writing in place changes only the change time, and
+                            # a file whose identity was never proven may be
+                            # setup's: keep removing the policy from either.
+                            if identity is None or (now is not None and now[:2] == identity[:2]):
                                 manifest.set_ownership(rel, "partial")
                             else:
                                 manifest.remove(rel)

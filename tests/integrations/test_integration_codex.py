@@ -2143,6 +2143,22 @@ class TestCodexNoModelInvocationOwnership:
         get_integration("codex").teardown(tmp_path, manifest)
         assert self._yaml(path) == {"shared": self.POLICY}
 
+    @pytest.mark.parametrize("rewritten", [True, False])
+    def test_rollback_tracks_a_policy_it_cannot_prove_or_undo_as_partial(self, tmp_path, rewritten):
+        from specify_cli.integrations.codex import CodexIntegration
+
+        path = self._seed(tmp_path, b"edited\n" if rewritten else b"new\n")
+        manifest = IntegrationManifest("codex", tmp_path)
+        manifest.record_existing(self.PLAN_REL, ownership="whole")
+        # A rewrite edited since cannot be undone; a created file whose
+        # identity was never proven may still be setup's.
+        entry = (self.PLAN_REL, b"old\n", b"new\n", False, None) if rewritten else (
+            self.PLAN_REL, None, b"new\n", False, None
+        )
+        CodexIntegration._roll_back_policies(tmp_path, [entry], manifest)
+        assert path.exists()
+        assert manifest.ownership_modes[self.PLAN_REL] == "partial"
+
     def test_rollback_keeps_a_file_that_replaced_a_partly_created_policy(
         self, tmp_path, monkeypatch
     ):
