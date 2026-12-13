@@ -105,10 +105,7 @@ This extension consumes the existing `before_taskstoissues` and `after_taskstois
 
 ## Requirements
 
-- Spec Kit **0.12.17 or newer**. Extension-local `scripts/...` path rewriting arrived in
-  0.12.6, but auto-registered skills did not resolve `__SPECKIT_COMMAND_*__` references
-  until 0.12.17. Earlier releases cannot render this command correctly in every supported
-  layout, so `specify extension add github` refuses to install below 0.12.17.
+- Spec Kit **1.5.1.dev0 or newer**, built with the milestone command and filesystem APIs. The first stable release containing these APIs is 1.5.1.
 - A Git remote pointing at GitHub.
 - The **GitHub MCP server** available to your coding agent, providing the `get_me`, `list_issues`, and `issue_write` tools.
 

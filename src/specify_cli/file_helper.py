@@ -459,6 +459,12 @@ class FileHelper:
         self._require_directory(directory)
         return True
 
+    def directory_path(self, path: Path | str) -> Path:
+        """Return a policy-validated canonical path to an existing directory."""
+        destination = self._path(path)
+        self._require_directory(destination)
+        return destination
+
     def mkdir(
         self, path: Path | str, *, parents: bool = False, exist_ok: bool = False
     ) -> None:
@@ -492,12 +498,21 @@ class FileHelper:
         return tuple(entries)
 
     def link_noreplace(self, source: Path | str, destination: Path | str) -> None:
-        """Create a hard link within the policy boundary without replacing a destination."""
+        """Link a regular file without replacing a destination, within this helper's root."""
         source_path = self._path(source, follow_leaf=False)
         if not stat.S_ISREG(self._entry_mode(source_path)):
             raise UnsupportedPathError(f"Expected a regular file: {source_path}")
         destination_path = self._path(destination, allow_missing=True, follow_leaf=False)
-        os.link(source_path, destination_path, follow_symlinks=False)
+        with ExitStack() as stack:
+            source_parent = stack.enter_context(self._creation_directory(source_path.parent))
+            destination_parent = stack.enter_context(self._creation_directory(destination_path.parent))
+            if isinstance(source_parent, Path) or isinstance(destination_parent, Path):
+                os.link(source_path, destination_path, follow_symlinks=False)
+            else:
+                os.link(
+                    source_path.name, destination_path.name,
+                    src_dir_fd=source_parent, dst_dir_fd=destination_parent, follow_symlinks=False,
+                )
 
     def move_noreplace(self, source: Path | str, destination: Path | str) -> None:
         """Atomically move a staged file or directory without clobbering a destination."""

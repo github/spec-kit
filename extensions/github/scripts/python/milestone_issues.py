@@ -13,13 +13,12 @@ import stat
 import secrets
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
 from urllib.parse import quote
 
-from resolve_tasks import get_project_root, read_feature_json_feature_directory
+from resolve_tasks import get_project_root
 
 VERSION = "<!-- speckit-tracking-version: 1 -->"
 MILESTONE = re.compile(r"## Milestone ([a-z0-9]+(?:-[a-z0-9]+)*)")
@@ -342,7 +341,13 @@ def _feature(root: Path, files=None) -> Path:
     if files is None:
         with project_files(root) as owner:
             return _feature(root, owner)
-    raw = os.environ.get("SPECIFY_FEATURE_DIRECTORY") or read_feature_json_feature_directory(root)
+    raw = os.environ.get("SPECIFY_FEATURE_DIRECTORY")
+    if not raw:
+        try:
+            feature_config = json.loads(files.read_text(".specify/feature.json"))
+        except FileNotFoundError:
+            feature_config = {}
+        raw = feature_config.get("feature_directory") if isinstance(feature_config, dict) else None
     if not raw:
         raise TrackingError("Select the active feature with SPECIFY_FEATURE_DIRECTORY or feature.json.")
     feature = Path(raw)
@@ -559,7 +564,8 @@ def _execute(root: Path, feature: Path, apply: str | None, files=None) -> dict:
         raise TrackingError("origin must point to a repository on github.com.")
     repo = match[1]
     repo_root = _repository_root(root)
-    feature_path = feature.relative_to(repo_root).as_posix()
+    canonical_feature = files.directory_path(relative_feature)
+    feature_path = canonical_feature.relative_to(repo_root).as_posix()
     path = feature / "tracking.md"
     if path.is_symlink():
         raise TrackingError("Create a regular tracking.md file for the active feature first.")
@@ -622,6 +628,10 @@ def _execute(root: Path, feature: Path, apply: str | None, files=None) -> dict:
         return {**preview, "confirmation": confirmation}
     if apply != confirmation:
         raise TrackingError("The issue plan changed. Preview it again before publishing.")
+    # Verify hard-link support before the first irreversible GitHub write.
+    with files.temporary_directory(feature, prefix=".tracking-probe-") as probe:
+        files.create_text(probe / "source", "")
+        files.link_noreplace(probe / "source", probe / "link")
     issues, previous = _publish(root, repo, path, tracking, plan, files)
     return {"repository": repo, "issues": issues, "previous_tracking_map": str(previous) if previous else None}
 

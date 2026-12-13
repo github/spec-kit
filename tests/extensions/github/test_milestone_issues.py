@@ -519,12 +519,13 @@ def test_concurrent_save_at_final_install(tracking_module, project, github, monk
     root, feature = project
     path = feature / "tracking.md"
     preview = tracking_module._execute(root, feature, None)
-    link = tracking_module.os.link
-    def save_first(source, destination, **kwargs):
+    from specify_cli.file_helper import FileHelper
+    link = FileHelper.link_noreplace
+    def save_first(self, source, destination):
         if destination == path:
             path.write_text("concurrent edit")
-        return link(source, destination, **kwargs)
-    monkeypatch.setattr(tracking_module.os, "link", save_first)
+        return link(self, source, destination)
+    monkeypatch.setattr(FileHelper, "link_noreplace", save_first)
     with pytest.raises(tracking_module.TrackingError, match="changed during publishing"):
         tracking_module._execute(root, feature, preview["confirmation"])
     assert path.read_text() == "concurrent edit"
@@ -572,14 +573,15 @@ def test_interrupted_publish_restores_canonical_map(tracking_module, project, gi
     root, feature = project
     path = feature / "tracking.md"
     preview = tracking_module._execute(root, feature, None)
-    link = tracking_module.os.link
+    from specify_cli.file_helper import FileHelper
+    link = FileHelper.link_noreplace
 
-    def interrupt(source, destination, **kwargs):
+    def interrupt(self, source, destination):
         if source.name == "staged" and destination == path:
             raise KeyboardInterrupt
-        return link(source, destination, **kwargs)
+        return link(self, source, destination)
 
-    monkeypatch.setattr(tracking_module.os, "link", interrupt)
+    monkeypatch.setattr(FileHelper, "link_noreplace", interrupt)
     with pytest.raises(KeyboardInterrupt):
         tracking_module._execute(root, feature, preview["confirmation"])
     assert path.read_text() == TRACKING
@@ -721,3 +723,76 @@ def test_feature_artifact_symlink_denied_before_api(tracking_module, project, gi
     with pytest.raises(ValueError):
         tracking_module._execute(root, feature, None)
     assert not github.issues
+
+def test_feature_json_symlink_respects_default_policy(tracking_module, project, monkeypatch):
+    root, feature = project
+    info = root / ".specify/feature.json"
+    target = root / "outside-feature.json"
+    target.write_text(info.read_text())
+    info.unlink()
+    try:
+        info.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    monkeypatch.delenv("SPECIFY_FEATURE_DIRECTORY", raising=False)
+    with pytest.raises(ValueError):
+        tracking_module._feature(root)
+
+
+def test_hardlink_unsupported_fails_before_creating_issues(tracking_module, project, github, monkeypatch):
+    root, feature = project
+    preview = tracking_module._execute(root, feature, None)
+    def unsupported(*args, **kwargs):
+        raise OSError("hard links unsupported")
+    monkeypatch.setattr(tracking_module.os, "link", unsupported)
+    with pytest.raises(OSError):
+        tracking_module._execute(root, feature, preview["confirmation"])
+    assert not github.issues
+    assert (feature / "tracking.md").read_text() == TRACKING
+
+def test_contained_symlink_uses_canonical_git_identity(tracking_module, project, github, monkeypatch):
+    root, feature = project
+    alias = root / "feature-alias"
+    try:
+        alias.symlink_to(feature, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    (root / ".specify/init-options.json").write_text('{"allow_symlinks": true}')
+    monkeypatch.setenv("SPECIFY_FEATURE_DIRECTORY", "feature-alias")
+    selected = tracking_module._feature(root)
+    preview = tracking_module._execute(root, selected, None)
+    assert preview["feature"] == FEATURE
+    result = tracking_module._execute(root, selected, preview["confirmation"])
+    assert result["issues"]["epic"] == f"{ISSUES_URL}/1"
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX executable stub')
+def test_installed_milestone_command_previews_in_specify_environment(project, tmp_path):
+    import shutil
+    import sys
+
+    root, feature = project
+    installed = root / '.specify/extensions/github/scripts/python'
+    shutil.copytree(SCRIPTS, installed)
+    bindir = tmp_path / 'bin'
+    bindir.mkdir()
+    gh = bindir / 'gh'
+    gh.write_text(
+        f'#!{sys.executable}\n'
+        'import json, subprocess, sys\n'
+        'args = sys.argv[1:]\n'
+        'if args[-1] == "user": print(json.dumps({"login": "publisher"}))\n'
+        'elif "--paginate" in args: print(json.dumps([[]]))\n'
+        'else: print(json.dumps({"commit": {"sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()}}))\n'
+    )
+    gh.chmod(0o755)
+    env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ['PATH'], SPECIFY_INIT_DIR=str(root))
+    env.pop('PYTHONPATH', None)
+    result = subprocess.run(
+        [str(Path(sys.executable).parent / 'specify'), 'extension', 'github-milestones'],
+        cwd=root, env=env, text=True, capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    preview = json.loads(result.stdout)
+    assert preview['feature'] == FEATURE
+    assert len(preview['issues']) == 3

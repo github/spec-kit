@@ -725,6 +725,7 @@ def register(app: typer.Typer) -> None:
     from . import command_add  # noqa: F401 — registers handler via decorator
     from . import command_disable  # noqa: F401 — registers handler via decorator
     from . import command_enable  # noqa: F401 — registers handler via decorator
+    from . import command_github_milestones  # noqa: F401 — registers handler via decorator
     from . import command_info  # noqa: F401 — registers handler via decorator
     from . import command_list  # noqa: F401 — registers handler via decorator
     from . import command_remove  # noqa: F401 — registers handler via decorator

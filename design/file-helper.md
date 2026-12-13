@@ -224,6 +224,9 @@ descriptor-relative or change their documented concurrency limitations.
 
 ## API and failures
 
+`link_noreplace(source, destination)` creates a hard link to a regular, non-symlink source and fails if the destination exists. Both paths follow the owner's root and parent-symlink policy. The operation requires filesystem hard link support. POSIX parent directories are anchored during the operation. Windows retains validated directory handles and uses pathname operations.
+
+
 - `close()` releases the helper's retained root handles and is idempotent.
   `with FileHelper(...) as files:` closes on both success and failure. Operations
   on an explicitly closed helper raise `FileHelperError`.

@@ -1,9 +1,8 @@
 ---
 description: Preview and publish a GitHub epic and delivery milestone issues for the active feature.
 scripts:
-  sh: python3 scripts/python/milestone_issues.py
-  ps: python scripts/python/milestone_issues.py
-  py: scripts/python/milestone_issues.py
+  sh: specify extension github-milestones
+  ps: specify extension github-milestones
 ---
 
 ## User Input
