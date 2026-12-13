@@ -1036,6 +1036,43 @@ class TestCodexNoModelInvocationOwnership:
         assert self.PLAN_REL not in manifest.files  # the user's own policy is left alone
         assert path.read_bytes() == content
 
+    @pytest.mark.parametrize(
+        ("content", "elsewhere"),
+        [
+            (b"interface: &i\n  default_prompt: TRUE\ncustom: *i\n", {"default_prompt": True}),
+            (
+                b"interface: &i\n  default_prompt: TRUE\ncustom:\n  !!merge <<: *i\n",
+                {"default_prompt": True},
+            ),
+            (
+                b"dependencies:\n  tools:\n  - &t\n    command: TRUE\ncustom: *t\n",
+                {"command": True},
+            ),
+            (
+                b"dependencies:\n  tools: &s\n  - command: TRUE\ncustom: *s\n",
+                [{"command": True}],
+            ),
+            (
+                b"dependencies: &d\n  tools:\n  - command: TRUE\ncustom: *d\n",
+                {"tools": [{"command": True}]},
+            ),
+        ],
+    )
+    def test_alias_of_a_mapping_holding_a_text_field_keeps_its_boolean(
+        self, tmp_path, content, elsewhere
+    ):
+        import yaml
+        from specify_cli.integrations.codex._openai_yaml import Yaml12Loader
+
+        path = self._seed(tmp_path, content)
+        self._setup(tmp_path)
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=Yaml12Loader)
+        assert data["custom"] == elsewhere
+        assert "TRUE" in (
+            data.get("interface", {}).get("default_prompt"),
+            (data.get("dependencies") or {}).get("tools", [{}])[0].get("command"),
+        )
+
     def test_boolean_merged_into_a_text_field_is_kept_as_text(self, tmp_path):
         content = (
             b"base: &b\n  default_prompt: TRUE\n"

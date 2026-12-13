@@ -86,25 +86,63 @@ class Yaml12Loader(yaml.SafeLoader):
         serde_yaml reads a text field as the scalar's text, so Codex sees
         ``default_prompt: TRUE`` as ``TRUE``; constructed as ``True``, it would
         be written back as ``true``. Numbers keep their text through ``Int``
-        and ``Float``. Each such value is replaced in its own mapping by a
-        string node, so an alias of it elsewhere, such as a boolean policy
-        field, still loads as a boolean.
+        and ``Float``. Every node from the root down to a changed value is
+        copied rather than edited, so an alias of any of them elsewhere, such
+        as a boolean policy field or another key naming ``interface``'s
+        anchor, still loads as written.
         """
         self._prepare_mapping(root)
-        interface = _mapping_value(root, "interface")
+        index, interface = _mapping_item(root, "interface")
         if isinstance(interface, yaml.MappingNode):
             self._prepare_mapping(interface)
-            _bools_as_text(interface, _INTERFACE_TEXT)
-        dependencies = _mapping_value(root, "dependencies")
+            _replace_value(root, index, self._bools_as_text(interface, _INTERFACE_TEXT))
+        index, dependencies = _mapping_item(root, "dependencies")
         if not isinstance(dependencies, yaml.MappingNode):
             return
         self._prepare_mapping(dependencies)
-        tools = _mapping_value(dependencies, "tools")
-        if isinstance(tools, yaml.SequenceNode):
-            for tool in tools.value:
-                if isinstance(tool, yaml.MappingNode):
-                    self._prepare_mapping(tool)
-                    _bools_as_text(tool, _TOOL_TEXT)
+        tools_index, tools = _mapping_item(dependencies, "tools")
+        if not isinstance(tools, yaml.SequenceNode):
+            return
+        items = []
+        for tool in tools.value:
+            if isinstance(tool, yaml.MappingNode):
+                self._prepare_mapping(tool)
+                tool = self._bools_as_text(tool, _TOOL_TEXT)
+            items.append(tool)
+        if all(new is old for new, old in zip(items, tools.value)):
+            return
+        tools = yaml.SequenceNode(
+            tools.tag, items, tools.start_mark, tools.end_mark, flow_style=tools.flow_style,
+        )
+        dependencies = self._copy_mapping(dependencies)
+        _replace_value(dependencies, tools_index, tools)
+        _replace_value(root, index, dependencies)
+
+    def _bools_as_text(
+        self, node: yaml.MappingNode, fields: tuple[str, ...],
+    ) -> yaml.MappingNode:
+        """``node``, or a copy whose ``fields`` that resolve to booleans are strings."""
+        copy = None
+        for index, (key_node, value_node) in enumerate(node.value):
+            if (
+                key_node.tag == _STR_TAG and key_node.value in fields
+                and isinstance(value_node, yaml.ScalarNode) and value_node.tag == _BOOL_TAG
+            ):
+                copy = copy or self._copy_mapping(node)
+                copy.value[index] = (key_node, yaml.ScalarNode(
+                    _STR_TAG, value_node.value, value_node.start_mark, value_node.end_mark,
+                    style=value_node.style,
+                ))
+        return copy or node
+
+    def _copy_mapping(self, node: yaml.MappingNode) -> yaml.MappingNode:
+        """A copy of prepared ``node`` with its own list of pairs, marked prepared."""
+        copy = yaml.MappingNode(
+            node.tag, list(node.value), node.start_mark, node.end_mark,
+            flow_style=node.flow_style,
+        )
+        self._prepared.add(copy)
+        return copy
 
     def flatten_mapping(self, node: yaml.MappingNode) -> None:
         """Put the keys ``node`` merges in ahead of its own, as the merge spec orders them.
@@ -231,24 +269,21 @@ _STR_TAG = "tag:yaml.org,2002:str"
 _BOOL_TAG = "tag:yaml.org,2002:bool"
 
 
-def _mapping_value(node: yaml.MappingNode, key: str) -> yaml.Node | None:
-    """The value of text key ``key`` in a flattened mapping; a later pair wins, as on construction."""
-    for key_node, value_node in reversed(node.value):
+def _mapping_item(node: yaml.MappingNode, key: str) -> tuple[int, yaml.Node | None]:
+    """The index and value of text key ``key`` in a flattened mapping.
+
+    A later pair wins, as on construction.
+    """
+    for index in range(len(node.value) - 1, -1, -1):
+        key_node, value_node = node.value[index]
         if key_node.tag == _STR_TAG and key_node.value == key:
-            return value_node
-    return None
+            return index, value_node
+    return -1, None
 
 
-def _bools_as_text(node: yaml.MappingNode, fields: tuple[str, ...]) -> None:
-    for index, (key_node, value_node) in enumerate(node.value):
-        if (
-            key_node.tag == _STR_TAG and key_node.value in fields
-            and isinstance(value_node, yaml.ScalarNode) and value_node.tag == _BOOL_TAG
-        ):
-            node.value[index] = (key_node, yaml.ScalarNode(
-                _STR_TAG, value_node.value, value_node.start_mark, value_node.end_mark,
-                style=value_node.style,
-            ))
+def _replace_value(node: yaml.MappingNode, index: int, value: yaml.Node) -> None:
+    if node.value[index][1] is not value:
+        node.value[index] = (node.value[index][0], value)
 
 
 def _collision(key_node: yaml.Node) -> yaml.constructor.ConstructorError:
