@@ -3899,6 +3899,48 @@ class TestInstallWarnsOnMissingHookInterpreter:
         assert "python" in err
         assert "PATH" in err or ".venv" in err
 
+    def test_running_interpreter_fallback_is_not_called_unresolved(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        # Copilot review on #5714 (pullrequestreview-6275254856): with no
+        # python3/python on PATH and no project .venv, the resolver falls
+        # back to the running interpreter, which does run here. The warning
+        # must not claim it "could not be resolved"; it names the fallback
+        # and why it may stop working.
+        import shutil as _shutil
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        fallback = tmp_path / "ephemeral" / "bin" / "python"
+        fallback.parent.mkdir(parents=True)
+        fallback.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(fallback, 0o755)
+        monkeypatch.setattr(
+            "specify_cli.integrations.base.sys.executable", str(fallback)
+        )
+        config_path = self._install(tmp_path)
+        assert config_path.is_file()
+        err = capsys.readouterr().err
+        assert "could not be resolved" not in err
+        assert "Python running Spec Kit" in err
+        assert str(fallback) in err
+
+    def test_unresolvable_interpreter_still_says_unresolved(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        # Negative case: with no PATH interpreter and no running
+        # interpreter to fall back to, the resolver returns bare
+        # ``python3``, which does not resolve, so the original wording
+        # stays.
+        import shutil as _shutil
+
+        monkeypatch.setattr(_shutil, "which", lambda name: None)
+        monkeypatch.setattr("specify_cli.integrations.base.sys.executable", "")
+        config_path = self._install(tmp_path)
+        assert config_path.is_file()
+        err = capsys.readouterr().err
+        assert "'python3' could not be resolved" in err
+
     def test_no_warning_when_interpreter_resolves(self, tmp_path, monkeypatch, capsys):
         import shutil as _shutil
 

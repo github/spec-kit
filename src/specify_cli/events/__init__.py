@@ -1544,6 +1544,19 @@ def _warn_if_hook_interpreter_missing(
             and not hook_interpreter_available("python", project_root)
         ):
             return
+        # The fallback does run here, so do not say it could not be
+        # resolved: say why it may stop working instead.
+        print(
+            f"⚠️  Hook interpreter {interpreter!r} is the Python running "
+            f"Spec Kit right now; no python3 or python is on PATH and there "
+            f"is no project .venv. If this is a temporary environment (for "
+            f"example a one-time uvx run), the event hooks installed for "
+            f"{integration.key} may fail silently once it is gone. Put a "
+            f"Python interpreter on PATH, or create a project .venv and "
+            f"rerun `specify integration upgrade {integration.key}`.",
+            file=sys.stderr,
+        )
+        return
     print(
         f"⚠️  Hook interpreter {interpreter!r} could not be resolved on "
         f"this machine, so the event hooks installed for "
