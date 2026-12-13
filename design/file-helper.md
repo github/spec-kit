@@ -296,10 +296,10 @@ descriptor-relative or change their documented concurrency limitations.
   its child, keeping the number of live directory descriptors independent of
   path depth.
   Windows pins the canonical root and every resolved parent with non-reparse
-  handles withholding delete sharing. Each anchored directory must permit
-  `FILE_LIST_DIRECTORY` and `FILE_READ_ATTRIBUTES` access. An ACL that permits
-  creating files but denies directory listing can therefore cause creation to
-  fail before opening the leaf.
+  handles withholding delete sharing. Each anchored directory is opened with
+  `FILE_TRAVERSE` and `FILE_READ_ATTRIBUTES` access only: creating an entry
+  needs no listing, so an ACL that permits creating files but denies directory
+  listing does not block creation.
   Allowed contained parent links and trusted root aliases are resolved before
   anchoring; they are not banned. Parents must already exist, and the supplied
   mode remains filtered by the process umask. Unsupported anchoring primitives
