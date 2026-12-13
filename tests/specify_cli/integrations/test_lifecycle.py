@@ -1790,3 +1790,24 @@ def test_stat_state_compares_ctime_only_outside_windows(monkeypatch, platform):
     same = _lifecycle._stat_state(_stat(4_000, 1_000)) == _lifecycle._stat_state(_stat(4_000, 2_000))
     assert same is (platform == "nt")
     assert _lifecycle._stat_state(_stat(4_000, 1_000)) != _lifecycle._stat_state(_stat(4_001, 1_000))
+
+
+def test_write_descriptor_rejects_a_write_that_makes_no_progress(monkeypatch):
+    """A zero-byte write raises instead of retrying forever."""
+    import errno
+
+    from specify_cli.integrations import _lifecycle
+
+    calls = []
+
+    def stalled(descriptor, data):
+        calls.append(len(data))
+        if len(calls) > 3:
+            raise AssertionError("retried a write that made no progress")
+        return 0
+
+    monkeypatch.setattr(_lifecycle.os, "write", stalled)
+    with pytest.raises(OSError) as raised:
+        _lifecycle._write_descriptor(1, b"content")
+    assert raised.value.errno == errno.EIO
+    assert calls == [7]

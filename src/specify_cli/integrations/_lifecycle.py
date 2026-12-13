@@ -765,7 +765,10 @@ def _copy_descriptor(source: int, destination: int) -> None:
 def _write_descriptor(destination: int, content: bytes) -> None:
     view = memoryview(content)
     while view:
-        view = view[os.write(destination, view):]
+        count = os.write(destination, view)
+        if count == 0:
+            raise OSError(errno.EIO, "Write made no progress")
+        view = view[count:]
 
 
 def _copy_xattrs(attributes: dict[str, bytes], destination: int) -> None:
