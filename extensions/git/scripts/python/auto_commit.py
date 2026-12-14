@@ -37,8 +37,22 @@ def _find_project_root(start: Path) -> Path | None:
         current = current.parent
 
 
+def _strip_yaml_comment(value: str) -> str:
+    """Drop a trailing YAML comment from a scalar value.
+
+    A ``#`` inside a quoted value, or not preceded by whitespace, is part of
+    the value.
+    """
+    quoted = re.match(r"""("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s+#""", value)
+    if quoted:
+        return quoted[1]
+    if value.startswith(('"', "'")):
+        return value
+    return re.sub(r"(^|\s+)#.*$", "", value)
+
+
 def _value_after_colon(line: str) -> str:
-    return re.sub(r"^[^:]*:\s*", "", line)
+    return _strip_yaml_comment(re.sub(r"^[^:]*:\s*", "", line))
 
 
 def _strip_quotes(value: str) -> str:
@@ -105,13 +119,13 @@ def _parse_auto_commit_config(
             if re.match(r"^\s{2}[a-z]", line) and not re.match(r"^\s{4}", line):
                 in_event = False
                 continue
-            if re.search(r"\s+enabled:", line):
+            if re.match(r"^\s+enabled:", line):
                 value = re.sub(r"\s", "", _value_after_colon(line)).lower()
                 if value == "true":
                     enabled = True
                 elif value == "false":
                     enabled = False
-            if re.search(r"\s+message:", line):
+            if re.match(r"^\s+message:", line):
                 commit_msg = _strip_quotes(_value_after_colon(line))
 
     # If event-specific key not found, use default — but only if the event

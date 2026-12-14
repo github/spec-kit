@@ -36,6 +36,13 @@ Before adding or changing workflow step types, read
 [Workflow Step Design](design/workflow-step.md). It covers registration,
 validation, execution, resume, and installed step packages.
 
+## Project-Scoped Filesystem I/O
+
+Before adding or changing filesystem reads or writes under a project root, read
+[Scoped FileHelper and project policy](design/file-helper.md). It defines the
+FileHelper policy, project-specific policy handoff, and symlink restrictions.
+Policy preflight alone does not protect I/O performed later by other helpers.
+
 ## Testing Executable Behavior
 
 Before changing code or configuration that runs or controls execution without
@@ -47,12 +54,11 @@ before-and-after regression evidence.
 ## PowerShell Compatibility
 
 All PowerShell scripts in the repository and all generated PowerShell
-functionality MUST target Windows PowerShell 5.1, the version included with
-Windows. When adding or changing PowerShell code, use only syntax, cmdlets,
-parameters, and .NET APIs available in Windows PowerShell 5.1. Account for
-encoding and other runtime differences, preserve the required behavioral
-parity with Bash and Python implementations, and provide Windows PowerShell
-5.1 validation evidence for behavioral changes.
+functionality MUST support PowerShell 7 and later. Use syntax, cmdlets,
+parameters, and .NET APIs available at that minimum. Preserve behavioral parity
+with Bash and Python, and follow the
+[contributor testing guidance](CONTRIBUTING.md#testing-deterministic-behavior)
+for PowerShell validation evidence.
 
 ## Branches and Agent Contributions
 
