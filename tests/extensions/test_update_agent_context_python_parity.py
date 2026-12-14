@@ -847,6 +847,30 @@ def test_python_mtime_fallback_finds_nested_plan_matches_powershell(
 
 
 @pytest.mark.skipif(not PWSH, reason="no PowerShell available")
+def test_powershell_mtime_fallback_ignores_wildcard_matching_sibling(
+    tmp_path: Path,
+) -> None:
+    """Prefer the newest local plan even when a matching sibling has a newer one."""
+    project = make_project(tmp_path / "proj-[ab]", context_file="AGENTS.md")
+    for root, feature, mtime in (
+        (project, "001-old", 1_600_000_000),
+        (project, "002-current", 1_650_000_000),
+        (tmp_path / "proj-a", "003-neighbor", 1_700_000_000),
+    ):
+        plan = root / "specs" / feature / "plan.md"
+        plan.parent.mkdir(parents=True)
+        plan.write_text("# plan\n", encoding="utf-8")
+        os.utime(plan, (mtime, mtime))
+
+    result = run_powershell(project)
+
+    assert result.returncode == 0, result.stderr
+    context = (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert "at specs/002-current/plan.md" in context.splitlines()
+    assert "003-neighbor" not in context
+
+
+@pytest.mark.skipif(not PWSH, reason="no PowerShell available")
 def test_python_upsert_matches_powershell(tmp_path: Path) -> None:
     repo_a = make_project(tmp_path / "proj-ps", context_file="AGENTS.md")
     repo_b = make_project(tmp_path / "proj-py", context_file="AGENTS.md")
