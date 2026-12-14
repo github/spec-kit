@@ -820,8 +820,10 @@ def test_python_fresh_context_file_matches_powershell(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not PWSH, reason="no PowerShell available")
+@pytest.mark.parametrize("ps_project", ["proj-ps", "proj-[ps]"])
 def test_python_mtime_fallback_finds_nested_plan_matches_powershell(
     tmp_path: Path,
+    ps_project: str,
 ) -> None:
     """Python's mtime fallback must recurse like the PowerShell twin.
 
@@ -829,7 +831,7 @@ def test_python_mtime_fallback_finds_nested_plan_matches_powershell(
     at specs/<scope>/<feature>/plan.md sits more than one level deep; the old
     Python one-level glob missed it while PowerShell already recurses (#3024).
     """
-    repo_a = make_project(tmp_path / "proj-ps", context_file="AGENTS.md")
+    repo_a = make_project(tmp_path / ps_project, context_file="AGENTS.md")
     repo_b = make_project(tmp_path / "proj-py", context_file="AGENTS.md")
     for repo in (repo_a, repo_b):
         plan = repo / "specs" / "backend" / "001-nested" / "plan.md"
