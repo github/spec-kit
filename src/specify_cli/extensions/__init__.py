@@ -3763,10 +3763,19 @@ class ExtensionManager:
         if command_names and (self.project_root / ".specify" / "presets").is_dir():
             from ..presets import PresetManager
 
-            PresetManager(self.project_root).reconcile_commands(
-                sorted(command_names),
-                f"Failed to restore preset commands after removing extension '{extension_id}'",
+            failure_context = (
+                f"Failed to restore preset commands after removing extension '{extension_id}'"
             )
+            try:
+                # Loading the preset registry can raise OSError; the
+                # extension is already gone, so warn instead of failing.
+                preset_manager = PresetManager(self.project_root)
+            except OSError as exc:
+                import warnings
+
+                warnings.warn(f"{failure_context}: {exc}.", stacklevel=2)
+            else:
+                preset_manager.reconcile_commands(sorted(command_names), failure_context)
 
         return True
 

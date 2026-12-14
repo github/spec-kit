@@ -9,6 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+import yaml
 from typer.testing import CliRunner
 
 from specify_cli import app
@@ -16,6 +18,7 @@ from specify_cli.extensions import (
     ExtensionManager,
     ExtensionRegistry,
 )
+from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
 
 
 class TestExtensionRemoveCLI:
@@ -119,3 +122,47 @@ class TestExtensionRemoveCLI:
         assert result.exit_code == 0, result.output
         assert ".specify/extensions/.backup/[red]bad[/red]/" in result.output
         assert "specify extension add [red]bad[/red]" in result.output
+
+
+@pytest.mark.parametrize(
+    ("first", "output"),
+    [
+        ("gemini", ".gemini/commands/speckit.git.commit.toml"),
+        ("claude", ".claude/skills/speckit-git-commit/SKILL.md"),
+    ],
+    ids=["command-file", "skill"],
+)
+def test_remove_restores_preset_command_for_inactive_integration(tmp_path, first, output):
+    """A preset's replacement survives in an installed integration that isn't the default."""
+    project = _init_project(tmp_path, first)
+    assert _run_in_project(project, ["integration", "install", "opencode", "--script", "sh"]).exit_code == 0
+    assert _run_in_project(project, ["extension", "add", "git"]).exit_code == 0
+
+    preset = tmp_path / "team"
+    (preset / "commands").mkdir(parents=True)
+    (preset / "commands" / "speckit.git.commit.md").write_text(
+        "---\ndescription: Team commit rules\n---\n\nteam-preset-commit\n", encoding="utf-8"
+    )
+    (preset / "preset.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0",
+        "preset": {"id": "team", "name": "Team", "version": "1.0.0", "description": "Test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"templates": [{
+            "type": "command",
+            "name": "speckit.git.commit",
+            "file": "commands/speckit.git.commit.md",
+            "replaces": "speckit.git.commit",
+        }]},
+    }), encoding="utf-8")
+    assert _run_in_project(project, ["preset", "add", "--dev", str(preset)]).exit_code == 0
+    result = _run_in_project(project, ["integration", "use", "opencode"])
+    assert result.exit_code == 0, result.output
+    inactive = project / output
+    active = project / ".opencode" / "commands" / "speckit.git.commit.md"
+    assert "team-preset-commit" in inactive.read_text(encoding="utf-8")
+
+    result = _run_in_project(project, ["extension", "remove", "git", "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert "team-preset-commit" in inactive.read_text(encoding="utf-8")
+    assert "team-preset-commit" in active.read_text(encoding="utf-8")

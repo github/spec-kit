@@ -5380,6 +5380,20 @@ class TestIntegration:
 
         assert not rendered.exists()
 
+    def test_remove_warns_when_preset_registry_is_unreadable(self, extension_dir, project_dir):
+        """An unreadable preset registry can't fail a removal that already happened."""
+        (project_dir / ".specify" / "init-options.json").write_text(json.dumps({"ai": "gemini"}))
+        (project_dir / ".specify" / "presets" / ".registry").mkdir(parents=True)
+        (project_dir / ".gemini" / "commands").mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_dir, "0.1.0")
+
+        with pytest.warns(UserWarning, match="Failed to restore preset commands"):
+            assert manager.remove("test-ext") is True
+
+        assert not manager.registry.is_installed("test-ext")
+        assert not (project_dir / ".gemini" / "commands" / "speckit.test-ext.hello.toml").exists()
+
     def test_multiple_extensions(self, temp_dir, project_dir):
         """Test installing multiple extensions."""
         import yaml

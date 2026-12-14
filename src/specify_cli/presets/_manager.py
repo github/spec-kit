@@ -538,13 +538,53 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
 
         Another component's lifecycle (e.g. removing an extension) can delete
         or replace the rendered output of a command that an enabled preset
-        still provides. Names that no layer provides any more are left alone.
+        still provides. Like ``remove()``, this restores it for every
+        integration a preset recorded it for, including installed ones that
+        aren't active. Names that no layer provides any more are left alone.
         """
         if not command_names:
             return
         try:
-            self._reconcile_composed_commands(command_names)
-            self._reconcile_skills(command_names)
+            names = set(command_names)
+            skill_names = sorted(
+                skill_name
+                for name in names
+                for skill_name in self._skill_names_for_command(name)
+            )
+            configs = self._command_registrar().AGENT_CONFIGS
+            extra_agents: Set[str] = set()
+            skill_agents: Set[str] = set()
+            for _pack_id, metadata in self.registry.list().items():
+                for field in ("registered_commands", "registered_skills"):
+                    recorded = metadata.get(field)
+                    if not isinstance(recorded, dict):
+                        continue
+                    for agent_name, recorded_names in recorded.items():
+                        if agent_name not in configs or not isinstance(recorded_names, list):
+                            continue
+                        if names.isdisjoint(recorded_names) and set(skill_names).isdisjoint(recorded_names):
+                            continue
+                        if field == "registered_commands" and configs[agent_name].get("extension") != "/SKILL.md":
+                            extra_agents.add(agent_name)
+                        else:
+                            skill_agents.add(agent_name)
+            extra_skills_dirs: Dict[Path, tuple[Optional[str], List[str]]] = {}
+            for agent_name in sorted(skill_agents):
+                skills_dir = self._safe_skills_dir_for_agent(agent_name)
+                if skills_dir is not None:
+                    extra_skills_dirs[skills_dir] = (agent_name, skill_names)
+            if extra_skills_dirs:
+                # Any extra directory limits the active one to the names
+                # listed for it, so list the active directory explicitly.
+                active_skills_dir = self._get_skills_dir()
+                if active_skills_dir is not None:
+                    extra_skills_dirs.setdefault(active_skills_dir, (None, skill_names))
+            self._reconcile_composed_commands(
+                command_names, extra_agents=extra_agents or None
+            )
+            self._reconcile_skills(
+                command_names, extra_skills_dirs=extra_skills_dirs or None
+            )
         except Exception as exc:
             import warnings
 
