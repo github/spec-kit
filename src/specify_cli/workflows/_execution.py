@@ -886,6 +886,15 @@ class Execution:
 
         config, node, context = occurrence.config, occurrence.node, occurrence.context
         ancestry, path = occurrence.ancestry, occurrence.path
+
+        def expression_failure(exc):
+            message = expression_error_message(exc)
+            return StepResult(
+                StepStatus.FAILED,
+                output={"workflow": target, "status": "failed", "error": message},
+                error=message,
+            )
+
         binding = node.get("binding")
         target = binding["workflow"] if binding else config.get("workflow")
         if binding is None:
@@ -906,6 +915,8 @@ class Execution:
                         "children": [occurrences(definition.steps)],
                     },
                 )
+            except (FromJsonError, ExpressionEvaluationError) as exc:
+                return expression_failure(exc)
             except CallError as exc:
                 target = target if isinstance(target, str) else repr(target)
                 return StepResult(
@@ -916,9 +927,12 @@ class Execution:
         else:
             definition = WorkflowDefinition(yaml.safe_load(binding["definition"]))
             if self.rebind:
-                inputs = bind_inputs(
-                    self.engine, definition, config, context, binding["inputs"]
-                )
+                try:
+                    inputs = bind_inputs(
+                        self.engine, definition, config, context, binding["inputs"]
+                    )
+                except (FromJsonError, ExpressionEvaluationError) as exc:
+                    return expression_failure(exc)
                 binding = {**binding, "inputs": inputs}
                 self.transition("rebind", occurrence, {"binding": binding})
         child_context = child_context_for_call(context, binding, definition)
@@ -935,6 +949,8 @@ class Execution:
             self.transition("outputs", occurrence)
             try:
                 output.update(evaluate_outputs(definition, child_context))
+            except (FromJsonError, ExpressionEvaluationError) as exc:
+                return expression_failure(exc)
             except CallError as exc:
                 output.update(status="failed", error=str(exc))
                 return StepResult(StepStatus.FAILED, output=output, error=str(exc))

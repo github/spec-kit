@@ -472,8 +472,8 @@ def test_child_exception_propagates_despite_continue_on_error(tmp_path, monkeypa
         )
 
 
-@pytest.mark.parametrize("location", ["input", "output"])
-def test_call_expression_errors_propagate_despite_continue_on_error(
+@pytest.mark.parametrize("location", ["target", "input", "output"])
+def test_call_expression_errors_are_contained_with_continue_on_error(
     tmp_path, probe, location
 ):
     child = definition(
@@ -488,6 +488,7 @@ def test_call_expression_errors_propagate_despite_continue_on_error(
     )
     install(tmp_path, child)
     config = call(
+        target="{{ inputs.value | from_json }}" if location == "target" else "child",
         input={
             "value": (
                 "{{ inputs.value | from_json }}" if location == "input" else "not json"
@@ -496,14 +497,18 @@ def test_call_expression_errors_propagate_despite_continue_on_error(
         continue_on_error=True,
     )
 
-    with pytest.raises(ValueError, match="from_json: invalid JSON"):
-        WorkflowEngine(tmp_path).execute(
-            definition(
-                "parent",
-                [config],
-                inputs={"value": {"type": "string", "default": "not json"}},
-            )
+    state = WorkflowEngine(tmp_path).execute(
+        definition(
+            "parent",
+            [config, {"id": "after", "type": "probe"}],
+            inputs={"value": {"type": "string", "default": "not json"}},
         )
+    )
+    assert state.status == RunStatus.COMPLETED
+    assert state.step_results["call"]["error"] == "from_json: invalid JSON input"
+    assert state.step_results["call"]["output"]["error"] == "from_json: invalid JSON input"
+    assert probe["work"] == (1 if location == "output" else 0)
+    assert probe["after"] == 1
 
 
 @pytest.mark.parametrize("handled", [False, True])
@@ -553,8 +558,9 @@ def test_output_expression_failure_retries_only_finalization(tmp_path, probe):
         inputs={"value": {"type": "string", "default": "not json"}},
     )
 
-    with pytest.raises(ValueError, match="from_json: invalid JSON"):
-        WorkflowEngine(tmp_path).execute(root, run_id="output-expression")
+    state = WorkflowEngine(tmp_path).execute(root, run_id="output-expression")
+    assert state.status == RunStatus.FAILED
+    assert state.step_results["call"]["error"] == "from_json: invalid JSON input"
 
     state = WorkflowEngine(tmp_path).resume(
         "output-expression",
