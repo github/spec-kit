@@ -434,6 +434,24 @@ class TestReturnValues:
         )
 
 
+@pytest.mark.parametrize(
+    ("operation", "template", "value", "filter_name"),
+    [
+        ("loads", "{{ inputs.data | from_json }}", "[[0]]", "from_json"),
+        ("dumps", "{{ inputs.data | to_json }}", [[0]], "to_json"),
+    ],
+)
+def test_json_depth_errors_name_the_filter(monkeypatch, operation, template, value, filter_name):
+    # The nesting depth at which the JSON codec raises varies by Python build.
+    def too_deep(*args, **kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(json, operation, too_deep)
+    with pytest.raises(ValueError, match=f"^{filter_name}:") as exc:
+        evaluate_expression(template, ctx(data=value))
+    assert isinstance(exc.value.__cause__, RecursionError)
+
+
 # -- UTF-8-safe to_json output -----------------------------------------------
 
 
