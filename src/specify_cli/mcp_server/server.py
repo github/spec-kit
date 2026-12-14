@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from mcp.server import MCPServer
 from mcp.types import CallToolResult, TextContent
+from mcp.types import Tool as MCPTool
 
 from ..artifacts._mcp import register as register_artifacts
 from ..mcp_version import register as register_version
@@ -37,6 +39,55 @@ def _tool_error(exc: CommandAdapterError) -> CallToolResult:
     )
 
 
+# Every tool error is an MCP tool error whose structured content is the error
+# envelope documented in docs/overview/mcp.md. The MCP spec requires structured
+# content to match the tool's outputSchema, and clients that validate it on
+# errors (TypeScript SDK 1.x) reject the call otherwise, so each published
+# outputSchema accepts either the result or this envelope.
+TOOL_ERROR_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "error": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string"},
+                "message": {"type": "string"},
+                "details": {"type": "object"},
+                "retryable": {"type": "boolean"},
+            },
+            "required": ["code", "message", "details"],
+        }
+    },
+    "required": ["error"],
+}
+
+
+def _with_error_branch(schema: dict[str, Any]) -> dict[str, Any]:
+    result_schema = {k: v for k, v in schema.items() if k != "$defs"}
+    published: dict[str, Any] = {
+        "type": "object",
+        "anyOf": [result_schema, TOOL_ERROR_SCHEMA],
+    }
+    if "$defs" in schema:
+        published["$defs"] = schema["$defs"]
+    return published
+
+
+class _SpecifyMCPServer(MCPServer):
+    # MCPServer has no public hook for the published schema; list_tools() is
+    # what tools/list returns, and server-side result validation uses the
+    # tool's return type, not this schema.
+    async def list_tools(self) -> list[MCPTool]:
+        return [
+            tool
+            if tool.output_schema is None
+            else tool.model_copy(
+                update={"output_schema": _with_error_branch(tool.output_schema)}
+            )
+            for tool in await super().list_tools()
+        ]
+
+
 def create_server(
     *,
     command_runner: CommandRunner = run_command,
@@ -49,7 +100,7 @@ def create_server(
     if not server_launch_directory.is_absolute():
         raise ValueError("MCP server launch directory must be absolute")
 
-    server = MCPServer(
+    server = _SpecifyMCPServer(
         name="specify",
         title="Spec Kit CLI",
         description=(
