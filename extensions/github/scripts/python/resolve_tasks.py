@@ -114,7 +114,7 @@ def read_feature_json_feature_directory(repo_root: Path) -> str:
     if not feature_json.is_file():
         return ""
     try:
-        data = json.loads(feature_json.read_text(encoding="utf-8"))
+        data = json.loads(feature_json.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, json.JSONDecodeError):
         return ""
     value = data.get("feature_directory") if isinstance(data, dict) else None
