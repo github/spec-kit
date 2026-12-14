@@ -8193,6 +8193,46 @@
       "created_at": "2026-04-22T00:00:00Z",
       "updated_at": "2026-04-22T00:00:00Z"
     },
+    "wiremark": {
+      "name": "Wiremark Wireframes",
+      "id": "wiremark",
+      "description": "Low-fidelity UI wireframes written as text inside spec.md: versioned in git, diffable in PRs, and read by /speckit.plan, /speckit.tasks and /speckit.implement.",
+      "author": "Blackburn Labs",
+      "version": "0.1.0",
+      "download_url": "https://github.com/Blackburn-Labs/wiremark-spec-kit/releases/download/v0.1.0/wiremark-spec-kit.zip",
+      "sha256": "4aca7ad3d1e261a1d0070ca29e4d855360c92e9782f649586b7647073aaeb896",
+      "repository": "https://github.com/Blackburn-Labs/wiremark-spec-kit",
+      "homepage": "https://wiremark.dev",
+      "documentation": "https://github.com/Blackburn-Labs/wiremark-spec-kit#readme",
+      "changelog": "https://github.com/Blackburn-Labs/wiremark-spec-kit/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "requires": {
+        "speckit_version": ">=1.0.0",
+        "tools": [
+          {
+            "name": "node",
+            "version": ">=18",
+            "required": false
+          }
+        ]
+      },
+      "provides": {
+        "commands": 4,
+        "hooks": 3
+      },
+      "tags": [
+        "wireframe",
+        "mockup",
+        "ui",
+        "design",
+        "markdown"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-14T00:00:00Z",
+      "updated_at": "2026-12-14T00:00:00Z"
+    },
     "workflow": {
       "name": "Sanduq Workflow",
       "id": "workflow",
