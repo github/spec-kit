@@ -533,6 +533,27 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             create_if_missing=True,
         )
 
+    def reconcile_commands(self, command_names: List[str], failure_context: str) -> None:
+        """Re-render commands from the current priority stack without failing a change.
+
+        Another component's lifecycle (e.g. removing an extension) can delete
+        or replace the rendered output of a command that an enabled preset
+        still provides. Names that no layer provides any more are left alone.
+        """
+        if not command_names:
+            return
+        try:
+            self._reconcile_composed_commands(command_names)
+            self._reconcile_skills(command_names)
+        except Exception as exc:
+            import warnings
+
+            warnings.warn(
+                f"{failure_context}: {exc}. Agent command files may not "
+                "reflect the current priority stack.",
+                stacklevel=2,
+            )
+
     def reconcile_constitution(
         self, failure_context: str, *, create_if_missing: bool = False
     ) -> None:

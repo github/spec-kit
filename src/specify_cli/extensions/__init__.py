@@ -3678,7 +3678,19 @@ class ExtensionManager:
                 )
         skill_names = set(registered_skills)
         manifest = self.get_extension(extension_id)
+        command_names = {
+            name
+            for names in (registered_commands.values() if isinstance(registered_commands, dict) else [])
+            if isinstance(names, list)
+            for name in names
+            if isinstance(name, str)
+        }
         if manifest is not None:
+            command_names.update(
+                name
+                for command in manifest.commands
+                for name in [command["name"], *(command.get("aliases") or [])]
+            )
             skill_names.update(
                 self._skill_name_for_command(name)
                 for command in manifest.commands
@@ -3744,6 +3756,17 @@ class ExtensionManager:
 
         # Update registry
         self.registry.remove(extension_id)
+
+        # A preset can replace one of this extension's commands, and presets
+        # outrank extensions. Unregistering above deleted that preset's
+        # rendered output too, so re-render whatever is still provided.
+        if command_names and (self.project_root / ".specify" / "presets").is_dir():
+            from ..presets import PresetManager
+
+            PresetManager(self.project_root).reconcile_commands(
+                sorted(command_names),
+                f"Failed to restore preset commands after removing extension '{extension_id}'",
+            )
 
         return True
 

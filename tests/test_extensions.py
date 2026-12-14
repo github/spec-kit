@@ -5319,6 +5319,67 @@ class TestIntegration:
         assert not agent_file.exists()
         assert not prompt_file.exists()
 
+    @pytest.mark.parametrize(
+        ("init_options", "agent_dir", "output"),
+        [
+            ({"ai": "gemini"}, ".gemini/commands", ".gemini/commands/speckit.test-ext.hello.toml"),
+            ({"ai": "claude", "ai_skills": True}, ".claude/skills", ".claude/skills/speckit-test-ext-hello/SKILL.md"),
+        ],
+        ids=["command-file", "skill"],
+    )
+    def test_remove_keeps_preset_replacement_of_extension_command(
+        self, extension_dir, project_dir, temp_dir, init_options, agent_dir, output
+    ):
+        """Removing an extension keeps a preset's replacement of its command.
+
+        Presets outrank extensions, and a preset's replacement of a namespaced
+        command is delivered even without the extension, so the preset's
+        rendered output has to survive the extension's removal.
+        """
+        from specify_cli.presets import PresetManager
+
+        (project_dir / ".specify" / "init-options.json").write_text(json.dumps(init_options))
+        (project_dir / agent_dir).mkdir(parents=True)
+        ExtensionManager(project_dir).install_from_directory(extension_dir, "0.1.0")
+
+        preset_dir = temp_dir / "team"
+        (preset_dir / "commands").mkdir(parents=True)
+        (preset_dir / "commands" / "speckit.test-ext.hello.md").write_text(
+            "---\ndescription: Team hello\n---\n\nteam-preset-hello\n"
+        )
+        (preset_dir / "preset.yml").write_text(yaml.safe_dump({
+            "schema_version": "1.0",
+            "preset": {"id": "team", "name": "Team", "version": "1.0.0", "description": "Test"},
+            "requires": {"speckit_version": ">=0.1.0"},
+            "provides": {"templates": [{
+                "type": "command",
+                "name": "speckit.test-ext.hello",
+                "file": "commands/speckit.test-ext.hello.md",
+            }]},
+        }))
+        PresetManager(project_dir).install_from_directory(preset_dir, "0.1.0")
+        rendered = project_dir / output
+        assert "team-preset-hello" in rendered.read_text()
+
+        assert ExtensionManager(project_dir).remove("test-ext") is True
+
+        assert rendered.is_file()
+        assert "team-preset-hello" in rendered.read_text()
+
+    def test_remove_without_preset_still_deletes_extension_command(self, extension_dir, project_dir):
+        """With no preset providing the command, removal still deletes its output."""
+        (project_dir / ".specify" / "init-options.json").write_text(json.dumps({"ai": "gemini"}))
+        (project_dir / ".specify" / "presets").mkdir()
+        (project_dir / ".gemini" / "commands").mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_dir, "0.1.0")
+        rendered = project_dir / ".gemini" / "commands" / "speckit.test-ext.hello.toml"
+        assert rendered.is_file()
+
+        assert manager.remove("test-ext") is True
+
+        assert not rendered.exists()
+
     def test_multiple_extensions(self, temp_dir, project_dir):
         """Test installing multiple extensions."""
         import yaml
