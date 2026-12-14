@@ -23,6 +23,7 @@ dispatch in the skills layout sends the installed skill rendered the way its
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -30,6 +31,7 @@ from typing import Any
 
 import typer
 
+from ...file_helper import FileHelper, FileHelperError
 from ..base import (
     IntegrationBase,
     IntegrationOption,
@@ -160,25 +162,43 @@ def _render_skill(name: str, directory: Path, body: str, arguments: str) -> str:
 
 
 def _render_installed_skill(
-    project_root: Path, command_name: str, arguments: str
+    files: FileHelper, command_name: str, arguments: str
 ) -> str | None:
     """Render the skill installed for *command_name*; ``None`` if unusable."""
-    from ..._file_policy import project_files
-
     helper = _CodePuppySkillsHelper()
     name = helper.build_command_invocation(command_name).removeprefix("/")
-    skill_dir = helper.skills_dest(project_root).relative_to(project_root) / name
+    skill_dir = helper.skills_dest(files.root).relative_to(files.root) / name
     try:
-        with project_files(project_root) as files:
-            text = files.read_text(skill_dir / "SKILL.md")
-    except (OSError, ValueError):
+        text = files.read_text(skill_dir / "SKILL.md")
+    except (OSError, UnicodeError, FileHelperError):
         # Missing, unreadable, refused by the project's symlink policy, or
         # not UTF-8.
         return None
     body = _skill_body(text)
     if body is None:
         return None
-    return _render_skill(name, project_root.resolve() / skill_dir, body, arguments)
+    return _render_skill(name, files.root / skill_dir, body, arguments)
+
+
+def _manifest_files(files: FileHelper, key: str) -> list[str]:
+    """Paths recorded in *key*'s integration manifest, read through *files*.
+
+    A manifest that is missing, unreadable, refused by the project's symlink
+    policy, or malformed records nothing.
+    """
+    try:
+        data = json.loads(files.read_text(f".specify/integrations/{key}.manifest.json"))
+    except (OSError, ValueError, RecursionError):
+        return []
+    if not isinstance(data, dict) or data.get("integration") not in (None, "", key):
+        return []
+    tracked = data.get("files", {})
+    if not isinstance(tracked, dict) or not all(
+        isinstance(path, str) and isinstance(digest, str)
+        for path, digest in tracked.items()
+    ):
+        return []
+    return list(tracked)
 
 
 class CodePuppyIntegration(IntegrationBase):
@@ -243,7 +263,9 @@ class CodePuppyIntegration(IntegrationBase):
         Explicit flags win. Otherwise a project keeps the layout recorded in
         its Code Puppy manifest, so ``use``, ``upgrade``, and workflow
         dispatch without flags do not migrate it. Projects without that
-        manifest default to skills.
+        manifest default to skills. The manifest is read under the project's
+        filesystem policy; invalid project configuration raises
+        ``ProjectPolicyError``.
         """
         opts = parsed_options or {}
         _validate_mode_options(opts)
@@ -251,38 +273,32 @@ class CodePuppyIntegration(IntegrationBase):
             return True
         if opts.get("commands"):
             return False
-        if project_root is not None:
-            tracked = self._tracked_files(Path(project_root))
-            if any(
-                path.startswith(".agents/skills/speckit-")
-                and path.endswith("/SKILL.md")
-                for path in tracked
-            ):
-                return True
-            if any(
-                path.startswith(".agents/commands/speckit.")
-                and path.endswith(".md")
-                for path in tracked
-            ):
-                return False
-        return True
+        if project_root is None:
+            return True
+        from ..._file_policy import project_files
 
-    def _tracked_files(self, project_root: Path) -> list[str]:
-        """Files recorded by this integration's manifest, if it has one.
+        with project_files(Path(project_root)) as files:
+            return self._uses_skills_layout(files)
+
+    def _uses_skills_layout(self, files: FileHelper) -> bool:
+        """Whether the project's Code Puppy manifest records the skills layout.
 
         The manifest, not the directory contents, decides the layout:
         Codex and Zed also write ``.agents/skills/speckit-*`` and Amp writes
-        ``.agents/commands/speckit.*.md``.
+        ``.agents/commands/speckit.*.md``. Without a recorded layout, skills.
         """
-        manifest_path = (
-            project_root / ".specify" / "integrations" / f"{self.key}.manifest.json"
-        )
-        if not manifest_path.is_file():
-            return []
-        try:
-            return list(IntegrationManifest.load(self.key, project_root).files)
-        except (OSError, ValueError):
-            return []
+        tracked = _manifest_files(files, self.key)
+        if any(
+            path.startswith(".agents/skills/speckit-") and path.endswith("/SKILL.md")
+            for path in tracked
+        ):
+            return True
+        if any(
+            path.startswith(".agents/commands/speckit.") and path.endswith(".md")
+            for path in tracked
+        ):
+            return False
+        return True
 
     def effective_invoke_separator(
         self,
@@ -323,16 +339,21 @@ class CodePuppyIntegration(IntegrationBase):
         command. Code Puppy 1.0 does not expand commands in a ``-p`` prompt,
         so the skills layout sends the installed skill as its
         ``/speckit-<command>`` command would render it, and falls back to that
-        command when the skill cannot be read. The largest bundled skill
-        renders to about 22,500 characters, within the 32,767 that Windows
-        allows on a command line.
+        command when the skill cannot be read. Invalid project configuration
+        raises ``ProjectPolicyError`` instead of falling back. The largest
+        bundled skill renders to about 22,500 characters, within the 32,767
+        that Windows allows on a command line.
         """
+        from ..._file_policy import project_files
+
         root = project_root if project_root is not None else Path.cwd()
-        if self.is_skills_mode(None, root):
-            rendered = _render_installed_skill(root, command_name, args)
-            if rendered is not None:
-                return rendered
-        return self.build_command_invocation(command_name, args, project_root=root)
+        with project_files(root) as files:
+            if not self._uses_skills_layout(files):
+                return super().build_command_invocation(command_name, args)
+            rendered = _render_installed_skill(files, command_name, args)
+        if rendered is not None:
+            return rendered
+        return _CodePuppySkillsHelper().build_command_invocation(command_name, args)
 
     def build_exec_args(
         self,

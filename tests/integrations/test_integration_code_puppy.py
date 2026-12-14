@@ -12,6 +12,7 @@ import yaml
 from typer.testing import CliRunner
 
 from specify_cli import app
+from specify_cli._file_policy import ProjectPolicyError
 from specify_cli.integrations import get_integration
 from specify_cli.integrations.manifest import IntegrationManifest
 
@@ -83,6 +84,24 @@ def _write_skill(project, name, text):
     skill.parent.mkdir(parents=True)
     skill.write_text(text, encoding="utf-8")
     return skill.parent
+
+
+def _commands_project(tmp_path):
+    """A project whose Code Puppy manifest records the commands layout."""
+    project = tmp_path / "project"
+    project.mkdir()
+    manifest = IntegrationManifest(KEY, project)
+    get_integration(KEY).setup(project, manifest, {"commands": True})
+    manifest.save()
+    return project
+
+
+def _symlink_or_skip(link, target, *, target_is_directory=False):
+    """Create *link* to *target*, or skip where symlinks cannot be created."""
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
 
 
 class TestSkillsLayout:
@@ -196,6 +215,34 @@ class TestModeResolution:
 
         assert get_integration(KEY).is_skills_mode(None, tmp_path) is True
 
+    @pytest.mark.parametrize("linked", ["manifest", "directory"])
+    def test_linked_manifest_is_not_followed_by_default(self, tmp_path, linked):
+        """Without allow_symlinks, a linked manifest or manifest directory records nothing."""
+        project = _commands_project(tmp_path)
+        integrations = project / ".specify" / "integrations"
+        link = integrations / f"{KEY}.manifest.json" if linked == "manifest" else integrations
+        target = project / "moved"
+        link.rename(target)
+        _symlink_or_skip(link, target, target_is_directory=linked == "directory")
+
+        assert get_integration(KEY).is_skills_mode(None, project) is True
+
+    @pytest.mark.parametrize(
+        ("contained", "skills"), [(True, False), (False, True)], ids=["contained", "escaping"]
+    )
+    def test_allowed_manifest_link_must_stay_in_the_project(self, tmp_path, contained, skills):
+        """allow_symlinks follows a manifest link inside the project, never one leaving it."""
+        project = _commands_project(tmp_path)
+        (project / ".specify" / "init-options.json").write_text(
+            '{"allow_symlinks": true}', encoding="utf-8"
+        )
+        link = project / ".specify" / "integrations" / f"{KEY}.manifest.json"
+        target = (project if contained else tmp_path) / "moved.json"
+        link.rename(target)
+        _symlink_or_skip(link, target)
+
+        assert get_integration(KEY).is_skills_mode(None, project) is skills
+
 
 class TestDispatch:
     def test_exec_args_match_released_code_puppy_clis(self, monkeypatch):
@@ -281,6 +328,31 @@ class TestDispatch:
         prompt = _dispatched_prompt(monkeypatch, tmp_path, "plan", "auth flow")
 
         assert prompt == "/speckit-plan auth flow"
+
+    def test_skills_dispatch_falls_back_from_a_refused_skill_link(self, tmp_path, monkeypatch):
+        """A skill the project's symlink policy refuses is unreadable, so send the command."""
+        project, _ = _init(tmp_path)
+        skill_dir = project / ".agents" / "skills" / "speckit-plan"
+        target = project / "moved-skill"
+        skill_dir.rename(target)
+        _symlink_or_skip(skill_dir, target, target_is_directory=True)
+
+        prompt = _dispatched_prompt(monkeypatch, project, "plan", "auth flow")
+
+        assert prompt == "/speckit-plan auth flow"
+
+    @pytest.mark.parametrize(
+        "options", ['{"allow_symlinks": "yes"}', "{"], ids=["invalid-value", "invalid-json"]
+    )
+    def test_dispatch_reports_invalid_project_configuration(
+        self, tmp_path, monkeypatch, options
+    ):
+        """A configuration error fails dispatch instead of falling back to the command."""
+        project, _ = _init(tmp_path)
+        (project / ".specify" / "init-options.json").write_text(options, encoding="utf-8")
+
+        with pytest.raises(ProjectPolicyError):
+            _dispatched_prompt(monkeypatch, project, "plan", "auth flow")
 
     def test_commands_dispatch_sends_the_command(self, tmp_path, monkeypatch):
         """Code Puppy before 1.0 runs a /speckit.<command> -p prompt as that command."""
