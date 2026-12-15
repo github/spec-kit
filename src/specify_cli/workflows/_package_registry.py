@@ -18,6 +18,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
+from specify_cli.workflows._json import safe_json_load
+
 
 class PackageRegistry:
     """Registry of installed packages under ``.specify/workflows/<DIRECTORY>``."""
@@ -65,7 +67,7 @@ class PackageRegistry:
         if self.registry_path.exists():
             try:
                 with open(self.registry_path, encoding="utf-8") as f:
-                    data = json.load(f)
+                    data = safe_json_load(f)
                 # Validate shape: must be a dict with a dict records field
                 if not isinstance(data, dict):
                     return default_registry

@@ -13,6 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 from specify_cli._file_handles import _windows_handle
+from specify_cli.workflows._json import safe_json_load
 
 
 @contextmanager
@@ -85,7 +86,7 @@ def read_cache_json(
                 _windows_handle(path, directory=False),
                 open(path, encoding="utf-8") as stream,
             ):
-                return json.load(stream, object_pairs_hook=object_pairs_hook)
+                return safe_json_load(stream, object_pairs_hook=object_pairs_hook)
         flags = (
             os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
         )
@@ -100,7 +101,7 @@ def read_cache_json(
             os.close(fd)
             raise
         with stream:
-            return json.load(stream, object_pairs_hook=object_pairs_hook)
+            return safe_json_load(stream, object_pairs_hook=object_pairs_hook)
 
 
 def write_cache_json(

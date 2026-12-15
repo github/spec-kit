@@ -28,6 +28,7 @@ from ..._download_security import (
 )
 from ...file_helper import FileHelper, FileHelperError
 from .._catalog_cache import read_cache_json, write_cache_json
+from .._json import safe_json_load, safe_json_loads
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +127,7 @@ class WorkflowRegistry:
             try:
                 if self._read_files is None:
                     with open(self.registry_path, encoding="utf-8") as f:
-                        data = json.load(f)
+                        data = safe_json_load(f)
                 else:
                     try:
                         text = self._read_files.read_text(self.registry_path)
@@ -135,7 +136,7 @@ class WorkflowRegistry:
                     # Match the legacy text stream's universal-newline handling,
                     # including JSON error offsets for malformed CRLF files.
                     text = text.replace("\r\n", "\n").replace("\r", "\n")
-                    data = json.loads(text)
+                    data = safe_json_loads(text)
             except (OSError, FileHelperError) as exc:
                 # Do not fabricate an empty registry on access/policy failures.
                 raise OSError(
@@ -553,7 +554,7 @@ class WorkflowCatalog:
                 cached = read_cache_json(self.project_root, cache_file)
                 if isinstance(cached, dict):
                     return cached
-            except (UnicodeDecodeError, json.JSONDecodeError, OSError):
+            except (UnicodeDecodeError, ValueError, OSError):
                 # Ignore invalid/unreadable cache and fall back to fetching from source.
                 pass
 
@@ -600,7 +601,7 @@ class WorkflowCatalog:
                 entry.url, timeout=30, redirect_validator=_validate_redirect
             ) as resp:
                 _validate_catalog_url(resp.geturl())
-                data = json.loads(
+                data = safe_json_loads(
                     read_response_limited(
                         resp,
                         max_bytes=_max_json_catalog_bytes(),

@@ -17,6 +17,7 @@ from ...._download_security import (
     read_response_limited,
 )
 from ..._catalog_cache import read_cache_json, write_cache_json
+from ..._json import safe_json_loads
 from ..._package_registry import PackageRegistry
 
 logger = logging.getLogger(__name__)
@@ -344,7 +345,7 @@ class StepCatalog:
                     return cached
             except _DuplicateCatalogField:
                 raise
-            except (UnicodeDecodeError, json.JSONDecodeError, OSError):
+            except (UnicodeDecodeError, ValueError, OSError):
                 # Ignore invalid/unreadable cache and fall back to fetching from source.
                 pass
 
@@ -391,7 +392,7 @@ class StepCatalog:
                 entry.url, timeout=30, redirect_validator=_validate_redirect
             ) as resp:
                 _validate_url(resp.geturl())
-                data = json.loads(
+                data = safe_json_loads(
                     read_response_limited(
                         resp,
                         max_bytes=_max_json_catalog_bytes(),
