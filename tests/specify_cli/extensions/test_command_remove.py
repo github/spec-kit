@@ -124,20 +124,8 @@ class TestExtensionRemoveCLI:
         assert "specify extension add [red]bad[/red]" in result.output
 
 
-@pytest.mark.parametrize(
-    ("first", "output"),
-    [
-        ("gemini", ".gemini/commands/speckit.git.commit.toml"),
-        ("claude", ".claude/skills/speckit-git-commit/SKILL.md"),
-    ],
-    ids=["command-file", "skill"],
-)
-def test_remove_restores_preset_command_for_inactive_integration(tmp_path, first, output):
-    """A preset's replacement survives in an installed integration that isn't the default."""
-    project = _init_project(tmp_path, first)
-    assert _run_in_project(project, ["integration", "install", "opencode", "--script", "sh"]).exit_code == 0
-    assert _run_in_project(project, ["extension", "add", "git"]).exit_code == 0
-
+def _write_team_preset(tmp_path):
+    """Write a preset that replaces the git extension's commit command."""
     preset = tmp_path / "team"
     (preset / "commands").mkdir(parents=True)
     (preset / "commands" / "speckit.git.commit.md").write_text(
@@ -154,6 +142,23 @@ def test_remove_restores_preset_command_for_inactive_integration(tmp_path, first
             "replaces": "speckit.git.commit",
         }]},
     }), encoding="utf-8")
+    return preset
+
+
+@pytest.mark.parametrize(
+    ("first", "output"),
+    [
+        ("gemini", ".gemini/commands/speckit.git.commit.toml"),
+        ("claude", ".claude/skills/speckit-git-commit/SKILL.md"),
+    ],
+    ids=["command-file", "skill"],
+)
+def test_remove_restores_preset_command_for_inactive_integration(tmp_path, first, output):
+    """A preset's replacement survives in an installed integration that isn't the default."""
+    project = _init_project(tmp_path, first)
+    assert _run_in_project(project, ["integration", "install", "opencode", "--script", "sh"]).exit_code == 0
+    assert _run_in_project(project, ["extension", "add", "git"]).exit_code == 0
+    preset = _write_team_preset(tmp_path)
     assert _run_in_project(project, ["preset", "add", "--dev", str(preset)]).exit_code == 0
     result = _run_in_project(project, ["integration", "use", "opencode"])
     assert result.exit_code == 0, result.output
@@ -217,3 +222,20 @@ def test_remove_restores_preset_alias_of_extension_command(tmp_path, integration
 
     assert result.exit_code == 0, result.output
     assert {path: (project / path).read_bytes() for path in (primary, alias)} == installed
+
+
+def test_remove_keeps_user_skill_written_over_a_preset_skill(tmp_path):
+    """Removal leaves alone a skill the user wrote in place of the preset's."""
+    project = _init_project(tmp_path, "copilot", "--skills")
+    assert _run_in_project(project, ["extension", "add", "git"]).exit_code == 0
+    preset = _write_team_preset(tmp_path)
+    assert _run_in_project(project, ["preset", "add", "--dev", str(preset)]).exit_code == 0
+    skill = project / ".github" / "skills" / "speckit-git-commit" / "SKILL.md"
+    assert "team-preset-commit" in skill.read_text(encoding="utf-8")
+    user_skill = "---\nname: speckit-git-commit\ndescription: Mine\n---\n\nuser-written\n"
+    skill.write_text(user_skill, encoding="utf-8")
+
+    result = _run_in_project(project, ["extension", "remove", "git", "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert skill.read_text(encoding="utf-8") == user_skill

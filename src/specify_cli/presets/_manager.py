@@ -587,6 +587,20 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                 skills_dir = self._safe_skills_dir_for_agent(agent_name)
                 if skills_dir is None:
                     continue
+                # Removal keeps a skill a user replaced; don't overwrite it.
+                skill_names = self._restorable_skill_names(skills_dir, skill_names)
+                if agent_name in native_hits:
+                    config = configs[agent_name]
+                    native_hits[agent_name] = {
+                        name
+                        for name in native_hits[agent_name]
+                        if registrar._compute_output_name(agent_name, name, config)
+                        in skill_names
+                    }
+                    if not native_hits[agent_name]:
+                        del native_hits[agent_name]
+                if not skill_names:
+                    continue
                 # Integrations can share a skills directory; merge their names.
                 renderer, previous = extra_skills_dirs.get(skills_dir, (agent_name, []))
                 extra_skills_dirs[skills_dir] = (renderer, sorted(skill_names | set(previous)))
@@ -595,9 +609,10 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             )
             if native_hits:
                 self._restore_native_skill_aliases(registrar, names, native_hits)
-            self._reconcile_skills(
-                command_names, extra_skills_dirs=extra_skills_dirs or None
-            )
+            if extra_skills_dirs:
+                self._reconcile_skills(
+                    command_names, extra_skills_dirs=extra_skills_dirs
+                )
         except Exception as exc:
             import warnings
 
