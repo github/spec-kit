@@ -10,6 +10,33 @@ from pathlib import Path
 import pytest
 
 
+def test_wrapped_descriptor_exhaustion(
+    wrapped_descriptor_case, exhaustion_workflow, monkeypatch
+):
+    from unittest.mock import Mock
+    from specify_cli.workflows.engine import WorkflowEngine
+    from tests.specify_cli.workflows.helpers import force_gate_stdin
+
+    case, wf = wrapped_descriptor_case, exhaustion_workflow
+    force_gate_stdin(monkeypatch, tty=False)
+    started = wf.invoke("run", str(wf.write(gated=True)), "--json")
+    assert started.exit_code == 0, started.output
+    payload = json.loads(started.stdout)
+    assert payload["status"] == "paused"
+    assert not wf.marker.exists()
+    run_id = payload["run_id"]
+    before = wf.snapshot()
+    assert before
+    case.install()
+    resume = Mock(side_effect=AssertionError("continuation reached"))
+    monkeypatch.setattr(WorkflowEngine, "resume", resume)
+    result = wf.invoke("resume", run_id, "--input", "verdict=approve",
+                       *(["--json"] if case.json_mode else []))
+    resume.assert_not_called()
+    assert wf.snapshot() == before
+    wf.assert_failure(result, case, run_id)
+
+
 
 class TestWorkflowJsonOutput:
     """Test the --json machine-readable output for run/resume/status."""

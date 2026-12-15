@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import sys
 
@@ -245,14 +246,22 @@ class TestLoadingBoundaries:
 
 
 class TestLoadFailures:
-    """An OSError while loading plugins is rendered, never a raw traceback."""
+    """Expected plugin errors retain their existing rendering."""
 
-    @pytest.fixture(params=["functions", "steps"])
+    @pytest.fixture(params=[
+        ("functions", "os"), ("steps", "os"),
+        ("functions", "function"), ("steps", "function"),
+    ])
     def failing_loader(self, request, monkeypatch):
-        def boom(root):
-            raise OSError("permission denied")
+        from specify_cli.workflows.function import WorkflowFunctionError
 
-        if request.param == "functions":
+        phase, error_type = request.param
+
+        def boom(root):
+            error = OSError if error_type == "os" else WorkflowFunctionError
+            raise error("permission denied")
+
+        if phase == "functions":
             from specify_cli.workflows import function
 
             monkeypatch.setattr(function, "load_workflow_functions", boom)
@@ -260,7 +269,7 @@ class TestLoadFailures:
             from specify_cli import workflows
 
             monkeypatch.setattr(workflows, "load_custom_steps", boom)
-        return request.param
+        return phase
 
     @pytest.fixture
     def wf(self, project_dir):
@@ -294,3 +303,126 @@ class TestLoadFailures:
 
     def test_a_healthy_load_is_unaffected(self, cli, wf):
         assert cli("run", str(wf), "--json").exit_code == 0
+
+
+@pytest.fixture(params=["steps", "functions"])
+def loader_boundary(request, monkeypatch):
+    from specify_cli import workflows
+    from specify_cli.workflows import function
+
+    monkeypatch.setattr(workflows, "load_custom_steps", lambda root: None)
+    monkeypatch.setattr(function, "load_workflow_functions", lambda root: None)
+    return ((workflows, "load_custom_steps") if request.param == "steps"
+            else (function, "load_workflow_functions"))
+
+
+@pytest.mark.parametrize("kind", ["graph", "errno", "message", "ambient", "base"])
+def test_unrelated_loader_exceptions_preserved(loader_boundary, monkeypatch, tmp_path, kind):
+    from specify_cli.workflows._commands import _load_project_workflow_plugins_or_exit
+
+    class StopLoading(BaseException):
+        pass
+
+    error = StopLoading("stop") if kind == "base" else RuntimeError("ordinary failure")
+    if kind == "graph":
+        error.__cause__ = OSError(errno.EACCES, "unrelated")
+        error.__context__ = TypeError("local context")
+        error.__context__.__cause__ = error  # Cycle and both graph links survive.
+    if kind == "errno":
+        error = ValueError("unrelated errno")
+        error.__cause__ = OSError(errno.EINVAL, "invalid argument")
+    if kind == "base":
+        error.__cause__ = OSError(errno.EMFILE, "descriptor limit")
+    if kind == "message":
+        error = TypeError("EMFILE: Too many open files")
+    captured = []
+
+    def boom(root):
+        try:
+            raise error
+        except BaseException as exc:
+            captured.append((exc.__cause__, exc.__context__, exc.__suppress_context__, exc.__traceback__))
+            raise
+
+    monkeypatch.setattr(*loader_boundary, boom)
+    def invoke():
+        with pytest.raises(type(error)) as caught:
+            _load_project_workflow_plugins_or_exit(tmp_path, json_output=True)
+        assert caught.value is error
+
+    if kind == "ambient":
+        try:
+            raise OSError(errno.EMFILE, "ambient caller")
+        except OSError:
+            invoke()
+    else:
+        invoke()
+    cause, context, suppressed, original_tb = captured[0]
+    assert (error.__cause__, error.__context__, error.__suppress_context__) == (cause, context, suppressed)
+    if kind == "graph":
+        assert context.__cause__ is error
+        assert cause.errno == errno.EACCES
+    frames = []
+    tb = error.__traceback__
+    while tb is not None:
+        frames.append(tb)
+        tb = tb.tb_next
+    assert original_tb in frames
+    assert sum(t.tb_frame.f_code is _load_project_workflow_plugins_or_exit.__code__ for t in frames) == 1
+
+
+def test_explicit_caller_cause_is_rendered(loader_boundary, monkeypatch, tmp_path, capsys):
+    import typer
+    from specify_cli.workflows._commands import _load_project_workflow_plugins_or_exit
+
+    error = RuntimeError("explicit [bold]caller[/bold]")
+
+    def boom(root):
+        raise error from sys.exception()
+
+    monkeypatch.setattr(*loader_boundary, boom)
+    try:
+        raise OSError(errno.ENFILE, "ambient caller")
+    except OSError as caller:
+        with pytest.raises(typer.Exit) as caught:
+            _load_project_workflow_plugins_or_exit(tmp_path, json_output=True)
+        assert error.__cause__ is caller
+        assert error.__context__ is caller
+        assert error.__suppress_context__ is True
+    assert caught.value.exit_code == 1
+    assert caught.value.__cause__ is error
+    assert json.loads(capsys.readouterr().out)["error"] == str(error)
+
+
+@pytest.mark.parametrize("command, phase", [("add", "import"), ("update", "discovery")])
+def test_add_update_wrapped_exhaustion_preserves_storage(
+    cli, project_dir, step_package, command, phase
+):
+    message = "wrapped [bold]limit[/bold]"
+    step_package(phase, f"try:\n    raise OSError(errno.EMFILE, 'limit')\n"
+                       f"except OSError as exc:\n    raise TypeError({message!r}) from exc")
+    root = project_dir / ".specify" / "workflows"
+
+    def snapshot():
+        return {str(p.relative_to(root)): p.read_bytes() if p.is_file() else None
+                for p in root.rglob("*")}
+
+    before = snapshot()
+    result = cli(command, *([str(project_dir)] if command == "add" else []))
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert message in result.stdout
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize("phase", ["import", "discovery"])
+def test_ordinary_step_failure_still_allows_healthy_run(step_package, exhaustion_workflow, phase):
+    from specify_cli.workflows import STEP_REGISTRY
+
+    step_package(phase, "raise TypeError('ordinary failure')", fallback=phase == "discovery")
+    wf = exhaustion_workflow
+    result = wf.invoke("run", str(wf.write()), "--json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["status"] == "completed"
+    assert wf.marker.exists()
+    assert ("broken" in STEP_REGISTRY) == (phase == "discovery")
