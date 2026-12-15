@@ -176,6 +176,28 @@ def test_remove_restores_preset_command_for_inactive_integration(tmp_path, first
     assert outputs == [inactive.relative_to(project.joinpath(*agent_dir)).parts[0]]
 
 
+def test_remove_keeps_user_legacy_skill_for_inactive_integration(tmp_path):
+    """Restoring into an inactive integration leaves a user's dotted skill alone."""
+    project = _init_project(tmp_path, "copilot", "--skills")
+    install = ["integration", "install", "opencode", "--script", "sh", "--force"]
+    assert _run_in_project(project, install).exit_code == 0
+    assert _run_in_project(project, ["extension", "add", "git"]).exit_code == 0
+    preset = _write_team_preset(tmp_path)
+    assert _run_in_project(project, ["preset", "add", "--dev", str(preset)]).exit_code == 0
+    assert _run_in_project(project, ["integration", "use", "opencode"]).exit_code == 0
+    skills = project / ".github" / "skills"
+    legacy = skills / "speckit.git.commit" / "SKILL.md"
+    legacy.parent.mkdir()
+    user_skill = "---\nname: speckit.git.commit\ndescription: Mine\n---\n\nuser-written\n"
+    legacy.write_text(user_skill, encoding="utf-8")
+
+    result = _run_in_project(project, ["extension", "remove", "git", "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert "team-preset-commit" in (skills / "speckit-git-commit" / "SKILL.md").read_text(encoding="utf-8")
+    assert legacy.read_text(encoding="utf-8") == user_skill
+
+
 @pytest.mark.parametrize(
     ("integration", "primary", "alias"),
     [
@@ -187,6 +209,37 @@ def test_remove_restores_preset_command_for_inactive_integration(tmp_path, first
 def test_remove_restores_preset_alias_of_extension_command(tmp_path, integration, primary, alias):
     """A preset replacement that keeps the extension's alias keeps both outputs."""
     project = _init_project(tmp_path, integration)
+    _add_aliased_extension_and_preset(tmp_path, project)
+    installed = {path: (project / path).read_bytes() for path in (primary, alias)}
+    assert all(b"team-run-body" in content for content in installed.values())
+
+    result = _run_in_project(project, ["extension", "remove", "myext", "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert {path: (project / path).read_bytes() for path in (primary, alias)} == installed
+
+
+def test_remove_restores_preset_alias_without_overwriting_user_sibling(tmp_path):
+    """Restoring one preset alias leaves the user's other alias skill alone."""
+    project = _init_project(tmp_path, "claude")
+    _add_aliased_extension_and_preset(
+        tmp_path, project, ["speckit.myext.go", "speckit.myext.start"]
+    )
+    skills = project / ".claude" / "skills"
+    alias = (skills / "speckit-myext-go" / "SKILL.md").read_bytes()
+    sibling = skills / "speckit-myext-start" / "SKILL.md"
+    user_skill = "---\nname: speckit-myext-start\ndescription: Mine\n---\n\nuser-written\n"
+    sibling.write_text(user_skill, encoding="utf-8")
+
+    result = _run_in_project(project, ["extension", "remove", "myext", "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert (skills / "speckit-myext-go" / "SKILL.md").read_bytes() == alias
+    assert sibling.read_text(encoding="utf-8") == user_skill
+
+
+def _add_aliased_extension_and_preset(tmp_path, project, preset_aliases=("speckit.myext.go",)):
+    """Install an extension command with an alias, then a preset replacing both."""
     ext = tmp_path / "myext"
     (ext / "commands").mkdir(parents=True)
     (ext / "commands" / "run.md").write_text("---\ndescription: Ext run\n---\n\next-run-body\n", encoding="utf-8")
@@ -210,18 +263,11 @@ def test_remove_restores_preset_alias_of_extension_command(tmp_path, integration
         "requires": {"speckit_version": ">=0.1.0"},
         "provides": {"templates": [{
             "type": "command", "name": "speckit.myext.run", "file": "commands/run.md",
-            "aliases": ["speckit.myext.go"],
+            "aliases": list(preset_aliases),
         }]},
     }), encoding="utf-8")
     assert _run_in_project(project, ["extension", "add", "--dev", str(ext)]).exit_code == 0
     assert _run_in_project(project, ["preset", "add", "--dev", str(preset)]).exit_code == 0
-    installed = {path: (project / path).read_bytes() for path in (primary, alias)}
-    assert all(b"team-run-body" in content for content in installed.values())
-
-    result = _run_in_project(project, ["extension", "remove", "myext", "--force"])
-
-    assert result.exit_code == 0, result.output
-    assert {path: (project / path).read_bytes() for path in (primary, alias)} == installed
 
 
 def test_remove_keeps_user_skill_written_over_a_preset_skill(tmp_path):

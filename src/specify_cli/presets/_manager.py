@@ -625,11 +625,11 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
     def _restore_native_skill_aliases(
         self, registrar: Any, names: Set[str], native_hits: Dict[str, Set[str]]
     ) -> None:
-        """Re-register winning templates whose aliases a native skill agent recorded.
+        """Restore aliases a native skill agent recorded for a winning template.
 
-        ``_reconcile_skills`` renders primary names only. This writes the
-        template the way install does (aliases included); the skill pass
-        that runs next then renders the primary as install's own pass does.
+        ``_reconcile_skills`` renders primary names only. This writes each
+        recorded alias on its own, as install renders it, so the primary and
+        any other alias are left as they are.
         """
         resolver = PresetResolver(self.project_root)
         for pack_id, _metadata in self.registry.list_by_priority():
@@ -652,9 +652,10 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                 ):
                     continue
                 for agent_name, recorded in sorted(native_hits.items()):
-                    if aliases & recorded:
+                    for alias in sorted(aliases & recorded):
                         written = registrar.register_commands_for_all_agents(
-                            [template], manifest.id, pack_dir, self.project_root,
+                            [{**template, "name": alias, "aliases": []}],
+                            manifest.id, pack_dir, self.project_root,
                             only_agent=agent_name, version=manifest.version,
                         )
                         self._merge_pack_registered_commands(manifest.id, written)
