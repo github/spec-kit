@@ -99,7 +99,7 @@ Given that feature description, do this:
    - Run `{SCRIPT}` from the repository root and parse `TEMPLATE_CONTENT` as the active `spec-template`. The shared resolver composes project overrides, preset layers, and extension layers over the core template, including `append`, `prepend`, and `wrap` strategies. If it fails, stop and report the resolution error; do not continue with only one contributing template layer.
    - `mkdir -p SPECIFY_FEATURE_DIRECTORY`
    - Write `TEMPLATE_CONTENT` to `SPECIFY_FEATURE_DIRECTORY/spec.md` as the starting point. Do not copy a template file from disk instead: when a preset composes `spec-template`, no single file holds the full template.
-  - If `TEMPLATE_CONTENT` has an `**Input**: User description:` line whose quoted value is an unfilled argument placeholder (the core `spec-template` ships with one), replace that placeholder in `spec.md` with the feature description exactly as the user typed it. Do not summarize, rephrase, or correct it, and do not leave the placeholder text in `spec.md`. Preserve this line and its exact verbatim value through all later specification-generation and validation writes. If the template has no such line (a preset may have removed it), do not add one.
+   - If `TEMPLATE_CONTENT` has an `**Input**: User description:` line whose quoted value is an unfilled argument placeholder (the core `spec-template` ships with one), replace that placeholder in `spec.md` with the feature description exactly as the user typed it. Do not summarize, rephrase, or correct it, and do not leave the placeholder text in `spec.md`. Treat the filled `**Input**:` line as fixed: keep its exact text unchanged through every later write or edit of `spec.md` (the specification write in step 7, clarification answers, and validation fixes). If the template has no such line (a preset may have removed it), do not add one.
    - Set `SPEC_FILE` to `SPECIFY_FEATURE_DIRECTORY/spec.md`
    - Persist the resolved path to `.specify/feature.json`:
      ```json
@@ -144,7 +144,7 @@ Given that feature description, do this:
     7. Identify Key Entities (if data involved)
     8. Return: SUCCESS (spec ready for planning)
 
-7. Write the specification to SPEC_FILE using the template structure, replacing placeholders with concrete details derived from the feature description (arguments) while preserving section order and headings.
+7. Write the specification to SPEC_FILE using the template structure, replacing placeholders with concrete details derived from the feature description (arguments) while preserving section order and headings, and leaving the `**Input**:` line (if the template has one) exactly as filled in step 3.
 
 8. **Specification Quality Validation**: After writing the initial spec, validate it against quality criteria:
 
