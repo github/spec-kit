@@ -3919,6 +3919,48 @@
       "created_at": "2026-12-07T00:00:00Z",
       "updated_at": "2026-12-07T00:00:00Z"
     },
+    "ks-kompass": {
+      "name": "KS Kompass",
+      "id": "ks-kompass",
+      "description": "Classifies each feature by criticality (K1-K3) and AI delegation (S1-S4) and scales review, tests and sign-off to match.",
+      "author": "Michael Löbbecke, PROSTRUCTIVE®",
+      "version": "0.4.0",
+      "download_url": "https://github.com/MiLoe255/ks-kompass/releases/download/v0.4.0/ks-kompass-0.4.0.zip",
+      "sha256": "605f24d92ebaf0cf123be962c9a34ae1e37d9f432169174845dd8df67f63d574",
+      "repository": "https://github.com/MiLoe255/ks-kompass",
+      "homepage": "https://github.com/MiLoe255/ks-kompass",
+      "documentation": "https://github.com/MiLoe255/ks-kompass/blob/main/docs/guide.md",
+      "changelog": "https://github.com/MiLoe255/ks-kompass/blob/main/CHANGELOG.md",
+      "license": "Apache-2.0",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.0.0",
+        "tools": [
+          {
+            "name": "python3",
+            "version": ">=3.9",
+            "required": false
+          }
+        ]
+      },
+      "provides": {
+        "commands": 4,
+        "hooks": 3
+      },
+      "tags": [
+        "governance",
+        "risk",
+        "ai-delegation",
+        "quality-gates",
+        "review"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-15T00:00:00Z",
+      "updated_at": "2026-12-15T00:00:00Z"
+    },
     "learn": {
       "name": "Learning Extension",
       "id": "learn",
