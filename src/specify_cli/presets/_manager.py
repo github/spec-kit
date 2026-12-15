@@ -638,10 +638,11 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                     continue
                 for agent_name, recorded in sorted(native_hits.items()):
                     if aliases & recorded:
-                        registrar.register_commands_for_all_agents(
+                        written = registrar.register_commands_for_all_agents(
                             [template], manifest.id, pack_dir, self.project_root,
                             only_agent=agent_name, version=manifest.version,
                         )
+                        self._merge_pack_registered_commands(manifest.id, written)
 
     def reconcile_constitution(
         self, failure_context: str, *, create_if_missing: bool = False
