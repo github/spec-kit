@@ -4,6 +4,10 @@
 
 ## [1.5.1] - 2026-12-15
 
+### Deprecation
+
+PowerShell 5.1 support is deprecated. The next minor release will require PowerShell 7 or later.
+
 ### Changed
 
 - Update Architecture Governance preset to v0.6.6 (#5864)
