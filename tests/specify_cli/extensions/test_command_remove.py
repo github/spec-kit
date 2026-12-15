@@ -268,13 +268,46 @@ def test_remove_keeps_preset_alias_as_installed(tmp_path, integration, primary, 
     assert output.read_bytes() == installed
 
 
-def _write_top_preset(tmp_path, strategy=None, aliases=None):
+def test_remove_restores_alias_from_its_highest_priority_owner(tmp_path):
+    """A higher preset's alias isn't replaced by a lower preset's same alias."""
+    project = _init_project(tmp_path, "gemini")
+    _add_aliased_extension_and_preset(tmp_path, project)
+    top = _write_top_preset(tmp_path, aliases=["speckit.myext.go"], name="speckit.top.start")
+    assert _run_in_project(project, ["preset", "add", "--dev", str(top), "--priority", "5"]).exit_code == 0
+    alias = project / ".gemini" / "commands" / "speckit.myext.go.toml"
+    installed = alias.read_bytes()
+    assert b"top-run-body" in installed
+
+    result = _run_in_project(project, ["extension", "remove", "myext", "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert alias.read_bytes() == installed
+
+
+def test_remove_does_not_restore_aliases_through_a_rejected_skills_dir(tmp_path):
+    """A symlinked skills directory the safety check rejects gets no alias."""
+    project = _init_project(tmp_path, "claude")
+    _add_aliased_extension_and_preset(tmp_path, project)
+    skills = project / ".claude" / "skills"
+    outside = tmp_path / "outside"
+    skills.rename(outside)
+    skills.symlink_to(outside, target_is_directory=True)
+    for name in ("speckit-myext-run", "speckit-myext-go"):
+        (outside / name / "SKILL.md").unlink()
+
+    result = _run_in_project(project, ["extension", "remove", "myext", "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert not any(outside.glob("speckit-myext-*/SKILL.md"))
+
+
+def _write_top_preset(tmp_path, strategy=None, aliases=None, name="speckit.myext.run"):
     """Write a higher-priority preset for the extension's run command."""
     top = tmp_path / "top"
     (top / "commands").mkdir(parents=True)
     frontmatter = "description: Top run\n" + (f"strategy: {strategy}\n" if strategy else "")
     (top / "commands" / "run.md").write_text(f"---\n{frontmatter}---\n\ntop-run-body\n", encoding="utf-8")
-    template = {"type": "command", "name": "speckit.myext.run", "file": "commands/run.md"}
+    template = {"type": "command", "name": name, "file": "commands/run.md"}
     if strategy:
         template["strategy"] = strategy
     if aliases:

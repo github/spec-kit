@@ -589,6 +589,8 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             for agent_name, skill_names in sorted(recorded_skills.items()):
                 skills_dir = self._safe_skills_dir_for_agent(agent_name)
                 if skills_dir is None:
+                    # Nothing is written through a directory that failed validation.
+                    native_hits.pop(agent_name, None)
                     continue
                 # Removal keeps a skill a user replaced; don't overwrite it.
                 skill_names = self._restorable_skill_names(skills_dir, skill_names)
@@ -607,17 +609,14 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                 # Integrations can share a skills directory; merge their names.
                 renderer, previous = extra_skills_dirs.get(skills_dir, (agent_name, []))
                 extra_skills_dirs[skills_dir] = (renderer, sorted(skill_names | set(previous)))
-            written = self._reconcile_composed_commands(
+            self._reconcile_composed_commands(
                 command_names, extra_agents=extra_agents or None
             )
             # That pass writes the winning template's aliases to command
-            # files; restore the rest, and every alias for native skills.
-            alias_hits = {
-                agent_name: hits - written
-                for agent_name, hits in command_hits.items()
-            }
-            alias_hits.update(native_hits)
-            self._restore_preset_aliases(registrar, names, alias_hits)
+            # files; each alias's own owner may be a different template.
+            self._restore_preset_aliases(
+                registrar, names, {**command_hits, **native_hits}
+            )
             if extra_skills_dirs:
                 self._reconcile_skills(
                     command_names, extra_skills_dirs=extra_skills_dirs
@@ -640,6 +639,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         it, rendered as install renders it: from the composed command when
         that template composes, otherwise from its own file. Only the alias
         is written, so the primary and any other alias are left as they are.
+        An alias that is also a command's own name is left to that command.
         """
         resolver = PresetResolver(self.project_root)
         owners: Dict[str, tuple[Any, Path, Dict[str, Any]]] = {}
@@ -655,6 +655,8 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                     if isinstance(alias, str) and alias in names:
                         owners.setdefault(alias, (manifest, pack_dir, template))
         for alias, (manifest, pack_dir, template) in sorted(owners.items()):
+            if resolver.collect_all_layers(alias, "command"):
+                continue
             agents = sorted(name for name, hits in alias_hits.items() if alias in hits)
             source = self._alias_source(resolver, pack_dir, template) if agents else None
             if source is None:
