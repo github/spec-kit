@@ -71,7 +71,8 @@
         "tools": [
           {
             "name": "archgate",
-            "required": false
+            "version": ">=0.63.0",
+            "required": true
           }
         ]
       },
