@@ -90,3 +90,20 @@ def test_instruction_does_not_name_the_argument_token():
         assert "$ARGUMENTS" not in text
         assert "{{args}}" not in text
         assert "{{parameters}}" not in text
+
+
+def test_lean_preset_specify_fills_input_line_verbatim():
+    """The lean preset replaces speckit.specify, so it needs the same rule."""
+    lean = _normalize(
+        (REPO_ROOT / "presets" / "lean" / "commands" / "speckit.specify.md")
+        .read_text(encoding="utf-8")
+    )
+
+    assert INPUT_LINE_PREFIX in lean
+    assert "exactly as the user typed it" in lean
+    assert "never leave an unfilled argument placeholder" in lean
+    assert "do not add one" in lean
+    # The body's own Input block legitimately uses the token; the instruction
+    # line itself must not.
+    instruction = lean[lean.index(INPUT_LINE_PREFIX):]
+    assert "{{args}}" not in instruction
