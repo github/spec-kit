@@ -411,7 +411,7 @@ class _PresetSkillMethods:
                     written = self._register_skills(
                         filtered_manifest, pack_dir,
                         target_dir=skills_dir, target_agent=dir_agent or "",
-                        only_skill_names=managed_names,
+                        only_skill_names=dir_managed_names,
                     )
                 if target_agent is None:
                     written_names = {

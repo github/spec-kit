@@ -625,7 +625,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
     def _restore_native_skill_aliases(
         self, registrar: Any, names: Set[str], native_hits: Dict[str, Set[str]]
     ) -> None:
-        """Restore aliases a native skill agent recorded for a winning template.
+        """Restore aliases a native skill agent recorded for a command's base template.
 
         ``_reconcile_skills`` renders primary names only. This writes each
         recorded alias on its own, as install renders it, so the primary and
@@ -644,12 +644,17 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                 }
                 if template.get("type") != "command" or not aliases & names:
                     continue
-                layers = resolver.collect_all_layers(template["name"], "command")
-                if (
-                    not layers
-                    or layers[0]["strategy"] != "replace"
-                    or not layers[0]["path"].is_relative_to(pack_dir)
-                ):
+                # The first replace layer is the base any composing presets
+                # above it build on; aliases are rendered from that layer.
+                base = next(
+                    (
+                        layer
+                        for layer in resolver.collect_all_layers(template["name"], "command")
+                        if layer["strategy"] == "replace"
+                    ),
+                    None,
+                )
+                if base is None or not base["path"].is_relative_to(pack_dir):
                     continue
                 for agent_name, recorded in sorted(native_hits.items()):
                     for alias in sorted(aliases & recorded):
