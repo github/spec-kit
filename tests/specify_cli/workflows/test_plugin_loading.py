@@ -5,6 +5,8 @@ from __future__ import annotations
 import errno
 import json
 import sys
+from importlib.util import cache_from_source
+from pathlib import Path
 
 import pytest
 import yaml
@@ -394,6 +396,71 @@ def test_explicit_caller_cause_is_rendered(loader_boundary, monkeypatch, tmp_pat
     assert json.loads(capsys.readouterr().out)["error"] == str(error)
 
 
+def _storage_snapshot(root: Path, *, imported_package: Path) -> dict[str, bytes | None]:
+    """Observe storage except the explicitly imported package's bytecode cache."""
+    cache_root = imported_package / "__pycache__"
+    return {
+        str(path.relative_to(root)): path.read_bytes() if path.is_file() else None
+        for path in root.rglob("*")
+        if path != cache_root and cache_root not in path.parents
+    }
+
+
+def test_storage_snapshot_ignores_imported_package_cache(tmp_path):
+    root = tmp_path / "workflows"
+    package = root / "steps" / "broken"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_bytes(b"source")
+    cache = package / "__pycache__"
+    assert not cache.exists()
+    before = _storage_snapshot(root, imported_package=package)
+
+    cache.mkdir()
+    assert _storage_snapshot(root, imported_package=package) == before
+    (cache / "sentinel.pyc").write_bytes(b"bytecode")
+    (cache / "nested").mkdir()
+    (cache / "nested" / "sentinel").write_bytes(b"nested cache")
+    assert _storage_snapshot(root, imported_package=package) == before
+
+
+@pytest.mark.parametrize("relative, mutation", [
+    ("registry.json", "create"),
+    ("registry.json", "change"),
+    ("registry.json", "delete"),
+    ("runs/sentinel/state.json", "create"),
+    ("runs/sentinel/state.json", "change"),
+    ("runs/sentinel/state.json", "delete"),
+    ("steps/broken/step.yml", "change"),
+    ("steps/broken/__init__.py", "change"),
+    ("steps/broken/helpers.py", "change"),
+    ("runs/sentinel/__pycache__/state.json", "create"),
+    ("steps/unrelated/__pycache__/sentinel.pyc", "create"),
+    ("steps/broken/unrelated.pyc", "create"),
+    ("runs/empty-sentinel", "rmdir"),
+])
+def test_storage_snapshot_detects_meaningful_mutation(tmp_path, relative, mutation):
+    root = tmp_path / "workflows"
+    package = root / "steps" / "broken"
+    package.mkdir(parents=True)
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if mutation == "rmdir":
+        target.mkdir()
+    elif mutation != "create":
+        target.write_bytes(b"before")
+    before = _storage_snapshot(root, imported_package=package)
+    assert _storage_snapshot(root, imported_package=package) == before
+
+    if mutation == "rmdir":
+        assert before[str(target.relative_to(root))] is None
+        target.rmdir()
+    elif mutation == "delete":
+        target.unlink()
+    else:
+        target.write_bytes(b"after!")
+    assert _storage_snapshot(root, imported_package=package) != before
+
+
 @pytest.mark.parametrize("command, phase", [("add", "import"), ("update", "discovery")])
 def test_add_update_wrapped_exhaustion_preserves_storage(
     cli, project_dir, step_package, command, phase
@@ -402,17 +469,21 @@ def test_add_update_wrapped_exhaustion_preserves_storage(
     step_package(phase, f"try:\n    raise OSError(errno.EMFILE, 'limit')\n"
                        f"except OSError as exc:\n    raise TypeError({message!r}) from exc")
     root = project_dir / ".specify" / "workflows"
+    package = root / "steps" / "broken"
+    cache = package / "__pycache__"
+    expected_caches = [Path(cache_from_source(str(package / name)))
+                       for name in ("__init__.py", "helpers.py")]
+    assert not cache.exists()
+    assert all(not path.exists() for path in expected_caches)
 
-    def snapshot():
-        return {str(p.relative_to(root)): p.read_bytes() if p.is_file() else None
-                for p in root.rglob("*")}
-
-    before = snapshot()
+    before = _storage_snapshot(root, imported_package=package)
     result = cli(command, *([str(project_dir)] if command == "add" else []))
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert message in result.stdout
-    assert snapshot() == before
+    assert cache.is_dir()
+    assert all(path.read_bytes() for path in expected_caches)
+    assert _storage_snapshot(root, imported_package=package) == before
 
 
 @pytest.mark.parametrize("phase", ["import", "discovery"])
