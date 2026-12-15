@@ -127,7 +127,7 @@ class WorkflowRegistry:
             try:
                 if self._read_files is None:
                     with open(self.registry_path, encoding="utf-8") as f:
-                        data = safe_json_load(f)
+                        data = safe_json_load(f, strict_constants=False)
                 else:
                     try:
                         text = self._read_files.read_text(self.registry_path)
@@ -136,7 +136,7 @@ class WorkflowRegistry:
                     # Match the legacy text stream's universal-newline handling,
                     # including JSON error offsets for malformed CRLF files.
                     text = text.replace("\r\n", "\n").replace("\r", "\n")
-                    data = safe_json_loads(text)
+                    data = safe_json_loads(text, strict_constants=False)
             except (OSError, FileHelperError) as exc:
                 # Do not fabricate an empty registry on access/policy failures.
                 raise OSError(

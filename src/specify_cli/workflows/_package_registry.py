@@ -67,14 +67,14 @@ class PackageRegistry:
         if self.registry_path.exists():
             try:
                 with open(self.registry_path, encoding="utf-8") as f:
-                    data = safe_json_load(f)
+                    data = safe_json_load(f, strict_constants=False)
                 # Validate shape: must be a dict with a dict records field
                 if not isinstance(data, dict):
                     return default_registry
                 if not isinstance(data.get(self.RECORDS_KEY), dict):
                     data[self.RECORDS_KEY] = {}
                 return data
-            except (json.JSONDecodeError, ValueError, OSError, UnicodeError):
+            except (json.JSONDecodeError, OSError, UnicodeError):
                 return default_registry
         return default_registry
 

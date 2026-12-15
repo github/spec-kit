@@ -86,7 +86,11 @@ def read_cache_json(
                 _windows_handle(path, directory=False),
                 open(path, encoding="utf-8") as stream,
             ):
-                return safe_json_load(stream, object_pairs_hook=object_pairs_hook)
+                return safe_json_load(
+                    stream,
+                    strict_constants=False,
+                    object_pairs_hook=object_pairs_hook,
+                )
         flags = (
             os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
         )
@@ -101,7 +105,11 @@ def read_cache_json(
             os.close(fd)
             raise
         with stream:
-            return safe_json_load(stream, object_pairs_hook=object_pairs_hook)
+            return safe_json_load(
+                stream,
+                strict_constants=False,
+                object_pairs_hook=object_pairs_hook,
+            )
 
 
 def write_cache_json(
