@@ -15,6 +15,7 @@ from .._init_options import is_ai_skills_enabled, resolve_active_agent_for_regis
 from .._install_ignore import load_install_ignore
 from .._utils import version_satisfies
 from ..extensions import REINSTALL_COMMAND, normalize_priority
+from ..file_helper import FileHelper
 from ..shared_infra import (
     _ensure_safe_shared_destination,
     _ensure_safe_shared_directory,
@@ -558,6 +559,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             # gets an output under a spelling the preset didn't write there.
             recorded_skills: Dict[str, Set[str]] = {}
             native_hits: Dict[str, Set[str]] = {}
+            command_hits: Dict[str, Set[str]] = {}
             for _pack_id, metadata in self.registry.list().items():
                 commands = metadata.get("registered_commands")
                 for agent_name, recorded in (commands.items() if isinstance(commands, dict) else ()):
@@ -575,6 +577,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                         )
                     else:
                         extra_agents.add(agent_name)
+                        command_hits.setdefault(agent_name, set()).update(hits)
                 skills = metadata.get("registered_skills")
                 for agent_name, recorded in (skills.items() if isinstance(skills, dict) else ()):
                     if agent_name not in configs or not isinstance(recorded, list):
@@ -604,11 +607,17 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                 # Integrations can share a skills directory; merge their names.
                 renderer, previous = extra_skills_dirs.get(skills_dir, (agent_name, []))
                 extra_skills_dirs[skills_dir] = (renderer, sorted(skill_names | set(previous)))
-            self._reconcile_composed_commands(
+            written = self._reconcile_composed_commands(
                 command_names, extra_agents=extra_agents or None
             )
-            if native_hits:
-                self._restore_native_skill_aliases(registrar, names, native_hits)
+            # That pass writes the winning template's aliases to command
+            # files; restore the rest, and every alias for native skills.
+            alias_hits = {
+                agent_name: hits - written
+                for agent_name, hits in command_hits.items()
+            }
+            alias_hits.update(native_hits)
+            self._restore_preset_aliases(registrar, names, alias_hits)
             if extra_skills_dirs:
                 self._reconcile_skills(
                     command_names, extra_skills_dirs=extra_skills_dirs
@@ -622,48 +631,66 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                 stacklevel=2,
             )
 
-    def _restore_native_skill_aliases(
-        self, registrar: Any, names: Set[str], native_hits: Dict[str, Set[str]]
+    def _restore_preset_aliases(
+        self, registrar: Any, names: Set[str], alias_hits: Dict[str, Set[str]]
     ) -> None:
-        """Restore aliases a native skill agent recorded for a command's base template.
+        """Restore preset aliases among ``names`` that an agent recorded.
 
-        ``_reconcile_skills`` renders primary names only. This writes each
-        recorded alias on its own, as install renders it, so the primary and
-        any other alias are left as they are.
+        Each alias comes from the highest-priority template that declares
+        it, rendered as install renders it: from the composed command when
+        that template composes, otherwise from its own file. Only the alias
+        is written, so the primary and any other alias are left as they are.
         """
         resolver = PresetResolver(self.project_root)
+        owners: Dict[str, tuple[Any, Path, Dict[str, Any]]] = {}
         for pack_id, _metadata in self.registry.list_by_priority():
             pack_dir = self.presets_dir / pack_id
             manifest = resolver._get_manifest(pack_dir)
             if manifest is None:
                 continue
             for template in manifest.templates:
-                aliases = {
-                    alias for alias in (template.get("aliases") or [])
-                    if isinstance(alias, str)
-                }
-                if template.get("type") != "command" or not aliases & names:
+                if template.get("type") != "command":
                     continue
-                # The first replace layer is the base any composing presets
-                # above it build on; aliases are rendered from that layer.
-                base = next(
-                    (
-                        layer
-                        for layer in resolver.collect_all_layers(template["name"], "command")
-                        if layer["strategy"] == "replace"
-                    ),
-                    None,
+                for alias in template.get("aliases") or []:
+                    if isinstance(alias, str) and alias in names:
+                        owners.setdefault(alias, (manifest, pack_dir, template))
+        for alias, (manifest, pack_dir, template) in sorted(owners.items()):
+            agents = sorted(name for name, hits in alias_hits.items() if alias in hits)
+            source = self._alias_source(resolver, pack_dir, template) if agents else None
+            if source is None:
+                continue
+            for agent_name in agents:
+                written = registrar.register_commands_for_all_agents(
+                    [{**template, "name": alias, "aliases": [], "file": source}],
+                    manifest.id, pack_dir, self.project_root,
+                    only_agent=agent_name, version=manifest.version,
                 )
-                if base is None or not base["path"].is_relative_to(pack_dir):
-                    continue
-                for agent_name, recorded in sorted(native_hits.items()):
-                    for alias in sorted(aliases & recorded):
-                        written = registrar.register_commands_for_all_agents(
-                            [{**template, "name": alias, "aliases": []}],
-                            manifest.id, pack_dir, self.project_root,
-                            only_agent=agent_name, version=manifest.version,
-                        )
-                        self._merge_pack_registered_commands(manifest.id, written)
+                self._merge_pack_registered_commands(manifest.id, written)
+
+    def _alias_source(
+        self, resolver: PresetResolver, pack_dir: Path, template: Dict[str, Any]
+    ) -> Optional[str]:
+        """Return the file an alias of ``template`` renders from, or None."""
+        cmd_name = template["name"]
+        layer = next(
+            (
+                layer
+                for layer in resolver.collect_all_layers(cmd_name, "command")
+                if layer["path"].is_relative_to(pack_dir)
+            ),
+            None,
+        )
+        if layer is None:
+            return None
+        if layer["strategy"] == "replace":
+            return template["file"]
+        composed = resolver.resolve_content(cmd_name, "command")
+        if composed is None:
+            return None  # nothing left to compose onto
+        with FileHelper(pack_dir) as files:
+            files.mkdir(".composed", exist_ok=True)
+            files.write_text(Path(".composed") / f"{cmd_name}.md", composed)
+        return f".composed/{cmd_name}.md"
 
     def reconcile_constitution(
         self, failure_context: str, *, create_if_missing: bool = False

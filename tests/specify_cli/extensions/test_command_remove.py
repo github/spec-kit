@@ -238,35 +238,59 @@ def test_remove_restores_preset_alias_without_overwriting_user_sibling(tmp_path)
     assert sibling.read_text(encoding="utf-8") == user_skill
 
 
-def test_remove_restores_alias_under_a_composing_preset(tmp_path):
-    """An alias owned by the replace layer a higher preset appends to comes back."""
-    project = _init_project(tmp_path, "claude")
-    _add_aliased_extension_and_preset(tmp_path, project)
-    top = tmp_path / "top"
-    (top / "commands").mkdir(parents=True)
-    (top / "commands" / "run.md").write_text(
-        "---\ndescription: Top run\nstrategy: append\n---\n\ntop-append-body\n", encoding="utf-8"
-    )
-    (top / "preset.yml").write_text(yaml.safe_dump({
-        "schema_version": "1.0",
-        "preset": {"id": "top", "name": "Top", "version": "1.0.0", "description": "Test"},
-        "requires": {"speckit_version": ">=0.1.0"},
-        "provides": {"templates": [{
-            "type": "command", "name": "speckit.myext.run", "file": "commands/run.md", "strategy": "append",
-        }]},
-    }), encoding="utf-8")
-    assert _run_in_project(project, ["preset", "add", "--dev", str(top), "--priority", "5"]).exit_code == 0
-    skills = project / ".claude" / "skills"
-    installed = {name: (skills / name / "SKILL.md").read_bytes() for name in ("speckit-myext-run", "speckit-myext-go")}
-    assert b"top-append-body" in installed["speckit-myext-run"]
+@pytest.mark.parametrize("integration", ["claude", "gemini"])
+@pytest.mark.parametrize(
+    ("primary", "alias", "top"),
+    [
+        ("speckit.myext.run", "speckit.myext.go", {"strategy": "append"}),
+        ("speckit.myext.run", "speckit.myext.go", {"strategy": "append", "aliases": ["speckit.myext.go"]}),
+        ("speckit.myext.run", "speckit.myext.go", {}),
+        ("speckit.team.run", "speckit.myext.run", None),
+    ],
+    ids=["under-append", "both-declare", "under-replace", "renamed-primary"],
+)
+def test_remove_keeps_preset_alias_as_installed(tmp_path, integration, primary, alias, top):
+    """A preset's alias of an extension command reads the same after removal."""
+    project = _init_project(tmp_path, integration)
+    _add_aliased_extension_and_preset(tmp_path, project, [alias], primary)
+    if top is not None:
+        top_preset = _write_top_preset(tmp_path, **top)
+        assert _run_in_project(project, ["preset", "add", "--dev", str(top_preset), "--priority", "5"]).exit_code == 0
+    if integration == "claude":
+        output = project / ".claude" / "skills" / alias.replace(".", "-") / "SKILL.md"
+    else:
+        output = project / ".gemini" / "commands" / f"{alias}.toml"
+    installed = output.read_bytes()
 
     result = _run_in_project(project, ["extension", "remove", "myext", "--force"])
 
     assert result.exit_code == 0, result.output
-    assert {name: (skills / name / "SKILL.md").read_bytes() for name in installed} == installed
+    assert output.read_bytes() == installed
 
 
-def _add_aliased_extension_and_preset(tmp_path, project, preset_aliases=("speckit.myext.go",)):
+def _write_top_preset(tmp_path, strategy=None, aliases=None):
+    """Write a higher-priority preset for the extension's run command."""
+    top = tmp_path / "top"
+    (top / "commands").mkdir(parents=True)
+    frontmatter = "description: Top run\n" + (f"strategy: {strategy}\n" if strategy else "")
+    (top / "commands" / "run.md").write_text(f"---\n{frontmatter}---\n\ntop-run-body\n", encoding="utf-8")
+    template = {"type": "command", "name": "speckit.myext.run", "file": "commands/run.md"}
+    if strategy:
+        template["strategy"] = strategy
+    if aliases:
+        template["aliases"] = aliases
+    (top / "preset.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0",
+        "preset": {"id": "top", "name": "Top", "version": "1.0.0", "description": "Test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"templates": [template]},
+    }), encoding="utf-8")
+    return top
+
+
+def _add_aliased_extension_and_preset(
+    tmp_path, project, preset_aliases=("speckit.myext.go",), preset_name="speckit.myext.run"
+):
     """Install an extension command with an alias, then a preset replacing both."""
     ext = tmp_path / "myext"
     (ext / "commands").mkdir(parents=True)
@@ -290,7 +314,7 @@ def _add_aliased_extension_and_preset(tmp_path, project, preset_aliases=("specki
         "preset": {"id": "team", "name": "Team", "version": "1.0.0", "description": "Test"},
         "requires": {"speckit_version": ">=0.1.0"},
         "provides": {"templates": [{
-            "type": "command", "name": "speckit.myext.run", "file": "commands/run.md",
+            "type": "command", "name": preset_name, "file": "commands/run.md",
             "aliases": list(preset_aliases),
         }]},
     }), encoding="utf-8")
