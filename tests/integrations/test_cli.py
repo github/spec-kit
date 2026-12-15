@@ -18,6 +18,19 @@ class _NoopConsole:
         pass
 
 
+def _symlink_or_skip(target, link) -> None:
+    """Create *link* pointing at *target*, skipping the test if unsupported.
+
+    ``os.symlink`` exists on Windows but raises ``OSError`` (WinError 1314)
+    without the create-symlink privilege, so a ``hasattr(os, "symlink")``
+    guard does not skip these tests there.
+    """
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+
 def _normalize_cli_output(output: str) -> str:
     output = strip_ansi(output)
     output = " ".join(output.split())
@@ -864,7 +877,6 @@ class TestInitIntegrationFlag(IntegrationCatalogCliTestBase):
         assert "Could not read shared infrastructure manifest" in captured.out
         assert "A new shared manifest will be created" in captured.out
 
-    @pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks are unavailable")
     def test_shared_infra_buckets_symlinked_script_destination(self, tmp_path, capsys):
         """Symlinked script destinations are bucketed with a warning; the symlink target is preserved."""
         from specify_cli import _install_shared_infra
@@ -877,7 +889,7 @@ class TestInitIntegrationFlag(IntegrationCatalogCliTestBase):
         outside.write_text("# outside\n", encoding="utf-8")
         scripts_dir = project / ".specify" / "scripts" / "bash"
         scripts_dir.mkdir(parents=True)
-        os.symlink(outside, scripts_dir / "common.sh")
+        _symlink_or_skip(outside, scripts_dir / "common.sh")
 
         _install_shared_infra(project, "sh", force=True)
 
@@ -885,7 +897,6 @@ class TestInitIntegrationFlag(IntegrationCatalogCliTestBase):
         assert "symlinked shared infrastructure" in captured.out
         assert outside.read_text(encoding="utf-8") == "# outside\n"
 
-    @pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks are unavailable")
     def test_shared_infra_buckets_symlinked_template_destination(self, tmp_path, capsys):
         """Symlinked template destinations are bucketed with a warning; the symlink target is preserved."""
         from specify_cli import _install_shared_infra
@@ -898,7 +909,7 @@ class TestInitIntegrationFlag(IntegrationCatalogCliTestBase):
         outside.write_text("# outside\n", encoding="utf-8")
         templates_dir = project / ".specify" / "templates"
         templates_dir.mkdir(parents=True)
-        os.symlink(outside, templates_dir / "plan-template.md")
+        _symlink_or_skip(outside, templates_dir / "plan-template.md")
 
         _install_shared_infra(project, "sh", force=True)
 
@@ -906,7 +917,6 @@ class TestInitIntegrationFlag(IntegrationCatalogCliTestBase):
         assert "symlinked shared infrastructure" in captured.out
         assert outside.read_text(encoding="utf-8") == "# outside\n"
 
-    @pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks are unavailable")
     def test_shared_template_refresh_refuses_symlinked_destination(self, tmp_path):
         """Template-only refreshes must not follow destination symlinks."""
         from specify_cli import _refresh_shared_templates
@@ -919,14 +929,13 @@ class TestInitIntegrationFlag(IntegrationCatalogCliTestBase):
         outside.write_text("# outside\n", encoding="utf-8")
         templates_dir = project / ".specify" / "templates"
         templates_dir.mkdir(parents=True)
-        os.symlink(outside, templates_dir / "plan-template.md")
+        _symlink_or_skip(outside, templates_dir / "plan-template.md")
 
         with pytest.raises(ValueError, match="Refusing to overwrite symlinked"):
             _refresh_shared_templates(project, invoke_separator=".", force=True)
 
         assert outside.read_text(encoding="utf-8") == "# outside\n"
 
-    @pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks are unavailable")
     def test_shared_infra_refuses_symlinked_specify_directory_before_mkdir(self, tmp_path):
         """Shared infra installs must not follow a symlinked .specify directory."""
         from specify_cli import _install_shared_infra
@@ -935,7 +944,7 @@ class TestInitIntegrationFlag(IntegrationCatalogCliTestBase):
         project.mkdir()
         outside = tmp_path / "outside-specify"
         outside.mkdir()
-        os.symlink(outside, project / ".specify")
+        _symlink_or_skip(outside, project / ".specify")
 
         with pytest.raises(ValueError, match="symlinked"):
             _install_shared_infra(project, "sh", force=True)
@@ -945,7 +954,6 @@ class TestInitIntegrationFlag(IntegrationCatalogCliTestBase):
         assert not (outside / "scripts").exists()
         assert not (outside / "templates").exists()
 
-    @pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks are unavailable")
     def test_shared_infra_refuses_symlinked_shared_manifest(self, tmp_path):
         """Shared infra manifest saves must not follow destination symlinks."""
         from specify_cli.shared_infra import install_shared_infra
@@ -957,7 +965,7 @@ class TestInitIntegrationFlag(IntegrationCatalogCliTestBase):
 
         outside = tmp_path / "outside-manifest.json"
         outside.write_text("# outside\n", encoding="utf-8")
-        os.symlink(outside, integrations_dir / "speckit.manifest.json")
+        _symlink_or_skip(outside, integrations_dir / "speckit.manifest.json")
 
         core_pack = tmp_path / "core-pack"
         templates_src = core_pack / "templates"
@@ -977,7 +985,6 @@ class TestInitIntegrationFlag(IntegrationCatalogCliTestBase):
 
         assert outside.read_text(encoding="utf-8") == "# outside\n"
 
-    @pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks are unavailable")
     def test_shared_template_refresh_preflights_before_writing(self, tmp_path):
         """Template refresh validates all destinations before writing any file."""
         from specify_cli.shared_infra import refresh_shared_templates
@@ -997,7 +1004,7 @@ class TestInitIntegrationFlag(IntegrationCatalogCliTestBase):
         existing.write_text("# old a\n", encoding="utf-8")
         outside = tmp_path / "outside-z.md"
         outside.write_text("# outside\n", encoding="utf-8")
-        os.symlink(outside, templates_dir / "z-template.md")
+        _symlink_or_skip(outside, templates_dir / "z-template.md")
 
         with pytest.raises(ValueError, match="Refusing to overwrite symlinked"):
             refresh_shared_templates(
@@ -1013,7 +1020,6 @@ class TestInitIntegrationFlag(IntegrationCatalogCliTestBase):
         assert existing.read_text(encoding="utf-8") == "# old a\n"
         assert outside.read_text(encoding="utf-8") == "# outside\n"
 
-    @pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks are unavailable")
     def test_shared_infra_install_buckets_unsafe_destinations_and_continues(self, tmp_path):
         """Symlinked destinations are bucketed with a warning; safe destinations in the same install still complete."""
         from specify_cli.shared_infra import install_shared_infra
@@ -1033,7 +1039,7 @@ class TestInitIntegrationFlag(IntegrationCatalogCliTestBase):
         existing.write_text("# old a\n", encoding="utf-8")
         outside = tmp_path / "outside-z.sh"
         outside.write_text("# outside\n", encoding="utf-8")
-        os.symlink(outside, scripts_dir / "z.sh")
+        _symlink_or_skip(outside, scripts_dir / "z.sh")
 
         install_shared_infra(
             project,
