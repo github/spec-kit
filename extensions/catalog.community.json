@@ -684,6 +684,45 @@
       "created_at": "2026-08-14T00:00:00Z",
       "updated_at": "2026-08-14T00:00:00Z"
     },
+    "archgate": {
+      "name": "Archgate ADR Governance",
+      "id": "archgate",
+      "description": "Load your Architecture Decision Records into planning and enforce them on the implementation with archgate check.",
+      "author": "archgate",
+      "version": "0.1.0",
+      "download_url": "https://github.com/archgate/spec-kit-extension/archive/refs/tags/v0.1.0.zip",
+      "sha256": "fcb93d0c15a99a3e39178e6ff6d296b0bf4e2b4c4ade60d8d825318fc6f19ffe",
+      "repository": "https://github.com/archgate/spec-kit-extension",
+      "homepage": "https://cli.archgate.dev",
+      "documentation": "https://cli.archgate.dev/guides/spec-kit-integration/",
+      "changelog": "https://github.com/archgate/spec-kit-extension/blob/main/CHANGELOG.md",
+      "license": "Apache-2.0",
+      "requires": {
+        "speckit_version": ">=1.5.0",
+        "tools": [
+          {
+            "name": "archgate",
+            "version": ">=0.63.0",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 3,
+        "hooks": 2
+      },
+      "tags": [
+        "adr",
+        "architecture",
+        "governance",
+        "compliance"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-15T00:00:00Z",
+      "updated_at": "2026-12-15T00:00:00Z"
+    },
     "architect-preview": {
       "name": "Architect Impact Previewer",
       "id": "architect-preview",
