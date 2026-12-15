@@ -546,42 +546,55 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             return
         try:
             names = set(command_names)
-            skill_names = sorted(
+            candidate_skills = {
                 skill_name
                 for name in names
                 for skill_name in self._skill_names_for_command(name)
-            )
-            configs = self._command_registrar().AGENT_CONFIGS
+            }
+            registrar = self._command_registrar()
+            configs = registrar.AGENT_CONFIGS
             extra_agents: Set[str] = set()
-            skill_agents: Set[str] = set()
+            # Only names a preset recorded per agent: a skill directory never
+            # gets an output under a spelling the preset didn't write there.
+            recorded_skills: Dict[str, Set[str]] = {}
+            native_hits: Dict[str, Set[str]] = {}
             for _pack_id, metadata in self.registry.list().items():
-                for field in ("registered_commands", "registered_skills"):
-                    recorded = metadata.get(field)
-                    if not isinstance(recorded, dict):
+                commands = metadata.get("registered_commands")
+                for agent_name, recorded in (commands.items() if isinstance(commands, dict) else ()):
+                    config = configs.get(agent_name)
+                    if config is None or not isinstance(recorded, list):
                         continue
-                    for agent_name, recorded_names in recorded.items():
-                        if agent_name not in configs or not isinstance(recorded_names, list):
-                            continue
-                        if names.isdisjoint(recorded_names) and set(skill_names).isdisjoint(recorded_names):
-                            continue
-                        if field == "registered_commands" and configs[agent_name].get("extension") != "/SKILL.md":
-                            extra_agents.add(agent_name)
-                        else:
-                            skill_agents.add(agent_name)
+                    hits = [name for name in recorded if isinstance(name, str) and name in names]
+                    if not hits:
+                        continue
+                    if config.get("extension") == "/SKILL.md":
+                        native_hits.setdefault(agent_name, set()).update(hits)
+                        recorded_skills.setdefault(agent_name, set()).update(
+                            registrar._compute_output_name(agent_name, name, config)
+                            for name in hits
+                        )
+                    else:
+                        extra_agents.add(agent_name)
+                skills = metadata.get("registered_skills")
+                for agent_name, recorded in (skills.items() if isinstance(skills, dict) else ()):
+                    if agent_name not in configs or not isinstance(recorded, list):
+                        continue
+                    hits = {name for name in recorded if isinstance(name, str) and name in candidate_skills}
+                    if hits:
+                        recorded_skills.setdefault(agent_name, set()).update(hits)
             extra_skills_dirs: Dict[Path, tuple[Optional[str], List[str]]] = {}
-            for agent_name in sorted(skill_agents):
+            for agent_name, skill_names in sorted(recorded_skills.items()):
                 skills_dir = self._safe_skills_dir_for_agent(agent_name)
-                if skills_dir is not None:
-                    extra_skills_dirs[skills_dir] = (agent_name, skill_names)
-            if extra_skills_dirs:
-                # Any extra directory limits the active one to the names
-                # listed for it, so list the active directory explicitly.
-                active_skills_dir = self._get_skills_dir()
-                if active_skills_dir is not None:
-                    extra_skills_dirs.setdefault(active_skills_dir, (None, skill_names))
+                if skills_dir is None:
+                    continue
+                # Integrations can share a skills directory; merge their names.
+                renderer, previous = extra_skills_dirs.get(skills_dir, (agent_name, []))
+                extra_skills_dirs[skills_dir] = (renderer, sorted(skill_names | set(previous)))
             self._reconcile_composed_commands(
                 command_names, extra_agents=extra_agents or None
             )
+            if native_hits:
+                self._restore_native_skill_aliases(registrar, names, native_hits)
             self._reconcile_skills(
                 command_names, extra_skills_dirs=extra_skills_dirs or None
             )
@@ -593,6 +606,42 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                 "reflect the current priority stack.",
                 stacklevel=2,
             )
+
+    def _restore_native_skill_aliases(
+        self, registrar: Any, names: Set[str], native_hits: Dict[str, Set[str]]
+    ) -> None:
+        """Re-register winning templates whose aliases a native skill agent recorded.
+
+        ``_reconcile_skills`` renders primary names only. This writes the
+        template the way install does (aliases included); the skill pass
+        that runs next then renders the primary as install's own pass does.
+        """
+        resolver = PresetResolver(self.project_root)
+        for pack_id, _metadata in self.registry.list_by_priority():
+            pack_dir = self.presets_dir / pack_id
+            manifest = resolver._get_manifest(pack_dir)
+            if manifest is None:
+                continue
+            for template in manifest.templates:
+                aliases = {
+                    alias for alias in (template.get("aliases") or [])
+                    if isinstance(alias, str)
+                }
+                if template.get("type") != "command" or not aliases & names:
+                    continue
+                layers = resolver.collect_all_layers(template["name"], "command")
+                if (
+                    not layers
+                    or layers[0]["strategy"] != "replace"
+                    or not layers[0]["path"].is_relative_to(pack_dir)
+                ):
+                    continue
+                for agent_name, recorded in sorted(native_hits.items()):
+                    if aliases & recorded:
+                        registrar.register_commands_for_all_agents(
+                            [template], manifest.id, pack_dir, self.project_root,
+                            only_agent=agent_name, version=manifest.version,
+                        )
 
     def reconcile_constitution(
         self, failure_context: str, *, create_if_missing: bool = False

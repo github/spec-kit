@@ -5365,6 +5365,8 @@ class TestIntegration:
 
         assert rendered.is_file()
         assert "team-preset-hello" in rendered.read_text()
+        outputs = sorted(path.name for path in (project_dir / agent_dir).iterdir() if "test-ext" in path.name)
+        assert outputs == [rendered.relative_to(project_dir / agent_dir).parts[0]]
 
     def test_remove_without_preset_still_deletes_extension_command(self, extension_dir, project_dir):
         """With no preset providing the command, removal still deletes its output."""

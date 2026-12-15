@@ -166,3 +166,54 @@ def test_remove_restores_preset_command_for_inactive_integration(tmp_path, first
     assert result.exit_code == 0, result.output
     assert "team-preset-commit" in inactive.read_text(encoding="utf-8")
     assert "team-preset-commit" in active.read_text(encoding="utf-8")
+    agent_dir = inactive.relative_to(project).parts[:2]
+    outputs = sorted(path.name for path in project.joinpath(*agent_dir).iterdir() if "git" in path.name and "commit" in path.name)
+    assert outputs == [inactive.relative_to(project.joinpath(*agent_dir)).parts[0]]
+
+
+@pytest.mark.parametrize(
+    ("integration", "primary", "alias"),
+    [
+        ("gemini", ".gemini/commands/speckit.myext.run.toml", ".gemini/commands/speckit.myext.go.toml"),
+        ("claude", ".claude/skills/speckit-myext-run/SKILL.md", ".claude/skills/speckit-myext-go/SKILL.md"),
+    ],
+    ids=["command-file", "skill"],
+)
+def test_remove_restores_preset_alias_of_extension_command(tmp_path, integration, primary, alias):
+    """A preset replacement that keeps the extension's alias keeps both outputs."""
+    project = _init_project(tmp_path, integration)
+    ext = tmp_path / "myext"
+    (ext / "commands").mkdir(parents=True)
+    (ext / "commands" / "run.md").write_text("---\ndescription: Ext run\n---\n\next-run-body\n", encoding="utf-8")
+    (ext / "extension.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0",
+        "extension": {
+            "id": "myext", "name": "My Ext", "version": "1.0.0", "description": "Test",
+            "author": "Test", "repository": "https://example.com/myext", "license": "MIT",
+        },
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"commands": [{
+            "name": "speckit.myext.run", "file": "commands/run.md", "aliases": ["speckit.myext.go"],
+        }]},
+    }), encoding="utf-8")
+    preset = tmp_path / "team"
+    (preset / "commands").mkdir(parents=True)
+    (preset / "commands" / "run.md").write_text("---\ndescription: Team run\n---\n\nteam-run-body\n", encoding="utf-8")
+    (preset / "preset.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0",
+        "preset": {"id": "team", "name": "Team", "version": "1.0.0", "description": "Test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"templates": [{
+            "type": "command", "name": "speckit.myext.run", "file": "commands/run.md",
+            "aliases": ["speckit.myext.go"],
+        }]},
+    }), encoding="utf-8")
+    assert _run_in_project(project, ["extension", "add", "--dev", str(ext)]).exit_code == 0
+    assert _run_in_project(project, ["preset", "add", "--dev", str(preset)]).exit_code == 0
+    installed = {path: (project / path).read_bytes() for path in (primary, alias)}
+    assert all(b"team-run-body" in content for content in installed.values())
+
+    result = _run_in_project(project, ["extension", "remove", "myext", "--force"])
+
+    assert result.exit_code == 0, result.output
+    assert {path: (project / path).read_bytes() for path in (primary, alias)} == installed
