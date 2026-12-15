@@ -3760,17 +3760,21 @@ class ExtensionManager:
         # A preset can replace one of this extension's commands, and presets
         # outrank extensions. Unregistering above deleted that preset's
         # rendered output too, so re-render whatever is still provided.
-        if command_names and (self.project_root / ".specify" / "presets").is_dir():
+        if command_names:
+            from .._file_policy import ProjectPolicyError, project_files
+            from ..file_helper import FileHelperError
             from ..presets import PresetManager
 
             failure_context = (
                 f"Failed to restore preset commands after removing extension '{extension_id}'"
             )
             try:
-                # Loading the preset registry can raise OSError; the
-                # extension is already gone, so warn instead of failing.
+                # Removal has committed; probe and registry failures only warn.
+                with project_files(self.project_root) as files:
+                    if not files.directory_exists(".specify/presets"):
+                        return True
                 preset_manager = PresetManager(self.project_root)
-            except OSError as exc:
+            except (OSError, ProjectPolicyError, FileHelperError) as exc:
                 import warnings
 
                 warnings.warn(f"{failure_context}: {exc}.", stacklevel=2)
