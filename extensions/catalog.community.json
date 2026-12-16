@@ -1495,13 +1495,13 @@
       "id": "checkwright",
       "description": "Deterministic gates over your specs and code: broken links, dangling citations, unclosed fences, missing scripts and ticked tasks naming absent files fail CI; a pre-commit hook catches them early.",
       "author": "Checkwright",
-      "version": "0.87.0",
-      "download_url": "https://github.com/checkwright/checkwright/releases/download/v0.87.0/checkwright-companion-0.87.0.zip",
-      "sha256": "ed4d371c81278ee2897306110b98e54411cae97c5cec103af241df6a90891237",
+      "version": "0.89.0",
+      "download_url": "https://github.com/checkwright/checkwright/releases/download/v0.89.0/checkwright-companion-0.89.0.zip",
+      "sha256": "45615458b0a31f1b67b3b53dd131b3712cb5f73f94a95ca9b69a00c601ac4eca",
       "repository": "https://github.com/checkwright/checkwright",
       "homepage": "https://checkwright.dev",
       "documentation": "https://checkwright.dev/speckit.html",
-      "changelog": "https://github.com/checkwright/checkwright/releases/tag/v0.87.0",
+      "changelog": "https://github.com/checkwright/checkwright/releases/tag/v0.89.0",
       "license": "Apache-2.0",
       "category": "process",
       "effect": "read-write",
@@ -1527,7 +1527,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-12-04T00:00:00Z",
-      "updated_at": "2026-12-15T00:00:00Z"
+      "updated_at": "2026-12-16T00:00:00Z"
     },
     "charter": {
       "name": "Charter",
