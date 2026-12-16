@@ -112,6 +112,13 @@ an archive SHA-256 digest is recommended.
    - Link to your integration repository
    - Confirmation that `integration.yml` is valid
 
+The community directory and detail pages are generated from the catalog during
+the normal documentation build. Do not edit `docs/community/integrations.md` or
+add a separate Markdown listing for a catalog entry. Catalog-only changes trigger
+deployment after merge; the shared Monday 04:17 UTC rebuild refreshes repository
+stars without writing them back to the catalog. See the
+[local build instructions](../README.md#building-locally) to preview your entry.
+
 ### Version Updates
 
 To update your integration version in the catalog:

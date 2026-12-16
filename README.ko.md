@@ -71,6 +71,8 @@ Spec Kit에는 커뮤니티 카탈로그가 포함되어 있고, 조직은 직�
 
 Linux, macOS, Windows 환경에서 Python 3.11+, [uv](https://github.github.io/spec-kit/install/uv.html),
 그리고 지원되는 AI 코딩 에이전트가 필요합니다.
+Windows에서 기본으로 선택되는 PowerShell 스크립트를 실행하려면
+[PowerShell 7 이상](https://github.github.io/spec-kit/installation.html#installing-powershell-7-or-later)이 필요합니다.
 
 터미널에서 아래 명령어를 실행해 Spec Kit을 설치하고 프로젝트를 만드세요.
 이 예시는 GitHub Copilot을 사용합니다.

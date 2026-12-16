@@ -198,7 +198,7 @@ pass reprocesses every installed skill. These hooks concern Spec Kit-generated
 outputs, not unrelated skills supplied by an agent or user.
 
 Prefer these hooks to copying host rendering code. Generated PowerShell
-functionality must remain compatible with Windows PowerShell 5.1.
+functionality must support PowerShell 7 and later.
 
 ## Non-interactive CLI dispatch
 

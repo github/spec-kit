@@ -1,5 +1,6 @@
 """Tests for setup-plan preserving existing plan.md (#2653)."""
 
+import datetime
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import requires_bash
+from tests.powershell_helpers import HAS_PWSH, PWSH
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 COMMON_SH = PROJECT_ROOT / "scripts" / "bash" / "common.sh"
@@ -17,8 +19,6 @@ COMMON_PS = PROJECT_ROOT / "scripts" / "powershell" / "common.ps1"
 SETUP_PLAN_PS = PROJECT_ROOT / "scripts" / "powershell" / "setup-plan.ps1"
 PLAN_TEMPLATE = PROJECT_ROOT / "templates" / "plan-template.md"
 
-HAS_PWSH = shutil.which("pwsh") is not None
-_WINDOWS_POWERSHELL = (shutil.which("powershell.exe") or shutil.which("powershell")) if os.name == "nt" else None
 
 
 def _install_bash_scripts(repo: Path) -> None:
@@ -112,6 +112,49 @@ def test_setup_plan_creates_plan_when_missing(plan_repo: Path) -> None:
 
 
 @requires_bash
+def test_setup_plan_does_not_create_plan_when_staged_template_read_fails(
+    plan_repo: Path, tmp_path: Path
+) -> None:
+    staging = tmp_path / "plan-staging"
+    staging.mkdir()
+    bash_env = tmp_path / "bash-env"
+    bash_env.write_text(
+        """# An explicit template keeps mktemp in the fixture directory on macOS.
+mktemp() {
+    command mktemp "$PLAN_STAGING_DIR/plan.XXXXXXXXXX"
+}
+cat() {
+    if [[ ${1:-} == "$PLAN_STAGING_DIR/plan."* ]]; then
+        printf 'partial template'
+        printf 'staged template read failed\\n' >&2
+        return 5
+    fi
+    command cat "$@"
+}
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    env = _clean_env()
+    env.update(BASH_ENV=bash_env.as_posix(), PLAN_STAGING_DIR=staging.as_posix())
+    script = plan_repo / ".specify" / "scripts" / "bash" / "setup-plan.sh"
+
+    result = subprocess.run(
+        ["bash", str(script), "--json"],
+        cwd=plan_repo,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+
+    assert result.returncode == 5, result.stderr
+    assert "staged template read failed" in result.stderr
+    assert result.stdout == ""
+    assert not (plan_repo / "specs" / "001-my-feature" / "plan.md").exists()
+
+
+@requires_bash
 def test_setup_plan_preserves_existing_plan(plan_repo: Path) -> None:
     """Rerun must not overwrite an existing plan.md."""
     feat = plan_repo / "specs" / "001-my-feature"
@@ -178,13 +221,12 @@ def test_setup_plan_json_parseable_on_first_run(plan_repo: Path) -> None:
 # ── PowerShell tests ──────────────────────────────────────────────────────
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_ps_setup_plan_creates_plan_when_missing(plan_repo: Path) -> None:
     """First run must create plan.md from the template."""
     script = plan_repo / ".specify" / "scripts" / "powershell" / "setup-plan.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
     result = subprocess.run(
-        [exe, "-NoProfile", "-File", str(script), "-Json"],
+        [PWSH, "-NoProfile", "-File", str(script), "-Json"],
         cwd=plan_repo,
         capture_output=True,
         text=True,
@@ -199,7 +241,7 @@ def test_ps_setup_plan_creates_plan_when_missing(plan_repo: Path) -> None:
     assert len(content) > 0
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 @pytest.mark.parametrize("feature_name", ["001-my-feature", "001-my-feature [v2]"])
 def test_ps_setup_plan_preserves_existing_plan(plan_repo: Path, feature_name: str) -> None:
     """Rerun must not overwrite an existing plan.md."""
@@ -210,9 +252,8 @@ def test_ps_setup_plan_preserves_existing_plan(plan_repo: Path, feature_name: st
     (feat / "plan.md").write_text(existing_content, encoding="utf-8")
 
     script = plan_repo / ".specify" / "scripts" / "powershell" / "setup-plan.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
     result = subprocess.run(
-        [exe, "-NoProfile", "-File", str(script), "-Json"],
+        [PWSH, "-NoProfile", "-File", str(script), "-Json"],
         cwd=plan_repo,
         capture_output=True,
         text=True,
@@ -228,7 +269,7 @@ def test_ps_setup_plan_preserves_existing_plan(plan_repo: Path, feature_name: st
     assert "already exists" in result.stderr
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_ps_setup_plan_does_not_match_another_features_plan(plan_repo: Path) -> None:
     """A wildcard-shaped feature path must not match a neighboring plan."""
     feature_name = "001-my-feature [v2]"
@@ -239,33 +280,37 @@ def test_ps_setup_plan_does_not_match_another_features_plan(plan_repo: Path) -> 
     (neighbor / "plan.md").write_text(existing_content, encoding="utf-8")
 
     script = plan_repo / ".specify" / "scripts" / "powershell" / "setup-plan.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
+    before = datetime.date.today().isoformat()
     result = subprocess.run(
-        [exe, "-NoProfile", "-File", str(script), "-Json"],
+        [PWSH, "-NoProfile", "-File", str(script), "-Json"],
         cwd=plan_repo,
         capture_output=True,
         text=True,
         check=False,
         env=_clean_env(),
     )
+    after = datetime.date.today().isoformat()
     assert result.returncode == 0, result.stderr
     data = json.loads(result.stdout)
     plan_path = plan_repo / "specs" / feature_name / "plan.md"
     assert Path(data["IMPL_PLAN"]) == plan_path
-    assert plan_path.read_text(encoding="utf-8") == PLAN_TEMPLATE.read_text(encoding="utf-8")
+    # setup-plan fills the template's [DATE] placeholder with today's date (#4335).
+    template = PLAN_TEMPLATE.read_text(encoding="utf-8")
+    assert plan_path.read_text(encoding="utf-8") in {
+        template.replace("[DATE]", day) for day in (before, after)
+    }
     assert (neighbor / "plan.md").read_text(encoding="utf-8") == existing_content
     assert "Copied plan template" in result.stderr
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_ps_setup_plan_copied_message_on_stderr_in_json_mode(plan_repo: Path) -> None:
     """First run in -Json mode must emit 'Copied plan template' on stderr (matching
     the bash twin) while keeping stdout pure JSON. Before the fix the PowerShell
     script emitted no copy status at all."""
     script = plan_repo / ".specify" / "scripts" / "powershell" / "setup-plan.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
     result = subprocess.run(
-        [exe, "-NoProfile", "-File", str(script), "-Json"],
+        [PWSH, "-NoProfile", "-File", str(script), "-Json"],
         cwd=plan_repo,
         capture_output=True,
         text=True,
@@ -279,15 +324,14 @@ def test_ps_setup_plan_copied_message_on_stderr_in_json_mode(plan_repo: Path) ->
     assert "Copied plan template" in result.stderr
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_ps_setup_plan_template_not_found_warning_matches_bash(plan_repo: Path) -> None:
     """When no plan template resolves, setup must fail without creating plan.md."""
     # Remove the template the fixture installs so resolution finds nothing.
     (plan_repo / ".specify" / "templates" / "plan-template.md").unlink()
     script = plan_repo / ".specify" / "scripts" / "powershell" / "setup-plan.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
     result = subprocess.run(
-        [exe, "-NoProfile", "-File", str(script), "-Json"],
+        [PWSH, "-NoProfile", "-File", str(script), "-Json"],
         cwd=plan_repo,
         capture_output=True,
         text=True,
