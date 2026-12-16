@@ -47,7 +47,11 @@ def _setup_output_matcher(
     path or that refers to the same existing file (device and inode), so
     symlinks (including through not-yet-created ``..`` components), hard
     links and case-insensitive spellings that ``setup()`` would write
-    through match too. Files ``setup()`` merges into in place keep their
+    through match too. Registration follows leaf symlinks only for
+    companion prompts and composed files. Other registration writers
+    replace or reject the link, so match the directory entry itself.
+
+    Files ``setup()`` merges into in place keep their
     other content, so they match only by device and inode (a file linked to
     one): the integration's own merges (``planned_setup_merge_outputs()``,
     Copilot's ``.vscode/settings.json``), the native event config
@@ -75,12 +79,17 @@ def _setup_output_matcher(
     )
     raw_planned.extend(planned_event_outputs(integration, events or {}))
     skills_mode = integration.is_skills_mode(parsed_options, project_root)
+    replacements: list[Path] = []
     for manager in (PresetManager(project_root), ExtensionManager(project_root)):
-        raw_planned.extend(
-            manager.planned_register_agent_outputs(
-                integration.key, skills_mode=skills_mode
-            )
-        )
+        for item in manager.planned_register_agent_outputs(
+            integration.key, skills_mode=skills_mode
+        ):
+            path = project_root / item
+            if path.parent.name == ".composed" or path.is_relative_to(project_root / ".github/prompts"):
+                raw_planned.append(item)
+            else:
+                replacements.append(path)
+    entries = {_entry_path_key(path) for path in replacements}
 
     planned = [_real_path(project_root / Path(item)) for item in raw_planned]
     paths = {os.path.normcase(path) for path in planned}
@@ -94,13 +103,16 @@ def _setup_output_matcher(
             *planned_event_cleanup_outputs(integration, project_root, events or {}),
         ]
     ]
-    identities = {_file_identity(path) for path in [*planned, *merged]} - {None}
+    identities = {_file_identity(path) for path in [*planned, *merged]}
+    identities.update(_file_identity(path, follow_symlinks=False) for path in replacements)
+    identities.discard(None)
 
     def writes(rel: str) -> bool:
         path = _real_path(project_root / rel)
         return (
             os.path.normcase(path) in paths
             or _file_identity(path) in identities
+            or _entry_path_key(project_root / rel) in entries
         )
 
     return writes

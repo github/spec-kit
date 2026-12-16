@@ -16,7 +16,7 @@ from .._init_options import (
 )
 from ..extensions import ExtensionRegistry
 from ..integrations._file_changes import write_text as _write_text
-from ._manifest import PresetManifest, PresetSectionValidationError
+from ._manifest import PresetManifest, PresetValidationError
 from ._resolver import PresetResolver
 
 
@@ -843,7 +843,7 @@ class _PresetCommandMethods:
         any existing legacy ``speckit.<command>`` skill directory (no
         aliases). It also lists, for any agent, the ``.composed/<command>.md``
         files that composition rewrites in place for a command whose top
-        layer composes. Side-effect-free.
+        layer composes successfully. Side-effect-free.
         """
         if not agent_name:
             return []
@@ -879,10 +879,12 @@ class _PresetCommandMethods:
         for name in names:
             try:
                 layers = resolver.collect_all_layers(name, "command")
-            except PresetSectionValidationError:
+                if not layers or layers[0]["strategy"] == "replace":
+                    continue
+                if resolver.resolve_content(name, "command") is None:
+                    continue
+            except PresetValidationError:
                 # Registration fails on this command before writing it.
-                continue
-            if not layers or layers[0]["strategy"] == "replace":
                 continue
             composed_name = Path(".composed") / f"{name}.md"
             composed.append(self.presets_dir / layers[0]["preset_id"] / composed_name)

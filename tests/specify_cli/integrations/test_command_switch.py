@@ -2143,7 +2143,10 @@ def test_switch_with_preset_still_refuses_an_edited_core_skill(tmp_path):
 
 @pytest.mark.parametrize("alias", ["hardlink", "symlink", "none"])
 def test_switch_guard_sees_preset_command_the_target_registers(tmp_path, alias):
-    """Preset registration after setup writes the target's custom preset commands too."""
+    """Preset registration after setup writes the target's custom preset commands too.
+
+    It replaces a symlink at the target instead of writing through it.
+    """
     from tests.specify_cli.presets._helpers import PresetArtifactTestHelpers
 
     project = _init_project(tmp_path, "codex")
@@ -2169,8 +2172,9 @@ def test_switch_guard_sees_preset_command_the_target_registers(tmp_path, alias):
     result = _run_in_project(project, ["integration", "switch", "claude"])
 
     assert skill.read_bytes() == content
-    if alias == "none":
+    if alias != "hardlink":
         assert result.exit_code == 0, result.output
+        assert not target.is_symlink()
         assert b"speckit.team-review body" in target.read_bytes()
     else:
         assert result.exit_code == 1, result.output
@@ -2224,6 +2228,23 @@ def test_switch_guard_sees_extension_command_the_target_registers(tmp_path, link
         project / ".claude/skills/speckit-git-commit/SKILL.md",
         b"speckit-git-commit",
     )
+
+
+def test_switch_replaces_extension_command_symlink_without_overwriting_edit(tmp_path):
+    """Extension registration replaces a symlink at its target, so the edited skill it links to is safe."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(project, ["extension", "add", "git"])
+    assert added.exit_code == 0, added.output
+    skill, content = _edited_codex_plan_skill(project)
+    target = project / ".claude/skills/speckit-git-commit/SKILL.md"
+    target.parent.mkdir(parents=True)
+    try:
+        target.symlink_to(skill)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    _assert_switch_to_claude_guarded(project, skill, content, False, target, b"speckit-git-commit")
+    assert not target.is_symlink()
 
 
 @pytest.mark.parametrize("linked", [True, False], ids=["hardlink", "none"])
@@ -2301,6 +2322,24 @@ def test_switch_guard_ignores_stale_composed_file_of_replace_command(tmp_path, a
             stale.symlink_to(skill)
     except OSError as exc:
         pytest.skip(f"{alias} unavailable: {exc}")
+
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert result.exit_code == 0, result.output
+    assert skill.read_bytes() == content
+
+
+def test_switch_guard_ignores_stale_composed_file_without_base(tmp_path):
+    """A command with no base layer is not composed, so its stale .composed file is not rewritten."""
+    from specify_cli.presets import PresetManager
+    from tests.specify_cli.presets._helpers import install_self_test_preset
+
+    project = _init_project(tmp_path, "codex")
+    manager = PresetManager(project)
+    install_self_test_preset(manager)
+    skill, content = _edited_codex_plan_skill(project)
+    stale = manager.presets_dir / "self-test/.composed/speckit.wrap-test.md"
+    _hardlink_or_skip(stale, skill)
 
     result = _run_in_project(project, ["integration", "switch", "claude"])
 

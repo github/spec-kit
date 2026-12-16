@@ -3415,6 +3415,15 @@ class TestPlannedRegisterAgentOutputs(PresetArtifactTestHelpers):
             assert composed in written
             assert planned_composed == {composed}
 
+    def test_plan_skips_composed_command_without_base(self, project_dir):
+        """Registration skips a command with no base layer to compose onto, so the plan does too."""
+        manager = PresetManager(project_dir)
+        install_self_test_preset(manager)
+
+        planned = manager.planned_register_agent_outputs("claude", skills_mode=False)
+
+        assert manager.presets_dir / "self-test/.composed/speckit.wrap-test.md" not in planned
+
     @pytest.mark.parametrize(("key", "options"), _integration_mode_cases())
     def test_plan_covers_every_file_registration_writes(
         self, tmp_path, monkeypatch, key, options
