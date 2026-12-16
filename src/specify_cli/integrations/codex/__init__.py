@@ -55,9 +55,10 @@ def _replace_file(
     root: Path,
     rel: str,
     content: bytes,
-    on_written: Callable[[bytes], None] | None = None,
+    on_written: Callable[[bytes, tuple[int, int, int] | None], None] | None = None,
     *,
     expected: bytes | None = None,
+    expected_identity: tuple[int, int, int] | None = None,
 ) -> bytes:
     """Rewrite an existing file in place and return its previous bytes.
 
@@ -74,15 +75,23 @@ def _replace_file(
     Windows, through an access-control list set as it is created): one left
     by an interrupted run stops the rewrite instead of being overwritten. A failure up to and including
     removing the backup restores the previous bytes before it propagates.
-    ``on_written`` receives the previous bytes once the rewrite is complete,
-    so a caller can still undo it if closing the file fails afterwards.
-    Read-only and hard-linked files are refused, as is a file whose bytes
-    differ from ``expected``, the bytes ``content`` was derived from, or that
-    changes between being read and being opened for writing.
+    ``on_written`` receives the previous bytes and the identity of the file
+    written (``None`` if unproven) once the rewrite is complete, so a caller
+    can still undo it if closing the file fails afterwards. Read-only and
+    hard-linked files are refused, as is a file whose bytes differ from
+    ``expected``, the bytes ``content`` was derived from, whose identity
+    differs from ``expected_identity``, or that changes between being read and
+    being opened for writing.
     """
     backup_rel = f"{rel}{_BACKUP_SUFFIX}"
     with FileHelper(root) as helper:
         read = helper.stat(rel)
+        if expected_identity is not None and expected_identity != (
+            read.st_dev, read.st_ino, read.st_ctime_ns
+        ):
+            raise PermissionError(
+                errno.EPERM, "File changed since it was written", str(root / rel),
+            )
         original = helper.read_bytes(rel)
         if expected is not None and original != expected:
             raise PermissionError(
@@ -151,7 +160,11 @@ def _replace_file(
                     _discard_backup(helper, root, backup_rel, backup_id)
                 raise
             if on_written is not None:
-                on_written(original)
+                identity = _entry_identity(helper, rel)
+                info = os.fstat(fd)
+                if identity is not None and identity[:2] != (info.st_dev, info.st_ino):
+                    identity = None
+                on_written(original, identity)
     return original
 
 
@@ -476,8 +489,10 @@ class CodexIntegration(SkillsIntegration):
     ) -> bool:
         """Whether ``rel`` is a policy-only file an earlier install generated.
 
-        Content equality also counts, so a CRLF checkout or an added comment
-        does not turn Spec Kit's own file into a user file.
+        Only the content decides, never the recorded hash: upgrade re-hashes
+        every tracked file afterwards, a user's edit included. Comparing parsed
+        content also means a CRLF checkout or an added comment does not turn
+        Spec Kit's own file into a user file.
         """
         if prior is None or prior.ownership_modes.get(rel) != "whole":
             return False
@@ -488,8 +503,6 @@ class CodexIntegration(SkillsIntegration):
                 return False
             if raw is None:
                 raw = _read_policy(root, rel)
-            if hashlib.sha256(raw).hexdigest() == prior.files[rel]:
-                return True
             loaded = self._load_openai_yaml(raw, rel)
             # ``0 == False`` in Python, so check the value's type as well.
             return loaded == self._GENERATED_POLICY and (
@@ -710,10 +723,10 @@ class CodexIntegration(SkillsIntegration):
         A readable ``whole`` file that is no longer policy-only holds a user
         edit, unparseable ones included, so it becomes ``partial``: upgrade
         re-hashes tracked files afterwards, and a ``whole`` entry would then
-        count as generated and be deleted, edit included. Policy-only content
-        stays ``whole``, so it is still deleted once cleanup can finish. When
-        the file cannot be read, the prior mode is kept so a generated file is
-        still recognised, and deleted, once it can be read again.
+        no longer count as generated. Policy-only content stays ``whole``, so it
+        is still deleted once cleanup can finish. When the file cannot be read,
+        the prior mode is kept so a generated file is still recognised, by its
+        content, and deleted once it can be read again.
         """
         mode = prior.ownership_modes[rel]
         if mode != "whole":
@@ -839,8 +852,8 @@ class CodexIntegration(SkillsIntegration):
                     if plan is not None:
                         planned.append(plan)
         # ``(rel, prior bytes or None if new, bytes written, whether its
-        # directory was new, the identity of a file it created, or None when
-        # it is not provably the one setup created)``
+        # directory was new, the identity of the file written, or None when
+        # it is not provably the one setup wrote)``
         written: list[_Written] = []
         try:
             for rel, content, ownership, read in planned:
@@ -854,8 +867,8 @@ class CodexIntegration(SkillsIntegration):
                         expected = new = content.encode("utf-8")
                         _replace_file(
                             root, rel, new, expected=read,
-                            on_written=lambda original, rel=rel, new=new: written.append(
-                                (rel, original, new, False, None)
+                            on_written=lambda original, identity, rel=rel, new=new: (
+                                written.append((rel, original, new, False, identity))
                             ),
                         )
                     manifest.record_existing(rel, ownership=ownership)
@@ -907,14 +920,14 @@ class CodexIntegration(SkillsIntegration):
     ) -> None:
         """Undo the policy writes of a setup that failed part-way.
 
-        A file that no longer holds what setup wrote is left alone, as is a
-        created file that is no longer the entry setup created. Only runs
-        outside a lifecycle transaction, so nothing journals it.
+        A file that no longer holds what setup wrote is left alone, as is one
+        that is no longer the entry setup wrote. Only runs outside a lifecycle
+        transaction, so nothing journals it.
 
         The caller's forced teardown deletes every tracked ``whole`` file, so
         ``manifest`` is updated for each policy left in place: a rewrite that
-        could not be undone, a created file edited since (the same device and
-        inode) or one whose identity was never proven is tracked as
+        could not be undone, a file changed since (the same device and inode)
+        or one whose identity was never proven is tracked as
         ``partial``, so the teardown removes only the policy and keeps the
         rest, and another file put in its place is untracked. A deleted policy
         is untracked too. A file deleted and recreated under a reused inode is
@@ -923,8 +936,20 @@ class CodexIntegration(SkillsIntegration):
         for rel, original, new, new_dir, identity in reversed(written):
             try:
                 if original is not None:
+                    with FileHelper(root) as helper:
+                        now = _entry_identity(helper, rel)
+                    if identity is not None and now is not None and now[:2] != identity[:2]:
+                        logger.warning(
+                            "Leaving %s in place: it is not the file setup rewrote", rel,
+                        )
+                        manifest.remove(rel)
+                        continue
                     try:
-                        _replace_file(root, rel, original, expected=new)
+                        if identity is None:
+                            raise PermissionError("the rewritten file could not be identified")
+                        _replace_file(
+                            root, rel, original, expected=new, expected_identity=identity,
+                        )
                     except (OSError, ValueError) as exc:
                         manifest.set_ownership(rel, "partial")  # possibly edited since
                         logger.warning(
@@ -1002,6 +1027,9 @@ class CodexIntegration(SkillsIntegration):
                 self._retain(manifest, rel, hashlib.sha256(verified).hexdigest(), "whole")
             elif not force:
                 self._remove_policy(root, rel, final=True)
+                # ``uninstall`` would delete it if its recorded hash matched,
+                # which a re-hashed user edit does.
+                manifest.set_ownership(rel, "partial")
         removed, skipped = super().teardown(project_root, manifest, force=force)
         return removed, [path for path in skipped if path not in cleaned]
 

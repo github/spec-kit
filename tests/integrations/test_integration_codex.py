@@ -1796,6 +1796,38 @@ class TestCodexNoModelInvocationOwnership:
         assert changed
         assert changed[0].read_bytes() == kept
 
+    @pytest.mark.parametrize("command", ["install", "switch"])
+    def test_failed_cli_setup_keeps_an_identical_replacement_of_a_rewritten_policy(
+        self, tmp_path, monkeypatch, command
+    ):
+        from specify_cli.file_helper import FileHelper
+        from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
+
+        project = _init_project(tmp_path, "claude")
+        path = self._seed(project)
+        real_create_bytes = FileHelper.create_bytes
+        rewritten = []
+
+        def create_bytes(self, rel, *args, **kwargs):
+            if _is_policy_write(rel, "speckit-tasks"):
+                rewritten.append(path.read_bytes())
+                theirs = path.with_name("theirs")
+                theirs.write_bytes(rewritten[0])
+                os.replace(theirs, path)
+                raise OSError("disk full")
+            return real_create_bytes(self, rel, *args, **kwargs)
+
+        monkeypatch.setattr(FileHelper, "create_bytes", create_bytes)
+        result = _run_in_project(project, [
+            "integration", command, "codex", "--script", "sh",
+            "--integration-options", "--no-model-invocation",
+        ])
+        monkeypatch.undo()
+
+        assert result.exit_code != 0, result.output
+        assert b"allow_implicit_invocation" in rewritten[0]
+        assert path.read_bytes() == rewritten[0]
+
     def test_leftover_backup_beside_a_deleted_file_stops_setup(self, tmp_path):
         path = self._seed(tmp_path)
         backup = path.with_name("openai.yaml.speckit-backup")
@@ -2194,6 +2226,81 @@ class TestCodexNoModelInvocationOwnership:
             self._setup(tmp_path)
         monkeypatch.undo()
         assert failing.read_bytes() == b""
+
+    @pytest.mark.parametrize("edit", ["readable", "unparseable"])
+    def test_edit_unreadable_at_cleanup_survives_the_upgrade_rehash(
+        self, tmp_path, monkeypatch, edit
+    ):
+        import specify_cli.integrations.codex as codex
+        from tests.specify_cli.integrations._helpers import _run_in_project
+
+        self._init(tmp_path, "--no-model-invocation")
+        path = tmp_path / self.PLAN_REL
+        edited = (
+            b"interface:\n  display_name: Mine\npolicy:\n  allow_implicit_invocation: false\n"
+            if edit == "readable" else b"interface: [mine\n"
+        )
+        path.write_bytes(edited)
+        real_read_policy = codex._read_policy
+
+        def read_policy(root, rel):
+            if rel == self.PLAN_REL:
+                raise PermissionError("denied")
+            return real_read_policy(root, rel)
+
+        # Only the integration's reads fail; the resync afterwards succeeds.
+        monkeypatch.setattr(codex, "_read_policy", read_policy)
+        result = _run_in_project(
+            tmp_path, ["integration", "upgrade", "codex", "--force", "--integration-options", ""]
+        )
+        monkeypatch.undo()
+        assert result.exit_code == 0, result.output
+        assert path.read_bytes() == edited
+
+        result = _run_in_project(tmp_path, ["integration", "uninstall", "codex"])
+        assert result.exit_code == 0, result.output
+        if edit == "readable":
+            assert self._yaml(path) == {"interface": {"display_name": "Mine"}}
+        else:
+            assert path.read_bytes() == edited
+
+    @pytest.mark.parametrize("change", ["replaced", "metadata"])
+    def test_rollback_leaves_a_rewritten_policy_that_changed_with_identical_bytes(
+        self, tmp_path, monkeypatch, change
+    ):
+        from specify_cli.integrations.codex import CodexIntegration
+
+        if change == "metadata" and os.name == "nt":
+            pytest.skip("st_ctime is the creation time on Windows")
+        path = self._seed(tmp_path)
+        real_roll_back = CodexIntegration._roll_back_policies
+        rewritten = []
+
+        def change_then_roll_back(root, written, manifest):
+            rewritten.append(path.read_bytes())
+            if change == "replaced":
+                theirs = path.with_name("theirs")
+                theirs.write_bytes(rewritten[0])
+                os.replace(theirs, path)
+            else:
+                before = path.stat().st_ctime_ns
+                while path.stat().st_ctime_ns == before:
+                    path.chmod(0o600)
+            real_roll_back(root, written, manifest)
+
+        self._fail_policy_record(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            CodexIntegration, "_roll_back_policies", staticmethod(change_then_roll_back)
+        )
+        manifest = IntegrationManifest("codex", tmp_path)
+        with pytest.raises(OSError, match="disk full"):
+            self._setup(tmp_path, manifest=manifest)
+        monkeypatch.undo()
+        assert path.read_bytes() == rewritten[0]
+        if change == "replaced":
+            assert self.PLAN_REL not in manifest.files
+        else:
+            assert manifest.ownership_modes[self.PLAN_REL] == "partial"
 
     @staticmethod
     def _fail_policy_record(monkeypatch, project, failing_skill="speckit-tasks"):
