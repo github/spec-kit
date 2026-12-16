@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-15T00:00:00Z",
+  "updated_at": "2026-12-16T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/extensions/catalog.community.json",
   "extensions": {
     "ado": {
@@ -6887,6 +6887,51 @@
       "stars": 0,
       "created_at": "2026-03-18T00:00:00Z",
       "updated_at": "2026-03-18T00:00:00Z"
+    },
+    "specops": {
+      "name": "SpecOps",
+      "id": "specops",
+      "description": "Auditable execution ledger, deterministic gates and a structured review cycle for the Spec Kit lifecycle.",
+      "author": "Paulo Segundo",
+      "version": "0.15.1",
+      "download_url": "https://github.com/paulo2nd/specops/releases/download/v0.15.1/specops-extension-0.15.1.zip",
+      "sha256": "3db11ef4fdc28b24efbcb4ed25e5490f41e71d4b11c42de227a000bdaa10a00d",
+      "repository": "https://github.com/paulo2nd/specops",
+      "homepage": "https://github.com/paulo2nd/specops",
+      "documentation": "https://github.com/paulo2nd/specops/blob/main/docs/commands.md",
+      "changelog": "https://github.com/paulo2nd/specops/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=0.15.1",
+        "tools": [
+          {
+            "name": "specops",
+            "version": ">=0.15.1",
+            "required": true
+          },
+          {
+            "name": "git",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 2,
+        "hooks": 11
+      },
+      "tags": [
+        "workflow",
+        "governance",
+        "review",
+        "traceability"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-16T00:00:00Z",
+      "updated_at": "2026-12-16T00:00:00Z"
     },
     "spectest": {
       "name": "SpecTest",
