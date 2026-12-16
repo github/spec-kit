@@ -8,6 +8,29 @@ The bundled, opt-in **bug** extension separates the work into
 **assess → fix → test**. Each bug gets a directory under
 `.specify/bugs/<slug>/` containing the diagnosis, change record, and test results.
 
+## Choose where to store reports and feature specs
+
+By default, bug reports go under `.specify/bugs/` and feature specs under
+`specs/`. To put them side by side, create `.specify/spec-directories.json`
+at the project root before starting a new bug or feature.
+
+```json
+{
+  "specify_bug_directory": "specs/bugs",
+  "specify_feature_directory": "specs/features"
+}
+```
+
+Either key can be omitted to keep its default. Use non-empty project-relative
+paths without `..` components that stay inside the project. For example,
+the bug commands below would share `specs/bugs/login-crash/`.
+With sequential numbering, the first feature could be
+`specs/features/001-user-auth/spec.md`. An explicit `SPECIFY_FEATURE_DIRECTORY`
+still selects the exact feature directory for that invocation.
+
+Changing a root does not move existing files. Finish any active bug workflow
+before switching roots, or move its report directory to the new location.
+
 ## Set up
 
 First [install Spec Kit](../installation.md) and initialize the repository that
