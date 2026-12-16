@@ -43,7 +43,7 @@ ISSUES_URL = f"https://github.com/{REPO}/issues"
 @pytest.fixture
 def tracking_module(monkeypatch):
     monkeypatch.syspath_prepend(str(SCRIPTS))
-    return importlib.import_module("milestone_issues")
+    return importlib.import_module("specify_cli.extensions._github_milestone_tracking")
 
 
 @pytest.fixture
@@ -520,12 +520,12 @@ def test_concurrent_save_at_final_install(tracking_module, project, github, monk
     path = feature / "tracking.md"
     preview = tracking_module._execute(root, feature, None)
     from specify_cli.file_helper import FileHelper
-    link = FileHelper.link_noreplace
+    move = FileHelper.move_noreplace
     def save_first(self, source, destination):
-        if destination == path:
+        if destination == path and source.name == "staged":
             path.write_text("concurrent edit")
-        return link(self, source, destination)
-    monkeypatch.setattr(FileHelper, "link_noreplace", save_first)
+        return move(self, source, destination)
+    monkeypatch.setattr(FileHelper, "move_noreplace", save_first)
     with pytest.raises(tracking_module.TrackingError, match="changed during publishing"):
         tracking_module._execute(root, feature, preview["confirmation"])
     assert path.read_text() == "concurrent edit"
@@ -574,14 +574,14 @@ def test_interrupted_publish_restores_canonical_map(tracking_module, project, gi
     path = feature / "tracking.md"
     preview = tracking_module._execute(root, feature, None)
     from specify_cli.file_helper import FileHelper
-    link = FileHelper.link_noreplace
+    move = FileHelper.move_noreplace
 
     def interrupt(self, source, destination):
         if source.name == "staged" and destination == path:
             raise KeyboardInterrupt
-        return link(self, source, destination)
+        return move(self, source, destination)
 
-    monkeypatch.setattr(FileHelper, "link_noreplace", interrupt)
+    monkeypatch.setattr(FileHelper, "move_noreplace", interrupt)
     with pytest.raises(KeyboardInterrupt):
         tracking_module._execute(root, feature, preview["confirmation"])
     assert path.read_text() == TRACKING
@@ -615,7 +615,7 @@ def test_restart_after_killed_publication_restores_map(tracking_module, project,
 import os, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-import milestone_issues as m
+from specify_cli.extensions import _github_milestone_tracking as m
 root, feature = map(Path, sys.argv[2:])
 sys.argv = ["milestone_issues.py", "--apply", "confirmed"]
 m.get_project_root = lambda _: root
@@ -670,10 +670,11 @@ def test_recovery_retires_marker_after_canonical_map_already_restored(tracking_m
     original = folder / path.name
     original.write_text("previous")
     (folder / "staged").write_text("pending")
-    tracking_module._restore_interrupted_map(path)
+    with pytest.raises(tracking_module.TrackingError, match="manual reconciliation"):
+        tracking_module._restore_interrupted_map(path)
     assert path.read_text() == "editor update"
     assert original.read_text() == "previous"
-    assert not (folder / "staged").exists()
+    assert (folder / "staged").exists()
 
 
 def test_feature_rejects_sibling_project_inside_same_worktree(tracking_module, project, monkeypatch):
@@ -739,12 +740,21 @@ def test_feature_json_symlink_respects_default_policy(tracking_module, project, 
         tracking_module._feature(root)
 
 
-def test_hardlink_unsupported_fails_before_creating_issues(tracking_module, project, github, monkeypatch):
+
+def test_empty_confirmation_never_publishes(tracking_module, project, github):
+    root, feature = project
+    with pytest.raises(tracking_module.TrackingError, match="plan changed"):
+        tracking_module._execute(root, feature, "")
+    assert not github.issues
+    assert (feature / "tracking.md").read_text() == TRACKING
+
+def test_no_clobber_rename_unsupported_fails_before_creating_issues(tracking_module, project, github, monkeypatch):
     root, feature = project
     preview = tracking_module._execute(root, feature, None)
     def unsupported(*args, **kwargs):
-        raise OSError("hard links unsupported")
-    monkeypatch.setattr(tracking_module.os, "link", unsupported)
+        raise OSError("no-clobber rename unsupported")
+    from specify_cli import file_helper
+    monkeypatch.setattr(file_helper, "rename_noreplace", unsupported)
     with pytest.raises(OSError):
         tracking_module._execute(root, feature, preview["confirmation"])
     assert not github.issues
@@ -774,6 +784,8 @@ def test_installed_milestone_command_previews_in_specify_environment(project, tm
     root, feature = project
     installed = root / '.specify/extensions/github/scripts/python'
     shutil.copytree(SCRIPTS, installed)
+    from specify_cli.extensions import ExtensionRegistry
+    ExtensionRegistry(root / '.specify/extensions').add('github', {'enabled': True})
     bindir = tmp_path / 'bin'
     bindir.mkdir()
     gh = bindir / 'gh'
@@ -796,3 +808,147 @@ def test_installed_milestone_command_previews_in_specify_environment(project, tm
     preview = json.loads(result.stdout)
     assert preview['feature'] == FEATURE
     assert len(preview['issues']) == 3
+
+
+
+
+def test_publish_does_not_link_staged_file(tracking_module, project, github, monkeypatch):
+    root, feature = project
+    preview = tracking_module._execute(root, feature, None)
+    def refuse_link(*args, **kwargs):
+        raise AssertionError("publication must not hard-link an untrusted source")
+    monkeypatch.setattr(os, "link", refuse_link)
+    result = tracking_module._execute(root, feature, preview["confirmation"])
+    assert result["issues"]["epic"] == f"{ISSUES_URL}/1"
+
+
+def test_interrupted_partial_publication_never_overwrites_current_map(tracking_module, tmp_path):
+    path = tmp_path / "tracking.md"
+    path.write_text("partial or concurrent edit")
+    recovery = tmp_path / ".tracking-recovery-test"
+    recovery.mkdir()
+    (recovery / "tracking.md").write_text("original")
+    (recovery / "staged").write_text("complete output")
+    with pytest.raises(tracking_module.TrackingError, match="manual reconciliation"):
+        tracking_module._restore_interrupted_map(path)
+    assert path.read_text() == "partial or concurrent edit"
+    assert (recovery / "tracking.md").read_text() == "original"
+    assert (recovery / "staged").read_text() == "complete output"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows symlink creation may require privileges")
+def test_staged_path_swap_does_not_overwrite_victim(tracking_module, project, github, monkeypatch):
+    root, feature = project
+    victim = root / 'victim'
+    victim.write_text('untouched')
+    preview = tracking_module._execute(root, feature, None)
+    import specify_cli.file_helper as helper
+    rename = helper.rename_noreplace
+
+    def swap(source, destination):
+        if source.name == 'staged' and destination.name == 'tracking.md':
+            source.unlink()
+            source.symlink_to(victim)
+        return rename(source, destination)
+
+    monkeypatch.setattr(helper, 'rename_noreplace', swap)
+    with pytest.raises((OSError, ValueError)):
+        tracking_module._execute(root, feature, preview['confirmation'])
+    assert victim.read_text() == 'untouched'
+    backups = list(feature.glob('.tracking-recovery-*/tracking.md'))
+    assert len(backups) == 1 and backups[0].read_text() == TRACKING
+
+
+def test_killed_during_actual_claim_recovers_original_map(tracking_module, project):
+    import sys
+    root, feature = project
+    script = r'''
+import os, sys
+from pathlib import Path
+from specify_cli._file_policy import project_files
+from specify_cli.file_helper import FileHelper
+from specify_cli.extensions import _github_milestone_tracking as tracking
+root, feature = map(Path, sys.argv[1:])
+path = feature / 'tracking.md'
+old = FileHelper.move_noreplace
+def terminate_after_claim(self, source, destination):
+    old(self, source, destination)
+    if source == path:
+        os._exit(17)
+FileHelper.move_noreplace = terminate_after_claim
+plan = {key: tracking.Issue(title='title', body='body', url='https://github.com/example/spec-kit/issues/1')
+        for key in ('epic', 'milestone-validation', 'milestone-release')}
+with project_files(root) as files:
+    tracking._publish(root, 'example/spec-kit', path, files.read_text(path), plan, files)
+'''
+    child = subprocess.run([sys.executable, '-c', script, str(root), str(feature)])
+    assert child.returncode == 17
+    assert not (feature / 'tracking.md').exists()
+    tracking_module._restore_interrupted_map(feature / 'tracking.md')
+    assert (feature / 'tracking.md').read_text() == TRACKING
+
+
+def test_killed_after_atomic_install_preserves_both_maps(tracking_module, project):
+    import sys
+    root, feature = project
+    script = r'''
+import os, sys
+from pathlib import Path
+from specify_cli._file_policy import project_files
+from specify_cli.file_helper import FileHelper
+from specify_cli.extensions import _github_milestone_tracking as tracking
+root, feature = map(Path, sys.argv[1:])
+path = feature / 'tracking.md'
+old = FileHelper.move_noreplace
+def terminate_after_install(self, source, destination):
+    old(self, source, destination)
+    if source.name == 'staged' and destination == path:
+        os._exit(17)
+FileHelper.move_noreplace = terminate_after_install
+plan = {key: tracking.Issue(title='title', body='body', url='https://github.com/example/spec-kit/issues/1')
+        for key in ('epic', 'milestone-validation', 'milestone-release')}
+with project_files(root) as files:
+    tracking._publish(root, 'example/spec-kit', path, files.read_text(path), plan, files)
+'''
+    child = subprocess.run([sys.executable, '-c', script, str(root), str(feature)])
+    assert child.returncode == 17
+    assert ISSUES_URL in (feature / 'tracking.md').read_text()
+    backups = list(feature.glob('.tracking-recovery-*/tracking.md'))
+    assert len(backups) == 1 and backups[0].read_text() == TRACKING
+    tracking_module._restore_interrupted_map(feature / 'tracking.md')
+    assert ISSUES_URL in (feature / 'tracking.md').read_text()
+
+
+def test_staged_file_replacement_preserves_concurrent_destination(tracking_module, project, github, monkeypatch):
+    root, feature = project
+    preview = tracking_module._execute(root, feature, None)
+    import specify_cli.file_helper as helper
+    rename = helper.rename_noreplace
+    def swap(source, destination):
+        if source.name == 'staged' and destination.name == 'tracking.md':
+            source.unlink()
+            source.write_text('replacement')
+        return rename(source, destination)
+    monkeypatch.setattr(helper, 'rename_noreplace', swap)
+    with pytest.raises(tracking_module.TrackingError, match='prior file preserved'):
+        tracking_module._execute(root, feature, preview['confirmation'])
+    assert (feature / 'tracking.md').read_text() == 'replacement'
+    backups = list(feature.glob('.tracking-recovery-*/tracking.md'))
+    assert len(backups) == 1 and backups[0].read_text() == TRACKING
+
+
+def test_staged_content_change_preserves_previous_map(tracking_module, project, github, monkeypatch):
+    root, feature = project
+    preview = tracking_module._execute(root, feature, None)
+    import specify_cli.file_helper as helper
+    rename = helper.rename_noreplace
+    def change(source, destination):
+        if source.name == 'staged' and destination.name == 'tracking.md':
+            source.write_text('edited staged map')
+        return rename(source, destination)
+    monkeypatch.setattr(helper, 'rename_noreplace', change)
+    with pytest.raises(tracking_module.TrackingError, match='prior file preserved'):
+        tracking_module._execute(root, feature, preview['confirmation'])
+    assert (feature / 'tracking.md').read_text() == 'edited staged map'
+    backups = list(feature.glob('.tracking-recovery-*/tracking.md'))
+    assert len(backups) == 1 and backups[0].read_text() == TRACKING

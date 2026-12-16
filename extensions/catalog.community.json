@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-11T00:00:00Z",
+  "updated_at": "2026-12-16T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/extensions/catalog.community.json",
   "extensions": {
     "ado": {
@@ -683,6 +683,45 @@
       "stars": 0,
       "created_at": "2026-08-14T00:00:00Z",
       "updated_at": "2026-08-14T00:00:00Z"
+    },
+    "archgate": {
+      "name": "Archgate ADR Governance",
+      "id": "archgate",
+      "description": "Load your Architecture Decision Records into planning and enforce them on the implementation with archgate check.",
+      "author": "archgate",
+      "version": "0.1.0",
+      "download_url": "https://github.com/archgate/spec-kit-extension/archive/refs/tags/v0.1.0.zip",
+      "sha256": "fcb93d0c15a99a3e39178e6ff6d296b0bf4e2b4c4ade60d8d825318fc6f19ffe",
+      "repository": "https://github.com/archgate/spec-kit-extension",
+      "homepage": "https://cli.archgate.dev",
+      "documentation": "https://cli.archgate.dev/guides/spec-kit-integration/",
+      "changelog": "https://github.com/archgate/spec-kit-extension/blob/main/CHANGELOG.md",
+      "license": "Apache-2.0",
+      "requires": {
+        "speckit_version": ">=1.5.0",
+        "tools": [
+          {
+            "name": "archgate",
+            "version": ">=0.63.0",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 3,
+        "hooks": 2
+      },
+      "tags": [
+        "adr",
+        "architecture",
+        "governance",
+        "compliance"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-15T00:00:00Z",
+      "updated_at": "2026-12-15T00:00:00Z"
     },
     "architect-preview": {
       "name": "Architect Impact Previewer",
@@ -1456,13 +1495,13 @@
       "id": "checkwright",
       "description": "Deterministic gates over your specs and code: broken links, dangling citations, unclosed fences, missing scripts and ticked tasks naming absent files fail CI; a pre-commit hook catches them early.",
       "author": "Checkwright",
-      "version": "0.80.0",
-      "download_url": "https://github.com/checkwright/checkwright/releases/download/v0.80.0/checkwright-companion-0.80.0.zip",
-      "sha256": "4a87d916ca9205cabd8ffd32e2bcea3a855735179eae937a2ad225939d618959",
+      "version": "0.89.0",
+      "download_url": "https://github.com/checkwright/checkwright/releases/download/v0.89.0/checkwright-companion-0.89.0.zip",
+      "sha256": "45615458b0a31f1b67b3b53dd131b3712cb5f73f94a95ca9b69a00c601ac4eca",
       "repository": "https://github.com/checkwright/checkwright",
       "homepage": "https://checkwright.dev",
       "documentation": "https://checkwright.dev/speckit.html",
-      "changelog": "https://github.com/checkwright/checkwright/releases/tag/v0.80.0",
+      "changelog": "https://github.com/checkwright/checkwright/releases/tag/v0.89.0",
       "license": "Apache-2.0",
       "category": "process",
       "effect": "read-write",
@@ -1488,7 +1527,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-12-04T00:00:00Z",
-      "updated_at": "2026-12-11T00:00:00Z"
+      "updated_at": "2026-12-16T00:00:00Z"
     },
     "charter": {
       "name": "Charter",
@@ -3918,6 +3957,48 @@
       "stars": 0,
       "created_at": "2026-12-07T00:00:00Z",
       "updated_at": "2026-12-07T00:00:00Z"
+    },
+    "ks-kompass": {
+      "name": "KS Kompass",
+      "id": "ks-kompass",
+      "description": "Classifies each feature by criticality (K1-K3) and AI delegation (S1-S4) and scales review, tests and sign-off to match.",
+      "author": "Michael Löbbecke, PROSTRUCTIVE®",
+      "version": "0.4.0",
+      "download_url": "https://github.com/MiLoe255/ks-kompass/releases/download/v0.4.0/ks-kompass-0.4.0.zip",
+      "sha256": "605f24d92ebaf0cf123be962c9a34ae1e37d9f432169174845dd8df67f63d574",
+      "repository": "https://github.com/MiLoe255/ks-kompass",
+      "homepage": "https://github.com/MiLoe255/ks-kompass",
+      "documentation": "https://github.com/MiLoe255/ks-kompass/blob/main/docs/guide.md",
+      "changelog": "https://github.com/MiLoe255/ks-kompass/blob/main/CHANGELOG.md",
+      "license": "Apache-2.0",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.0.0",
+        "tools": [
+          {
+            "name": "python3",
+            "version": ">=3.9",
+            "required": false
+          }
+        ]
+      },
+      "provides": {
+        "commands": 4,
+        "hooks": 3
+      },
+      "tags": [
+        "governance",
+        "risk",
+        "ai-delegation",
+        "quality-gates",
+        "review"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-15T00:00:00Z",
+      "updated_at": "2026-12-15T00:00:00Z"
     },
     "learn": {
       "name": "Learning Extension",
@@ -6807,6 +6888,51 @@
       "created_at": "2026-03-18T00:00:00Z",
       "updated_at": "2026-03-18T00:00:00Z"
     },
+    "specops": {
+      "name": "SpecOps",
+      "id": "specops",
+      "description": "Auditable execution ledger, deterministic gates and a structured review cycle for the Spec Kit lifecycle.",
+      "author": "Paulo Segundo",
+      "version": "0.15.1",
+      "download_url": "https://github.com/paulo2nd/specops/releases/download/v0.15.1/specops-extension-0.15.1.zip",
+      "sha256": "3db11ef4fdc28b24efbcb4ed25e5490f41e71d4b11c42de227a000bdaa10a00d",
+      "repository": "https://github.com/paulo2nd/specops",
+      "homepage": "https://github.com/paulo2nd/specops",
+      "documentation": "https://github.com/paulo2nd/specops/blob/main/docs/commands.md",
+      "changelog": "https://github.com/paulo2nd/specops/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=0.15.1",
+        "tools": [
+          {
+            "name": "specops",
+            "version": ">=0.15.1",
+            "required": true
+          },
+          {
+            "name": "git",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 2,
+        "hooks": 11
+      },
+      "tags": [
+        "workflow",
+        "governance",
+        "review",
+        "traceability"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-16T00:00:00Z",
+      "updated_at": "2026-12-16T00:00:00Z"
+    },
     "spectest": {
       "name": "SpecTest",
       "id": "spectest",
@@ -8192,6 +8318,46 @@
       "stars": 0,
       "created_at": "2026-04-22T00:00:00Z",
       "updated_at": "2026-04-22T00:00:00Z"
+    },
+    "wiremark": {
+      "name": "Wiremark Wireframes",
+      "id": "wiremark",
+      "description": "Low-fidelity UI wireframes written as text inside spec.md: versioned in git, diffable in PRs, and read by /speckit.plan, /speckit.tasks and /speckit.implement.",
+      "author": "Blackburn Labs",
+      "version": "0.1.0",
+      "download_url": "https://github.com/Blackburn-Labs/wiremark-spec-kit/releases/download/v0.1.0/wiremark-spec-kit.zip",
+      "sha256": "4aca7ad3d1e261a1d0070ca29e4d855360c92e9782f649586b7647073aaeb896",
+      "repository": "https://github.com/Blackburn-Labs/wiremark-spec-kit",
+      "homepage": "https://wiremark.dev",
+      "documentation": "https://github.com/Blackburn-Labs/wiremark-spec-kit#readme",
+      "changelog": "https://github.com/Blackburn-Labs/wiremark-spec-kit/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "requires": {
+        "speckit_version": ">=1.0.0",
+        "tools": [
+          {
+            "name": "node",
+            "version": ">=18",
+            "required": false
+          }
+        ]
+      },
+      "provides": {
+        "commands": 4,
+        "hooks": 3
+      },
+      "tags": [
+        "wireframe",
+        "mockup",
+        "ui",
+        "design",
+        "markdown"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-14T00:00:00Z",
+      "updated_at": "2026-12-14T00:00:00Z"
     },
     "workflow": {
       "name": "Sanduq Workflow",

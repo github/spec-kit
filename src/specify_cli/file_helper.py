@@ -497,23 +497,6 @@ class FileHelper:
             entries.append(returned_parent / name)
         return tuple(entries)
 
-    def link_noreplace(self, source: Path | str, destination: Path | str) -> None:
-        """Link a regular file without replacing a destination, within this helper's root."""
-        source_path = self._path(source, follow_leaf=False)
-        if not stat.S_ISREG(self._entry_mode(source_path)):
-            raise UnsupportedPathError(f"Expected a regular file: {source_path}")
-        destination_path = self._path(destination, allow_missing=True, follow_leaf=False)
-        with ExitStack() as stack:
-            source_parent = stack.enter_context(self._creation_directory(source_path.parent))
-            destination_parent = stack.enter_context(self._creation_directory(destination_path.parent))
-            if isinstance(source_parent, Path) or isinstance(destination_parent, Path):
-                os.link(source_path, destination_path, follow_symlinks=False)
-            else:
-                os.link(
-                    source_path.name, destination_path.name,
-                    src_dir_fd=source_parent, dst_dir_fd=destination_parent, follow_symlinks=False,
-                )
-
     def move_noreplace(self, source: Path | str, destination: Path | str) -> None:
         """Atomically move a staged file or directory without clobbering a destination."""
         source_path = self._path(source, follow_leaf=False)
@@ -566,6 +549,38 @@ class FileHelper:
             raise
         else:
             cleanup()
+
+    @contextmanager
+    def file_identity(self, path: Path | str) -> Iterator[os.stat_result]:
+        """Retain a regular file while checking its identity across a rename.
+
+        The retained descriptor prevents its file ID from being recycled while
+        the caller compares a later lookup. It does not lock file contents.
+        """
+        destination = self._path(path)
+        self._require_file(destination)
+        with ExitStack() as stack:
+            if os.name == "nt":
+                parent = self._windows_parent(stack, destination.parent)
+                handle = stack.enter_context(_windows_handle(
+                    Path(destination.name), directory=False, parent=parent, pin=False,
+                ))
+                fd = stack.enter_context(windows_read_fd(handle))
+            else:
+                unsupported = "Safe scoped reads are unsupported on this platform"
+                if not getattr(os, "O_NONBLOCK", 0):
+                    raise OSError(errno.ENOTSUP, unsupported)
+                parent = stack.enter_context(self._posix_directory(destination.parent, unsupported_message=unsupported))
+                fd = os.open(
+                    destination.name,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
+                    dir_fd=parent,
+                )
+                stack.callback(os.close, fd)
+            identity = os.fstat(fd)
+            if not stat.S_ISREG(identity.st_mode):
+                raise UnsupportedPathError(f"Expected a regular file: {destination}")
+            yield identity
 
     def read_bytes(self, path: Path | str) -> bytes:
         destination = self._path(path)

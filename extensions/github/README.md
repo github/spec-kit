@@ -2,7 +2,7 @@
 
 This bundled, **opt-in** extension is the home for Spec Kit's GitHub *platform* functionality. Choose between task-level and delivery-milestone tracking for each feature.
 
-> NOTE: `git` and `github` are deliberately separate domains. The [`git` extension](../git/README.md) owns local version-control workflow (feature branches, commits, remote detection); this extension owns interactions with the GitHub platform itself.
+> NOTE: `git` and `github` are deliberately separate domains. The [`git` extension](https://github.com/github/spec-kit/blob/main/extensions/git/README.md) owns local version-control workflow (feature branches, commits, remote detection); this extension owns interactions with the GitHub platform itself.
 
 ## Why an extension?
 
@@ -54,9 +54,12 @@ specify extension remove github
 Use `speckit.github.milestonestoissues` when GitHub issues track outcomes that
 span several tasks. It is an opt-in command in this extension. Delivery
 milestones are mapped to issues, without creating native GitHub Milestones.
-The command uses Git, Python 3.10+, and an authenticated GitHub CLI with
+The command uses Git, Python 3.11+, and an authenticated GitHub CLI with
 `gh api --paginate --slurp` support and issue access to the GitHub.com origin.
 The task-per-issue command continues to use the GitHub MCP server.
+Install a compatible `specify` executable on PATH for the agent to invoke.
+Running `uvx` once does not install a persistent executable; use a persistent
+installation such as `uv tool install` before running the agent command.
 
 The command proposes or validates the versioned `tracking.md` alongside the
 active feature artifacts. Preserve its lowercase milestone IDs to keep issue
@@ -81,7 +84,10 @@ owner or collaborator, or a member of its owning organization. Matches from
 other authors are listed for review and cannot supply tracking URLs.
 
 GitHub's returned URLs are saved to the local map. If publishing stops
-partway, preview again to discover the issues already created. Correct a
+partway, preview again to discover the issues already created. If the local map
+was only partially written or changed concurrently, preserve it and the original
+map in the reported `.tracking-recovery-*` directory and reconcile them manually
+before retrying. Correct a
 stale or mismatched URL in the map before retrying. A local publish lock
 in the Git directory prevents overlapping previews and publishes and is released
 when the process exits, including after forced termination. If an older version
@@ -105,7 +111,7 @@ This extension consumes the existing `before_taskstoissues` and `after_taskstois
 
 ## Requirements
 
-- Spec Kit **1.5.1.dev0 or newer**, built with the milestone command and filesystem APIs. The first stable release containing these APIs is 1.5.1.
+- Spec Kit **1.5.2.dev0 or newer**, built with the milestone command and filesystem APIs; development version numbers alone do not guarantee that a build includes this feature.
 - A Git remote pointing at GitHub.
 - The **GitHub MCP server** available to your coding agent, providing the `get_me`, `list_issues`, and `issue_write` tools.
 

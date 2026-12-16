@@ -32,9 +32,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 EXT_DIR = PROJECT_ROOT / "extensions" / "github"
 
 # Version containing the milestone CLI entry point and filesystem APIs.
-INSTALL_SPECKIT_VERSION = "1.5.1"
+INSTALL_SPECKIT_VERSION = "1.5.2"
 # Earlier releases do not contain the milestone CLI entry point.
-MIN_SPECKIT_VERSION = "1.5.1.dev0"
+MIN_SPECKIT_VERSION = "1.5.2.dev0"
 
 COMMAND_NAME = "speckit.github.taskstoissues"
 MILESTONE_COMMAND = "speckit.github.milestonestoissues"
@@ -1466,21 +1466,23 @@ class TestUnreadableContractsDirectory:
         assert payload["AVAILABLE_DOCS"] == ["research.md", "tasks.md"]
 
 
-def test_milestone_cli_runs_in_specify_environment_without_project_python(tmp_path):
+def test_milestone_cli_does_not_execute_project_script(tmp_path):
     import os
     import subprocess
     import sys
 
-    project = tmp_path / 'project'
-    script = project / '.specify/extensions/github/scripts/python/milestone_issues.py'
+    project = tmp_path / "project"
+    script = project / ".specify/extensions/github/scripts/python/milestone_issues.py"
     script.parent.mkdir(parents=True)
-    script.write_text("import json, sys\nimport specify_cli\nprint(json.dumps({'python': sys.executable}))\n")
-    specify = Path(sys.executable).parent / ('specify.exe' if os.name == 'nt' else 'specify')
+    marker = project / "executed"
+    script.write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
+    (project / ".specify/extensions/.registry").write_text(json.dumps({"extensions": {"github": {"enabled": True}}}))
+    specify = Path(sys.executable).parent / ("specify.exe" if os.name == "nt" else "specify")
     env = dict(os.environ, SPECIFY_INIT_DIR=str(project))
-    env.pop('PYTHONPATH', None)
-    result = subprocess.run([str(specify), 'extension', 'github-milestones'], cwd=project, env=env, text=True, capture_output=True)
-    assert result.returncode == 0, result.stderr
-    assert Path(json.loads(result.stdout)['python']).resolve() == Path(sys.executable).resolve()
+    env.pop("PYTHONPATH", None)
+    result = subprocess.run([str(specify), "extension", "github-milestones"], cwd=project, env=env, text=True, capture_output=True)
+    assert result.returncode != 0
+    assert not marker.exists()
 
 
 def test_milestone_cli_fails_when_extension_script_is_missing(tmp_path):

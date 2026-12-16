@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import runpy
-import sys
+import json
 from typing import Optional
 
 import typer
@@ -16,15 +15,28 @@ def github_milestones(
     apply: Optional[str] = typer.Option(None, "--apply", help="Publish a confirmed preview."),
 ) -> None:
     """Preview or publish the installed GitHub extension's milestone tracker."""
-    from .._project import resolve_specify_project_files
+    from .._project import ProjectResolutionError, render_project_error, resolve_specify_project_files
+    from . import _github_milestone_tracking as tracking
 
-    with resolve_specify_project_files() as files:
-        script = files.root / ".specify/extensions/github/scripts/python/milestone_issues.py"
-        files.read_bytes(script)
-    saved_path, saved_argv = sys.path[:], sys.argv[:]
     try:
-        sys.path.insert(0, str(script.parent))
-        sys.argv = [str(script), *(["--apply", apply] if apply else [])]
-        runpy.run_path(str(script), run_name="__main__")
-    finally:
-        sys.path[:], sys.argv[:] = saved_path, saved_argv
+        files = resolve_specify_project_files()
+    except ProjectResolutionError as exc:
+        render_project_error(exc)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    try:
+        with files:
+            try:
+                registry = json.loads(files.read_text('.specify/extensions/.registry'))
+                entries = registry.get('extensions', {}) if isinstance(registry, dict) else {}
+                entry = entries.get('github') if isinstance(entries, dict) else None
+            except FileNotFoundError:
+                entry = None
+            if not isinstance(entry, dict) or entry.get('enabled', True) is not True:
+                raise ValueError('GitHub extension is not installed or is disabled; run specify extension add github or specify extension enable github.')
+            result = tracking.run(files.root, apply, files)
+    except (OSError, ValueError) as exc:
+        typer.echo(f'Error: {exc}', err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(json.dumps(result, indent=2))

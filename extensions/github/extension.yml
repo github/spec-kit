@@ -11,7 +11,7 @@ extension:
 
 requires:
   # The milestone CLI entry point and scoped filesystem APIs ship together.
-  speckit_version: ">=1.5.1.dev0"
+  speckit_version: ">=1.5.2.dev0"
   tools:
     - name: git
       required: true

@@ -18,7 +18,10 @@ from html import unescape
 from pathlib import Path
 from urllib.parse import quote
 
-from resolve_tasks import get_project_root
+def get_project_root(_script_file: Path) -> Path:
+    from specify_cli._project import resolve_specify_project_root
+
+    return resolve_specify_project_root()
 
 VERSION = "<!-- speckit-tracking-version: 1 -->"
 MILESTONE = re.compile(r"## Milestone ([a-z0-9]+(?:-[a-z0-9]+)*)")
@@ -473,21 +476,28 @@ def _restore_interrupted_map(path: Path, files=None) -> None:
             continue
         candidates.append(folder / path.name)
     try:
-        files.stat(path)
+        current = files.read_text(path)
     except FileNotFoundError:
         if len(candidates) > 1:
             raise TrackingError(f"Multiple interrupted tracking maps require reconciliation: {candidates}")
         if not candidates:
             return
+        original = candidates[0]
         try:
-            files.link_noreplace(candidates[0], path)
+            restore = original.parent / f"restore-{secrets.token_hex(16)}"
+            files.create_text(restore, files.read_text(original), mode=stat.S_IMODE(files.stat(original).st_mode))
+            files.move_noreplace(restore, path)
         except FileExistsError:
-            return
+            raise TrackingError(f"tracking.md appeared during recovery; prior file preserved at {original}.")
+        current = files.read_text(path)
     for original in candidates:
-        try:
-            files.delete(original.parent / "staged")
-        except FileNotFoundError:
-            pass
+        staged = original.parent / "staged"
+        if current not in (files.read_text(original), files.read_text(staged)):
+            raise TrackingError(
+                f"Interrupted publication requires manual reconciliation; preserve tracking.md and {original}."
+            )
+        files.delete(staged)
+
 
 
 def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, Issue], files) -> tuple[dict[str, str], Path | None]:
@@ -522,31 +532,31 @@ def _publish(root: Path, repo: str, path: Path, tracking: str, plan: dict[str, I
     staged = recovery / "staged"
     files.create_text(recovery / ".gitignore", "*\n")
     files.create_text(staged, rendered, mode=stat.S_IMODE(files.stat(path).st_mode))
+    files.move_noreplace(path, original)
     try:
-        files.move_noreplace(path, original)
+        if files.read_text(original) != tracking:
+            raise TrackingError("tracking.md changed during publishing.")
+        with files.file_identity(staged) as expected:
+            files.move_noreplace(staged, path)
+            installed = files.stat(path)
+            if (installed.st_dev, installed.st_ino) != (expected.st_dev, expected.st_ino):
+                raise TrackingError(f"Staged map changed during publication; prior file preserved at {original}.")
+            if files.read_text(path) != rendered:
+                raise TrackingError(f"Staged map contents changed during publication; prior file preserved at {original}.")
+    except BaseException as exc:
         try:
-            if files.read_text(original) != tracking:
-                raise TrackingError("tracking.md changed during publishing.")
-            files.link_noreplace(staged, path)
-        except BaseException as exc:
-            try:
-                files.link_noreplace(original, path)
-            except FileExistsError:
-                raise TrackingError(
-                    f"tracking.md changed during publishing. Prior file preserved at {original}."
-                ) from exc
-            files.delete(original)
-            raise
-    finally:
+            restore = recovery / f"restore-{secrets.token_hex(16)}"
+            files.create_text(restore, files.read_text(original), mode=stat.S_IMODE(files.stat(original).st_mode))
+            files.move_noreplace(restore, path)
+        except FileExistsError:
+            raise TrackingError(
+                f"tracking.md changed during publishing; prior file preserved at {original}."
+            ) from exc
         try:
-            files.stat(path)
+            files.delete(staged)
         except FileNotFoundError:
             pass
-        else:
-            try:
-                files.delete(staged)
-            except FileNotFoundError:
-                pass
+        raise
     return results, original
 
 
@@ -628,10 +638,10 @@ def _execute(root: Path, feature: Path, apply: str | None, files=None) -> dict:
         return {**preview, "confirmation": confirmation}
     if apply != confirmation:
         raise TrackingError("The issue plan changed. Preview it again before publishing.")
-    # Verify hard-link support before the first irreversible GitHub write.
+    # Verify no-clobber rename support before the first irreversible GitHub write.
     with files.temporary_directory(feature, prefix=".tracking-probe-") as probe:
         files.create_text(probe / "source", "")
-        files.link_noreplace(probe / "source", probe / "link")
+        files.move_noreplace(probe / "source", probe / "link")
     issues, previous = _publish(root, repo, path, tracking, plan, files)
     return {"repository": repo, "issues": issues, "previous_tracking_map": str(previous) if previous else None}
 
@@ -660,6 +670,12 @@ def _publication_lock(root: Path, feature: Path):
         yield
 
 
+def run(root: Path, apply: str | None, files) -> dict:
+    feature = _feature(root, files)
+    with _publication_lock(root, feature):
+        return _execute(root, feature, apply, files)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", metavar="CONFIRMATION", help="Publish the exact preview after confirmation.")
@@ -669,9 +685,7 @@ def main() -> int:
         from specify_cli._file_policy import project_files
 
         with project_files(root) as files:
-            feature = _feature(root, files)
-            with _publication_lock(root, feature):
-                result = _execute(root, feature, args.apply, files)
+            result = run(root, args.apply, files)
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

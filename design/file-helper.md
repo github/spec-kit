@@ -224,7 +224,6 @@ descriptor-relative or change their documented concurrency limitations.
 
 ## API and failures
 
-`link_noreplace(source, destination)` creates a hard link to a regular, non-symlink source and fails if the destination exists. Both paths follow the owner's root and parent-symlink policy. The operation requires filesystem hard link support. POSIX parent directories are anchored during the operation. Windows retains validated directory handles and uses pathname operations.
 
 
 - `close()` releases the helper's retained root handles and is idempotent.
@@ -553,3 +552,5 @@ Only three modules are exempt: `file_helper.py` implements the primitives,
 establishes trusted roots and bootstraps policy. The deny-mode policy for
 `integration_state.py` does not exempt it from this guard. Existing direct calls
 elsewhere are not exempt when their call sites change.
+
+`file_identity(path)` retains a policy-validated regular file while yielding its metadata, preventing its identity from being reused until the context exits. It does not lock file contents.

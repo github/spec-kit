@@ -4835,94 +4835,6 @@ def test_temporary_directory_propagates_cleanup_failure_after_success(root, monk
                 monkeypatch.setattr(FileHelper, "delete", fail_cleanup)
 
 
-def test_link_noreplace_preserves_source_and_refuses_existing_destination(tmp_path):
-    from specify_cli.file_helper import FileHelper
-    source = tmp_path / "source"
-    source.write_text("original")
-    with FileHelper(tmp_path) as files:
-        files.link_noreplace("source", "linked")
-        assert (tmp_path / "linked").read_text() == "original"
-        (tmp_path / "target").write_text("user")
-        with pytest.raises(FileExistsError):
-            files.link_noreplace("source", "target")
-        assert (tmp_path / "target").read_text() == "user"
-
-
-def test_link_noreplace_rejects_directory_and_escaping_paths(tmp_path):
-    from specify_cli.file_helper import FileHelper
-    with FileHelper(tmp_path) as files:
-        with pytest.raises(ValueError):
-            files.link_noreplace(".", "dest")
-        with pytest.raises(ValueError):
-            files.link_noreplace("../outside", "dest")
-
-
-@pytest.mark.parametrize("allowed", [False, True])
-def test_link_noreplace_respects_parent_symlink_policy(tmp_path, allowed):
-    from specify_cli.file_helper import FileHelper
-    real = tmp_path / "real"
-    real.mkdir()
-    (real / "source").write_text("content")
-    alias = tmp_path / "alias"
-    try:
-        alias.symlink_to(real, target_is_directory=True)
-    except OSError:
-        pytest.skip("symlinks unavailable")
-    with FileHelper(tmp_path, allow_symlinks=allowed) as files:
-        if allowed:
-            files.link_noreplace("alias/source", "alias/dest")
-            assert (real / "dest").read_text() == "content"
-        else:
-            with pytest.raises(ValueError):
-                files.link_noreplace("alias/source", "alias/dest")
-
-
-@pytest.mark.parametrize('allowed', [False, True])
-def test_link_noreplace_refuses_source_leaf_symlink(tmp_path, allowed):
-    from specify_cli.file_helper import FileHelper
-    (tmp_path / 'source').write_text('content')
-    try:
-        (tmp_path / 'alias').symlink_to(tmp_path / 'source')
-    except OSError:
-        pytest.skip('symlinks unavailable')
-    with FileHelper(tmp_path, allow_symlinks=allowed) as files:
-        with pytest.raises(ValueError):
-            files.link_noreplace('alias', 'dest')
-    assert not (tmp_path / 'dest').exists()
-
-
-def test_link_noreplace_rejects_escape_symlink(tmp_path):
-    from specify_cli.file_helper import FileHelper
-    root = tmp_path / 'root'
-    root.mkdir()
-    target = tmp_path / 'outside'
-    target.mkdir()
-    (target / 'source').write_text('outside')
-    try:
-        (root / 'alias').symlink_to(target, target_is_directory=True)
-    except OSError:
-        pytest.skip('symlinks unavailable')
-    with FileHelper(root, allow_symlinks=True) as files:
-        with pytest.raises(ValueError):
-            files.link_noreplace('alias/source', 'dest')
-    assert not (root / 'dest').exists()
-
-
-def test_link_noreplace_preserves_destination_symlink(tmp_path):
-    from specify_cli.file_helper import FileHelper
-    (tmp_path / 'source').write_text('source')
-    (tmp_path / 'user').write_text('user')
-    try:
-        (tmp_path / 'dest').symlink_to(tmp_path / 'user')
-    except OSError:
-        pytest.skip('symlinks unavailable')
-    with FileHelper(tmp_path, allow_symlinks=True) as files:
-        with pytest.raises(FileExistsError):
-            files.link_noreplace('source', 'dest')
-    assert (tmp_path / 'dest').is_symlink()
-    assert (tmp_path / 'user').read_text() == 'user'
-
-
 def test_directory_path_enforces_directory_type_and_boundary(tmp_path):
     from specify_cli.file_helper import FileHelper
     root = tmp_path / 'root'
@@ -4935,3 +4847,26 @@ def test_directory_path_enforces_directory_type_and_boundary(tmp_path):
             files.directory_path('file')
         with pytest.raises(ValueError):
             files.directory_path('../outside')
+
+
+def test_file_identity_remains_pinned_when_path_is_replaced(tmp_path):
+    from specify_cli.file_helper import FileHelper
+
+    source = tmp_path / 'source'
+    source.write_text('first')
+    with FileHelper(tmp_path) as files:
+        with files.file_identity('source') as identity:
+            source.unlink()
+            source.write_text('replacement')
+            replacement = files.stat('source')
+            assert (identity.st_dev, identity.st_ino) != (replacement.st_dev, replacement.st_ino)
+
+
+def test_file_identity_rejects_non_regular_file(tmp_path):
+    from specify_cli.file_helper import FileHelper
+
+    (tmp_path / 'directory').mkdir()
+    with FileHelper(tmp_path) as files:
+        with pytest.raises(ValueError):
+            with files.file_identity('directory'):
+                pass
