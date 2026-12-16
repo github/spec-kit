@@ -18,7 +18,6 @@ class TestPresetCatalogAdd:
 
         from specify_cli import app
 
-        monkeypatch.chdir(project_dir)
         config_path = project_dir / ".specify" / "preset-catalogs.yml"
         original = (
             b"# Keep this comment\nmetadata: preserve me\ncatalogs:\n"
@@ -28,10 +27,12 @@ class TestPresetCatalogAdd:
         if existing_config:
             config_path.write_bytes(original)
 
-        result = CliRunner().invoke(
-            app,
-            ["preset", "catalog", "add", "https://example.com/catalog.json", "--name", name],
-        )
+        with monkeypatch.context() as mp:
+            mp.chdir(project_dir)
+            result = CliRunner().invoke(
+                app,
+                ["preset", "catalog", "add", "https://example.com/catalog.json", "--name", name],
+            )
 
         assert result.exit_code == 1, result.output
         assert "Catalog name must not be blank." in result.output
@@ -48,7 +49,6 @@ class TestPresetCatalogAdd:
 
         from specify_cli import app
 
-        monkeypatch.chdir(project_dir)
         config_path = project_dir / ".specify" / "preset-catalogs.yml"
         url = "https://example.com/legacy.json"
         config = {
@@ -70,11 +70,15 @@ class TestPresetCatalogAdd:
         ]
         runner = CliRunner()
 
-        result = runner.invoke(app, args)
+        with monkeypatch.context() as mp:
+            mp.chdir(project_dir)
+            result = runner.invoke(app, args)
         assert result.exit_code == 0, result.output
         assert config_path.read_bytes() == original
 
-        conflict = runner.invoke(app, [*args, "--priority", "8"])
+        with monkeypatch.context() as mp:
+            mp.chdir(project_dir)
+            conflict = runner.invoke(app, [*args, "--priority", "8"])
         assert conflict.exit_code == 1, conflict.output
         assert "Warning: A catalog named '" in conflict.output
         assert "' already exists." in conflict.output
@@ -93,11 +97,12 @@ class TestPresetCatalogAdd:
 
         from specify_cli import app
 
-        monkeypatch.chdir(project_dir)
         url = "https://example.com/catalog.json"
-        result = CliRunner().invoke(
-            app, ["preset", "catalog", "add", url, "--name", name]
-        )
+        with monkeypatch.context() as mp:
+            mp.chdir(project_dir)
+            result = CliRunner().invoke(
+                app, ["preset", "catalog", "add", url, "--name", name]
+            )
 
         assert result.exit_code == 0, result.output
         assert "discovery only" in result.output
@@ -125,12 +130,13 @@ class TestPresetCatalogAdd:
 
         from specify_cli import app
 
-        monkeypatch.chdir(project_dir)
         config_path = project_dir / ".specify" / "preset-catalogs.yml"
         config_path.write_bytes(original)
-        result = CliRunner().invoke(
-            app, ["preset", "catalog", "add", url, "--name", ""]
-        )
+        with monkeypatch.context() as mp:
+            mp.chdir(project_dir)
+            result = CliRunner().invoke(
+                app, ["preset", "catalog", "add", url, "--name", ""]
+            )
 
         assert result.exit_code == 1, result.output
         assert diagnostic in result.output
