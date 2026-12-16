@@ -658,3 +658,113 @@ def test_named_delivery_ignores_user_definitions_and_unmapped_keys(tmp_path):
         "session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]
     }
     assert context_delivery_error(integration, tmp_path) is None
+
+
+@pytest.mark.parametrize("enabled_value", [False, "false", 0, 1, None])
+def test_named_delivery_rejects_disabled_or_invalid_enabled_definition(tmp_path, enabled_value):
+    integration = FakeNamedIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path)
+    install_integration_events(
+        integration, tmp_path, manifest, resolve_events(integration.key, None, tmp_path, None)
+    )
+    (tmp_path / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": integration.key, "installed_integrations": [integration.key]}),
+        encoding="utf-8",
+    )
+    path = tmp_path / integration.events_config_file
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data[_SPECKIT_MARKER]["enabled"] = enabled_value
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert integration.installed_event_handlers(tmp_path) == {}
+    error = context_delivery_error(integration, tmp_path)
+    assert error is not None
+    assert "missing or outdated" in error
+    assert "Run 'specify integration upgrade fake-named'." in error
+
+
+@pytest.mark.parametrize("enabled_value", [False, "false", 0, 1, None])
+def test_named_delivery_rejects_disabled_or_invalid_enabled_entry(tmp_path, enabled_value):
+    integration = FakeNamedIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path)
+    install_integration_events(
+        integration, tmp_path, manifest, resolve_events(integration.key, None, tmp_path, None)
+    )
+    (tmp_path / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": integration.key, "installed_integrations": [integration.key]}),
+        encoding="utf-8",
+    )
+    path = tmp_path / integration.events_config_file
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data[_SPECKIT_MARKER]["SessionStart"][0]["enabled"] = enabled_value
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert integration.installed_event_handlers(tmp_path) == {}
+    error = context_delivery_error(integration, tmp_path)
+    assert error is not None
+    assert "missing or outdated" in error
+    assert "Run 'specify integration upgrade fake-named'." in error
+
+
+def test_named_delivery_accepts_explicit_enabled_true_and_disabled_user_definition(tmp_path):
+    integration = FakeNamedIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path)
+    install_integration_events(
+        integration, tmp_path, manifest, resolve_events(integration.key, None, tmp_path, None)
+    )
+    (tmp_path / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": integration.key, "installed_integrations": [integration.key]}),
+        encoding="utf-8",
+    )
+    path = tmp_path / integration.events_config_file
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data[_SPECKIT_MARKER]["enabled"] = True
+    data[_SPECKIT_MARKER]["SessionStart"][0]["enabled"] = True
+    data["user"] = {
+        "enabled": False,
+        "SessionStart": [{"type": "command", "command": "echo user", "enabled": False}],
+    }
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert integration.installed_event_handlers(tmp_path) == {
+        "session_start": [InstalledEventHandler(ADDITIONAL_CONTEXT_HANDLER, True)]
+    }
+    assert context_delivery_error(integration, tmp_path) is None
+
+
+def test_named_disabled_definition_fails_before_command_dispatch(tmp_path, monkeypatch):
+    from specify_cli.workflows.base import StepContext, StepStatus
+    from specify_cli.workflows.step.command import CommandStep
+
+    integration = FakeNamedIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path)
+    install_integration_events(
+        integration, tmp_path, manifest, resolve_events(integration.key, None, tmp_path, None)
+    )
+    (tmp_path / ".specify/integration.json").write_text(
+        json.dumps({"default_integration": integration.key, "installed_integrations": [integration.key]}),
+        encoding="utf-8",
+    )
+    path = tmp_path / integration.events_config_file
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data[_SPECKIT_MARKER]["enabled"] = False
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    monkeypatch.setattr(
+        "specify_cli.workflows.step.command.dispatch_which",
+        lambda *args, **kwargs: pytest.fail("disabled json-named hook must fail before executable lookup"),
+    )
+    monkeypatch.setattr(
+        FakeNamedIntegration,
+        "dispatch_command",
+        lambda *args, **kwargs: pytest.fail("disabled json-named hook must fail before dispatch_command"),
+    )
+
+    result = CommandStep().execute(
+        {"id": "ask", "command": "speckit.plan", "additional_context": "SECRET"},
+        StepContext(default_integration=integration.key, project_root=str(tmp_path)),
+    )
+    assert result.status == StepStatus.FAILED
+    assert "missing or outdated" in result.error
+    assert "Run 'specify integration upgrade fake-named'." in result.error
+    assert "SECRET" not in result.error

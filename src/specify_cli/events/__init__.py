@@ -2873,6 +2873,8 @@ def _read_json_named_handlers(
     definition = existing.get(_SPECKIT_MARKER)
     if not isinstance(definition, dict):
         return {}
+    if definition.get("enabled", True) is not True:
+        return {}
     result: dict[str, list[InstalledEventHandler]] = {}
     for canonical, native in getattr(integration, "CANONICAL_TO_NATIVE", {}).items():
         if native not in definition:
@@ -2882,6 +2884,8 @@ def _read_json_named_handlers(
             return {}
         for entry in entries:
             if not isinstance(entry, dict) or entry.get("type") != "command":
+                return {}
+            if entry.get("enabled", True) is not True:
                 return {}
             command = entry.get("command")
             if not isinstance(command, str):
