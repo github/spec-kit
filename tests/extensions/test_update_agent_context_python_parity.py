@@ -966,3 +966,117 @@ def test_powershell_feature_json_linked_plan_matches_python(tmp_path: Path) -> N
     assert ps.returncode == py.returncode == 0, ps.stderr + py.stderr
     assert (repo_ps / "AGENTS.md").read_bytes() == (repo_py / "AGENTS.md").read_bytes()
     assert b"at plans/current.md" in (repo_ps / "AGENTS.md").read_bytes()
+
+
+@pytest.mark.skipif(not PWSH, reason="no PowerShell available")
+def test_powershell_candidate_write_time_helper_skips_missing_and_propagates_other_errors(
+    tmp_path: Path,
+) -> None:
+    """Missing candidates are skipped; other metadata errors must surface.
+
+    The helper functions are loaded on their own so the contract of the mtime
+    read is checked without a project tree.
+    """
+    anchor = tmp_path / "anchor.txt"
+    anchor.write_text("x", encoding="utf-8")
+    probe = tmp_path / "probe.ps1"
+    probe.write_text(
+        "\n".join(
+            [
+                f"$text = [System.IO.File]::ReadAllText({json.dumps(PS_SCRIPT.as_posix())})",
+                "$start = $text.IndexOf('function Test-IsSubPath')",
+                "$end = $text.IndexOf('$ErrorActionPreference = ')",
+                "if ($start -lt 0 -or $end -le $start) { exit 3 }",
+                "Invoke-Expression $text.Substring($start, $end - $start)",
+                f"$existing = Get-CandidateWriteTimeUtc -Path {json.dumps(anchor.as_posix())}",
+                "if ($null -eq $existing) { exit 4 }",
+                f"$missing = Get-CandidateWriteTimeUtc -Path {json.dumps((tmp_path / 'missing.md').as_posix())}",
+                "if ($null -ne $missing) { exit 5 }",
+                "try {",
+                "    $null = Get-CandidateWriteTimeUtc -Path ('a' + [char]0 + 'b')",
+                "    exit 6",
+                "} catch {",
+                "    exit 0",
+                "}",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [PWSH, "-NoProfile", "-File", str(probe)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(
+    PWSH is None or os.name != "nt",
+    reason="Windows directory symlink test requires Windows and PowerShell",
+)
+def test_powershell_mtime_fallback_ignores_plan_behind_directory_symlink(
+    tmp_path: Path,
+) -> None:
+    """A newer plan reached through a directory symlink under specs/ is ignored.
+
+    pathlib's rglob does not follow directory symlinks; the PowerShell twin
+    must not follow them either even when the link stays inside the project.
+    """
+    repo = make_project(tmp_path / "proj-ps", context_file="AGENTS.md")
+    regular_plan = repo / "specs/001-regular/plan.md"
+    regular_plan.parent.mkdir(parents=True)
+    regular_plan.write_text("# regular plan\n", encoding="utf-8")
+    os.utime(regular_plan, (1_600_000_000, 1_600_000_000))
+    linked_dir = repo / "features/linked"
+    linked_dir.mkdir(parents=True)
+    linked_plan = linked_dir / "plan.md"
+    linked_plan.write_text("# newer linked plan\n", encoding="utf-8")
+    os.utime(linked_plan, (1_800_000_000, 1_800_000_000))
+    link = repo / "specs/999-linked"
+    try:
+        link.symlink_to(linked_dir, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"directory symlink unavailable: {exc}")
+
+    ps = run_powershell(repo)
+
+    assert ps.returncode == 0, ps.stderr
+    content = (repo / "AGENTS.md").read_bytes()
+    assert b"at specs/001-regular/plan.md" in content
+    assert b"features/linked" not in content
+
+
+@pytest.mark.skipif(
+    PWSH is None or os.name == "nt",
+    reason="requires PowerShell on Unix to exercise POSIX symlink semantics",
+)
+def test_powershell_feature_json_resolves_dot_dot_after_symlink(
+    tmp_path: Path,
+) -> None:
+    """specs/link/../active must resolve through the link, like pathlib."""
+    repo_ps = make_project(tmp_path / "proj-ps", context_file="AGENTS.md")
+    repo_py = make_project(tmp_path / "proj-py", context_file="AGENTS.md")
+    for repo in (repo_ps, repo_py):
+        (repo / "features/linked").mkdir(parents=True)
+        active = repo / "features/active"
+        active.mkdir(parents=True)
+        (active / "plan.md").write_text("# active plan\n", encoding="utf-8")
+        (repo / "specs").mkdir()
+        try:
+            (repo / "specs/link").symlink_to(repo / "features/linked", target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+        (repo / ".specify/feature.json").write_text(
+            json.dumps({"feature_directory": "specs/link/../active"}),
+            encoding="utf-8",
+        )
+
+    ps = run_powershell(repo_ps)
+    py = run_python(repo_py)
+
+    assert ps.returncode == py.returncode == 0, ps.stderr + py.stderr
+    assert (repo_ps / "AGENTS.md").read_bytes() == (repo_py / "AGENTS.md").read_bytes()
+    assert b"at features/active/plan.md" in (repo_ps / "AGENTS.md").read_bytes()
