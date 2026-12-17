@@ -702,6 +702,26 @@ def register(app: typer.Typer) -> None:
                     allow_prompt=_prompts_allowed(non_interactive),
                 )
 
+        # Re-init writes a new manifest, which would orphan Forge's old dotted
+        # command files. Only an upgrade moves them to the hyphenated names.
+        if resolved_integration.key == "forge":
+            from .integrations._helpers import _MANIFEST_READ_ERRORS
+            from .integrations.manifest import IntegrationManifest
+
+            try:
+                dotted = resolved_integration.tracks_dotted_commands(
+                    IntegrationManifest.load("forge", project_path)
+                )
+            except _MANIFEST_READ_ERRORS:
+                dotted = False  # Nothing an upgrade could migrate.
+            if dotted:
+                console.print(
+                    "[red]Error:[/red] This project's Forge commands use the old "
+                    "dotted filenames. Run [cyan]specify integration upgrade forge[/cyan] "
+                    "to rename them, then retry. No files were changed."
+                )
+                raise typer.Exit(1)
+
         # Disable transient mode on Windows: PowerShell 5.1's legacy console
         # hangs when Rich tries to restore cursor state via VT escape sequences.
         _transient = sys.platform != "win32"
