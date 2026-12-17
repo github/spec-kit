@@ -1076,9 +1076,17 @@ class IntegrationBase(ABC):
         segments, so ``__SPECKIT_COMMAND_AGENT-CONTEXT_UPDATE__`` resolves to
         ``/speckit.agent-context.update``.
 
+        When the command is only known at run time, as in the hook blocks, the
+        name is the literal ``{command}``. The agent fills that in, so only
+        *prefix* is resolved here: ``__SPECKIT_COMMAND_{command}__`` →
+        ``/{command}``, ``${command}`` or ``/skill:{command}``.
+
         *prefix* defaults to ``"/"`` but may be ``"$"`` for agents whose
         native skills invocation uses dollar-prefixed chat commands.
         """
+        content = content.replace(
+            "__SPECKIT_COMMAND_{command}__", prefix + "{command}"
+        )
         return re.sub(
             r"__SPECKIT_COMMAND_([A-Z][A-Z0-9_-]*)__",
             lambda m: prefix

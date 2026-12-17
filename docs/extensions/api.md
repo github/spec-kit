@@ -773,20 +773,22 @@ Python API, so they surface hooks in configured YAML order.
 ## Extension Hooks
 
 **Optional Hook**: {extension}
-Command: `/{command}`
+Command: `__SPECKIT_COMMAND_{command}__`
 Description: {description}
 
 Prompt: {prompt}
-To execute: `/{command}`
+To execute: `__SPECKIT_COMMAND_{command}__`
 ```
 
 Or for mandatory hooks:
 
 ```markdown
 **Automatic Hook**: {extension}
-Executing: `/{command}`
+Executing: `__SPECKIT_COMMAND_{command}__`
 EXECUTE_COMMAND: {command}
 ```
+
+`{command}` is the hook's command, which is only known when the hook runs. Use the marker for the invocation the user sees, so it renders with the active agent's prefix; `EXECUTE_COMMAND:` always takes the plain command name. See [Referencing other commands](developing.md#referencing-other-commands).
 
 ---
 

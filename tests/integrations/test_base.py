@@ -400,6 +400,36 @@ class TestResolveCommandRefs:
 
         assert result == f"Run {expected} now."
 
+    @pytest.mark.parametrize(
+        ("agent", "separator", "expected"),
+        [
+            ("gemini", ".", "/{command}"),
+            ("claude", "-", "/{command}"),
+            ("codex", "-", "${command}"),
+            ("kimi", "-", "/skill:{command}"),
+        ],
+    )
+    def test_run_time_command_reference_keeps_the_placeholder(
+        self, agent, separator, expected
+    ):
+        text = "---\ndescription: test\n---\nRun `__SPECKIT_COMMAND_{command}__`."
+        result = IntegrationBase.process_template(
+            text, agent, "sh", invoke_separator=separator
+        )
+        assert f"Run `{expected}`." in result
+        assert "__SPECKIT_COMMAND_" not in result
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Command: `/{command}`",
+            "EXECUTE_COMMAND: {command}",
+            "__SPECKIT_COMMAND_{name}__",
+        ],
+    )
+    def test_run_time_form_matches_only_the_command_marker(self, text):
+        assert IntegrationBase.resolve_command_refs(text, "-", "$") == text
+
     def test_process_template_kimi_uses_skill_colon_prefix(self):
         """process_template must use /skill: prefix for Kimi without relying on
         post_process_skill_content's broad replacement."""

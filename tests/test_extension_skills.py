@@ -1206,6 +1206,8 @@ class TestExtensionSkillRegistration:
             "description: Run command\n"
             "---\n\n"
             "Use __SPECKIT_COMMAND_PLAN__ before proceeding.\n"
+            "Run time: `__SPECKIT_COMMAND_{command}__`\n"
+            "Existing: `/{command}`\n"
         )
 
         manager = ExtensionManager(project_dir)
@@ -1214,6 +1216,9 @@ class TestExtensionSkillRegistration:
         content = (skills_dir / "speckit-command-ref-ext-run" / "SKILL.md").read_text()
         assert "__SPECKIT_COMMAND_PLAN__" not in content
         assert expected_invocation in content
+        prefix = expected_invocation.removesuffix("speckit-plan")
+        assert f"Run time: `{prefix}{{command}}`" in content
+        assert "Existing: `/{command}`" in content
 
     def test_skill_registration_resolves_hyphenated_command_ref_tokens(
         self, project_dir, temp_dir
