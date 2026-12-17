@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from specify_cli.integrations._context import DispatchLocation
+
 
 class StepStatus(str, Enum):
     """Status of a step execution."""
@@ -88,6 +90,9 @@ class StepContext:
 
     #: Workflow-level default context size.
     default_context_size: str | None = None
+
+    #: Caller location captured when run or resume began.
+    dispatch_location: DispatchLocation | None = None
 
 
 @dataclass
