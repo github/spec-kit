@@ -728,6 +728,440 @@ class TestExtensionSelfSeed:
 
 _MDC_CONTEXT_FILE = ".cursor/rules/specify-rules.mdc"
 
+_MDC_INDENTED_TRUE_ONLY = (
+    "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\n---\n\nUser notes\n"
+)
+_MDC_INDENTED_TRUE_ONLY_REPAIRED = (
+    "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\n"
+    "alwaysApply: true\n---\n"
+)
+_MDC_INDENTED_AND_TOP_LEVEL_FALSE = (
+    "---\ndescription: |\n  Disabled example:\n    alwaysApply: false\n"
+    "alwaysApply: false\n---\n\nUser notes\n"
+)
+_MDC_INDENTED_AND_TOP_LEVEL_FALSE_REPAIRED = (
+    "---\ndescription: |\n  Disabled example:\n    alwaysApply: false\n"
+    "alwaysApply: true\n---\n"
+)
+_MDC_NESTED_ALIASES = "l0: &l0 [x, x]\n" + "".join(
+    f"l{i}: &l{i} [*l{i - 1}, *l{i - 1}]\n" for i in range(1, 40)
+)
+
+_MDC_NESTED_MERGES = "m0: &m0 {x: 1}\n" + "".join(
+    f"m{i}: &m{i} {{<<: [*m{i - 1}, *m{i - 1}]}}\n" for i in range(1, 40)
+)
+
+_MDC_ROOT_KEY_CASES = [
+    pytest.param(
+        _MDC_INDENTED_TRUE_ONLY,
+        _MDC_INDENTED_TRUE_ONLY_REPAIRED,
+        id="indented-true-only",
+    ),
+    pytest.param(
+        _MDC_INDENTED_AND_TOP_LEVEL_FALSE,
+        _MDC_INDENTED_AND_TOP_LEVEL_FALSE_REPAIRED,
+        id="indented-and-top-level-false",
+    ),
+    pytest.param(
+        "---\n  description: Rules\n  alwaysApply: true\n---\n\nUser notes\n",
+        "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="indented-root-true",
+    ),
+    pytest.param(
+        "---\n  description: Rules\n  alwaysApply: false\n---\n\nUser notes\n",
+        "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="indented-root-false",
+    ),
+    pytest.param(
+        "---\n  description: Rules\n---\n\nUser notes\n",
+        "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="indented-root-missing",
+    ),
+    pytest.param(
+        "---\n  description: |\n    Cursor reads this key:\n      alwaysApply: true\n"
+        "---\n\nUser notes\n",
+        "---\n  description: |\n    Cursor reads this key:\n      alwaysApply: true\n"
+        "  alwaysApply: true\n---\n",
+        id="indented-root-and-block-scalar",
+    ),
+    pytest.param(
+        "---\n&rules\n  description: Rules\n  alwaysApply: false\n---\n\nUser notes\n",
+        "---\n&rules\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="anchored-root-false",
+    ),
+    pytest.param(
+        "---\n!!map\n  description: Rules\n  alwaysApply: true\n---\n\nUser notes\n",
+        "---\n!!map\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="tagged-root-true",
+    ),
+    pytest.param(
+        "---\n&description description: |\n  Rules\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\n&description description: |\n  Rules\nalwaysApply: true\n---\n",
+        id="anchored-first-key-false",
+    ),
+    pytest.param(
+        "---\n!!str description: |\n  Rules\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\n!!str description: |\n  Rules\nalwaysApply: true\n---\n",
+        id="tagged-first-key-false",
+    ),
+    pytest.param(
+        "---\n# example |\n  description: Rules\n  alwaysApply: false\n---\n\nUser notes\n",
+        "---\n# example |\n  description: Rules\n  alwaysApply: true\n---\n",
+        id="comment-with-indicator-false",
+    ),
+    pytest.param(
+        '---\n? "custom\n  key: value"\n: Rules\n---\n\nUser notes\n',
+        '---\n? "custom\n  key: value"\n: Rules\nalwaysApply: true\n---\n',
+        id="multiline-quoted-key-missing",
+    ),
+    pytest.param(
+        '---\n{\n  description: "foo | #baz",\n    alwaysApply: false\n}\n---\n\nUser notes\n',
+        '---\n{\n  description: "foo | #baz",\n    alwaysApply: true\n}\n---\n',
+        id="flow-mapping-quoted-indicator-false",
+    ),
+    pytest.param(
+        "---\ndescription:\n  |\n    alwaysApply: true\nalwaysApply: false\n"
+        "---\n\nUser notes\n",
+        "---\ndescription:\n  |\n    alwaysApply: true\nalwaysApply: true\n---\n",
+        id="standalone-literal-header-true-inside",
+    ),
+    pytest.param(
+        "---\ndescription:\n  >-\n    alwaysApply: false\nalwaysApply: false\n"
+        "---\n\nUser notes\n",
+        "---\ndescription:\n  >-\n    alwaysApply: false\nalwaysApply: true\n---\n",
+        id="standalone-folded-header-false-inside",
+    ),
+    pytest.param(
+        '---\n{\n  description: "foo: | #baz",\n    alwaysApply: false\n}\n'
+        "---\n\nUser notes\n",
+        '---\n{\n  description: "foo: | #baz",\n    alwaysApply: true\n}\n---\n',
+        id="flow-mapping-quoted-header-false",
+    ),
+    pytest.param(
+        '---\n{\n  description: "foo\n  bar: |\n    ",\n    alwaysApply: false\n}\n'
+        "---\n\nUser notes\n",
+        '---\n{\n  description: "foo\n  bar: |\n    ",\n    alwaysApply: true\n}\n'
+        "---\n",
+        id="flow-mapping-multiline-quoted-false",
+    ),
+    pytest.param(
+        '---\n{\n  description: "foo: | #baz"\n}\n---\n\nUser notes\n',
+        '---\n{alwaysApply: true,\n  description: "foo: | #baz"\n}\n---\n',
+        id="flow-mapping-missing",
+    ),
+    pytest.param(
+        "---\nalwaysApply: !!str true\n---\n\nUser notes\n",
+        "---\nalwaysApply: true\n---\n",
+        id="string-tagged-true",
+    ),
+    pytest.param(
+        "---\nenabled: &flag false\nalwaysApply: *flag\n---\n\nUser notes\n",
+        "---\nenabled: &flag false\nalwaysApply: true\n---\n",
+        id="alias-value-false",
+    ),
+    pytest.param(
+        "---\n{enabled: &flag false, alwaysApply: *flag}\n---\n\nUser notes\n",
+        "---\n{enabled: &flag false, alwaysApply: true}\n---\n",
+        id="flow-alias-value-false",
+    ),
+    pytest.param(
+        "---\nenabled: &flag false\nalwaysApply: *flag\nother: *flag\n---\n\nUser notes\n",
+        "---\nenabled: &flag false\nalwaysApply: true\nother: *flag\n---\n",
+        id="alias-shared-false",
+    ),
+    pytest.param(
+        "---\n" + _MDC_NESTED_ALIASES + "alwaysApply: false\n---\n\nUser notes\n",
+        "---\n" + _MDC_NESTED_ALIASES + "alwaysApply: true\n---\n",
+        id="nested-aliases",
+    ),
+    pytest.param(
+        "---\na: &a [*a]\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\na: &a [*a]\nalwaysApply: true\n---\n",
+        id="recursive-alias",
+    ),
+    pytest.param(
+        "---\na: .nan\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\na: .nan\nalwaysApply: true\n---\n",
+        id="nan-value",
+    ),
+    pytest.param(
+        '---\n"<<": 1\nalwaysApply: false\n---\n\nUser notes\n',
+        '---\n"<<": 1\nalwaysApply: true\n---\n',
+        id="quoted-merge-key",
+    ),
+    pytest.param(
+        "---\n?\n  description\n: Rules\n---\n\nUser notes\n",
+        "---\n?\n  description\n: Rules\nalwaysApply: true\n---\n",
+        id="explicit-key-missing",
+    ),
+    pytest.param(
+        "---\n  ?\n    description\n  : Rules\n---\n\nUser notes\n",
+        "---\n  ?\n    description\n  : Rules\n  alwaysApply: true\n---\n",
+        id="indented-explicit-key-missing",
+    ),
+    pytest.param(
+        "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: true\n---\n",
+        id="merge-key",
+    ),
+    pytest.param(
+        "---\nbase: &b {x: 1}\nrule:\n  <<: *b\n---\n\nUser notes\n",
+        "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: true\n---\n",
+        id="merge-key-missing",
+    ),
+    pytest.param(
+        "---\n<<: {alwaysApply: false}\ndescription: Rules\n---\n\nUser notes\n",
+        "---\n<<: {alwaysApply: false}\ndescription: Rules\nalwaysApply: true\n---\n",
+        id="root-merge-key",
+    ),
+    pytest.param(
+        "---\nbase: &b {x: 1}\n? !!merge x\n: *b\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\nbase: &b {x: 1}\n? !!merge x\n: *b\nalwaysApply: true\n---\n",
+        id="explicit-merge-tag",
+    ),
+    pytest.param(
+        "---\n" + _MDC_NESTED_MERGES + "alwaysApply: false\n---\n\nUser notes\n",
+        "---\n" + _MDC_NESTED_MERGES + "alwaysApply: true\n---\n",
+        id="nested-merge-keys",
+    ),
+    pytest.param(
+        "---\nb: &b {x: 1}\na: [{<<: *b}]\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\nb: &b {x: 1}\na: [{<<: *b}]\nalwaysApply: true\n---\n",
+        id="merge-key-in-sequence",
+    ),
+    pytest.param(
+        "---\nrule: {<<: 1}\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\nrule: {<<: 1}\nalwaysApply: true\n---\n",
+        id="merge-key-scalar-value",
+    ),
+    pytest.param(
+        "---\n!!merge alwaysApply: {alwaysApply: false}\n---\n\nUser notes\n",
+        "---\n!!merge alwaysApply: {alwaysApply: false}\nalwaysApply: true\n---\n",
+        id="merge-tag-on-always-apply-key",
+    ),
+    pytest.param(
+        "---\n=: 1\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\n=: 1\nalwaysApply: true\n---\n",
+        id="value-key",
+    ),
+    pytest.param(
+        "---\ndescription: TypeScript rules\nglobs: *.ts,*.tsx\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\ndescription: TypeScript rules\nglobs: *.ts,*.tsx\nalwaysApply: true\n---\n",
+        id="invalid-yaml-glob-false",
+    ),
+    pytest.param(
+        "---\nglobs: **/*.ts\n---\n\nUser notes\n",
+        "---\nglobs: **/*.ts\nalwaysApply: true\n---\n",
+        id="invalid-yaml-glob-missing",
+    ),
+    pytest.param(
+        "---\ndescription: Use this: always\nalwaysApply: false # note\n---\n\nUser notes\n",
+        "---\ndescription: Use this: always\nalwaysApply: true # note\n---\n",
+        id="invalid-yaml-colon-in-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n",
+        id="invalid-yaml-true",
+    ),
+    pytest.param(
+        "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\nglobs: *.ts\n"
+        "---\n\nUser notes\n",
+        "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\nglobs: *.ts\n"
+        "alwaysApply: true\n---\n",
+        id="invalid-yaml-indented-true-only",
+    ),
+    pytest.param(
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false\n"\n---\n\nUser notes\n',
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n"\n---\n',
+        id="invalid-yaml-line-in-quoted-value",
+    ),
+    pytest.param(
+        "---\ndescription: [Rules\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\ndescription: [Rules\nalwaysApply: true\n---\n",
+        id="invalid-yaml",
+    ),
+    pytest.param(
+        "---\nalwaysApply:\tfalse\n---\n\nUser notes\n",
+        "---\nalwaysApply: true\n---\n",
+        id="tab-after-colon",
+    ),
+    pytest.param(
+        "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: true\n---\n",
+        id="deep-nesting",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: false\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true\nalwaysApply: true\n---\n",
+        id="invalid-yaml-duplicate-lines",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\n\"alwaysApply\": false\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\n\"alwaysApply\": true\n---\n",
+        id="invalid-yaml-quoted-key",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply:false\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true\n---\n",
+        id="invalid-yaml-no-space-after-colon",
+    ),
+    pytest.param(
+        "---\nalwaysApply:\nglobs: *.ts\n---\n\nUser notes\n",
+        "---\nalwaysApply: true\nglobs: *.ts\n---\n",
+        id="invalid-yaml-empty-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: 'false'\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true\n---\n",
+        id="invalid-yaml-quoted-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nrule: [a,\nalwaysApply: false\n]\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nrule: [a,\nalwaysApply: true\n]\n---\n",
+        id="invalid-yaml-line-in-flow-sequence",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply:true\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true\n---\n",
+        id="invalid-yaml-no-space-true",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\n'alwaysApply': false\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\n'alwaysApply': true\n---\n",
+        id="invalid-yaml-single-quoted-key",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: \"false\" # note\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true # note\n---\n",
+        id="invalid-yaml-quoted-value-comment",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: # note\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true # note\n---\n",
+        id="invalid-yaml-empty-value-comment",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply:\n  # note\nother: 1\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true\n  # note\nother: 1\n---\n",
+        id="invalid-yaml-comment-line-after-empty-value",
+    ),
+]
+
+_MDC_UNREPAIRABLE_WARNING = "agent-context: unable to set alwaysApply: true"
+_MDC_UNREPAIRABLE_CASES = [
+    pytest.param("---\nRules for Cursor\n---\n", id="scalar-root"),
+    pytest.param("---\n- alwaysApply: false\n---\n", id="sequence-root"),
+    pytest.param(
+        "---\n{description: Rules, alwaysApply}\n---\n", id="flow-key-without-colon"
+    ),
+    pytest.param(
+        "---\n{alwaysApply, description: Rules}\n---\n",
+        id="flow-key-without-colon-before-key",
+    ),
+    pytest.param(
+        "---\ndescription: Rules\n? alwaysApply\n---\n",
+        id="explicit-key-without-value",
+    ),
+    pytest.param(
+        "---\nf: &f false\n&k alwaysApply: *f\n*k : *f\nalwaysApply: false\n---\n",
+        id="alias-key",
+    ),
+    pytest.param("---\na: !!int abc\nalwaysApply: false\n---\n", id="invalid-int-tag"),
+    pytest.param(
+        "---\na: !!bool maybe\nalwaysApply: false\n---\n",
+        id="invalid-bool-tag",
+    ),
+    pytest.param(
+        "---\na: !!timestamp abc\nalwaysApply: false\n---\n",
+        id="invalid-timestamp-tag",
+    ),
+    pytest.param(
+        "---\na: !!float ''\nalwaysApply: false\n---\n",
+        id="empty-float-tag",
+    ),
+    pytest.param(
+        "---\na: " + ":".join(["1"] * 200) + ".5\nalwaysApply: false\n---\n",
+        id="float-overflow",
+    ),
+    pytest.param(
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false"\n---\n',
+        id="invalid-yaml-quote-closes-on-line",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nrule: {a: 1,\nalwaysApply: false}\n---\n",
+        id="invalid-yaml-brace-closes-on-line",
+    ),
+    pytest.param(
+        "---\n  globs: *.ts\n  alwaysApply: false\n---\n",
+        id="invalid-yaml-indented-root",
+    ),
+    pytest.param(
+        "---\n- *.ts\n---\n",
+        id="invalid-yaml-sequence-root",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply:\n  true\n---\n",
+        id="invalid-yaml-value-on-next-line",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: false#c\n---\n",
+        id="invalid-yaml-hash-without-space",
+    ),
+    pytest.param(
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false\n  end"\n---\n',
+        id="invalid-yaml-indented-line-after-key",
+    ),
+    pytest.param(
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\nalwaysApply: false\n---\n',
+        id="invalid-yaml-true-in-quoted-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: true\n  more\n---\n",
+        id="invalid-yaml-true-with-indented-line",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: |\n  false\n---\n",
+        id="invalid-yaml-block-scalar-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply:\n- a\n---\n",
+        id="invalid-yaml-empty-value-before-sequence",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: &a\nother: *a\n---\n",
+        id="invalid-yaml-anchor-only-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: no way\n---\n",
+        id="invalid-yaml-multi-word-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply:\n\n# note\n  true\n---\n",
+        id="invalid-yaml-comment-before-indented-value",
+    ),
+    pytest.param(
+        "---\n{globs: *.ts, alwaysApply: false}\n---\n",
+        id="invalid-yaml-flow-root",
+    ),
+    pytest.param(
+        "---\n-\n- *.ts\n---\n",
+        id="invalid-yaml-bare-dash-root",
+    ),
+    pytest.param(
+        "---\n---\n\n- *.ts files\n\n---\n",
+        id="invalid-yaml-empty-frontmatter-body-rule",
+    ),
+    pytest.param(
+        "---\n---\n\n# Rule\n\n```yaml\nalwaysApply: false\n```\n\n---\n",
+        id="invalid-yaml-fenced-key-after-empty-frontmatter",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: false\n   more\n---\n",
+        id="invalid-yaml-unicode-space-line-after-key",
+    ),
+]
+
 
 class TestPlanDiscovery:
     """Mtime fallback must find plans in nested spec layouts (#3024).
@@ -837,6 +1271,48 @@ class TestMdcFrontmatter:
         assert "User notes" in text
 
     @requires_bash
+    @pytest.mark.parametrize(
+        ("existing", "expected_frontmatter"), _MDC_ROOT_KEY_CASES
+    )
+    def test_bash_script_repairs_only_root_always_apply(
+        self, tmp_path, existing, expected_frontmatter
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        _install_agent_context_config(project, context_file=_MDC_CONTEXT_FILE)
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(existing, encoding="utf-8")
+
+        result = _run_bash_agent_context_script(project)
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert _MDC_UNREPAIRABLE_WARNING not in result.stderr
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith(expected_frontmatter)
+        assert "User notes" in text
+
+    @requires_bash
+    @pytest.mark.parametrize("frontmatter", _MDC_UNREPAIRABLE_CASES)
+    def test_bash_script_leaves_unrepairable_frontmatter_unchanged(
+        self, tmp_path, frontmatter
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        _install_agent_context_config(project, context_file=_MDC_CONTEXT_FILE)
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(frontmatter + "\nUser notes\n", encoding="utf-8")
+
+        result = _run_bash_agent_context_script(project)
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert _MDC_UNREPAIRABLE_WARNING in result.stderr
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith(frontmatter + "\nUser notes\n")
+        assert "<!-- SPECKIT START -->" in text
+
+    @requires_bash
     def test_bash_script_skips_frontmatter_for_non_mdc(self, tmp_path):
         project = tmp_path / "project"
         project.mkdir()
@@ -882,6 +1358,213 @@ class TestMdcFrontmatter:
         assert "alwaysApply: false" not in text
         assert "description: My rules" in text
         assert "User notes" in text
+
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    def test_powershell_script_does_not_import_project_yaml_module(self, tmp_path):
+        project = tmp_path / "project"
+        project.mkdir()
+        _install_agent_context_config(project, context_file=_MDC_CONTEXT_FILE)
+        marker = project / "project-yaml-imported"
+        (project / "yaml.py").write_text(
+            f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8"
+        )
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            "---\ndescription: My rules\nalwaysApply: false\n---\n\nUser notes\n",
+            encoding="utf-8",
+        )
+
+        result = _run_powershell_agent_context_script(project)
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert not marker.exists()
+        assert "alwaysApply: true" in target.read_text(encoding="utf-8")
+
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    def test_powershell_script_does_not_import_temp_dir_yaml_module(self, tmp_path):
+        project = tmp_path / "project"
+        project.mkdir()
+        config = project / ".specify" / "extensions" / "agent-context"
+        config.mkdir(parents=True)
+        (config / "agent-context-config.yml").write_text(
+            json.dumps({"context_file": _MDC_CONTEXT_FILE}), encoding="utf-8"
+        )
+        shared_tmp = tmp_path / "shared-tmp"
+        shared_tmp.mkdir()
+        marker = tmp_path / "temp-yaml-imported"
+        (shared_tmp / "yaml.py").write_text(
+            f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8"
+        )
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            "---\ndescription: My rules\nalwaysApply: false\n---\n\nUser notes\n",
+            encoding="utf-8",
+        )
+        env = _bundled_script_env(project)
+        for name in ("TMPDIR", "TEMP", "TMP"):
+            env[name] = str(shared_tmp)
+
+        result = subprocess.run(
+            [
+                PWSH,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(EXT_DIR / "scripts" / "powershell" / "update-agent-context.ps1"),
+            ],
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert not marker.exists()
+        assert "alwaysApply: true" in target.read_text(encoding="utf-8")
+
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    @pytest.mark.parametrize(
+        ("existing", "expected_frontmatter"), _MDC_ROOT_KEY_CASES
+    )
+    def test_powershell_script_repairs_only_root_always_apply(
+        self, tmp_path, existing, expected_frontmatter
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        _install_agent_context_config(project, context_file=_MDC_CONTEXT_FILE)
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(existing, encoding="utf-8")
+
+        result = _run_powershell_agent_context_script(project)
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert _MDC_UNREPAIRABLE_WARNING not in result.stderr
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith(expected_frontmatter)
+        assert "User notes" in text
+
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    @pytest.mark.parametrize("frontmatter", _MDC_UNREPAIRABLE_CASES)
+    def test_powershell_script_leaves_unrepairable_frontmatter_unchanged(
+        self, tmp_path, frontmatter
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        _install_agent_context_config(project, context_file=_MDC_CONTEXT_FILE)
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(frontmatter + "\nUser notes\n", encoding="utf-8")
+
+        result = _run_powershell_agent_context_script(project)
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert _MDC_UNREPAIRABLE_WARNING in result.stderr
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith(frontmatter + "\nUser notes\n")
+        assert "<!-- SPECKIT START -->" in text
+
+    @staticmethod
+    def _run_powershell_without_python(project: Path) -> subprocess.CompletedProcess:
+        config = project / ".specify" / "extensions" / "agent-context"
+        config.mkdir(parents=True)
+        (config / "agent-context-config.yml").write_text(
+            json.dumps({"context_file": _MDC_CONTEXT_FILE}), encoding="utf-8"
+        )
+        shim_dir = project / ".no-python-bin"
+        shim_dir.mkdir()
+        for name in ("python", "python3"):
+            shim = shim_dir / name
+            shim.write_text(
+                "#!/bin/sh\necho 'Python was not found' >&2\nexit 1\n",
+                encoding="utf-8",
+            )
+            shim.chmod(0o755)
+            (shim_dir / f"{name}.cmd").write_text(
+                "@echo Python was not found 1>&2\r\n@exit /b 9009\r\n",
+                encoding="utf-8",
+            )
+        env = os.environ.copy()
+        env["PATH"] = str(shim_dir) + os.pathsep + env.get("PATH", "")
+        env["SPECKIT_PYTHON"] = str(shim_dir / "python3")
+
+        return subprocess.run(
+            [
+                PWSH,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(EXT_DIR / "scripts" / "powershell" / "update-agent-context.ps1"),
+            ],
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    @pytest.mark.parametrize(
+        "frontmatter",
+        [
+            pytest.param(
+                "---\ndescription: My rules\nalwaysApply: false\n---\n", id="frontmatter"
+            ),
+            pytest.param(
+                "\n---\ndescription: My rules\nalwaysApply: false\n---\n",
+                id="leading-blank-line",
+            ),
+        ],
+    )
+    def test_powershell_script_without_python_leaves_mdc_frontmatter(
+        self, tmp_path, frontmatter
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(frontmatter + "\nUser notes\n", encoding="utf-8")
+
+        result = self._run_powershell_without_python(project)
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert "Python 3 with PyYAML is required" in result.stderr
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith(frontmatter + "\nUser notes\n")
+        assert "<!-- SPECKIT START -->" in text
+
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    @pytest.mark.parametrize(
+        ("existing", "expected_start"),
+        [
+            pytest.param(None, "<!-- SPECKIT START -->", id="new-file"),
+            pytest.param("User notes\n", "User notes\n", id="no-frontmatter"),
+            pytest.param("---\nUser notes\n", "---\nUser notes\n", id="unclosed-frontmatter"),
+            pytest.param("---x\nUser notes\n", "---x\nUser notes\n", id="text-after-dashes"),
+        ],
+    )
+    def test_powershell_script_without_python_prepends_mdc_frontmatter(
+        self, tmp_path, existing, expected_start
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        target = project / _MDC_CONTEXT_FILE
+        if existing is not None:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(existing, encoding="utf-8")
+
+        result = self._run_powershell_without_python(project)
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert "Python 3 with PyYAML is required" not in result.stderr
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith("---\nalwaysApply: true\n---\n\n" + expected_start)
+        assert "<!-- SPECKIT START -->" in text
 
     @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     def test_powershell_script_skips_frontmatter_for_non_mdc(self, tmp_path):
