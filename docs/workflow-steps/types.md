@@ -337,6 +337,12 @@ including bare `NaN`, `Infinity`, and `-Infinity` constants, fails the step whil
 preserving `stdout`, `stderr`, and `exit_code`. Quoted strings such as `"NaN"`
 remain valid. Without `output_format`, stdout remains raw text with no `data` field.
 
+If the command emits UTF-8 JSON with an optional byte-order mark (BOM), set
+`output_encoding: utf-8-sig` alongside `output_format: json`. This codec
+strips an initial BOM when present and also accepts UTF-8 output without one.
+With `output_encoding: utf-8`, the BOM remains in the decoded stdout and JSON
+parsing fails with an unexpected BOM error.
+
 ## Shell Step Environment Variables
 
 Shell steps automatically receive the following environment variables:
