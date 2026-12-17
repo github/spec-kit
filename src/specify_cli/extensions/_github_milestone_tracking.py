@@ -11,6 +11,8 @@ import re
 import stat
 import secrets
 import subprocess
+import tempfile
+import time
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
@@ -78,16 +80,61 @@ def _executable(name: str, root: Path) -> str:
             return str(resolved)
     raise TrackingError(f"Required executable {name!r} is unavailable outside the project.")
 
+
+# A stuck CLI must not hold the project lock indefinitely. Captured output is
+# stored outside process memory and bounded before decoding or JSON parsing.
+COMMAND_TIMEOUT_SECONDS = 60
+MAX_COMMAND_OUTPUT_BYTES = 16 * 1024 * 1024
+
+
+
 def _run(*args: str, root: Path, payload: str | None = None) -> str:
     try:
-        return subprocess.run(
-            (_executable(args[0], root), *args[1:]), cwd=root, input=payload, capture_output=True, check=True,
-            encoding="utf-8", errors="replace",
-        ).stdout
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors, tempfile.TemporaryFile() as source:
+            if payload is not None:
+                source.write(payload.encode("utf-8"))
+                source.seek(0)
+            process = subprocess.Popen(
+                (_executable(args[0], root), *args[1:]), cwd=root,
+                stdin=source if payload is not None else subprocess.DEVNULL,
+                stdout=output, stderr=errors,
+            )
+            deadline = time.monotonic() + COMMAND_TIMEOUT_SECONDS
+            try:
+                while True:
+                    if os.fstat(output.fileno()).st_size > MAX_COMMAND_OUTPUT_BYTES:
+                        raise TrackingError(f"{args[0]} produced too much output; preview again to reconcile any created issues.")
+                    if os.fstat(errors.fileno()).st_size > MAX_COMMAND_OUTPUT_BYTES:
+                        raise TrackingError(f"{args[0]} produced too much error output.")
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TrackingError(f"{args[0]} timed out after {COMMAND_TIMEOUT_SECONDS} seconds.")
+                    try:
+                        code = process.wait(timeout=min(remaining, 0.05))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+                if os.fstat(output.fileno()).st_size > MAX_COMMAND_OUTPUT_BYTES:
+                    raise TrackingError(f"{args[0]} produced too much output; preview again to reconcile any created issues.")
+                if os.fstat(errors.fileno()).st_size > MAX_COMMAND_OUTPUT_BYTES:
+                    raise TrackingError(f"{args[0]} produced too much error output.")
+                errors.seek(0)
+                error_data = errors.read(MAX_COMMAND_OUTPUT_BYTES + 1)
+                if len(error_data) > MAX_COMMAND_OUTPUT_BYTES:
+                    raise TrackingError(f"{args[0]} produced too much error output.")
+                if code:
+                    raise TrackingError(f"{args[0]} failed: {error_data.decode('utf-8', 'replace').strip()}")
+                output.seek(0)
+                output_data = output.read(MAX_COMMAND_OUTPUT_BYTES + 1)
+                if len(output_data) > MAX_COMMAND_OUTPUT_BYTES:
+                    raise TrackingError(f"{args[0]} produced too much output; preview again to reconcile any created issues.")
+                return output_data.decode("utf-8", "replace")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
     except FileNotFoundError as exc:
         raise TrackingError(f"Required executable {args[0]!r} is unavailable.") from exc
-    except subprocess.CalledProcessError as exc:
-        raise TrackingError(f"{args[0]} failed: {exc.stderr.strip()}") from exc
 
 
 # CommonMark code spans close only at a backtick run of the same length.
@@ -192,43 +239,31 @@ def _markdown_lines(text: str):
             yield number, active
 
 
-def _heading_slug(markdown: str) -> str:
-    # Render inline markup outside code spans. Values inside code keep their
-    # literal underscores, entities, and tag-like text.
-    code_spans: list[str] = []
 
-    def store_code(match: re.Match[str]) -> str:
-        value = match[2]
-        if value.startswith(" ") and value.endswith(" ") and value.strip(" "):
-            value = value[1:-1]
-        code_spans.append(value)
-        return f"\x00{len(code_spans) - 1}\x00"
-
-    markdown = _CODE_SPAN.sub(store_code, markdown.replace("\x00", "\ufffd"))
-    markdown = re.sub(r"!?\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)", r"\1", markdown)
-    markdown = re.sub(r"!?\[([^\[\]]*)\]\[[^\]]*\]", r"\1", markdown)
-    markdown = re.sub(r"<((?:https?://|mailto:)[^<>]+)>", r"\1", markdown)
-    markdown = re.sub(r"</?[A-Za-z][^<>]*>", "", markdown)
-    markdown = re.sub(r"(?<!\w)(_{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", markdown)
-    plain = re.sub(r"\x00([0-9]+)\x00", lambda match: code_spans[int(match[1])], unescape(markdown))
-    return re.sub(r"[^\w -]", "", plain.lower()).replace(" ", "-")
+def _inline_heading_text(tokens) -> str:
+    """Return rendered inline text, excluding markup and link destinations."""
+    result = []
+    for token in tokens or ():
+        if token.type in {"text", "code_inline"}:
+            result.append(token.content)
+        elif token.type in {"softbreak", "hardbreak"}:
+            result.append(" ")
+        elif token.type == "image":
+            result.append(_inline_heading_text(token.children))
+    return "".join(result)
 
 
 def _anchors(text: str) -> set[str]:
-    """Collect GitHub-style fragments for ATX headings."""
+    """Collect GitHub-style fragments from parsed Markdown headings."""
+    from markdown_it import MarkdownIt
+
+    tokens = MarkdownIt("commonmark").enable(["table", "strikethrough"]).parse(text)
     used: set[str] = set()
-    previous = ""
-    previous_number = 0
-    for number, line in _markdown_lines(text):
-        heading = re.fullmatch(r" {0,3}#{1,6}\s+(.+?)\s*#*\s*", line)
-        title = heading[1] if heading else ""
-        if previous_number == number - 1 and re.fullmatch(r" {0,3}(?:=+|-+) *", line):
-            title = previous
-        previous = "" if title or _LIST_MARKER.match(line) else line.strip()
-        previous_number = number
-        if not title:
+    for index, token in enumerate(tokens):
+        if token.type != "heading_open":
             continue
-        slug = _heading_slug(title)
+        title = _inline_heading_text(tokens[index + 1].children)
+        slug = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
         candidate = slug
         suffix = 1
         while candidate in used:

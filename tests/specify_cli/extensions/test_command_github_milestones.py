@@ -20,15 +20,16 @@ def project(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_forwards_empty_apply_and_uses_project(project, monkeypatch):
+@pytest.mark.parametrize("value", ["", "confirmed-token"])
+def test_forwards_apply_and_uses_project(project, monkeypatch, value):
     seen = []
     def run(root, apply, files):
         seen.append((root, apply, files.root))
         return {'result': 'ok'}
     monkeypatch.setattr(tracking, 'run', run)
-    result = CliRunner().invoke(extension_app, ['github-milestones', '--apply', ''])
+    result = CliRunner().invoke(extension_app, ['github-milestones', '--apply', value])
     assert result.exit_code == 0, result.output
-    assert seen == [(project.resolve(), '', project.resolve())]
+    assert seen == [(project.resolve(), value, project.resolve())]
 
 
 def test_disabled_extension_does_not_run(project, monkeypatch):

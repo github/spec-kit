@@ -1058,3 +1058,74 @@ def test_missing_origin_reports_remote_error(tracking_module, project, github):
     with pytest.raises(tracking_module.TrackingError, match='origin'):
         tracking_module._execute(root, feature, None)
     assert not github.issues
+
+
+def test_timed_out_subprocess_releases_publication_lock(tracking_module, project, monkeypatch):
+    root, feature = project
+    with pytest.raises(tracking_module.TrackingError, match='timed out'):
+        with tracking_module._publication_lock(root, feature):
+            with monkeypatch.context() as scoped:
+                scoped.setattr(tracking_module, 'COMMAND_TIMEOUT_SECONDS', 0.1)
+                scoped.setattr(tracking_module, '_executable', lambda name, root: sys.executable)
+                tracking_module._run('python', '-c', 'import time; time.sleep(2)', root=root)
+    with tracking_module._publication_lock(root, feature):
+        pass
+
+
+def test_subprocess_output_is_bounded_before_parsing(tracking_module, project, monkeypatch):
+    root, _ = project
+    monkeypatch.setattr(tracking_module, 'MAX_COMMAND_OUTPUT_BYTES', 128)
+    monkeypatch.setattr(tracking_module, '_executable', lambda name, root: sys.executable)
+    with pytest.raises(tracking_module.TrackingError, match='too much output'):
+        tracking_module._run('python', '-c', 'print("x" * 1024)', root=root)
+
+
+def test_subprocess_error_output_is_bounded(tracking_module, project, monkeypatch):
+    root, _ = project
+    monkeypatch.setattr(tracking_module, 'MAX_COMMAND_OUTPUT_BYTES', 128)
+    monkeypatch.setattr(tracking_module, '_executable', lambda name, root: sys.executable)
+    with pytest.raises(tracking_module.TrackingError, match='too much error output'):
+        tracking_module._run('python', '-c', 'import sys; sys.stderr.write("x" * 1024); sys.exit(1)', root=root)
+
+
+def test_anchors_recognize_headings_inside_markdown_containers(tracking_module):
+    text = '> ## Quoted heading\n\n- ### Listed heading\n\n> ```md\n> ## Not a heading\n> ```\n'
+    assert tracking_module._anchors(text) == {'quoted-heading', 'listed-heading'}
+
+
+def test_unresolved_reference_link_text_contributes_to_anchor(tracking_module):
+    assert tracking_module._anchors('## API [label][missing]\n') == {'api-labelmissing'}
+
+
+def test_oversized_running_subprocess_is_stopped(tracking_module, project, monkeypatch):
+    import time
+    root, _ = project
+    monkeypatch.setattr(tracking_module, 'MAX_COMMAND_OUTPUT_BYTES', 128)
+    monkeypatch.setattr(tracking_module, '_executable', lambda name, root: sys.executable)
+    start = time.monotonic()
+    with pytest.raises(tracking_module.TrackingError, match='too much output'):
+        tracking_module._run('python', '-c', 'import sys,time; print("x" * 1024, flush=True); time.sleep(10)', root=root)
+    assert time.monotonic() - start < 5
+
+
+def test_unavailable_head_never_creates_issues(tracking_module, project, github):
+    root, feature = project
+    subprocess.run(['git', 'update-ref', '-d', 'refs/heads/main'], cwd=root, check=True)
+    with pytest.raises(tracking_module.TrackingError, match='git failed'):
+        tracking_module._execute(root, feature, None)
+    assert not github.issues
+
+
+def test_symlinked_map_rejected_even_when_project_allows_links(tracking_module, project, github):
+    root, feature = project
+    (root / '.specify/init-options.json').write_text('{"allow_symlinks": true}')
+    path = feature / 'tracking.md'
+    original = path.rename(feature / 'other.md')
+    try:
+        path.symlink_to(original)
+    except OSError:
+        pytest.skip('symlinks unavailable')
+    with pytest.raises(tracking_module.TrackingError, match='regular tracking.md'):
+        tracking_module._execute(root, feature, None)
+    assert original.read_text() == TRACKING
+    assert not github.issues

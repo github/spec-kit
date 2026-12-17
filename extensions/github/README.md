@@ -85,7 +85,10 @@ owner or collaborator, or a member of its owning organization. Matches from
 other authors are listed for review and cannot supply tracking URLs.
 
 GitHub's returned URLs are saved to the local map. If publishing stops
-partway, preview again to discover the issues already created. If the local map
+partway, preview again to discover the issues already created. Each external
+command times out after 60 seconds; output exceeding 16 MiB is rejected to
+bound local resource use. Repositories whose issue responses exceed that limit cannot publish through
+this command until bounded pagination is supported. If the local map
 was only partially written or changed concurrently, preserve it and the original
 map in the reported `.tracking-recovery-*` directory and reconcile them manually
 before retrying. Correct a
