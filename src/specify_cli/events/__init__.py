@@ -1485,8 +1485,9 @@ def install_integration_events(
                     }
                 )
             copilot_hooks[native] = entries
-        # S5: only track when the merge wrote (skips on JSONC/malformed).
-        if _merge_copilot_json(config_path, copilot_hooks):
+        # S5: only track when the merge wrote (skips on JSONC/malformed or an
+        # unsupported native version).
+        if _merge_copilot_json(config_path, copilot_hooks, fmt=fmt):
             rel = str(config_path.relative_to(project_root))
             manifest.record_existing(rel, ownership="partial")
             created.append(config_path)
@@ -1562,9 +1563,10 @@ def install_integration_events(
                 )
             cursor_hooks[native] = entries
         # #7: Cursor's .cursor/hooks.json schema requires top-level
-        # "version": 1; ensure it (preserving a user's value if present).
-        # S5: only track when the merge wrote (skips on JSONC/malformed).
-        if _merge_json_fragment(config_path, cursor_hooks, version=1):
+        # "version": 1; the shared merge adds it when absent and rejects an
+        # unsupported existing value. S5: only track when the merge wrote
+        # (skips on JSONC/malformed or an unsupported native version).
+        if _merge_json_fragment(config_path, cursor_hooks, fmt=fmt):
             rel = str(config_path.relative_to(project_root))
             manifest.record_existing(rel, ownership="partial")
             created.append(config_path)
@@ -1600,7 +1602,7 @@ def install_integration_events(
                 for matcher, inner in by_matcher.items()
             ]
         # S5: only track when the merge wrote (skips on JSONC/malformed).
-        if _merge_json_fragment(config_path, nested_hooks):
+        if _merge_json_fragment(config_path, nested_hooks, fmt=fmt):
             rel = str(config_path.relative_to(project_root))
             manifest.record_existing(rel, ownership="partial")
             created.append(config_path)
@@ -2276,7 +2278,56 @@ def _remove_toml_entries(dst: Path) -> bool:
     return False
 
 
-def _merge_copilot_json(dst: Path, new_hooks: dict[str, list]) -> bool:
+# Native event-config formats that require a top-level ``version`` field and
+# the only value their current schema accepts. Formats without an entry carry
+# no version field. Framework-owned so event writers and installed-handler
+# readers validate against the same format-appropriate rule.
+_EVENT_CONFIG_FORMAT_VERSIONS: dict[str, int] = {
+    "copilot-json": 1,
+    "json-flat": 1,
+}
+
+
+def _required_event_config_version(fmt: str | None) -> int | None:
+    """Return the top-level ``version`` required by *fmt*, if any."""
+    if not fmt:
+        return None
+    return _EVENT_CONFIG_FORMAT_VERSIONS.get(fmt)
+
+
+def _ensure_event_config_version(
+    existing: dict[str, Any], fmt: str | None, dst: Path
+) -> bool:
+    """Ensure *existing* carries the version required by native *fmt*.
+
+    Adds the required version when the file omits it. Returns False (after
+    logging an actionable warning) when the file declares an unsupported
+    version, so the caller skips its merge and preserves the user's content
+    rather than writing hooks the host will not load.
+    """
+    required = _required_event_config_version(fmt)
+    if required is None:
+        return True
+    if "version" not in existing:
+        existing["version"] = required
+        return True
+    version = existing["version"]
+    if isinstance(version, bool) or not isinstance(version, int) or version != required:
+        logger.warning(
+            "%s declares unsupported hook configuration version %r; "
+            "expected version %d. Skipping event-config merge to preserve "
+            "user content.",
+            dst,
+            version,
+            required,
+        )
+        return False
+    return True
+
+
+def _merge_copilot_json(
+    dst: Path, new_hooks: dict[str, list], *, fmt: str = "copilot-json"
+) -> bool:
     """Merge Specify-owned hooks into Copilot's dedicated hooks JSON (#8).
 
     A pre-existing user-authored ``.github/hooks/speckit.json`` is merged
@@ -2289,7 +2340,8 @@ def _merge_copilot_json(dst: Path, new_hooks: dict[str, list]) -> bool:
         return False
     if not isinstance(existing, dict):
         existing = {}
-    existing.setdefault("version", 1)
+    if not _ensure_event_config_version(existing, fmt, dst):
+        return False
     existing_hooks = existing.get("hooks", {})
     if not isinstance(existing_hooks, dict):
         existing_hooks = {}
@@ -2348,7 +2400,9 @@ def _remove_copilot_entries(dst: Path) -> bool:
     return False
 
 
-def _merge_json_fragment(dst: Path, new_hooks: dict, *, version: int | None = None) -> bool:
+def _merge_json_fragment(
+    dst: Path, new_hooks: dict, *, fmt: str | None = None
+) -> bool:
     """Merge Specify-authored hook entries into a native JSON config.
 
     Idempotent: removes ALL prior Specify-marked entries from every event in
@@ -2364,10 +2418,11 @@ def _merge_json_fragment(dst: Path, new_hooks: dict, *, version: int | None = No
     the untouched file (S5: otherwise manifest.uninstall() later deletes the
     user's JSONC/malformed file).
 
-    When *version* is given, the top-level ``version`` field is ensured
-    (preserving a user's value if present) so formats that require it — e.g.
-    Cursor's ``.cursor/hooks.json`` schema (``version: 1``) — stay valid on a
-    freshly generated file (#7).
+    When *fmt* requires a top-level ``version`` (e.g. Cursor's
+    ``.cursor/hooks.json`` schema, ``version: 1``), it is added to a freshly
+    generated file (#7) or validated against an existing one. An unsupported
+    existing version aborts the merge so hooks are not written into a config
+    the host will reject.
     """
     existing = _load_user_json(dst)
     if existing is None:
@@ -2375,8 +2430,8 @@ def _merge_json_fragment(dst: Path, new_hooks: dict, *, version: int | None = No
     if not isinstance(existing, dict):
         existing = {}
 
-    if version is not None:
-        existing.setdefault("version", version)
+    if not _ensure_event_config_version(existing, fmt, dst):
+        return False
 
     hooks_key = "hooks"
     existing_hooks = existing.get(hooks_key, {})

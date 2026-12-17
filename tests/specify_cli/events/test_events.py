@@ -680,6 +680,37 @@ class TestCopilotJsonWriting:
             assert shlex.split(entry[shell])[-2:] == ["60", "additionalContext"]
             assert shlex.split(prompt[shell])[-2:] == ["60", "suppress"]
 
+    @pytest.mark.parametrize(
+        "invalid_version",
+        [0, 2, "1", True, None],
+        ids=["zero", "future", "string", "boolean", "null"],
+    )
+    def test_copilot_json_rejects_unsupported_version(
+        self, tmp_path, caplog, invalid_version
+    ):
+        """An existing unsupported version must block the merge, not be kept."""
+        integration = CopilotIntegration()
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        manifest.record_file = MagicMock()
+        manifest.record_existing = MagicMock()
+
+        config_path = tmp_path / ".github/hooks/speckit.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        original = json.dumps({"version": invalid_version, "hooks": {}})
+        config_path.write_text(original)
+
+        install_integration_events(
+            integration, tmp_path, manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        assert config_path.read_text() == original
+        assert json.loads(config_path.read_text())["hooks"] == {}
+        assert "unsupported hook configuration version" in caplog.text
+        assert "expected version 1" in caplog.text
+        manifest.record_existing.assert_not_called()
+
 
 # -- Cursor hooks.json version + matcher grouping (#7, S3) -------------------
 
@@ -717,6 +748,37 @@ class TestCursorJsonWriting:
         )
         data = json.loads(config_path.read_text())
         assert data["version"] == 1
+
+    @pytest.mark.parametrize(
+        "invalid_version",
+        [0, 2, "1", True, None],
+        ids=["zero", "future", "string", "boolean", "null"],
+    )
+    def test_cursor_json_rejects_unsupported_version(
+        self, tmp_path, caplog, invalid_version
+    ):
+        """An existing unsupported version must block the merge, not be kept."""
+        integration = CursorAgentIntegration()
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        manifest.record_file = MagicMock()
+        manifest.record_existing = MagicMock()
+
+        config_path = tmp_path / ".cursor/hooks.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        original = json.dumps({"version": invalid_version, "hooks": {}})
+        config_path.write_text(original)
+
+        install_integration_events(
+            integration, tmp_path, manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        assert config_path.read_text() == original
+        assert json.loads(config_path.read_text())["hooks"] == {}
+        assert "unsupported hook configuration version" in caplog.text
+        assert "expected version 1" in caplog.text
+        manifest.record_existing.assert_not_called()
 
     def test_nested_matcher_grouping_per_distinct_matcher(self, tmp_path):
         """S3: two handlers with different matchers produce two matcher-groups."""
