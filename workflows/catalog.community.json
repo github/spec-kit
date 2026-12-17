@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-11-16T00:00:00Z",
+  "updated_at": "2026-12-17T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/workflows/catalog.community.json",
   "workflows": {
     "ado-lifecycle": {
@@ -36,6 +36,31 @@
       ],
       "created_at": "2026-11-08T00:00:00Z",
       "updated_at": "2026-11-13T00:00:00Z"
+    },
+    "adopt-workflow-gates": {
+      "id": "adopt-workflow-gates",
+      "name": "Adopt a repo",
+      "description": "Moves a repo onto the Definition of Workflow: board set-up, docs conversion, reconcile of work in flight, carry-over and a final check, with a human gate on the docs plan and the reconcile. Needs the workflow-gates extension.",
+      "author": "nkdAgility",
+      "version": "0.1.0",
+      "url": "https://raw.githubusercontent.com/nkdAgility/spec-kit-definition-of-workflow/v1.2.7/workflows/adopt/workflow.yml",
+      "sha256": "c49eed4d81a86e47b3b7a36797286572bbba190ff0ac41942ff100217ad323c7",
+      "repository": "https://github.com/nkdAgility/spec-kit-definition-of-workflow",
+      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/main/workflows/README.md",
+      "changelog": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/v1.2.7/CHANGELOG.md",
+      "license": "MIT",
+      "requires": {
+        "speckit_version": ">=1.4,<2.0"
+      },
+      "tags": [
+        "governance",
+        "workflow",
+        "adoption",
+        "hitl",
+        "github"
+      ],
+      "created_at": "2026-12-17T00:00:00Z",
+      "updated_at": "2026-12-17T00:00:00Z"
     },
     "ghp-lifecycle": {
       "id": "ghp-lifecycle",
@@ -102,6 +127,56 @@
       "created_at": "2026-11-15T00:00:00Z",
       "updated_at": "2026-11-15T00:00:00Z"
     },
+    "nkda-bug": {
+      "id": "nkda-bug",
+      "name": "Bug: Approved to Closed, gated",
+      "description": "One bug from Approved to Closed: refine, spec, build, blind review, end-to-end proof, pull request and merge. Every state move is a policy check; a person decides only at the gates. Needs the workflow-gates extension.",
+      "author": "nkdAgility",
+      "version": "0.2.0",
+      "url": "https://raw.githubusercontent.com/nkdAgility/spec-kit-definition-of-workflow/v1.2.7/workflows/bug/workflow.yml",
+      "sha256": "ac19a61764f770feaa4ae5112fbb4cfdeee89774f3288b85094057b38ea18869",
+      "repository": "https://github.com/nkdAgility/spec-kit-definition-of-workflow",
+      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/main/workflows/README.md",
+      "changelog": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/v1.2.7/CHANGELOG.md",
+      "license": "MIT",
+      "requires": {
+        "speckit_version": ">=1.4,<2.0"
+      },
+      "tags": [
+        "governance",
+        "workflow",
+        "bugfix",
+        "hitl",
+        "github"
+      ],
+      "created_at": "2026-12-17T00:00:00Z",
+      "updated_at": "2026-12-17T00:00:00Z"
+    },
+    "nkda-bug-rework": {
+      "id": "nkda-bug-rework",
+      "name": "Bug: back to Building after a rejected result",
+      "description": "Restarts Building for a bug whose result was rejected, failed its done check or had open blind-review findings, and runs it to Closed. Needs the workflow-gates extension.",
+      "author": "nkdAgility",
+      "version": "0.1.0",
+      "url": "https://raw.githubusercontent.com/nkdAgility/spec-kit-definition-of-workflow/v1.2.7/workflows/bug-rework/workflow.yml",
+      "sha256": "91295d4706e3425e353fd961508304387e9ab0be6f46648874c08028c4b66e79",
+      "repository": "https://github.com/nkdAgility/spec-kit-definition-of-workflow",
+      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/main/workflows/README.md",
+      "changelog": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/v1.2.7/CHANGELOG.md",
+      "license": "MIT",
+      "requires": {
+        "speckit_version": ">=1.4,<2.0"
+      },
+      "tags": [
+        "governance",
+        "workflow",
+        "bugfix",
+        "rework",
+        "github"
+      ],
+      "created_at": "2026-12-17T00:00:00Z",
+      "updated_at": "2026-12-17T00:00:00Z"
+    },
     "pipeline": {
       "id": "pipeline",
       "name": "Guided SDD Pipeline",
@@ -121,6 +196,31 @@
       ],
       "created_at": "2026-07-10T00:00:00Z",
       "updated_at": "2026-07-21T00:00:00Z"
+    },
+    "refine-item": {
+      "id": "refine-item",
+      "name": "Refine an item",
+      "description": "Refining: reads the source of truth, sets scope, reproduces a bug, then moves the item to Refined through its policy after a human gate. Needs the workflow-gates extension.",
+      "author": "nkdAgility",
+      "version": "0.1.0",
+      "url": "https://raw.githubusercontent.com/nkdAgility/spec-kit-definition-of-workflow/v1.2.7/workflows/refine/workflow.yml",
+      "sha256": "f74a765b1bdfabf07a7c17d9f8701ec4e8c5d50eda703973a3b1410d768cacfe",
+      "repository": "https://github.com/nkdAgility/spec-kit-definition-of-workflow",
+      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/main/workflows/README.md",
+      "changelog": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/v1.2.7/CHANGELOG.md",
+      "license": "MIT",
+      "requires": {
+        "speckit_version": ">=1.4,<2.0"
+      },
+      "tags": [
+        "governance",
+        "workflow",
+        "refinement",
+        "hitl",
+        "github"
+      ],
+      "created_at": "2026-12-17T00:00:00Z",
+      "updated_at": "2026-12-17T00:00:00Z"
     },
     "yolo": {
       "id": "yolo",
