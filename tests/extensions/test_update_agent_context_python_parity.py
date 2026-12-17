@@ -968,6 +968,11 @@ def test_powershell_feature_json_linked_plan_matches_python(tmp_path: Path) -> N
     assert b"at plans/current.md" in (repo_ps / "AGENTS.md").read_bytes()
 
 
+def _ps_literal(value: str) -> str:
+    """PowerShell single-quoted string literal ('' escapes an apostrophe)."""
+    return "'" + value.replace("'", "''") + "'"
+
+
 @pytest.mark.skipif(not PWSH, reason="no PowerShell available")
 def test_powershell_candidate_write_time_helper_skips_missing_and_propagates_other_errors(
     tmp_path: Path,
@@ -983,14 +988,14 @@ def test_powershell_candidate_write_time_helper_skips_missing_and_propagates_oth
     probe.write_text(
         "\n".join(
             [
-                f"$text = [System.IO.File]::ReadAllText({json.dumps(PS_SCRIPT.as_posix())})",
+                f"$text = [System.IO.File]::ReadAllText({_ps_literal(PS_SCRIPT.as_posix())})",
                 "$start = $text.IndexOf('function Test-IsSubPath')",
                 "$end = $text.IndexOf('$ErrorActionPreference = ')",
                 "if ($start -lt 0 -or $end -le $start) { exit 3 }",
                 "Invoke-Expression $text.Substring($start, $end - $start)",
-                f"$existing = Get-CandidateWriteTimeUtc -Path {json.dumps(anchor.as_posix())}",
+                f"$existing = Get-CandidateWriteTimeUtc -Path {_ps_literal(anchor.as_posix())}",
                 "if ($null -eq $existing) { exit 4 }",
-                f"$missing = Get-CandidateWriteTimeUtc -Path {json.dumps((tmp_path / 'missing.md').as_posix())}",
+                f"$missing = Get-CandidateWriteTimeUtc -Path {_ps_literal((tmp_path / 'missing.md').as_posix())}",
                 "if ($null -ne $missing) { exit 5 }",
                 "try {",
                 "    $null = Get-CandidateWriteTimeUtc -Path ('a' + [char]0 + 'b')",
@@ -1080,3 +1085,40 @@ def test_powershell_feature_json_resolves_dot_dot_after_symlink(
     assert ps.returncode == py.returncode == 0, ps.stderr + py.stderr
     assert (repo_ps / "AGENTS.md").read_bytes() == (repo_py / "AGENTS.md").read_bytes()
     assert b"at features/active/plan.md" in (repo_ps / "AGENTS.md").read_bytes()
+
+
+@pytest.mark.skipif(
+    PWSH is None or os.name == "nt",
+    reason="requires PowerShell on Unix to build the symlinked specs tree",
+)
+def test_powershell_matches_python_for_specs_pointing_outside_project(
+    tmp_path: Path,
+) -> None:
+    """specs -> outside dir, whose plan.md links back inside the project.
+
+    pathlib opens a symlinked walk root and accepts the back-linked plan, so
+    the PowerShell twin must not prune directories that the walk reached;
+    only links leaving the project are not followed.
+    """
+    repo_ps = make_project(tmp_path / "proj-ps", context_file="AGENTS.md")
+    repo_py = make_project(tmp_path / "proj-py", context_file="AGENTS.md")
+    for repo, outside in (
+        (repo_ps, tmp_path / "outside-ps"),
+        (repo_py, tmp_path / "outside-py"),
+    ):
+        plans = repo / "plans"
+        plans.mkdir(parents=True)
+        (plans / "current.md").write_text("# back link plan\n", encoding="utf-8")
+        (outside / "001-active").mkdir(parents=True)
+        try:
+            (outside / "001-active" / "plan.md").symlink_to(plans / "current.md")
+            (repo / "specs").symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlink unavailable: {exc}")
+
+    ps = run_powershell(repo_ps)
+    py = run_python(repo_py)
+
+    assert ps.returncode == py.returncode == 0, ps.stderr + py.stderr
+    assert (repo_ps / "AGENTS.md").read_bytes() == (repo_py / "AGENTS.md").read_bytes()
+    assert b"at plans/current.md" in (repo_ps / "AGENTS.md").read_bytes()

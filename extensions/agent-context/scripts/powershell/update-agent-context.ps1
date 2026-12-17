@@ -340,11 +340,9 @@ function Resolve-FinalPath {
     }
     Initialize-FinalPathResolver
     if (-not ('SpecKitFinalPath' -as [type])) {
-        try {
-            return [System.IO.Path]::GetFullPath($Path)
-        } catch {
-            return $null
-        }
+        # Fail closed: a lexical GetFullPath would let an escaping link pass
+        # containment again, which is the bug this PR fixes.
+        throw 'agent-context: the final-path resolver could not be initialised.'
     }
     try {
         $resolved = [SpecKitFinalPath]::Resolve($nativePath)
@@ -369,7 +367,9 @@ function Test-IsRegularFile {
     if ($script:IsWindowsPlatform) {
         try {
             $attributes = [System.IO.File]::GetAttributes($Path)
-        } catch {
+        } catch [System.IO.FileNotFoundException] {
+            return $false
+        } catch [System.IO.DirectoryNotFoundException] {
             return $false
         }
         if (($attributes -band [System.IO.FileAttributes]::Directory) -ne 0) {
@@ -394,8 +394,19 @@ function Test-IsRegularFile {
         }
         return $true
     }
-    # POSIX test(1) distinguishes regular files from FIFOs, sockets and
-    # devices, which .NET reports as ordinary non-directory entries.
+    # .NET tells a missing path apart from an access or I/O error; test(1)
+    # then separates regular files from FIFOs, sockets and devices, which
+    # .NET reports as ordinary non-directory entries.
+    try {
+        $attributes = [System.IO.File]::GetAttributes($Path)
+    } catch [System.IO.FileNotFoundException] {
+        return $false
+    } catch [System.IO.DirectoryNotFoundException] {
+        return $false
+    }
+    if (($attributes -band [System.IO.FileAttributes]::Directory) -ne 0) {
+        return $false
+    }
     try {
         & /bin/sh -c 'test -f "$1"' sh $Path
         return ($LASTEXITCODE -eq 0)
@@ -445,14 +456,6 @@ function Get-PlanMdCandidatePaths {
         if (-not $canonicalDirectory) {
             continue
         }
-        # Judge containment on the resolved directory before enumerating it:
-        # a junction under specs/ pointing at a large external tree must not
-        # cost a full listing just for its plans to be rejected afterwards.
-        $insideRoot = $canonicalDirectory.Equals($rootTrimmed, $comparison) -or
-            $canonicalDirectory.StartsWith($rootPrefix, $comparison)
-        if (-not $insideRoot) {
-            continue
-        }
         if (-not $visited.Add($canonicalDirectory)) {
             continue
         }
@@ -483,7 +486,21 @@ function Get-PlanMdCandidatePaths {
             }
             # pathlib does not follow directory symlinks, but treats a Windows
             # junction as an ordinary directory; match that traversal rule.
+            # A junction whose target leaves the project is not walked: that
+            # would list an arbitrary external tree. The walk root is exempt
+            # (specs itself may be an alias), and plain directories inside a
+            # tree reached that way are still walked so a plan that links back
+            # into the project is found as the twins find it.
             if ($isDirectory -and $linkType -notin @('SymbolicLink')) {
+                if ($linkType) {
+                    $entryCanonical = Resolve-FinalPath -Path $entry
+                    $entryInside = $entryCanonical -and (
+                        $entryCanonical.Equals($rootTrimmed, $comparison) -or
+                        $entryCanonical.StartsWith($rootPrefix, $comparison))
+                    if (-not $entryInside) {
+                        continue
+                    }
+                }
                 $pending.Push($entry)
             }
         }
@@ -773,10 +790,10 @@ if (-not $PlanPath) {
             if (-not $resolvedCandidate) {
                 continue
             }
-            if (-not (Test-IsRegularFile -Path $resolvedCandidate)) {
+            if (-not $resolvedCandidate.StartsWith($normRoot, $cmp)) {
                 continue
             }
-            if (-not $resolvedCandidate.StartsWith($normRoot, $cmp)) {
+            if (-not (Test-IsRegularFile -Path $resolvedCandidate)) {
                 continue
             }
             $relativePlan = $resolvedCandidate.Substring($normRoot.Length).Replace('\', '/')
