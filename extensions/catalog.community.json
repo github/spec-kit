@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-16T00:00:00Z",
+  "updated_at": "2026-12-17T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/extensions/catalog.community.json",
   "extensions": {
     "ado": {
@@ -7685,12 +7685,12 @@
       "id": "threatspec",
       "description": "STRIDE and AI/ML threat modeling with threat-to-test traceability and security convergence",
       "author": "hupe1980",
-      "version": "0.1.0",
-      "download_url": "https://github.com/hupe1980/spec-kit-threatspec/archive/refs/tags/v0.1.0.zip",
-      "sha256": "6003b667e01e51a4637e4b6c2f2cea644674449f5bd2e7ed9301d3459a5a9c40",
+      "version": "0.5.0",
+      "download_url": "https://github.com/hupe1980/spec-kit-threatspec/archive/refs/tags/v0.5.0.zip",
+      "sha256": "ce60d8f235fcf279289b28f333915f37477126c2c326ad62afe45ab5e0987637",
       "repository": "https://github.com/hupe1980/spec-kit-threatspec",
       "homepage": "https://github.com/hupe1980/spec-kit-threatspec",
-      "documentation": "https://github.com/hupe1980/spec-kit-threatspec/blob/main/README.md",
+      "documentation": "https://hupe1980.github.io/spec-kit-threatspec/",
       "changelog": "https://github.com/hupe1980/spec-kit-threatspec/blob/main/CHANGELOG.md",
       "license": "MIT",
       "category": "process",
@@ -7700,7 +7700,7 @@
         "tools": [
           {
             "name": "python",
-            "version": ">=3.8",
+            "version": ">=3.9",
             "required": true
           },
           {
@@ -7709,10 +7709,6 @@
           },
           {
             "name": "uv",
-            "required": false
-          },
-          {
-            "name": "jsonschema",
             "required": false
           }
         ]
@@ -7732,7 +7728,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-09-23T00:00:00Z",
-      "updated_at": "2026-09-23T00:00:00Z"
+      "updated_at": "2026-12-17T00:00:00Z"
     },
     "tldr": {
       "name": "Spec Kit TLDR",
