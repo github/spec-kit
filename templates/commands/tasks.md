@@ -145,7 +145,7 @@ The tasks.md should be immediately executable - each task must be specific enoug
 
 **CRITICAL**: Tasks MUST be organized by user story to enable independent implementation and testing.
 
-**Tests are OPTIONAL**: Only generate test tasks if explicitly requested in the feature specification or if user requests TDD approach.
+**Tests are OPTIONAL**: Only generate test tasks if explicitly requested in the feature specification, if the user requests a TDD approach, or if the loaded constitution requires test-first development. When a constitution principle mandates a failing test before implementation (for example, "a failing test MUST exist and be observed failing before implementation"), generate the failing-test task before each implementation task. Tests stay optional only for projects whose constitution does not require them.
 
 ### Checklist Format (REQUIRED)
 
