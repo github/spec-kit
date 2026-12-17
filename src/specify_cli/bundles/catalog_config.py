@@ -255,5 +255,11 @@ def remove_source(project_root: Path, id_or_url: str) -> str:
         raise BundlerError(
             f"No project-scoped catalog source matching '{target}' was found."
         )
+    # Count selected entries, including an entry matching both fields only once.
+    if len(catalogs) - len(remaining) > 1:
+        raise BundlerError(
+            "Ambiguous catalog source selector matches multiple project entries; "
+            "configuration was not changed."
+        )
     _write(project_root, remaining)
     return target
