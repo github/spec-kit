@@ -14,7 +14,6 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
-from html import unescape
 from pathlib import Path
 from urllib.parse import quote
 
@@ -438,6 +437,7 @@ def _plan(
     blobs = f"https://github.com/{repo}/blob"
     base = f"{blobs}/{commit}/{quote(feature_path)}"
     tracking_url = f"{blobs}/{commit}/{quote(feature_path)}/tracking.md"
+    latest_tracking_url = f"{blobs}/HEAD/{quote(feature_path)}/tracking.md"
     wanted = {"epic": epic, **{f"milestone-{m.id}": m.issue for m in milestones}}
     markers = {_marker(feature_path, key): key for key in wanted}
     found: dict[str, Issue] = {}
@@ -477,7 +477,7 @@ def _plan(
     def new_issue(key: str, title: str, text: str) -> Issue:
         existing = found.get(key)
         if existing:
-            expected = [line for line in text.splitlines() if line.startswith("- [") or tracking_url in line]
+            expected = [line for line in text.splitlines() if line.startswith("- [") or tracking_url in line or latest_tracking_url in line]
             missing = tuple(line for line in expected if line not in existing.body.splitlines())
             return Issue(existing.title, existing.body, existing.url, missing)
         body = f"{_marker(feature_path, key)}\n\n{text}"
@@ -500,12 +500,16 @@ def _plan(
             query = "?plain=1" if re.fullmatch(r"L[0-9]+", anchor) else ""
             refs.append(f"- [{label}]({base}/{file}{query}#{quote(anchor)})")
         references = "\n".join(refs)
-        body = f"[Delivery mapping]({tracking_url}#{key})\n\n{references}"
+        body = (f"[Delivery mapping at preview]({tracking_url}#{key})\n\n"
+                f"[Current mapping on the default branch]({latest_tracking_url}#{key}) "
+                f"(available after the updated map reaches the default branch).\n\n{references}")
         planned[key] = new_issue(key, milestone.outcome, body)
 
     index = "\n".join(f"- [{key}]({tracking_url}#{key})" for key in planned)
     title = f"Delivery tracking: {feature_path.rsplit('/', 1)[-1]}"
-    body = f"[Feature tracking map]({tracking_url})\n\n{index}"
+    body = (f"[Feature tracking map at preview]({tracking_url})\n\n"
+            f"[Current map on the default branch]({latest_tracking_url}) "
+            f"(available after the updated map reaches the default branch).\n\n{index}")
     return {"epic": new_issue("epic", title, body), **planned}
 
 

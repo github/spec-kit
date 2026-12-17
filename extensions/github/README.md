@@ -74,8 +74,10 @@ Commit the map and referenced artifacts and push your named branch to
 `origin` before previewing. The remote branch must point at the commit being
 previewed. Evidence links and tracking-map links use the validated commit SHA, so they
 remain valid after the feature branch is deleted. Those links show the map as
-it existed at preview time; commit and push the updated map to preserve the
-returned issue URLs in the repository.
+it existed at preview time. Epic and milestone issues also link to the current
+map on the repository default branch; that link works once the updated map is
+committed and reaches that branch. For reused issues the preview flags missing links
+for the user to reconcile; it does not edit existing issue bodies.
 
 Review the proposed epic and delivery issues and confirm before publishing.
 The preview shows existing issue content for reuses. Matches are scoped by

@@ -555,7 +555,7 @@ def test_reused_issue_preview_flags_obsolete_mapping(tracking_module, project, g
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     github.issues[1]["body"] = github.issues[1]["body"].replace(f"/blob/{commit}/", "/blob/old/", 1)
     issues = tracking_module._execute(root, feature, None)["issues"]
-    assert len(issues[0]["missing_tracking_links"]) == 3
+    assert len(issues[0]["missing_tracking_links"]) == 4
     assert len(issues[1]["missing_tracking_links"]) == 1
     assert not issues[2]["missing_tracking_links"]
 
@@ -1129,3 +1129,39 @@ def test_symlinked_map_rejected_even_when_project_allows_links(tracking_module, 
         tracking_module._execute(root, feature, None)
     assert original.read_text() == TRACKING
     assert not github.issues
+
+
+def test_epic_links_to_snapshot_and_latest_map_after_publication(tracking_module, project, github):
+    root, feature = project
+    before = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+    preview = tracking_module._execute(root, feature, None)
+    tracking_module._execute(root, feature, preview['confirmation'])
+    epic_body = github.issues[0]['body']
+    snapshot = f'https://github.com/{REPO}/blob/{before}/{FEATURE}/tracking.md'
+    latest = f'https://github.com/{REPO}/blob/HEAD/{FEATURE}/tracking.md'
+    assert snapshot in epic_body
+    assert latest in epic_body
+    for issue, milestone in zip(github.issues[1:], ('validation', 'release')):
+        assert f"{snapshot}#milestone-{milestone}" in issue['body']
+        assert f"{latest}#milestone-{milestone}" in issue['body']
+    snapshot_content = subprocess.check_output(['git', 'show', f'{before}:{FEATURE}/tracking.md'], cwd=root, text=True)
+    assert '- Epic:\n' in snapshot_content
+    subprocess.run(['git', 'add', f'{FEATURE}/tracking.md'], cwd=root, check=True)
+    subprocess.run(['git', '-c', 'user.name=Tester', '-c', 'user.email=test@example.com',
+                    '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Save issue URLs'], cwd=root, check=True)
+    latest_content = subprocess.check_output(['git', 'show', f'HEAD:{FEATURE}/tracking.md'], cwd=root, text=True)
+    assert f'- Epic: {ISSUES_URL}/1' in latest_content
+    assert f'- Issue: {ISSUES_URL}/2' in latest_content
+
+
+def test_reused_epic_reports_missing_latest_map_link_without_editing_issue(tracking_module, project, github):
+    root, feature = project
+    preview = tracking_module._execute(root, feature, None)
+    tracking_module._execute(root, feature, preview['confirmation'])
+    epic = github.issues[0]
+    epic['body'] = '\n'.join(line for line in epic['body'].splitlines() if '/blob/HEAD/' not in line)
+    original = epic['body']
+    result = tracking_module._execute(root, feature, None)
+    assert result['issues'][0]['action'] == 'reuse'
+    assert any('/blob/HEAD/' in line for line in result['issues'][0]['missing_tracking_links'])
+    assert epic['body'] == original

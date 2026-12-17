@@ -1,14 +1,13 @@
 """CLI adapter tests for milestone tracking."""
 
 import json
-from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from specify_cli.extensions._commands import extension_app
 from specify_cli.extensions import _github_milestone_tracking as tracking
-from specify_cli.extensions import command_github_milestones  # registers the command
+from specify_cli.extensions import command_github_milestones  # noqa: F401 — registers the command
 
 
 @pytest.fixture
