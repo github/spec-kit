@@ -558,6 +558,33 @@ def test_init_force_rejects_symlinked_extension_skill_destination(tmp_path, monk
     assert skill_subdir.is_symlink()
 
 
+def test_shared_directory_validator_rejects_windows_junction(tmp_path, monkeypatch):
+    """A junction inside the trusted root is still a redirect (#5323).
+
+    Path.is_symlink() is False for a Windows directory junction and
+    resolve() follows it, so a junction pointing elsewhere inside the
+    project passed the containment check while redirecting SKILL.md
+    writes. The validator must reject reparse points, not just symlinks.
+    """
+    from specify_cli.shared_infra import (
+        SymlinkedSharedPathError,
+        _validate_safe_shared_directory,
+    )
+
+    skills = tmp_path / ".github" / "skills"
+    junction = skills / "speckit-test-ext-hello"
+    junction.mkdir(parents=True)
+
+    # Simulate the junction: isjunction reports it, is_symlink does not.
+    monkeypatch.setattr(
+        os.path, "isjunction", lambda p: Path(p) == junction, raising=False
+    )
+    assert not junction.is_symlink()
+
+    with pytest.raises(SymlinkedSharedPathError):
+        _validate_safe_shared_directory(tmp_path, junction)
+
+
 def test_relative_project_root_still_registers_extension_skills(tmp_path, monkeypatch):
     """Extension skills must register when the project root is relative (#5323).
 
