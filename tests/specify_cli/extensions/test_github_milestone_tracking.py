@@ -4,11 +4,11 @@ import importlib
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-SCRIPTS = Path(__file__).resolve().parents[3] / "extensions/github/scripts/python"
 TRACKING = """# Milestone tracking
 <!-- speckit-tracking-version: 1 -->
 - Epic:
@@ -42,8 +42,23 @@ ISSUES_URL = f"https://github.com/{REPO}/issues"
 
 @pytest.fixture
 def tracking_module(monkeypatch):
-    monkeypatch.syspath_prepend(str(SCRIPTS))
     return importlib.import_module("specify_cli.extensions._github_milestone_tracking")
+
+
+def invoke_tracking(module):
+    """Exercise the domain operation while keeping legacy output assertions."""
+    from specify_cli._file_policy import project_files
+    from specify_cli._project import resolve_specify_project_root
+    apply = sys.argv[2] if len(sys.argv) > 2 and sys.argv[1] == '--apply' else None
+    try:
+        root = resolve_specify_project_root()
+        with project_files(root) as files:
+            result = module.run(root, apply, files)
+    except (OSError, ValueError) as exc:
+        print(f'ERROR: {exc}', file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
 
 
 @pytest.fixture
@@ -124,7 +139,7 @@ def test_preview_publish_and_reuse(tracking_module, project, github, monkeypatch
 
     def run(*args):
         monkeypatch.setattr("sys.argv", ["milestone_issues.py", *args])
-        status = tracking_module.main()
+        status = invoke_tracking(tracking_module)
         return status, capsys.readouterr()
 
     status, output = run()
@@ -148,7 +163,8 @@ def test_preview_publish_and_reuse(tracking_module, project, github, monkeypatch
     assert "- Epic: " + ISSUES_URL + "/1" in tracking.read_text()
     assert "- Issue: " + ISSUES_URL + "/3" in tracking.read_text()
     assert "#milestone-validation" in github.issues[1]["body"]
-    assert "/blob/main/" in github.issues[0]["body"]
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    assert f"/blob/{commit}/" in github.issues[0]["body"]
     assert "#technical-context" in github.issues[1]["body"]
     assert "plan.md#technical-context" in github.issues[1]["body"]
     assert "spec.md?plain=1#L3" in github.issues[1]["body"]
@@ -387,7 +403,7 @@ def test_preflight_guards_never_create_issues(
         except (OSError, NotImplementedError):
             pytest.skip("File symlinks are unavailable")
     monkeypatch.setattr("sys.argv", args)
-    assert tracking_module.main() == 1
+    assert invoke_tracking(tracking_module) == 1
     assert error in capsys.readouterr().err
     assert not github.issues
     assert not (feature / ".tracking-publish.lock").exists()
@@ -431,10 +447,10 @@ def test_publish_lock_remains_owned_by_another_run(tracking_module, project, git
     (path / "owner").touch()
     preview = tracking_module._execute(root, feature, None)
     monkeypatch.setattr("sys.argv", ["milestone_issues.py"])
-    assert tracking_module.main() == 1
+    assert invoke_tracking(tracking_module) == 1
     assert "publish lock exists" in capsys.readouterr().err
     monkeypatch.setattr("sys.argv", ["milestone_issues.py", "--apply", preview["confirmation"]])
-    assert tracking_module.main() == 1
+    assert invoke_tracking(tracking_module) == 1
     assert "publish lock exists" in capsys.readouterr().err
     assert (path / "owner").is_file()
     assert not github.issues
@@ -457,7 +473,7 @@ def test_failed_publish_preserves_map_for_retry(
         github.after_create = lambda: path.write_text(expected, encoding="utf-8")
         error = "changed during publishing"
     monkeypatch.setattr("sys.argv", ["milestone_issues.py", "--apply", preview["confirmation"]])
-    assert tracking_module.main() == 1
+    assert invoke_tracking(tracking_module) == 1
     assert error in capsys.readouterr().err
     assert len(github.issues) == 1
     assert path.read_text() == expected
@@ -474,7 +490,7 @@ def test_failed_publish_preserves_map_for_retry(
     assert [issue["action"] for issue in retry["issues"]] == ["reuse", "create", "create"]
     assert retry["issues"][0]["url"] == f"{ISSUES_URL}/1"
     monkeypatch.setattr("sys.argv", ["milestone_issues.py", "--apply", retry["confirmation"]])
-    assert tracking_module.main() == 0
+    assert invoke_tracking(tracking_module) == 0
     urls = json.loads(capsys.readouterr().out)["issues"]
     assert urls["epic"] == f"{ISSUES_URL}/1"
     assert len(github.issues) == 3
@@ -536,7 +552,8 @@ def test_reused_issue_preview_flags_obsolete_mapping(tracking_module, project, g
     preview = tracking_module._execute(root, feature, None)
     tracking_module._execute(root, feature, preview["confirmation"])
     github.issues[0]["body"] = github.issues[0]["body"].splitlines()[0]
-    github.issues[1]["body"] = github.issues[1]["body"].replace("/blob/main/", "/blob/old/")
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    github.issues[1]["body"] = github.issues[1]["body"].replace(f"/blob/{commit}/", "/blob/old/", 1)
     issues = tracking_module._execute(root, feature, None)["issues"]
     assert len(issues[0]["missing_tracking_links"]) == 3
     assert len(issues[1]["missing_tracking_links"]) == 1
@@ -614,11 +631,8 @@ def test_restart_after_killed_publication_restores_map(tracking_module, project,
     script = """
 import os, sys
 from pathlib import Path
-sys.path.insert(0, sys.argv[1])
 from specify_cli.extensions import _github_milestone_tracking as m
-root, feature = map(Path, sys.argv[2:])
-sys.argv = ["milestone_issues.py", "--apply", "confirmed"]
-m.get_project_root = lambda _: root
+root, feature = map(Path, sys.argv[1:])
 m._feature = lambda _, files: feature
 def interrupted(*args):
     folder = feature / ".tracking-recovery-test"
@@ -627,13 +641,15 @@ def interrupted(*args):
     (feature / "tracking.md").rename(folder / "tracking.md")
     os._exit(17)
 m._execute = interrupted
-m.main()
+from specify_cli._file_policy import project_files
+with project_files(root) as files:
+    m.run(root, "confirmed", files)
 """
-    child = subprocess.run([sys.executable, "-c", script, str(SCRIPTS), str(root), str(feature)])
+    child = subprocess.run([sys.executable, "-c", script, str(root), str(feature)])
     assert child.returncode == 17
     assert not (feature / "tracking.md").exists()
     monkeypatch.setattr("sys.argv", ["milestone_issues.py"])
-    assert tracking_module.main() == 0
+    assert invoke_tracking(tracking_module) == 0
     assert (feature / "tracking.md").read_text() == TRACKING
 
 
@@ -641,10 +657,10 @@ def test_preview_refuses_active_process_lock(tracking_module, project, github, m
     root, feature = project
     monkeypatch.setattr("sys.argv", ["milestone_issues.py"])
     with tracking_module._publication_lock(root, feature):
-        assert tracking_module.main() == 1
+        assert invoke_tracking(tracking_module) == 1
         assert "publish lock exists" in capsys.readouterr().err
         assert not github.issues
-    assert tracking_module.main() == 0
+    assert invoke_tracking(tracking_module) == 0
 
 
 def test_two_interrupted_claims_recover_in_sequence(tracking_module, tmp_path):
@@ -777,17 +793,13 @@ def test_contained_symlink_uses_canonical_git_identity(tracking_module, project,
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX executable stub')
-def test_installed_milestone_command_previews_in_specify_environment(project, tmp_path):
-    import shutil
+def test_installed_milestone_command_previews_in_specify_environment(project, tmp_path_factory):
     import sys
 
     root, feature = project
-    installed = root / '.specify/extensions/github/scripts/python'
-    shutil.copytree(SCRIPTS, installed)
     from specify_cli.extensions import ExtensionRegistry
     ExtensionRegistry(root / '.specify/extensions').add('github', {'enabled': True})
-    bindir = tmp_path / 'bin'
-    bindir.mkdir()
+    bindir = tmp_path_factory.mktemp('trusted-tools')
     gh = bindir / 'gh'
     gh.write_text(
         f'#!{sys.executable}\n'
@@ -952,3 +964,97 @@ def test_staged_content_change_preserves_previous_map(tracking_module, project, 
     assert (feature / 'tracking.md').read_text() == 'edited staged map'
     backups = list(feature.glob('.tracking-recovery-*/tracking.md'))
     assert len(backups) == 1 and backups[0].read_text() == TRACKING
+
+
+def test_invalid_feature_metadata_is_reported(tracking_module, project, monkeypatch):
+    root, _ = project
+    (root / '.specify/feature.json').write_text('{"feature_directory": 123}')
+    monkeypatch.delenv('SPECIFY_FEATURE_DIRECTORY', raising=False)
+    with pytest.raises(tracking_module.TrackingError, match='nonempty feature directory string'):
+        tracking_module._feature(root)
+
+
+def test_executable_search_ignores_checkout_and_relative_path(tracking_module, project, tmp_path_factory, monkeypatch):
+    root, _ = project
+    trusted = tmp_path_factory.mktemp('trusted-executables')
+    name = 'gh.exe' if os.name == 'nt' else 'gh'
+    for directory in (root, trusted):
+        binary = directory / name
+        binary.write_text('test')
+        binary.chmod(0o755)
+    monkeypatch.setenv('PATH', os.pathsep.join([str(root), '.', str(trusted)]))
+    assert tracking_module._executable('gh', root) == str((trusted / name).resolve())
+
+
+def test_symlinked_git_lock_does_not_touch_target(tracking_module, project):
+    root, feature = project
+    git_dir = Path(subprocess.check_output(['git', 'rev-parse', '--absolute-git-dir'], cwd=root, text=True).strip())
+    import hashlib
+    key = hashlib.sha256(os.fsencode(feature.resolve())).hexdigest()
+    target = root / 'lock-target'
+    link = git_dir / f'speckit-tracking-{key}.lock'
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip('symlinks unavailable')
+    with pytest.raises((OSError, ValueError)):
+        with tracking_module._publication_lock(root, feature):
+            pass
+    assert not target.exists()
+
+
+def test_confirmation_changes_with_commit_even_when_all_issues_reused(tracking_module, project, github):
+    root, feature = project
+    preview = tracking_module._execute(root, feature, None)
+    tracking_module._execute(root, feature, preview['confirmation'])
+    before = tracking_module._execute(root, feature, None)
+    assert all(issue['action'] == 'reuse' for issue in before['issues'])
+    (root / 'extra').write_text('new commit')
+    subprocess.run(['git', 'add', 'extra'], cwd=root, check=True)
+    subprocess.run(['git', '-c', 'user.name=Tester', '-c', 'user.email=test@example.com',
+                    '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Unrelated change'], cwd=root, check=True)
+    after = tracking_module._execute(root, feature, None)
+    assert before['confirmation'] != after['confirmation']
+    with pytest.raises(tracking_module.TrackingError, match='plan changed'):
+        tracking_module._execute(root, feature, before['confirmation'])
+
+
+def test_untracked_map_reports_commit_instruction(tracking_module, project, github):
+    root, feature = project
+    subprocess.run(['git', 'rm', '--cached', 'specs/001-feature/tracking.md'], cwd=root, check=True, capture_output=True)
+    subprocess.run(['git', '-c', 'user.name=Tester', '-c', 'user.email=test@example.com',
+                    '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Remove map'], cwd=root, check=True)
+    with pytest.raises(tracking_module.TrackingError, match='Commit tracking.md'):
+        tracking_module._execute(root, feature, None)
+    assert not github.issues
+
+
+def test_reused_issue_warns_on_missing_artifact_reference(tracking_module, project, github):
+    root, feature = project
+    preview = tracking_module._execute(root, feature, None)
+    tracking_module._execute(root, feature, preview['confirmation'])
+    github.issues[1]['body'] = '\n'.join(line for line in github.issues[1]['body'].splitlines() if 'spec.md' not in line)
+    result = tracking_module._execute(root, feature, None)
+    assert any('spec.md' in line for line in result['issues'][1]['missing_tracking_links'])
+
+
+def test_executable_search_excludes_containing_worktree(tracking_module, project, tmp_path_factory, monkeypatch):
+    root, _ = project
+    nested = root / 'nested'
+    nested.mkdir()
+    trusted = tmp_path_factory.mktemp('outside-worktree')
+    name = 'git.exe' if os.name == 'nt' else 'git'
+    for directory in (root, trusted):
+        binary = directory / name
+        binary.write_text('test')
+        binary.chmod(0o755)
+    monkeypatch.setenv('PATH', os.pathsep.join([str(root), str(trusted)]))
+    assert tracking_module._executable('git', nested) == str((trusted / name).resolve())
+
+
+def test_missing_origin_reports_remote_error(tracking_module, project, github):
+    root, feature = project
+    subprocess.run(['git', 'remote', 'remove', 'origin'], cwd=root, check=True)
+    with pytest.raises(tracking_module.TrackingError, match='origin'):
+        tracking_module._execute(root, feature, None)
+    assert not github.issues

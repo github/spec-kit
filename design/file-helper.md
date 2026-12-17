@@ -224,8 +224,8 @@ descriptor-relative or change their documented concurrency limitations.
 
 ## API and failures
 
-
-
+- `directory_path(path)` returns the canonical path of an existing directory; non-directories raise `NotADirectoryError` and denied links raise policy errors.
+- `file_identity(path)` yields metadata for a retained regular file; missing and non-regular files raise errors. The retained handle prevents identity reuse but does not lock contents.
 - `close()` releases the helper's retained root handles and is idempotent.
   `with FileHelper(...) as files:` closes on both success and failure. Operations
   on an explicitly closed helper raise `FileHelperError`.
@@ -552,5 +552,3 @@ Only three modules are exempt: `file_helper.py` implements the primitives,
 establishes trusted roots and bootstraps policy. The deny-mode policy for
 `integration_state.py` does not exempt it from this guard. Existing direct calls
 elsewhere are not exempt when their call sites change.
-
-`file_identity(path)` retains a policy-validated regular file while yielding its metadata, preventing its identity from being reused until the context exits. It does not lock file contents.

@@ -581,11 +581,11 @@ class TestCommandBody:
         assert "list_issues" in body
         # Both open and closed issues: the tool returns both when `state` is omitted.
         assert "Do not pass a `state` value" in body
-        # Cursor-based pagination, and the early exit that bounds the call count.
+        # Cursor-based pagination must inspect all pages for milestone markers.
         assert "perPage: 100" in body
         assert "`after` parameter" in body
         assert "endCursor" in body
-        assert "Stop paginating as soon as every task ID has been matched" in body
+        assert "Continue until there are no more pages" in body
         # Four-digit and longer task IDs must still match.
         assert r"\bT\d{3,}\b" in body
 

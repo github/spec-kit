@@ -98,8 +98,8 @@ git config --get remote.origin.url
      distinct from `T1000`. For a requested ID, treat a match from a trusted
      author as an existing issue. Record the titles and URLs of matches from
      other authors for possible confirmation.
-   - Stop paginating as soon as every task ID has been matched to a trusted
-     issue, or when there are no more pages.
+   - Continue until there are no more pages, even if every task ID has a
+     trusted match, so milestone markers on later pages are also checked.
    - For each task ID with only matches from other authors, show its task
      description and the matching issue titles and URLs. Ask the user whether
      an existing issue covers that task or whether to create a separate issue.

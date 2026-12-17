@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import argparse
 from contextlib import contextmanager
 import hashlib
 import json
@@ -12,16 +11,10 @@ import re
 import stat
 import secrets
 import subprocess
-import sys
 from dataclasses import dataclass
 from html import unescape
 from pathlib import Path
 from urllib.parse import quote
-
-def get_project_root(_script_file: Path) -> Path:
-    from specify_cli._project import resolve_specify_project_root
-
-    return resolve_specify_project_root()
 
 VERSION = "<!-- speckit-tracking-version: 1 -->"
 MILESTONE = re.compile(r"## Milestone ([a-z0-9]+(?:-[a-z0-9]+)*)")
@@ -64,10 +57,31 @@ class Issue:
     missing_links: tuple[str, ...] = ()
 
 
+
+def _executable(name: str, root: Path) -> str:
+    """Find a tool on absolute PATH entries outside the untrusted checkout."""
+    checkout = root.resolve()
+    # Include the containing worktree when the Spec Kit project is nested.
+    for directory in (checkout, *checkout.parents):
+        if os.path.lexists(directory / ".git"):
+            checkout = directory
+            break
+    suffix = ".exe" if os.name == "nt" else ""
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        candidate = Path(entry) / (name + suffix)
+        resolved = candidate.resolve()
+        if resolved == checkout or checkout in resolved.parents:
+            continue
+        if resolved.is_file() and os.access(resolved, os.X_OK):
+            return str(resolved)
+    raise TrackingError(f"Required executable {name!r} is unavailable outside the project.")
+
 def _run(*args: str, root: Path, payload: str | None = None) -> str:
     try:
         return subprocess.run(
-            args, cwd=root, input=payload, capture_output=True, check=True,
+            (_executable(args[0], root), *args[1:]), cwd=root, input=payload, capture_output=True, check=True,
             encoding="utf-8", errors="replace",
         ).stdout
     except FileNotFoundError as exc:
@@ -335,7 +349,7 @@ def _map_without_urls(text: str, milestones: list[Milestone]) -> str:
 
 
 def _repository_root(root: Path) -> Path:
-    return Path(_run("git", "rev-parse", "--show-toplevel", root=root).strip()).resolve()
+    return Path(os.path.realpath(_run("git", "rev-parse", "--show-toplevel", root=root).strip()))
 
 
 def _feature(root: Path, files=None) -> Path:
@@ -351,8 +365,8 @@ def _feature(root: Path, files=None) -> Path:
         except FileNotFoundError:
             feature_config = {}
         raw = feature_config.get("feature_directory") if isinstance(feature_config, dict) else None
-    if not raw:
-        raise TrackingError("Select the active feature with SPECIFY_FEATURE_DIRECTORY or feature.json.")
+    if not isinstance(raw, str) or not raw.strip():
+        raise TrackingError("Select an active feature using a nonempty feature directory string.")
     feature = Path(raw)
     if feature.is_absolute():
         try:
@@ -388,7 +402,7 @@ def _plan(
     tasks = _task_numbers(docs["tasks.md"])
     blobs = f"https://github.com/{repo}/blob"
     base = f"{blobs}/{commit}/{quote(feature_path)}"
-    tracking_url = f"{blobs}/{quote(branch, safe='')}/{quote(feature_path)}/tracking.md"
+    tracking_url = f"{blobs}/{commit}/{quote(feature_path)}/tracking.md"
     wanted = {"epic": epic, **{f"milestone-{m.id}": m.issue for m in milestones}}
     markers = {_marker(feature_path, key): key for key in wanted}
     found: dict[str, Issue] = {}
@@ -415,9 +429,9 @@ def _plan(
                 untrusted.append(url)
             continue
         if task_conflict:
-            raise TrackingError("Task-per-issue tracking already exists or a legacy task issue is ambiguous.")
+            raise TrackingError(f"Task-per-issue tracking already exists or a legacy task issue is ambiguous: {url} ({issue.get('title', '')}).")
         if len(markers_in_issue) != 1 or matched[0] in found or not _issue_url(url, repo):
-            raise TrackingError("Conflicting GitHub issues share a milestone identity.")
+            raise TrackingError(f"Conflicting GitHub issues share a milestone identity: {url} ({issue.get('title', '')}); previously matched: {found[matched[0]].url if matched and matched[0] in found else 'none'}.")
         found[matched[0]] = Issue(issue.get("title", ""), issue.get("body") or "", url)
 
     for key, url in wanted.items():
@@ -428,7 +442,7 @@ def _plan(
     def new_issue(key: str, title: str, text: str) -> Issue:
         existing = found.get(key)
         if existing:
-            expected = [line for line in text.splitlines() if tracking_url in line]
+            expected = [line for line in text.splitlines() if line.startswith("- [") or tracking_url in line]
             missing = tuple(line for line in expected if line not in existing.body.splitlines())
             return Issue(existing.title, existing.body, existing.url, missing)
         body = f"{_marker(feature_path, key)}\n\n{text}"
@@ -566,38 +580,55 @@ def _execute(root: Path, feature: Path, apply: str | None, files=None) -> dict:
     if files is None:
         with project_files(root) as owner:
             return _execute(root, feature, apply, owner)
+    from specify_cli.file_helper import FileHelper
+
+    with FileHelper(root) as strict_files:
+        return _execute_scoped(root, feature, apply, files, strict_files)
+
+
+def _execute_scoped(root: Path, feature: Path, apply: str | None, files, strict_files) -> dict:
     relative_feature = feature.relative_to(root)
     if not files.directory_exists(relative_feature):
         raise TrackingError("The feature directory is unavailable.")
-    match = REMOTE.fullmatch(_run("git", "config", "--get", "remote.origin.url", root=root).strip())
+    match = REMOTE.fullmatch(_run("git", "remote", "get-url", "origin", root=root).strip())
     if not match:
         raise TrackingError("origin must point to a repository on github.com.")
     repo = match[1]
     repo_root = _repository_root(root)
     canonical_feature = files.directory_path(relative_feature)
     feature_path = canonical_feature.relative_to(repo_root).as_posix()
-    path = feature / "tracking.md"
-    if path.is_symlink():
-        raise TrackingError("Create a regular tracking.md file for the active feature first.")
-    # Validate the original spelling against the project policy before any recovery I/O.
-    for name in (*DOCS, "tracking.md"):
-        try:
-            files.stat(relative_feature / name)
-        except FileNotFoundError:
-            pass
-    _restore_interrupted_map(path, files)
-    if path.is_symlink() or not path.is_file():
-        raise TrackingError("Create a regular tracking.md file for the active feature first.")
-    tracking = files.read_text(relative_feature / "tracking.md")
+    path = canonical_feature / "tracking.md"
+    # The map itself must be a regular file even when project symlinks are enabled.
+    try:
+        info = strict_files.stat(path)
+        if not stat.S_ISREG(info.st_mode):
+            raise TrackingError("Create a regular tracking.md file for the active feature first.")
+    except FileNotFoundError:
+        pass
+    except ValueError as exc:
+        raise TrackingError("Create a regular tracking.md file for the active feature first.") from exc
+    _restore_interrupted_map(path, strict_files)
+    try:
+        info = strict_files.stat(path)
+        if not stat.S_ISREG(info.st_mode):
+            raise TrackingError("Create a regular tracking.md file for the active feature first.")
+        tracking = strict_files.read_text(path)
+    except (FileNotFoundError, ValueError) as exc:
+        raise TrackingError("Create a regular tracking.md file for the active feature first.") from exc
     _, milestones = _read_map(tracking)
-    for file in DOCS:
-        if not (feature / file).is_file():
-            raise TrackingError(f"The active feature is missing {file}.")
-    docs = {file: files.read_text(relative_feature / file) for file in DOCS}
+    docs = {}
+    for name in DOCS:
+        try:
+            docs[name] = files.read_text(relative_feature / name)
+        except FileNotFoundError as exc:
+            raise TrackingError(f"The active feature is missing {name}.") from exc
     commit = _run("git", "rev-parse", "--verify", "HEAD", root=repo_root).strip()
     branch = _run("git", "symbolic-ref", "--short", "HEAD", root=repo_root).strip()
     for name in (*DOCS, "tracking.md"):
-        committed = _run("git", "show", f"{commit}:{feature_path}/{name}", root=repo_root)
+        try:
+            committed = _run("git", "show", f"{commit}:{feature_path}/{name}", root=repo_root)
+        except TrackingError as exc:
+            raise TrackingError(f"Commit {name} before publishing tracking.") from exc
         if name == "tracking.md":
             _, committed_milestones = _read_map(committed)
             if _map_without_urls(committed, committed_milestones) == _map_without_urls(tracking, milestones):
@@ -633,65 +664,58 @@ def _execute(root: Path, feature: Path, apply: str | None, files=None) -> dict:
             for key, issue in plan.items()
         ],
     }
-    confirmation = hashlib.sha256(json.dumps(preview, sort_keys=True).encode()).hexdigest()
+    confirmation = hashlib.sha256(json.dumps({"preview": preview, "commit": commit, "tracking": tracking}, sort_keys=True).encode()).hexdigest()
     if apply is None:
         return {**preview, "confirmation": confirmation}
     if apply != confirmation:
         raise TrackingError("The issue plan changed. Preview it again before publishing.")
     # Verify no-clobber rename support before the first irreversible GitHub write.
-    with files.temporary_directory(feature, prefix=".tracking-probe-") as probe:
-        files.create_text(probe / "source", "")
-        files.move_noreplace(probe / "source", probe / "link")
-    issues, previous = _publish(root, repo, path, tracking, plan, files)
+    with strict_files.temporary_directory(canonical_feature, prefix=".tracking-probe-") as probe:
+        strict_files.create_text(probe / "source", "")
+        strict_files.move_noreplace(probe / "source", probe / "link")
+    issues, previous = _publish(root, repo, path, tracking, plan, strict_files)
     return {"repository": repo, "issues": issues, "previous_tracking_map": str(previous) if previous else None}
 
 
 @contextmanager
-def _publication_lock(root: Path, feature: Path):
-    # A stable inode in the worktree's Git directory survives abrupt termination;
-    # the OS releases its lock when the last descriptor closes.
-    if (feature / ".tracking-publish.lock").exists():
+def _publication_lock(root: Path, feature: Path, files=None):
+    from specify_cli._file_policy import project_files
+    from specify_cli.file_helper import FileHelper
+
+    if files is None:
+        with project_files(root) as owner:
+            with _publication_lock(root, feature, owner):
+                yield
+        return
+    try:
+        files.stat(feature / ".tracking-publish.lock")
+    except FileNotFoundError:
+        pass
+    else:
         raise TrackingError("A tracking publish lock exists for this feature.")
     git_dir = Path(_run("git", "rev-parse", "--absolute-git-dir", root=root).strip())
-    key = hashlib.sha256(os.fsencode(feature.resolve())).hexdigest()
-    with (git_dir / f"speckit-tracking-{key}.lock").open("a+b") as lock:
+    key = hashlib.sha256(os.fsencode(files.directory_path(feature))).hexdigest()
+    name = f"speckit-tracking-{key}.lock"
+    with FileHelper(git_dir) as git_files:
         try:
-            if os.name == "nt":
-                import msvcrt
-
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except (BlockingIOError, PermissionError) as exc:
-            raise TrackingError("A tracking publish lock exists for this feature.") from exc
-        yield
+            git_files.create_bytes(name, b"\0", mode=0o600)
+        except FileExistsError:
+            pass
+        with git_files.open_rewrite(name) as fd:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except (BlockingIOError, PermissionError) as exc:
+                raise TrackingError("A tracking publish lock exists for this feature.") from exc
+            yield
 
 
 def run(root: Path, apply: str | None, files) -> dict:
     feature = _feature(root, files)
-    with _publication_lock(root, feature):
+    with _publication_lock(root, feature, files):
         return _execute(root, feature, apply, files)
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", metavar="CONFIRMATION", help="Publish the exact preview after confirmation.")
-    args = parser.parse_args()
-    try:
-        root = get_project_root(Path(__file__)).resolve()
-        from specify_cli._file_policy import project_files
-
-        with project_files(root) as files:
-            result = run(root, args.apply, files)
-    except (OSError, ValueError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
-    print(json.dumps(result, indent=2))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

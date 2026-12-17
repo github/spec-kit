@@ -76,11 +76,30 @@ def test_missing_project_reports_error_without_traceback(tmp_path, monkeypatch):
     assert 'Traceback' not in result.output
 
 
-def test_inventory_matches_registered_cli_leaf():
+def test_inventory_matches_registered_cli_tree():
     from typer.main import get_command
     from specify_cli import app
     from specify_cli.extensions._mcp import EXTENSION_TOOLS
-    extension = get_command(app).commands['extension']
-    assert 'github-milestones' in extension.commands
-    matches = [item for item in EXTENSION_TOOLS if item.cli_path == 'specify extension github-milestones']
-    assert len(matches) == 1 and matches[0].disposition_reason
+
+    def leaves(group, prefix):
+        for name, command in group.commands.items():
+            path = prefix + ' ' + name
+            if hasattr(command, 'commands'):
+                yield from leaves(command, path)
+            else:
+                yield path
+
+    actual = set(leaves(get_command(app).commands['extension'], 'specify extension'))
+    inventory = [item.cli_path for item in EXTENSION_TOOLS]
+    assert len(inventory) == len(set(inventory))
+    assert set(inventory) == actual
+    assert all(item.disposition_reason for item in EXTENSION_TOOLS)
+
+
+def test_success_preserves_interpreter_state(project, monkeypatch):
+    import sys
+    original_path, original_argv = sys.path[:], sys.argv[:]
+    monkeypatch.setattr(tracking, 'run', lambda *args: {'ok': True})
+    result = CliRunner().invoke(extension_app, ['github-milestones', '--apply', 'token'])
+    assert result.exit_code == 0
+    assert sys.path == original_path and sys.argv == original_argv

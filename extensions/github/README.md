@@ -72,9 +72,10 @@ lists. The same task may appear in only one milestone.
 
 Commit the map and referenced artifacts and push your named branch to
 `origin` before previewing. The remote branch must point at the commit being
-previewed. Evidence links use the commit SHA. The epic and delivery issues
-link to `tracking.md` on that branch, so commit and push the updated map after
-publishing to make the returned issue URLs visible there.
+previewed. Evidence links and tracking-map links use the validated commit SHA, so they
+remain valid after the feature branch is deleted. Those links show the map as
+it existed at preview time; commit and push the updated map to preserve the
+returned issue URLs in the repository.
 
 Review the proposed epic and delivery issues and confirm before publishing.
 The preview shows existing issue content for reuses. Matches are scoped by
