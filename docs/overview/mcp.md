@@ -20,6 +20,10 @@ Kit banner, Rich output, startup messages, warnings, or logs there.
 The server exposes first-class tools with typed inputs and results. All are
 read-only, local-only (no network access), and reject unexpected arguments.
 
+Each tool's `outputSchema` is `anyOf` its result schema and the error envelope
+(`error.code`, `error.message`, `error.details`, optional `error.retryable`), so
+clients that validate structured content on tool errors accept both.
+
 | Tool | Purpose |
 | --- | --- |
 | `specify_version` | Return the installed CLI version, runtime, system, and feature capabilities. Takes no arguments. |
