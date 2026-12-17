@@ -1903,44 +1903,50 @@ class TestExtensionManager:
         assert new_config.exists()
         assert new_config.read_text() == "test: config"
 
+    @pytest.mark.parametrize("relative_root", [False, True])
     def test_reinstall_after_keep_config_preserves_config(
-        self, extension_dir, project_dir
+        self, extension_dir, project_dir, monkeypatch, relative_root
     ):
         """Reinstalling after `remove --keep-config` must not overwrite preserved config."""
-        manager = ExtensionManager(project_dir)
+        with monkeypatch.context() as cwd:
+            root = project_dir
+            if relative_root:
+                cwd.chdir(project_dir.parent)
+                root = Path(project_dir.name)
+            manager = ExtensionManager(root)
 
-        # Add a packaged default config so the reinstall has a file to overwrite.
-        # Without the fix, the packaged default would silently win on reinstall.
-        packaged_config = extension_dir / "test-ext-config.yml"
-        packaged_config.write_text("model: default-model\nmax_iterations: 1\n")
+            # Add a packaged default config so the reinstall has a file to overwrite.
+            # Without the fix, the packaged default would silently win on reinstall.
+            packaged_config = extension_dir / "test-ext-config.yml"
+            packaged_config.write_text("model: default-model\nmax_iterations: 1\n")
 
-        # Install once (packaged default is copied into the installed directory)
-        manager.install_from_directory(
-            extension_dir, "0.1.0", register_commands=False
-        )
+            # Install once (packaged default is copied into the installed directory)
+            manager.install_from_directory(
+                extension_dir, "0.1.0", register_commands=False
+            )
 
-        # Overwrite the installed config with user-customized values
-        ext_dir = project_dir / ".specify" / "extensions" / "test-ext"
-        config_file = ext_dir / "test-ext-config.yml"
-        config_file.write_text("model: custom-model\nmax_iterations: 99\n")
+            # Overwrite the installed config with user-customized values
+            ext_dir = project_dir / ".specify" / "extensions" / "test-ext"
+            config_file = ext_dir / "test-ext-config.yml"
+            config_file.write_text("model: custom-model\nmax_iterations: 99\n")
 
-        # Remove while preserving config
-        manager.remove("test-ext", keep_config=True)
-        assert not manager.registry.is_installed("test-ext")
-        assert config_file.exists()
-        assert "custom-model" in config_file.read_text()
+            # Remove while preserving config
+            manager.remove("test-ext", keep_config=True)
+            assert not manager.registry.is_installed("test-ext")
+            assert config_file.exists()
+            assert "custom-model" in config_file.read_text()
 
-        # Plain reinstall (no --force) — packaged default is still present in
-        # extension_dir, so a naive implementation would overwrite the custom values.
-        manager.install_from_directory(
-            extension_dir, "0.1.0", register_commands=False
-        )
+            # Plain reinstall (no --force) — packaged default is still present in
+            # extension_dir, so a naive implementation would overwrite the custom values.
+            manager.install_from_directory(
+                extension_dir, "0.1.0", register_commands=False
+            )
 
-        # Preserved config must survive the reinstall and beat the packaged default
-        assert config_file.exists()
-        assert "custom-model" in config_file.read_text()
-        assert "99" in config_file.read_text()
-        assert "default-model" not in config_file.read_text()
+            # Preserved config must survive the reinstall and beat the packaged default
+            assert config_file.exists()
+            assert "custom-model" in config_file.read_text()
+            assert "99" in config_file.read_text()
+            assert "default-model" not in config_file.read_text()
 
     def test_reinstall_after_keep_config_preserves_local_config(
         self, extension_dir, project_dir
@@ -2285,6 +2291,34 @@ class TestExtensionManager:
 
         assert manager.registry.is_installed("test-ext")
         assert config_file.read_bytes() == newer_bytes
+
+    def test_force_reinstall_unreadable_config_preserves_install(self, extension_dir, project_dir, monkeypatch):
+        from specify_cli.file_helper import FileHelper
+
+        skills = project_dir / ".claude/skills"
+        skills.mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_dir, "0.1.0")
+        installed = manager.extensions_dir / "test-ext"
+        config = installed / "test-ext-config.local.yml"
+        config.write_bytes(b"custom: true")
+        skill = skills / "speckit-test-ext-hello/SKILL.md"
+        original_skill = skill.read_bytes()
+        original_record = manager.registry.get("test-ext")
+        original_read = FileHelper.read_bytes
+
+        def fail_config_read(helper, path):
+            if Path(path).name == config.name:
+                raise PermissionError("config unreadable")
+            return original_read(helper, path)
+
+        monkeypatch.setattr(FileHelper, "read_bytes", fail_config_read)
+        with pytest.raises(ValidationError, match="config unreadable"):
+            manager.install_from_directory(extension_dir, "0.1.0", force=True)
+        assert manager.registry.get("test-ext") == original_record
+        assert (installed / "extension.yml").is_file()
+        assert skill.read_bytes() == original_skill
+        assert config.read_bytes() == b"custom: true"
 
     def test_force_reinstall_extensionignore_invalid_utf8_preserves_install(
         self, extension_dir, project_dir

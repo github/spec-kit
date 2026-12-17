@@ -863,10 +863,12 @@ class ExtensionRegistry:
         """Save registry to disk."""
         from ..integrations._file_changes import after_file_change, before_file_change
 
+        from ..file_helper import FileHelper
+
         before_file_change(self.registry_path)
         self.extensions_dir.mkdir(parents=True, exist_ok=True)
-        with open(self.registry_path, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, indent=2)
+        with FileHelper(self.extensions_dir) as files:
+            files.write_text(self.registry_path.name, json.dumps(self.data, indent=2), mode=None)
         after_file_change(self.registry_path)
 
     def add(self, extension_id: str, metadata: dict):
@@ -1330,10 +1332,11 @@ class ExtensionManager:
             load_init_options,
             resolve_active_skills_dir,
         )
+        from ..integrations._file_changes import make_directories
 
         def _ensure_usable(skills_dir: Path) -> Optional[Path]:
             try:
-                skills_dir.mkdir(parents=True, exist_ok=True)
+                make_directories(skills_dir)
                 if not skills_dir.is_dir():
                     raise NotADirectoryError(f"{skills_dir} is not a directory")
             except (OSError, ValueError) as exc:
@@ -1608,7 +1611,7 @@ class ExtensionManager:
         from ..agents import CommandRegistrar
         from ..integrations import get_integration
         from ..integrations.base import IntegrationBase
-        from ..integrations._file_changes import changing_file, unlink, write_text
+        from ..integrations._file_changes import changing_file, make_directories, unlink, write_text
 
         written: List[str] = []
         opts = load_init_options(self.project_root)
@@ -1705,7 +1708,7 @@ class ExtensionManager:
             # Create skill directory; track whether we created it so we can clean
             # up safely if reading the source file subsequently fails.
             created_now = not skill_subdir.exists()
-            skill_subdir.mkdir(parents=True, exist_ok=True)
+            make_directories(skill_subdir)
 
             # Parse the command file — guard against IsADirectoryError / decode errors
             try:
@@ -1765,7 +1768,7 @@ class ExtensionManager:
 
             if use_dev_symlink:
                 try:
-                    cache_file.parent.mkdir(parents=True, exist_ok=True)
+                    make_directories(cache_file.parent)
                     write_text(cache_file, skill_content, encoding="utf-8")
                     if skill_file.exists() or skill_file.is_symlink():
                         unlink(skill_file)
@@ -2656,33 +2659,29 @@ class ExtensionManager:
         from ._skill_resources import resolve_skill_resources
 
         ignore_fn = self._load_extensionignore(source_dir)
+        from ..file_helper import FileHelper, FileHelperError
+
+        def is_packaged_config(name: str) -> bool:
+            return name.endswith(("-config.yml", "-config.local.yml")) and not (
+                ignore_fn and name in ignore_fn(str(source_dir), [name])
+            )
+
+        def config_signature(files, path):
+            return stat.S_IMODE(files.stat(path).st_mode), hashlib.sha256(files.read_bytes(path)).digest()
+
+        # Capture package defaults before removal so cleanup can distinguish edits.
+        with FileHelper(source_dir) as files:
+            package_configs = {
+                entry.name: config_signature(files, entry)
+                for entry in files.iterdir(".", select=is_packaged_config)
+                if stat.S_ISREG(files.stat(entry).st_mode)
+            }
+
         for command in manifest.commands:
             if command.get("resources"):
                 resolve_skill_resources(
                     source_dir, command["resources"], ignore=ignore_fn,
                 )
-
-        # Remove existing installation AFTER all validations pass so that a
-        # validation failure doesn't leave the user with a half-uninstalled
-        # extension (configs stranded in .backup/).
-        did_remove = False
-        if force and self.registry.is_installed(manifest.id):
-            # Clear any stale backup from a previous remove so that only the
-            # backup produced by the current remove() call is restored later.
-            backup_config_dir = self.extensions_dir / ".backup" / manifest.id
-            # Check is_symlink first: is_dir() follows symlinks so a
-            # symlink-to-directory would pass, but rmtree() raises on them.
-            try:
-                if backup_config_dir.is_symlink():
-                    backup_config_dir.unlink()
-                elif backup_config_dir.is_dir():
-                    shutil.rmtree(backup_config_dir)
-                elif backup_config_dir.exists():
-                    backup_config_dir.unlink()
-                did_remove = self.remove(manifest.id)
-            finally:
-                after_file_change(dest_dir)
-                after_file_change(backup_config_dir)
 
         # Rescue any config files left behind by a prior `remove --keep-config`.
         # When an extension is removed with --keep-config, it is no longer in
@@ -2709,7 +2708,7 @@ class ExtensionManager:
             and not rescue_complete_marker.is_symlink()
         )
 
-        if staging_is_complete and not self.registry.is_installed(manifest.id):
+        if staging_is_complete and (force or not self.registry.is_installed(manifest.id)):
             # A previous install attempt staged the configs but never
             # completed cleanly.  Reload from the durable backup so the
             # original bytes are used on retry rather than whatever
@@ -2893,8 +2892,43 @@ class ExtensionManager:
                     " then reinstall."
                 )
                 raise ValidationError(" ".join(msg_parts))
-        elif (
-            dest_dir.exists()
+        # Remove existing installation AFTER all validations pass so that a
+        # validation failure doesn't leave the user with a half-uninstalled
+        # extension (configs stranded in .backup/).
+        did_remove = False
+        if force and self.registry.is_installed(manifest.id):
+            if not generic_active:
+                try:
+                    with FileHelper(self.project_root) as files:
+                        try:
+                            configs = files.iterdir(
+                                dest_dir.relative_to(self.project_root),
+                                select=lambda name: name.endswith(("-config.yml", "-config.local.yml")),
+                            )
+                        except FileNotFoundError:
+                            configs = ()
+                        for config in configs:
+                            files.read_bytes(config)
+                except (OSError, FileHelperError) as exc:
+                    raise ValidationError(f"Cannot preserve config for '{manifest.id}': {exc}") from exc
+            # Clear any stale backup from a previous remove so that only the
+            # backup produced by the current remove() call is restored later.
+            backup_config_dir = self.extensions_dir / ".backup" / manifest.id
+            try:
+                with FileHelper(self.extensions_dir, allow_symlinks=True) as files:
+                    try:
+                        files.delete(backup_config_dir.relative_to(self.extensions_dir), recursive=True)
+                    except FileNotFoundError:
+                        pass
+                # Native installs use the durable kept-config rescue below so
+                # registration rollback and later retries preserve user edits.
+                did_remove = self.remove(manifest.id, keep_config=not generic_active)
+            finally:
+                after_file_change(dest_dir)
+                after_file_change(backup_config_dir)
+
+        if (
+            not staging_is_complete
             and not self.registry.is_installed(manifest.id)
             and (
                 self._has_keep_config_marker(dest_dir)
@@ -3163,11 +3197,30 @@ class ExtensionManager:
                     except OSError:
                         pass
 
+            discard_failed_package()
+
+        def discard_failed_package(recovery_paths=()) -> None:
             preserved = set(stranded_configs)
+            if not generic_active:
+                with FileHelper(dest_dir) as files:
+                    for entry in files.iterdir(
+                        ".", select=lambda name: name.endswith(("-config.yml", "-config.local.yml"))
+                    ):
+                        if stranded_configs or entry.name not in package_configs:
+                            preserved.add(entry.name)
+                            continue
+                        try:
+                            unchanged = config_signature(files, entry) == package_configs[entry.name]
+                        except (OSError, FileHelperError):
+                            unchanged = False
+                        if not unchanged:
+                            preserved.add(entry.name)
             if did_remove:
                 backup_dir = self.extensions_dir / ".backup" / manifest.id
                 if backup_dir.is_dir() and not backup_dir.is_symlink():
                     for config_file in backup_dir.iterdir():
+                        if config_file.name in preserved:
+                            continue
                         if (
                             config_file.is_file()
                             and not config_file.is_symlink()
@@ -3175,6 +3228,8 @@ class ExtensionManager:
                         ):
                             shutil.copy2(config_file, dest_dir / config_file.name)
                             preserved.add(config_file.name)
+            keep_configs = bool(preserved)
+            preserved.update(recovery_paths)
             if preserved:
                 for child in dest_dir.iterdir():
                     if child.name in preserved:
@@ -3183,7 +3238,9 @@ class ExtensionManager:
                         shutil.rmtree(child)
                     else:
                         child.unlink()
-                (dest_dir / ".keep-config").write_text("", encoding="utf-8")
+                if keep_configs and ".keep-config" not in recovery_paths:
+                    with FileHelper(dest_dir) as files:
+                        files.write_text(".keep-config", "")
             else:
                 shutil.rmtree(dest_dir)
 
@@ -3191,12 +3248,27 @@ class ExtensionManager:
         registry_started = False
         from ._skill_resources import resolve_skill_resources, track_skill_resource_writes
 
-        write_tracking = contextlib.ExitStack()
-        attempt_resource_writes = write_tracking.enter_context(track_skill_resource_writes())
-        try:
-            # Register commands with AI agents (active integration only, #2948)
-            resource_hashes = {} if did_remove else copy.deepcopy(previous_resource_hashes)
+        from ..integrations._lifecycle import extension_registration_journal
 
+        recovery = {"retained": False}
+        conflicts: list[Path] = []
+        output_journal = contextlib.nullcontext()
+        if not generic_active:
+            project = self.project_root.absolute()
+            home_scopes = [
+                directory for directory, root in self._extension_skill_candidate_dirs().items()
+                if root != project
+            ]
+            output_journal = extension_registration_journal(
+                self.project_root, home_scopes, outcome=recovery, conflicts=conflicts
+            )
+        resource_hashes = {} if did_remove else copy.deepcopy(previous_resource_hashes)
+        hook_executor = HookExecutor(self.project_root)
+
+        def publish_outputs() -> None:
+            nonlocal hooks_started, registry_started
+
+            # Register commands with AI agents (active integration only, #2948)
             for command in manifest.commands:
                 if command.get("resources"):
                     resolve_skill_resources(dest_dir, command["resources"])
@@ -3232,14 +3304,13 @@ class ExtensionManager:
             )
 
             # Register hooks and update installed list in extensions.yml
-            hook_executor = HookExecutor(self.project_root)
             hooks_started = True
             hook_executor.register_hooks(manifest)
 
-            # Restore config files from backup when --force triggered a removal.
+            # Generic force reinstalls restore config files from their backup.
             # Only restore *.yml config files to match what remove() backs up,
             # so unexpected artifacts in .backup/ are not resurrected.
-            if did_remove:
+            if did_remove and generic_active:
                 backup_config_dir = self.extensions_dir / ".backup" / manifest.id
                 if backup_config_dir.is_symlink():
                     backup_config_dir.unlink()
@@ -3280,42 +3351,72 @@ class ExtensionManager:
                 registry_entry["skill_resource_hashes"] = resource_hashes
             if generic_active:
                 registry_entry["generic_artifact_hashes"] = generic_hashes
-            self.registry.add(manifest.id, registry_entry)
-        except Exception as exc:
-            # Any failed commit must retire outputs before the original error
-            # is re-raised, including errors from hook serialization.
-            if register_commands and generic_active and manifest.commands:
-                rollback_errors = []
-                if registry_started:
-                    try:
-                        self.registry.remove(manifest.id)
-                    except Exception as error:
-                        rollback_errors.append(f"registry: {error}")
-                if hooks_started:
-                    try:
-                        hook_executor.unregister_hooks(manifest.id)
-                    except Exception as error:
-                        rollback_errors.append(f"hooks: {error}")
-                try:
+            # The native journal restores the registry file, but the
+            # manager also needs its cached state restored for a plain retry.
+            registry_snapshot = copy.deepcopy(self.registry.data) if not generic_active else None
+            try:
+                self.registry.add(manifest.id, registry_entry)
+            except BaseException:
+                if registry_snapshot is not None:
+                    self.registry.data = registry_snapshot
+                raise
+
+        @contextlib.contextmanager
+        def cleanup_native_package_on_failure():
+            try:
+                yield
+            except Exception:
+                if not generic_active:
+                    keep = set()
+                    if recovery["retained"]:
+                        from ..file_helper import FileHelper
+
+                        with FileHelper(self.project_root) as files:
+                            package = files.canonical_root / dest_dir.relative_to(self.project_root)
+                        if not conflicts or any(p == package or p in package.parents for p in conflicts):
+                            # Recovery was incomplete or the package itself changed.
+                            raise
+                        keep.update(p.relative_to(package).parts[0] for p in conflicts if package in p.parents)
                     with changing_file(dest_dir, removal=True):
-                        rollback_generic_registration()
-                except Exception as error:
-                    rollback_errors.append(f"artifacts: {error}")
-                if rollback_errors:
-                    raise ExtensionError(
-                        f"Generic registration failed ({exc}); rollback failed: "
-                        + "; ".join(rollback_errors)
-                    ) from exc
-            else:
-                try:
-                    rollback_install_resources()
-                except Exception as error:
-                    raise ExtensionError(
-                        f"Extension registration failed ({exc}); resource rollback failed: {error}"
-                    ) from exc
-            raise
-        finally:
-            write_tracking.close()
+                        discard_failed_package(keep)
+                raise
+
+        with cleanup_native_package_on_failure(), output_journal, track_skill_resource_writes() as attempt_resource_writes:
+            try:
+                publish_outputs()
+            except Exception as exc:
+                # Any failed commit must retire outputs before the original error
+                # is re-raised, including errors from hook serialization.
+                if register_commands and generic_active and manifest.commands:
+                    rollback_errors = []
+                    if registry_started:
+                        try:
+                            self.registry.remove(manifest.id)
+                        except Exception as error:
+                            rollback_errors.append(f"registry: {error}")
+                    if hooks_started:
+                        try:
+                            hook_executor.unregister_hooks(manifest.id)
+                        except Exception as error:
+                            rollback_errors.append(f"hooks: {error}")
+                    try:
+                        with changing_file(dest_dir, removal=True):
+                            rollback_generic_registration()
+                    except Exception as error:
+                        rollback_errors.append(f"artifacts: {error}")
+                    if rollback_errors:
+                        raise ExtensionError(
+                            f"Generic registration failed ({exc}); rollback failed: "
+                            + "; ".join(rollback_errors)
+                        ) from exc
+                elif generic_active:
+                    try:
+                        rollback_install_resources()
+                    except Exception as error:
+                        raise ExtensionError(
+                            f"Extension registration failed ({exc}); resource rollback failed: {error}"
+                        ) from exc
+                raise
 
         if did_remove:
             backup_config_dir = self.extensions_dir / ".backup" / manifest.id
@@ -3699,6 +3800,8 @@ class ExtensionManager:
         )
 
         if keep_config:
+            from ..file_helper import FileHelper
+
             # Preserve config files, only remove non-config files
             if extension_dir.exists():
                 for child in extension_dir.iterdir():
@@ -3708,10 +3811,9 @@ class ExtensionManager:
                         or child.name.endswith("-config.local.yml")
                     ):
                         continue
-                    if child.is_dir():
-                        shutil.rmtree(child)
-                    else:
-                        child.unlink()
+                    # Delete a link itself and leave its target intact.
+                    with FileHelper(self.project_root, allow_symlinks=True) as files:
+                        files.delete(child.relative_to(self.project_root), recursive=True)
                 # Write a provenance marker so install_from_directory can
                 # distinguish this --keep-config leftover from a directory left
                 # by a partially-failed install (which must not have its

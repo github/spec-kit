@@ -17,6 +17,9 @@ file_change_observer: ContextVar[Callable[[Path, bool, bool], None] | None] = Co
 directory_creation_observer: ContextVar[Callable[[Path], None] | None] = ContextVar(
     "integration_directory_creation_observer", default=None
 )
+directory_creation_validator: ContextVar[Callable[[Path], None] | None] = ContextVar(
+    "integration_directory_creation_validator", default=None
+)
 
 
 def make_directories(path: Path) -> None:
@@ -24,8 +27,12 @@ def make_directories(path: Path) -> None:
 
     Only directories this call's own ``mkdir()`` created are reported, so a
     failed operation's rollback can remove them without touching one that
-    appeared from elsewhere in the meantime.
+    appeared from elsewhere in the meantime. An active validator checks the
+    complete requested path before any directory is created.
     """
+    validator = directory_creation_validator.get()
+    if validator is not None:
+        validator(path)
     observer = directory_creation_observer.get()
     if observer is None:
         path.mkdir(parents=True, exist_ok=True)
