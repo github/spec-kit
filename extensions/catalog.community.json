@@ -1023,12 +1023,12 @@
       "id": "attacktree",
       "description": "Attack trees with attacker profiles, AND/OR path simulation, control roadmaps, and control-to-test traceability",
       "author": "hupe1980",
-      "version": "0.1.0",
-      "download_url": "https://github.com/hupe1980/spec-kit-attacktree/archive/refs/tags/v0.1.0.zip",
-      "sha256": "84e53a92be77ba387b851c39da621223e3a98927f392af3cdcec2828367cfd3e",
+      "version": "0.2.0",
+      "download_url": "https://github.com/hupe1980/spec-kit-attacktree/archive/refs/tags/v0.2.0.zip",
+      "sha256": "65dcb310ab868da225c0932476c43833265b8868911d1324b6252b1d2ad20471",
       "repository": "https://github.com/hupe1980/spec-kit-attacktree",
       "homepage": "https://hupe1980.github.io/spec-kit-attacktree/",
-      "documentation": "https://hupe1980.github.io/spec-kit-attacktree/docs/",
+      "documentation": "https://hupe1980.github.io/spec-kit-attacktree/",
       "changelog": "https://github.com/hupe1980/spec-kit-attacktree/blob/main/CHANGELOG.md",
       "license": "MIT",
       "category": "process",
@@ -1037,16 +1037,17 @@
         "speckit_version": ">=1.0.0",
         "tools": [
           {
-            "name": "python + pyyaml (or uv instead)",
-            "version": ">=3.11",
+            "name": "python",
+            "version": ">=3.9",
             "required": true
           },
           {
-            "name": "uv (instead of python + pyyaml)",
-            "required": false
+            "name": "pyyaml",
+            "version": ">=6,<7",
+            "required": true
           },
           {
-            "name": "jsonschema (python package, full schema validation)",
+            "name": "uv",
             "required": false
           }
         ]
@@ -1066,7 +1067,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-10-06T00:00:00Z",
-      "updated_at": "2026-10-06T00:00:00Z"
+      "updated_at": "2026-12-17T00:00:00Z"
     },
     "axi": {
       "name": "Axi Extension",
