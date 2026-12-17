@@ -224,6 +224,8 @@ descriptor-relative or change their documented concurrency limitations.
 
 ## API and failures
 
+- `directory_path(path)` returns the canonical path of an existing directory; non-directories raise `NotADirectoryError` and denied links raise policy errors.
+- `file_identity(path)` yields metadata for a retained regular file; missing and non-regular files raise errors. The retained handle prevents identity reuse but does not lock contents.
 - `close()` releases the helper's retained root handles and is idempotent.
   `with FileHelper(...) as files:` closes on both success and failure. Operations
   on an explicitly closed helper raise `FileHelperError`.

@@ -169,6 +169,15 @@ commands still require valid settings. Re-enable with `enable`.
 
 For `generic`, disabling removes hash-owned invocations even after the output directory moves, but preserves unrelated same-named files in the new directory.
 
+## Preview and publish GitHub milestones
+
+With the GitHub extension enabled and an authenticated `gh` executable on
+PATH, `specify extension github-milestones` previews the active feature's
+tracking map and returns a confirmation token. After reviewing the preview,
+run `specify extension github-milestones --apply <confirmation>` to publish
+that exact plan. See the [GitHub extension guide](../../extensions/github/README.md)
+for required artifacts and recovery behavior.
+
 ## Set Extension Priority
 
 ```bash

@@ -4833,3 +4833,40 @@ def test_temporary_directory_propagates_cleanup_failure_after_success(root, monk
         with pytest.raises(PermissionError, match="cleanup failed"):
             with files.temporary_directory("."):
                 monkeypatch.setattr(FileHelper, "delete", fail_cleanup)
+
+
+def test_directory_path_enforces_directory_type_and_boundary(tmp_path):
+    from specify_cli.file_helper import FileHelper
+    root = tmp_path / 'root'
+    root.mkdir()
+    (root / 'folder').mkdir()
+    (root / 'file').write_text('file')
+    with FileHelper(root) as files:
+        assert files.directory_path('folder') == (root / 'folder').resolve()
+        with pytest.raises(NotADirectoryError):
+            files.directory_path('file')
+        with pytest.raises(ValueError):
+            files.directory_path('../outside')
+
+
+def test_file_identity_remains_pinned_when_path_is_replaced(tmp_path):
+    from specify_cli.file_helper import FileHelper
+
+    source = tmp_path / 'source'
+    source.write_text('first')
+    with FileHelper(tmp_path) as files:
+        with files.file_identity('source') as identity:
+            source.unlink()
+            source.write_text('replacement')
+            replacement = files.stat('source')
+            assert (identity.st_dev, identity.st_ino) != (replacement.st_dev, replacement.st_ino)
+
+
+def test_file_identity_rejects_non_regular_file(tmp_path):
+    from specify_cli.file_helper import FileHelper
+
+    (tmp_path / 'directory').mkdir()
+    with FileHelper(tmp_path) as files:
+        with pytest.raises(ValueError):
+            with files.file_identity('directory'):
+                pass
