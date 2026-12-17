@@ -471,6 +471,49 @@ class TestResolveCommandRefs:
         result = IntegrationBase.resolve_command_refs(text, ".")
         assert result == "foo/speckit.planbar"
 
+    @pytest.mark.parametrize(
+        ("separator", "prefix", "expected"),
+        [(".", "/", "/{command}"), ("-", "$", "${command}"), ("-", "/skill:", "/skill:{command}")],
+    )
+    def test_runtime_marker_keeps_the_command_placeholder(
+        self, separator, prefix, expected
+    ):
+        text = "Run `__SPECKIT_COMMAND_{command}__` now."
+        result = IntegrationBase.resolve_command_refs(text, separator, prefix)
+        assert result == f"Run `{expected}` now."
+
+    def test_runtime_marker_does_not_disturb_named_markers(self):
+        text = "__SPECKIT_COMMAND_{command}__ after __SPECKIT_COMMAND_GIT_COMMIT__"
+        result = IntegrationBase.resolve_command_refs(text, "-", "$")
+        assert result == "${command} after $speckit-git-commit"
+
+    @pytest.mark.parametrize(
+        ("command_id", "marker"),
+        [
+            ("speckit.plan", "__SPECKIT_COMMAND_PLAN__"),
+            ("speckit.git.commit", "__SPECKIT_COMMAND_GIT_COMMIT__"),
+            ("speckit.agent-context.update", "__SPECKIT_COMMAND_AGENT-CONTEXT_UPDATE__"),
+            (" speckit.plan ", "__SPECKIT_COMMAND_PLAN__"),
+        ],
+    )
+    def test_command_ref_marker_names_the_command(self, command_id, marker):
+        assert IntegrationBase.command_ref_marker(command_id) == marker
+
+    @pytest.mark.parametrize(
+        "command_id",
+        ["", "plan", "my-ext.run", "speckit.", "speckit.a..b", "speckit.Plan", "speckit.my_ext.run", "speckit.-x"],
+    )
+    def test_command_ref_marker_is_none_when_not_round_trippable(self, command_id):
+        assert IntegrationBase.command_ref_marker(command_id) is None
+
+    @pytest.mark.parametrize("separator", [".", "-"])
+    def test_command_ref_marker_resolves_like_a_written_marker(self, separator):
+        marker = IntegrationBase.command_ref_marker("speckit.agent-context.update")
+        written = "__SPECKIT_COMMAND_AGENT-CONTEXT_UPDATE__"
+        assert IntegrationBase.resolve_command_refs(marker, separator, "$") == (
+            IntegrationBase.resolve_command_refs(written, separator, "$")
+        )
+
 
 class TestResolvePythonInterpreter:
     def test_returns_python_on_path(self, monkeypatch):
