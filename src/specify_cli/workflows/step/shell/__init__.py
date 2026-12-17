@@ -71,6 +71,13 @@ class ShellStep(StepBase):
         if isinstance(run_cmd, str) and "{{" in run_cmd:
             run_cmd = evaluate_expression(run_cmd, context)
         run_cmd = str(run_cmd)
+        # Interpolation can introduce a NUL even when the template is valid.
+        if "\x00" in run_cmd:
+            return StepResult(
+                status=StepStatus.FAILED,
+                error=f"Shell step {config.get('id', '?')!r}: 'run' must not contain NUL characters.",
+                output={"exit_code": -1, "stdout": "", "stderr": "invalid shell command"},
+            )
 
         cwd = context.project_root or "."
         # Per-step execution timeout in seconds; defaults to 300 for backward
@@ -216,11 +223,13 @@ class ShellStep(StepBase):
     def _binding_errors(cls, config: dict[str, Any]) -> list[str]:
         errors: list[str] = []
         prefix = f"Shell step {config.get('id', '?')!r}: "
+        run = config.get("run")
+        if isinstance(run, str) and "\x00" in run:
+            errors.append(prefix + "'run' must not contain NUL characters.")
         strict = config.get("strict", False)
         if not isinstance(strict, bool):
             errors.append(prefix + "'strict' must be a boolean.")
         elif strict:
-            run = config.get("run")
             if not isinstance(run, str):
                 errors.append(prefix + "'run' must be a string in strict mode.")
             elif "{{" in run:
