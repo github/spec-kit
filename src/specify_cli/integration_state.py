@@ -23,13 +23,93 @@ _SYMLINK_STATE_ERROR = (
 class IntegrationReadError:
     """Structured failure from :func:`try_read_integration_json`.
 
-    Callers map ``kind`` to whatever surface they need (loud CLI error,
-    silent fallback, etc.) without re-implementing the parse/validation logic.
+    Callers should format user-facing diagnostics via :meth:`message`,
+    :meth:`reason`, :meth:`remedy`, and :meth:`summary` rather than
+    duplicating ``kind`` dispatch logic.
     """
 
     kind: str  # "decode", "os", "not_object", "schema_too_new"
     detail: str = ""
     schema: int | None = None
+
+    def detail_text(self) -> str:
+        """Return supplementary diagnostic detail not already embedded in :meth:`message`."""
+        if self.kind in ("not_object", "schema_too_new"):
+            return ""
+        return self.detail
+
+    def reason(self) -> str:
+        """Return a concise lowercase clause explaining why the state could not be read."""
+        if self.kind == "decode":
+            return "the integration state contains invalid JSON or is not valid UTF-8"
+        if self.kind == "os":
+            return "the integration state cannot be read"
+        if self.kind == "not_object":
+            got = self.detail or "non-object"
+            return f"the integration state must contain a JSON object, got {got}"
+        if self.kind == "schema_too_new":
+            if self.schema is not None:
+                return (
+                    f"the integration state uses unsupported schema {self.schema} "
+                    f"(supported schema: {INTEGRATION_STATE_SCHEMA})"
+                )
+            return (
+                "the integration state uses a newer schema than this CLI supports "
+                f"(supported schema: {INTEGRATION_STATE_SCHEMA})"
+            )
+        return "the integration state cannot be read"
+
+    def message(
+        self,
+        *,
+        path: str | Path = INTEGRATION_JSON,
+        include_detail: bool = False,
+    ) -> str:
+        """Return a complete sentence describing the read failure for *path*."""
+        target = str(path)
+        if self.kind == "decode":
+            text = f"{target} contains invalid JSON or is not valid UTF-8."
+        elif self.kind == "os":
+            text = f"Could not read {target}."
+        elif self.kind == "not_object":
+            got = self.detail or "non-object"
+            text = f"{target} must contain a JSON object, got {got}."
+        elif self.kind == "schema_too_new":
+            if self.schema is not None:
+                text = (
+                    f"{target} uses unsupported schema {self.schema} "
+                    f"(supported schema: {INTEGRATION_STATE_SCHEMA})."
+                )
+            else:
+                text = (
+                    f"{target} uses a newer integration state schema than this CLI supports "
+                    f"(supported schema: {INTEGRATION_STATE_SCHEMA})."
+                )
+        else:
+            text = f"Could not inspect {target}."
+        extra = self.detail_text() if include_detail else ""
+        if extra:
+            return f"{text} Detail: {extra}"
+        return text
+
+    def remedy(self) -> str:
+        """Return an actionable recovery step safe for this error kind."""
+        if self.kind == "schema_too_new":
+            return "Please upgrade Spec Kit, then retry."
+        if self.kind in ("decode", "not_object"):
+            return f"Fix or delete {INTEGRATION_JSON}, then retry."
+        if self.kind == "os":
+            return (
+                "Fix file permissions or resolve the filesystem issue for "
+                f"{INTEGRATION_JSON}, then retry."
+            )
+        return f"Inspect {INTEGRATION_JSON}, then retry."
+
+    def summary(self, *, path: str | Path = INTEGRATION_JSON) -> str:
+        """Return a single-line diagnostic combining message, detail, and remedy."""
+        msg = self.message(path=path, include_detail=True)
+        separator = " " if msg.endswith((".", "!", "?")) else ". "
+        return f"{msg}{separator}{self.remedy()}"
 
 
 def _read_integration_json_data(

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NoReturn
 
 import typer
 from rich.markup import escape
@@ -18,7 +18,6 @@ from ..integration_runtime import (
 )
 from ..integration_state import (
     INTEGRATION_JSON,
-    INTEGRATION_STATE_SCHEMA,
     integration_setting as _integration_setting,
     try_read_integration_json as _try_read_integration_json,
     write_integration_json as _write_integration_json_file,
@@ -52,25 +51,11 @@ def _read_integration_json(project_root: Path) -> dict[str, Any]:
     state, error = _try_read_integration_json(project_root)
     if error is None:
         return state or {}
-    if error.kind == "decode":
-        console.print(f"[red]Error:[/red] {path} contains invalid JSON or is not valid UTF-8.")
-        console.print(f"Please fix or delete {INTEGRATION_JSON} and retry.")
-        console.print(f"[dim]Details:[/dim] {error.detail}")
-    elif error.kind == "os":
-        console.print(f"[red]Error:[/red] Could not read {path}.")
-        console.print(f"Please fix file permissions or delete {INTEGRATION_JSON} and retry.")
-        console.print(f"[dim]Details:[/dim] {error.detail}")
-    elif error.kind == "not_object":
-        console.print(
-            f"[red]Error:[/red] {path} must contain a JSON object, got {error.detail}."
-        )
-        console.print(f"Please fix or delete {INTEGRATION_JSON} and retry.")
-    elif error.kind == "schema_too_new":
-        console.print(
-            f"[red]Error:[/red] {path} uses integration state schema {error.schema}, "
-            f"but this CLI only supports schema {INTEGRATION_STATE_SCHEMA}."
-        )
-        console.print("Please upgrade Spec Kit before modifying integrations.")
+    console.print(f"[red]Error:[/red] {escape(error.message(path=path))}")
+    console.print(escape(error.remedy()))
+    detail = error.detail_text()
+    if detail:
+        console.print(f"[dim]Details:[/dim] {escape(detail)}")
     raise typer.Exit(1)
 
 
@@ -189,8 +174,19 @@ def _resolve_integration_script_type(
 # Integration options
 # ---------------------------------------------------------------------------
 
-def _parse_integration_options(integration: Any, raw_options: str) -> dict[str, Any] | None:
-    """Parse --integration-options string into a dict matching the integration's declared options.
+class _IntegrationOptionsParseError(ValueError):
+    """Structured parse error for integration options."""
+
+    def __init__(self, message: str, *, allowed: str = "") -> None:
+        super().__init__(message)
+        self.message = message
+        self.allowed = allowed
+
+
+def _parse_integration_options_strict(
+    integration: Any, raw_options: str
+) -> dict[str, Any] | None:
+    """Parse integration options without CLI side effects, raising ``ValueError`` on error.
 
     Returns ``None`` when no options are provided.
     """
@@ -199,12 +195,9 @@ def _parse_integration_options(integration: Any, raw_options: str) -> dict[str, 
     try:
         tokens = shlex.split(raw_options)
     except ValueError as exc:
-        # An unbalanced quote (e.g. --integration-options='--commands-dir "foo')
-        # makes shlex raise "No closing quotation". Translate it into the same
-        # clean exit-1 UX as every other bad-input path below rather than
-        # letting a raw traceback escape.
-        console.print(f"[red]Error:[/red] Could not parse integration options: {exc}.")
-        raise typer.Exit(1)
+        raise _IntegrationOptionsParseError(
+            f"Could not parse integration options: {exc}."
+        ) from exc
     declared_options = list(integration.options())
     declared = {opt.name.lstrip("-"): opt for opt in declared_options}
     allowed = ", ".join(sorted(opt.name for opt in declared_options))
@@ -212,10 +205,10 @@ def _parse_integration_options(integration: Any, raw_options: str) -> dict[str, 
     while i < len(tokens):
         token = tokens[i]
         if not token.startswith("-"):
-            console.print(f"[red]Error:[/red] Unexpected integration option value '{escape(token)}'.")
-            if allowed:
-                console.print(f"Allowed options: {allowed}")
-            raise typer.Exit(1)
+            raise _IntegrationOptionsParseError(
+                f"Unexpected integration option value '{token}'.",
+                allowed=allowed,
+            )
         name = token.lstrip("-")
         value: str | None = None
         # Handle --name=value syntax
@@ -223,15 +216,16 @@ def _parse_integration_options(integration: Any, raw_options: str) -> dict[str, 
             name, value = name.split("=", 1)
         opt = declared.get(name)
         if not opt:
-            console.print(f"[red]Error:[/red] Unknown integration option '{escape(token)}'.")
-            if allowed:
-                console.print(f"Allowed options: {allowed}")
-            raise typer.Exit(1)
+            raise _IntegrationOptionsParseError(
+                f"Unknown integration option '{token}'.",
+                allowed=allowed,
+            )
         key = name.replace("-", "_")
         if opt.is_flag:
             if value is not None:
-                console.print(f"[red]Error:[/red] Option '{opt.name}' is a flag and does not accept a value.")
-                raise typer.Exit(1)
+                raise _IntegrationOptionsParseError(
+                    f"Option '{opt.name}' is a flag and does not accept a value."
+                )
             parsed[key] = True
             i += 1
         elif value is not None:
@@ -241,9 +235,33 @@ def _parse_integration_options(integration: Any, raw_options: str) -> dict[str, 
             parsed[key] = tokens[i + 1]
             i += 2
         else:
-            console.print(f"[red]Error:[/red] Option '{opt.name}' requires a value.")
-            raise typer.Exit(1)
+            raise _IntegrationOptionsParseError(
+                f"Option '{opt.name}' requires a value."
+            )
     return parsed or None
+
+
+def _parse_integration_options(integration: Any, raw_options: str) -> dict[str, Any] | None:
+    """Parse --integration-options string into a dict matching the integration's declared options.
+
+    Returns ``None`` when no options are provided.
+    """
+    try:
+        return _parse_integration_options_strict(integration, raw_options)
+    except _IntegrationOptionsParseError as exc:
+        console.print(f"[red]Error:[/red] {escape(exc.message)}")
+        if exc.allowed:
+            console.print(f"Allowed options: {escape(exc.allowed)}")
+        raise typer.Exit(1)
+
+
+def _exit_preflight_error(integration: Any, action: str, exc: BaseException) -> NoReturn:
+    console.print(
+        f"[red]Error:[/red] Cannot {action} integration "
+        f"'{escape(integration.key)}': {escape(_cli_error_detail(exc))}"
+    )
+    console.print("No files were changed.")
+    raise typer.Exit(1) from exc
 
 
 def _preflight_setup_or_exit(
@@ -252,19 +270,41 @@ def _preflight_setup_or_exit(
     parsed_options: dict[str, Any] | None,
     script_type: str,
     action: str,
-) -> None:
-    """Run ``integration.preflight_setup()`` and exit before any write on refusal."""
+    *,
+    force: bool = False,
+    check_events: bool = True,
+) -> dict[str, list[dict[str, Any]]]:
+    """Run adapter and shared event preflight before any write."""
+    from ..events import preflight_integration_events
     try:
         integration.preflight_setup(
             project_root, parsed_options, script_type=script_type
         )
-    except (ValueError, OSError) as exc:
-        console.print(
-            f"[red]Error:[/red] Cannot {action} integration "
-            f"'{escape(integration.key)}': {escape(_cli_error_detail(exc))}"
+        if not check_events:
+            return {}
+        return preflight_integration_events(
+            integration, project_root, parsed_options, force=force
         )
-        console.print("No files were changed.")
-        raise typer.Exit(1) from exc
+    except (ValueError, OSError) as exc:
+        _exit_preflight_error(integration, action, exc)
+
+
+def _preflight_cleanup_or_exit(
+    integration: Any,
+    project_root: Path,
+    manifest: Any,
+    action: str,
+    *,
+    force: bool = False,
+) -> None:
+    """Run shared event cleanup preflight before teardown mutates files."""
+    from ..events import preflight_event_cleanup
+    try:
+        preflight_event_cleanup(
+            integration, project_root, manifest, include_plugin=True, force=force
+        )
+    except (ValueError, OSError) as exc:
+        _exit_preflight_error(integration, action, exc)
 
 
 def _resolve_integration_options(
