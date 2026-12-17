@@ -166,6 +166,349 @@ function Test-IsSubPath {
         $pathFull.StartsWith($rootFull + [System.IO.Path]::DirectorySeparatorChar, $comparison)
 }
 
+$script:IsWindowsPlatform = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
+
+function Initialize-FinalPathResolver {
+    if ('SpecKitFinalPath' -as [type]) {
+        return
+    }
+    try {
+        if ($script:IsWindowsPlatform) {
+            Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class SpecKitFinalPath
+{
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFileW(
+        string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+        IntPtr lpSecurityAttributes, uint dwCreationDisposition,
+        uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandleW(
+        IntPtr hFile, StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileAttributeTagInfo
+    {
+        public uint FileAttributes;
+        public uint ReparseTag;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandleEx(
+        IntPtr hFile, int fileInformationClass, out FileAttributeTagInfo info, uint size);
+
+    public static uint GetReparseTag(string path)
+    {
+        // Tag of the reparse point on the opened file itself (0 when the
+        // path is not a reparse point or cannot be opened).
+        IntPtr handle = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        if (handle == new IntPtr(-1))
+        {
+            return 0;
+        }
+        try
+        {
+            FileAttributeTagInfo info;
+            if (!GetFileInformationByHandleEx(handle, 9, out info, (uint)Marshal.SizeOf(typeof(FileAttributeTagInfo))))
+            {
+                return 0;
+            }
+            return info.ReparseTag;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    public static string Resolve(string path)
+    {
+        // Opening with an empty access mask and FILE_FLAG_BACKUP_SEMANTICS
+        // follows symlinks and junctions; GetFinalPathNameByHandleW then
+        // returns the fully resolved target for files and directories alike.
+        IntPtr handle = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        if (handle == new IntPtr(-1))
+        {
+            return null;
+        }
+        try
+        {
+            StringBuilder buffer = new StringBuilder(512);
+            uint length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
+            if (length == 0)
+            {
+                return null;
+            }
+            if (length >= buffer.Capacity)
+            {
+                buffer = new StringBuilder((int)length + 1);
+                length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
+                if (length == 0)
+                {
+                    return null;
+                }
+            }
+            string result = buffer.ToString();
+            if (result.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            {
+                return @"\\" + result.Substring(8);
+            }
+            if (result.StartsWith(@"\\?\", StringComparison.Ordinal))
+            {
+                return result.Substring(4);
+            }
+            return result;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+}
+'@
+        } else {
+            Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class SpecKitFinalPath
+{
+    [DllImport("libc", SetLastError = true)]
+    private static extern IntPtr realpath(string path, IntPtr resolvedPath);
+
+    [DllImport("libc")]
+    private static extern void free(IntPtr pointer);
+
+    public static string Resolve(string path)
+    {
+        // realpath(3) resolves every component and every link (including
+        // ".." after a link) and returns null for a missing target or a loop.
+        IntPtr resolved = realpath(path, IntPtr.Zero);
+        if (resolved == IntPtr.Zero)
+        {
+            return null;
+        }
+        try
+        {
+            return Marshal.PtrToStringUTF8(resolved);
+        }
+        finally
+        {
+            free(resolved);
+        }
+    }
+}
+'@
+        }
+    } catch {
+        # Resolution falls back to lexical paths when the helper cannot load.
+    }
+}
+
+function Resolve-FinalPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+
+    if ($script:IsWindowsPlatform) {
+        try {
+            $nativePath = [System.IO.Path]::GetFullPath($Path)
+        } catch {
+            return $null
+        }
+    } else {
+        # GetFullPath collapses ".." lexically before links are followed, so
+        # "specs/link/../active" would skip what link points at. Hand
+        # realpath(3) the path as given (only made absolute here) so ".."
+        # resolves after the link, as pathlib does.
+        $nativePath = $Path
+        if (-not [System.IO.Path]::IsPathRooted($nativePath)) {
+            try {
+                $nativePath = [System.IO.Path]::Combine([System.IO.Directory]::GetCurrentDirectory(), $nativePath)
+            } catch {
+                return $null
+            }
+        }
+    }
+    Initialize-FinalPathResolver
+    if (-not ('SpecKitFinalPath' -as [type])) {
+        # Fail closed: a lexical GetFullPath would let an escaping link pass
+        # containment again, which is the bug this PR fixes.
+        throw 'agent-context: the final-path resolver could not be initialised.'
+    }
+    try {
+        $resolved = [SpecKitFinalPath]::Resolve($nativePath)
+    } catch {
+        return $null
+    }
+    if ([string]::IsNullOrEmpty($resolved)) {
+        return $null
+    }
+    try {
+        return [System.IO.Path]::GetFullPath($resolved)
+    } catch {
+        return $resolved
+    }
+}
+
+function Test-IsRegularFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+
+    if ($script:IsWindowsPlatform) {
+        try {
+            $attributes = [System.IO.File]::GetAttributes($Path)
+        } catch [System.IO.FileNotFoundException] {
+            return $false
+        } catch [System.IO.DirectoryNotFoundException] {
+            return $false
+        }
+        if (($attributes -band [System.IO.FileAttributes]::Directory) -ne 0) {
+            return $false
+        }
+        if (($attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            # A reparse point is not always a link: OneDrive placeholders and
+            # hydrated cloud files carry one too, and pathlib's stat() accepts
+            # them. Only name-surrogate tags (symlinks, junctions) are links.
+            $tag = [uint32]0
+            Initialize-FinalPathResolver
+            if ('SpecKitFinalPath' -as [type]) {
+                try {
+                    $tag = [uint32][SpecKitFinalPath]::GetReparseTag($Path)
+                } catch {
+                    $tag = [uint32]0
+                }
+            }
+            if (($tag -band [uint32]0x20000000) -ne 0) {
+                return $false
+            }
+        }
+        return $true
+    }
+    # .NET tells a missing path apart from an access or I/O error; test(1)
+    # then separates regular files from FIFOs, sockets and devices, which
+    # .NET reports as ordinary non-directory entries.
+    try {
+        $attributes = [System.IO.File]::GetAttributes($Path)
+    } catch [System.IO.FileNotFoundException] {
+        return $false
+    } catch [System.IO.DirectoryNotFoundException] {
+        return $false
+    }
+    if (($attributes -band [System.IO.FileAttributes]::Directory) -ne 0) {
+        return $false
+    }
+    try {
+        & /bin/sh -c 'test -f "$1"' sh $Path
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
+function Get-CandidateWriteTimeUtc {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+
+    try {
+        $value = [System.IO.File]::GetLastWriteTimeUtc($Path)
+    } catch [System.IO.FileNotFoundException] {
+        return $null
+    } catch [System.IO.DirectoryNotFoundException] {
+        return $null
+    }
+    # .NET answers a missing file with 1601-01-01 instead of throwing.
+    if ($value.Year -le 1601) {
+        return $null
+    }
+    # Any other metadata error (access, I/O) is left to abort the update, as
+    # the bash/Python twins do.
+    return $value
+}
+
+function Get-PlanMdCandidatePaths {
+    param(
+        [Parameter(Mandatory = $true)][string]$SpecsDirectory,
+        [Parameter(Mandatory = $true)][string]$RootFinal
+    )
+
+    $candidates = New-Object System.Collections.ArrayList
+    $pending = New-Object System.Collections.Stack
+    $visited = [System.Collections.Generic.HashSet[string]]::new($pathComparison)
+    $comparison = if ($script:IsWindowsPlatform) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+    $rootTrimmed = $RootFinal.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)
+    $rootPrefix = $rootTrimmed + [System.IO.Path]::DirectorySeparatorChar
+    $pending.Push($SpecsDirectory)
+
+    while ($pending.Count -gt 0) {
+        $directory = [string]$pending.Pop()
+        $canonicalDirectory = Resolve-FinalPath -Path $directory
+        if (-not $canonicalDirectory) {
+            continue
+        }
+        if (-not $visited.Add($canonicalDirectory)) {
+            continue
+        }
+        try {
+            $entries = [System.IO.Directory]::GetFileSystemEntries($directory)
+        } catch {
+            continue
+        }
+        foreach ($entry in $entries) {
+            $name = [System.IO.Path]::GetFileName($entry)
+            $matchesName = if ($script:IsWindowsPlatform) { $name -ieq 'plan.md' } else { $name -ceq 'plan.md' }
+            if ($matchesName) {
+                [void]$candidates.Add($entry)
+            }
+            $isDirectory = $false
+            $linkType = $null
+            try {
+                $attributes = [System.IO.File]::GetAttributes($entry)
+                $isDirectory = (($attributes -band [System.IO.FileAttributes]::Directory) -ne 0)
+                if (($attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    $item = Get-Item -LiteralPath $entry -Force -ErrorAction Stop
+                    if ($item.PSObject.Properties['LinkType']) {
+                        $linkType = $item.LinkType
+                    }
+                }
+            } catch {
+                $isDirectory = $false
+            }
+            # pathlib does not follow directory symlinks, but treats a Windows
+            # junction as an ordinary directory; match that traversal rule.
+            # A junction whose target leaves the project is not walked: that
+            # would list an arbitrary external tree. The walk root is exempt
+            # (specs itself may be an alias), and plain directories inside a
+            # tree reached that way are still walked so a plan that links back
+            # into the project is found as the twins find it.
+            if ($isDirectory -and $linkType -notin @('SymbolicLink')) {
+                if ($linkType) {
+                    $entryCanonical = Resolve-FinalPath -Path $entry
+                    $entryInside = $entryCanonical -and (
+                        $entryCanonical.Equals($rootTrimmed, $comparison) -or
+                        $entryCanonical.StartsWith($rootPrefix, $comparison))
+                    if (-not $entryInside) {
+                        continue
+                    }
+                }
+                $pending.Push($entry)
+            }
+        }
+    }
+
+    return $candidates
+}
+
 $ErrorActionPreference = 'Stop'
 $DefaultStart = '<!-- SPECKIT START -->'
 $DefaultEnd   = '<!-- SPECKIT END -->'
@@ -401,17 +744,18 @@ if (-not $PlanPath) {
                 } else {
                     $candidatePlan = Join-Path (Join-Path $ProjectRoot $featureDir) 'plan.md'
                 }
-                if (Test-Path -LiteralPath $candidatePlan) {
-                    # Resolve ./ .. segments before relativizing (mirrors bash Path.resolve()).
-                    # GetFullPath is available in .NET Framework 4.x (PS 5.1 compatible).
-                    $resolvedPlan = [System.IO.Path]::GetFullPath($candidatePlan)
-                    $resolvedDir  = [System.IO.Path]::GetDirectoryName($resolvedPlan)
-                    $normRoot = $ProjectRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
-                    $normDir  = $resolvedDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
-                    $cmp = if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
-                    if ($normDir.StartsWith($normRoot, $cmp)) {
-                        $relDir = $normDir.Substring($normRoot.Length).TrimEnd('\', '/')
-                        $PlanPath = if ($relDir) { $relDir.Replace('\', '/') + '/plan.md' } else { 'plan.md' }
+                $resolvedPlan = Resolve-FinalPath -Path $candidatePlan
+                if ($resolvedPlan -and (Test-IsRegularFile -Path $resolvedPlan)) {
+                    # Resolve links before comparing so an aliased project root
+                    # or a linked plan.md reports the same path as Python.
+                    $rootFinal = Resolve-FinalPath -Path $ProjectRoot
+                    if (-not $rootFinal) {
+                        $rootFinal = [System.IO.Path]::GetFullPath($ProjectRoot)
+                    }
+                    $normRoot = $rootFinal.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+                    $cmp = if ($script:IsWindowsPlatform) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+                    if ($resolvedPlan.StartsWith($normRoot, $cmp)) {
+                        $PlanPath = $resolvedPlan.Substring($normRoot.Length).Replace('\', '/')
                     } else {
                         $PlanPath = $resolvedPlan.Replace('\', '/')
                     }
@@ -424,29 +768,50 @@ if (-not $PlanPath) {
 
     # Fall back to mtime only when feature.json is absent or its plan does not exist yet.
     if (-not $PlanPath) {
-        try {
-            $specsDir = Join-Path $ProjectRoot 'specs'
-            # Recurse (rather than the old one-level specs/*/plan.md scan) so scoped
-            # layouts created via SPECIFY_FEATURE_DIRECTORY, e.g.
-            # specs/<scope>/<feature>/plan.md, are still discovered when
-            # feature.json is absent (#3024).
-            $candidate = Get-ChildItem -Path $specsDir -Filter 'plan.md' -File -Recurse -ErrorAction SilentlyContinue |
-                Sort-Object LastWriteTime -Descending |
-                Select-Object -First 1
-            if ($candidate) {
-                # GetRelativePath is .NET 5+ only; strip prefix manually for PS 5.1 compat.
-                # Use case-insensitive comparison on Windows only (matches common.ps1 pattern).
-                $fullPath = $candidate.FullName.Replace('\', '/')
-                $normRoot = $ProjectRoot.Replace('\', '/').TrimEnd('/') + '/'
-                $cmp = if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
-                if ($fullPath.StartsWith($normRoot, $cmp)) {
-                    $PlanPath = $fullPath.Substring($normRoot.Length)
-                } else {
-                    $PlanPath = $fullPath
-                }
+        $specsDir = Join-Path $ProjectRoot 'specs'
+        $rootFinal = Resolve-FinalPath -Path $ProjectRoot
+        if (-not $rootFinal) {
+            $rootFinal = [System.IO.Path]::GetFullPath($ProjectRoot)
+        }
+        $normRoot = $rootFinal.TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+        $cmp = if ($script:IsWindowsPlatform) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+
+        $bestPlan = $null
+        $bestPlanRelative = $null
+        $bestPlanTime = [System.DateTime]::MinValue
+        # Recurse (rather than the old one-level specs/*/plan.md scan) so scoped
+        # layouts created via SPECIFY_FEATURE_DIRECTORY, e.g.
+        # specs/<scope>/<feature>/plan.md, are still discovered when
+        # feature.json is absent (#3024). Resolve every candidate so only
+        # regular in-project files count, links report their targets, and
+        # the target's mtime drives selection, matching the bash/Python twins (#5222).
+        foreach ($candidatePath in @(Get-PlanMdCandidatePaths -SpecsDirectory $specsDir -RootFinal $rootFinal)) {
+            $resolvedCandidate = Resolve-FinalPath -Path $candidatePath
+            if (-not $resolvedCandidate) {
+                continue
             }
-        } catch {
-            # Non-fatal: continue without a plan path.
+            if (-not $resolvedCandidate.StartsWith($normRoot, $cmp)) {
+                continue
+            }
+            if (-not (Test-IsRegularFile -Path $resolvedCandidate)) {
+                continue
+            }
+            $relativePlan = $resolvedCandidate.Substring($normRoot.Length).Replace('\', '/')
+            if (-not $relativePlan) {
+                continue
+            }
+            $candidateTime = Get-CandidateWriteTimeUtc -Path $resolvedCandidate
+            if ($null -eq $candidateTime) {
+                continue
+            }
+            if ($null -eq $bestPlan -or $candidateTime -gt $bestPlanTime) {
+                $bestPlan = $resolvedCandidate
+                $bestPlanRelative = $relativePlan
+                $bestPlanTime = $candidateTime
+            }
+        }
+        if ($bestPlan) {
+            $PlanPath = $bestPlanRelative
         }
     }
 }
