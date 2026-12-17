@@ -46,7 +46,7 @@
       "url": "https://raw.githubusercontent.com/nkdAgility/spec-kit-definition-of-workflow/v1.2.11/workflows/adopt/workflow.yml",
       "sha256": "5e4c1f36d51d0e887ceba79b8c075cd1fd2a60568ece596e5bb359110fc0d24c",
       "repository": "https://github.com/nkdAgility/spec-kit-definition-of-workflow",
-      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/main/workflows/README.md",
+      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/v1.2.11/workflows/README.md",
       "changelog": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/v1.2.11/CHANGELOG.md",
       "license": "MIT",
       "requires": {
@@ -136,7 +136,7 @@
       "url": "https://raw.githubusercontent.com/nkdAgility/spec-kit-definition-of-workflow/v1.2.11/workflows/bug/workflow.yml",
       "sha256": "391aedb7873a63c4f52c3f506bf684a408bb14a9ddaad8aa228ef232b1b2ddeb",
       "repository": "https://github.com/nkdAgility/spec-kit-definition-of-workflow",
-      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/main/workflows/README.md",
+      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/v1.2.11/workflows/README.md",
       "changelog": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/v1.2.11/CHANGELOG.md",
       "license": "MIT",
       "requires": {
@@ -161,7 +161,7 @@
       "url": "https://raw.githubusercontent.com/nkdAgility/spec-kit-definition-of-workflow/v1.2.11/workflows/bug-rework/workflow.yml",
       "sha256": "dbc83e5382659112dd047f85fe9d07320a7b4270e323d60375d7824df1f508a2",
       "repository": "https://github.com/nkdAgility/spec-kit-definition-of-workflow",
-      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/main/workflows/README.md",
+      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/v1.2.11/workflows/README.md",
       "changelog": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/v1.2.11/CHANGELOG.md",
       "license": "MIT",
       "requires": {
@@ -206,7 +206,7 @@
       "url": "https://raw.githubusercontent.com/nkdAgility/spec-kit-definition-of-workflow/v1.2.11/workflows/refine/workflow.yml",
       "sha256": "620a0277513b04d6728ac631d250d93722c9872c868cc26a02dbb7c273bd6edd",
       "repository": "https://github.com/nkdAgility/spec-kit-definition-of-workflow",
-      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/main/workflows/README.md",
+      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/v1.2.11/workflows/README.md",
       "changelog": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/v1.2.11/CHANGELOG.md",
       "license": "MIT",
       "requires": {
