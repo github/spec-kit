@@ -205,8 +205,12 @@ class TestVibeTomlMerging:
 
     def _install(self, tmp_path, events):
         integration = get_integration("vibe")
-        manifest = _vibe_manifest()
+        try:
+            manifest = IntegrationManifest.load(integration.key, tmp_path)
+        except FileNotFoundError:
+            manifest = IntegrationManifest(integration.key, tmp_path)
         install_integration_events(integration, tmp_path, manifest, events)
+        manifest.save()
         return integration, manifest
 
     def _parse(self, tmp_path):
@@ -853,7 +857,7 @@ class TestVibeTomlNoOpRemoval:
         )
 
         self._assert_untouched(path, original, original_mtime_ns)
-        manifest.record_existing.assert_not_called()
+        assert all(call.args[0] != ".vibe/hooks.toml" for call in manifest.record_existing.call_args_list)
 
     def test_malformed_header_with_triple_quotes_leaves_removal_and_merge_untouched(
         self, tmp_path

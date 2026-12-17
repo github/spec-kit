@@ -321,7 +321,8 @@ class TestIntegrationSwitch(IntegrationCatalogCliTestBase):
 
     @pytest.mark.parametrize("command", ["install", "switch"])
     @pytest.mark.parametrize("force", [False, True])
-    def test_incoming_copilot_preserves_unowned_dispatcher(self, tmp_path, command, force):
+    @pytest.mark.parametrize("events", ["false", "true"])
+    def test_incoming_copilot_preserves_unowned_dispatcher(self, tmp_path, command, force, events, caplog):
         project = _init_project(
             tmp_path, "claude", "--events false",
         )
@@ -331,10 +332,16 @@ class TestIntegrationSwitch(IntegrationCatalogCliTestBase):
         dispatcher = project / ".specify" / "events.py"
         content = b"# User-owned dispatcher\n"
         dispatcher.write_bytes(content)
+        (project / ".specify/integration-events.yml").write_text(
+            json.dumps({"integrations": {"copilot": {
+                "events": {"pre_tool_use": {"command": "speckit.plan"}},
+            }}}),
+            encoding="utf-8",
+        )
 
         args = [
             "integration", command, "copilot", "--script", "sh",
-            "--integration-options", "--events false",
+            "--integration-options", f"--events {events}",
         ]
         if force:
             args.append("--force")
@@ -342,6 +349,9 @@ class TestIntegrationSwitch(IntegrationCatalogCliTestBase):
 
         assert result.exit_code == 0, result.output
         assert dispatcher.read_bytes() == content
+        assert not (project / ".github/hooks/speckit.json").exists()
+        if events == "true":
+            assert "Skipping native event hook updates" in caplog.text
         manifest = json.loads(
             (project / ".specify/integrations/copilot.manifest.json").read_text(encoding="utf-8")
         )
