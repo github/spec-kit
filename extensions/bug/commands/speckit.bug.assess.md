@@ -4,7 +4,11 @@ description: "Assess a bug report (pasted text or URL) against the codebase and 
 
 # Assess Bug
 
-Triage a bug report against the current codebase: understand the symptom, locate the suspected root cause, judge severity, and propose a remediation. The output is a single assessment file at `.specify/bugs/<slug>/assessment.md` that downstream commands (`__SPECKIT_COMMAND_BUG_FIX__`, `__SPECKIT_COMMAND_BUG_TEST__`) consume.
+Triage a bug report against the current codebase: understand the symptom, locate the suspected root cause, judge severity, and propose a remediation. The output is a single assessment file at `BUG_ROOT/<slug>/assessment.md` that downstream commands (`__SPECKIT_COMMAND_BUG_FIX__`, `__SPECKIT_COMMAND_BUG_TEST__`) consume.
+
+## Bug report directory
+
+Read `specify_bug_directory` from the JSON object in `.specify/spec-directories.json`. If the file or key is absent, default to `.specify/bugs/`. Require a non-empty string path relative to the project root. If the file is malformed or the path is absolute, contains `..` components, or resolves outside the project, stop and report the error. Set `BUG_ROOT` to the resolved directory. Use it for all slug lookups and reports.
 
 ## User Input
 
@@ -22,17 +26,17 @@ If both a URL and text are present, fetch the URL and merge its content with the
 
 ## Slug Resolution
 
-Each bug gets its own directory under `.specify/bugs/<slug>/`. Resolve the slug in this order:
+Each bug gets its own directory under `BUG_ROOT/<slug>/`. Resolve the slug in this order:
 
 1. **User-provided slug**: If the user explicitly passes a slug (e.g., `slug=login-timeout`, `--slug login-timeout`, or just an obvious slug-like token), use it verbatim after normalization (lowercase, hyphen-separated, no spaces, no special characters other than `-` and digits). Preserve the shape the user asked for — do not append timestamps or numbers.
 2. **Interactive mode** (a human is driving): If no slug was provided, **ask the user** for one and wait for the answer before continuing. Suggest a 2–4 word kebab-case candidate derived from the bug summary as a default.
-3. **Automated / non-interactive mode** (no human to ask): Generate a concise slug yourself from the bug summary (2–4 kebab-case words, e.g. `login-timeout-500`). The generated slug **MUST** produce a unique directory — if `.specify/bugs/<slug>/` already exists, append the shortest disambiguating suffix needed (`-2`, `-3`, …) or a short ISO-style date (`-20260605`) to make it unique. Never overwrite an existing bug directory.
+3. **Automated / non-interactive mode** (no human to ask): Generate a concise slug yourself from the bug summary (2–4 kebab-case words, e.g. `login-timeout-500`). The generated slug **MUST** produce a unique directory — if `BUG_ROOT/<slug>/` already exists, append the shortest disambiguating suffix needed (`-2`, `-3`, …) or a short ISO-style date (`-20260605`) to make it unique. Never overwrite an existing bug directory.
 
-After resolution, set `BUG_SLUG` and `BUG_DIR = .specify/bugs/<BUG_SLUG>`.
+After resolution, set `BUG_SLUG` and `BUG_DIR = BUG_ROOT/<BUG_SLUG>`.
 
 ## Prerequisites
 
-- Ensure the directory `.specify/bugs/<BUG_SLUG>/` (i.e., `BUG_DIR`) exists, creating it (including any missing parents) if necessary. Use whatever mechanism is appropriate for the current environment.
+- Ensure the directory `BUG_ROOT/<BUG_SLUG>/` (i.e., `BUG_DIR`) exists, creating it (including any missing parents) if necessary. Use whatever mechanism is appropriate for the current environment.
 - If `BUG_DIR/assessment.md` already exists, ask the user whether to overwrite it before continuing (in interactive mode); in automated mode, refuse and pick a new unique slug instead.
 
 ## Safety When Fetching URLs
@@ -241,13 +245,13 @@ Check if `.specify/extensions.yml` exists in the project root.
 **Report back** with:
 
 - The slug used and whether it was user-provided, asked-for, or auto-generated. State it on its own line (e.g. `Slug: <BUG_SLUG>`) so it is easy to spot — downstream commands in the same session may reuse it from context without re-prompting.
-- The path `.specify/bugs/<BUG_SLUG>/assessment.md`.
+- The path `BUG_ROOT/<BUG_SLUG>/assessment.md`.
 - The verdict and severity.
 - The next suggested step: `__SPECKIT_COMMAND_BUG_FIX__ slug=<BUG_SLUG>`.
 
 ## Guardrails
 
-- Never modify source files during assessment — this command only reads and writes inside `.specify/bugs/<slug>/`.
+- Never modify source files during assessment — this command only reads and writes inside `BUG_ROOT/<slug>/`.
 - Never invent reproduction steps or file paths that are not supported by either the report or the codebase.
 - Never overwrite an existing `assessment.md` without confirmation.
 - If the bug report cannot be understood at all (empty, unrelated, spam), set verdict to `invalid` with a clear reason and stop.

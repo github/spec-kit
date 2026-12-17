@@ -1,6 +1,6 @@
 # Bug Triage Workflow Extension
 
-A three-step bug triage workflow for Spec Kit: assess, fix, and validate. Each bug lives in its own directory under `.specify/bugs/<slug>/`, with one Markdown report per stage.
+A three-step bug triage workflow for Spec Kit: assess, fix, and validate. By default, each bug lives in its own directory under `.specify/bugs/<slug>/`, with one Markdown report per stage. To change the root for all three stages, set `specify_bug_directory` in `.specify/spec-directories.json` to a project-relative path such as `specs/bugs`. The examples below use the default.
 
 ## Overview
 
