@@ -4,6 +4,9 @@
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/integrations/catalog.json",
   "integrations": {
     "none": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "none",
       "name": "None (shared scaffolding only)",
       "version": "1.0.0",
@@ -13,6 +16,9 @@
       "tags": ["shared", "artifact-free"]
     },
     "alquimia": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "alquimia",
       "name": "Alquimia AI",
       "version": "1.0.0",
@@ -22,6 +28,9 @@
       "tags": ["alquimia"]
     },
     "claude": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "claude",
       "name": "Claude Code",
       "version": "1.0.0",
@@ -31,6 +40,9 @@
       "tags": ["cli", "anthropic"]
     },
     "cline": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "cline",
       "name": "Cline",
       "version": "1.0.0",
@@ -40,6 +52,9 @@
       "tags": ["ide"]
     },
     "copilot": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "copilot",
       "name": "GitHub Copilot",
       "version": "1.0.0",
@@ -49,6 +64,9 @@
       "tags": ["ide", "github"]
     },
     "gemini": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "gemini",
       "name": "Gemini CLI",
       "version": "1.0.0",
@@ -58,6 +76,9 @@
       "tags": ["cli", "google"]
     },
     "cursor-agent": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "cursor-agent",
       "name": "Cursor",
       "version": "1.0.0",
@@ -67,6 +88,9 @@
       "tags": ["ide"]
     },
     "droid": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "droid",
       "name": "Factory Droid",
       "version": "1.0.0",
@@ -76,6 +100,9 @@
       "tags": ["cli", "skills", "factory"]
     },
     "dsh": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "dsh",
       "name": "DeepSeek Harness",
       "version": "1.0.0",
@@ -85,6 +112,9 @@
       "tags": ["cli", "skills"]
     },
     "amp": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "amp",
       "name": "Amp",
       "version": "1.0.0",
@@ -94,6 +124,9 @@
       "tags": ["cli"]
     },
     "codex": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "codex",
       "name": "Codex CLI",
       "version": "1.0.0",
@@ -103,6 +136,9 @@
       "tags": ["cli", "skills"]
     },
     "command-code": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "command-code",
       "name": "Command Code",
       "version": "1.0.0",
@@ -112,6 +148,9 @@
       "tags": ["cli", "skills"]
     },
     "devin": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "devin",
       "name": "Devin for Terminal",
       "version": "1.0.0",
@@ -121,6 +160,9 @@
       "tags": ["cli", "skills"]
     },
     "docker-agent": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "docker-agent",
       "name": "Docker Agent",
       "version": "1.0.0",
@@ -130,6 +172,9 @@
       "tags": ["cli", "skills", "docker"]
     },
     "qwen": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "qwen",
       "name": "Qwen Code",
       "version": "1.0.0",
@@ -139,6 +184,9 @@
       "tags": ["cli", "alibaba"]
     },
     "opencode": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "opencode",
       "name": "opencode",
       "version": "1.0.0",
@@ -148,6 +196,9 @@
       "tags": ["cli"]
     },
     "firebender": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "firebender",
       "name": "Firebender",
       "version": "1.0.0",
@@ -157,6 +208,9 @@
       "tags": ["ide"]
     },
     "forge": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "forge",
       "name": "Forge",
       "version": "1.0.0",
@@ -166,6 +220,9 @@
       "tags": ["cli"]
     },
     "kiro-cli": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "kiro-cli",
       "name": "Kiro CLI",
       "version": "1.0.0",
@@ -175,6 +232,9 @@
       "tags": ["cli"]
     },
     "junie": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "junie",
       "name": "Junie",
       "version": "1.0.0",
@@ -184,6 +244,9 @@
       "tags": ["cli", "jetbrains"]
     },
     "auggie": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "auggie",
       "name": "Auggie CLI",
       "version": "1.0.0",
@@ -193,6 +256,9 @@
       "tags": ["cli"]
     },
     "shai": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "shai",
       "name": "SHAI",
       "version": "1.0.0",
@@ -202,6 +268,9 @@
       "tags": ["cli"]
     },
     "tabnine": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "tabnine",
       "name": "Tabnine CLI",
       "version": "1.0.0",
@@ -211,6 +280,9 @@
       "tags": ["cli"]
     },
     "kilocode": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "kilocode",
       "name": "Kilo Code",
       "version": "1.0.0",
@@ -220,6 +292,9 @@
       "tags": ["ide"]
     },
     "rovodev": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "rovodev",
       "name": "RovoDev ACLI",
       "version": "1.0.0",
@@ -229,6 +304,9 @@
       "tags": ["cli", "atlassian"]
     },
     "bob": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "bob",
       "name": "IBM Bob",
       "version": "2.0.0",
@@ -238,6 +316,9 @@
       "tags": ["ide", "ibm", "skills"]
     },
     "trae": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "trae",
       "name": "Trae",
       "version": "1.0.0",
@@ -247,6 +328,9 @@
       "tags": ["ide"]
     },
     "codebuddy": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "codebuddy",
       "name": "CodeBuddy",
       "version": "1.0.0",
@@ -256,6 +340,9 @@
       "tags": ["cli"]
     },
     "qodercli": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "qodercli",
       "name": "Qoder CLI",
       "version": "1.0.0",
@@ -265,6 +352,9 @@
       "tags": ["cli"]
     },
     "kimi": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "kimi",
       "name": "Kimi Code",
       "version": "1.0.0",
@@ -274,6 +364,9 @@
       "tags": ["cli", "skills"]
     },
     "lingma": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "lingma",
       "name": "Lingma",
       "version": "1.0.0",
@@ -283,6 +376,9 @@
       "tags": ["ide", "skills"]
     },
     "pi": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "pi",
       "name": "Pi Coding Agent",
       "version": "1.0.0",
@@ -292,6 +388,9 @@
       "tags": ["cli"]
     },
     "omp": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "omp",
       "name": "Oh My Pi",
       "version": "1.0.0",
@@ -301,6 +400,9 @@
       "tags": ["cli"]
     },
     "vibe": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "vibe",
       "name": "Mistral Vibe",
       "version": "1.0.0",
@@ -310,6 +412,9 @@
       "tags": ["cli", "mistral"]
     },
     "agy": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "agy",
       "name": "Antigravity",
       "version": "1.0.0",
@@ -319,6 +424,9 @@
       "tags": ["cli", "ide", "skills"]
     },
     "generic": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "generic",
       "name": "Generic (bring your own agent)",
       "version": "1.0.0",
@@ -328,6 +436,9 @@
       "tags": ["generic"]
     },
     "goose": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "goose",
       "name": "Goose",
       "version": "1.0.0",
@@ -337,6 +448,9 @@
       "tags": ["cli"]
     },
     "grok": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "grok",
       "name": "Grok Build",
       "version": "1.0.0",
@@ -346,6 +460,9 @@
       "tags": ["cli", "skills", "xai"]
     },
     "hermes": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "hermes",
       "name": "Hermes Agent",
       "version": "1.0.0",
@@ -355,6 +472,9 @@
       "tags": ["cli", "skills"]
     },
     "zcode": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "zcode",
       "name": "ZCode",
       "version": "1.0.0",
@@ -364,6 +484,9 @@
       "tags": ["cli", "skills", "z-ai"]
     },
     "zed": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "zed",
       "name": "Zed",
       "version": "1.0.0",
@@ -373,6 +496,9 @@
       "tags": ["ide", "skills"]
     },
     "muse": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "muse",
       "name": "Muse Code",
       "version": "1.0.0",
@@ -382,6 +508,9 @@
       "tags": ["cli", "skills"]
     },
     "mcode": {
+      "requires": {
+        "speckit_version": "<2.0.0"
+      },
       "id": "mcode",
       "name": "MiniMax Code",
       "version": "1.0.0",

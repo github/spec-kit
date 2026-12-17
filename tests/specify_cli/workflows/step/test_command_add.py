@@ -1680,11 +1680,13 @@ class TestVersionedStepAdd:
             "version": "2.0",
             "step_yml_url": "https://example.com/current/step.yml",
             "_install_allowed": not discovery,
+            "_catalog_name": "trusted",
             "releases": {
                 "1.0": {
                     "step_yml_url": base + "step.yml",
                     "init_url": base + "__init__.py",
                     "extra_files": {"helper.py": base + "helper.py"},
+                    "requires": {"speckit_version": ">=9,<10"},
                     "sha256": hashes,
                 }
             },
@@ -1753,6 +1755,9 @@ class TestVersionedStepAdd:
             for name in ("step.yml", "__init__.py", "helper.py")
         ]
         assert StepRegistry(project_dir).get("deploy")["version"] == "1.0"
+        info = CliRunner().invoke(app, ["workflow", "step", "info", "deploy"])
+        assert info.exit_code == 0, info.output
+        assert "catalog requires Spec Kit >=9,<10" in " ".join(info.output.split())
         assert (
             project_dir / ".specify/workflows/steps/deploy/helper.py"
         ).read_bytes() == b"# helper\n"

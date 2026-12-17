@@ -14,7 +14,7 @@
       "download_url": "https://raw.githubusercontent.com/github/spec-kit/main/bundles/bugfix/bundle.yml",
       "repository": "https://github.com/github/spec-kit",
       "requires": {
-        "speckit_version": ">=0.15.1"
+        "speckit_version": ">=0.15.1,<2.0.0"
       },
       "provides": {
         "extensions": 1,
@@ -36,7 +36,7 @@
       "download_url": "https://raw.githubusercontent.com/github/spec-kit/main/bundles/assess/bundle.yml",
       "repository": "https://github.com/github/spec-kit",
       "requires": {
-        "speckit_version": ">=0.9.0"
+        "speckit_version": ">=0.9.0,<2.0.0"
       },
       "provides": {
         "extensions": 1,

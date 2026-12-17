@@ -161,6 +161,7 @@ class CatalogBundleLoader:
             resolved.source.id,
             resolved.install_allowed,
             resolved.entry.verified,
+            catalog_requirement=resolved.entry.requires_speckit_version,
         )
 
 

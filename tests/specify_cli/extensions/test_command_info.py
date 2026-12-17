@@ -27,6 +27,39 @@ from tests.specify_cli.extensions._helpers import (
 class TestExtensionInfoRendering:
     """Rendering tests for ``specify extension info``."""
 
+    @pytest.mark.parametrize(("installed_version", "compare"), [("1.0", True), ("0.8", False)])
+    def test_installed_manifest_uses_its_own_release(self, tmp_path, installed_version, compare):
+        from specify_cli.extensions import _commands, command_info
+
+        entry = {
+            "id": "example", "name": "Example", "version": "2.0",
+            "_catalog_name": "community", "requires": {"speckit_version": ">=9,<10"},
+            "releases": {"1.0.0": {
+                "requires": {"speckit_version": ">=1,<2"},
+                "download_url": "https://example.com/ext.zip", "sha256": "a" * 64,
+            }},
+        }
+        manager = MagicMock()
+        manager.list_installed.return_value = [{
+            "id": "example", "name": "Example", "version": installed_version,
+            "_json_source": {"kind": "catalog", "catalog": "community"},
+        }]
+        manifest = manager.get_extension.return_value
+        manifest.version = installed_version
+        manifest.requires_speckit_version = ">=1"
+        with (
+            patch.object(_commands, "_require_specify_project", return_value=tmp_path),
+            patch("specify_cli.extensions.ExtensionManager", return_value=manager),
+            patch.object(_commands, "_resolve_catalog_extension", return_value=(entry, None)),
+            patch.object(command_info, "_print_extension_info"),
+        ):
+            result = CliRunner().invoke(app, ["extension", "info", "example"])
+        assert result.exit_code == 0, result.output
+        output = " ".join(result.output.split())
+        assert "manifest has no upper bound" in output
+        assert ("catalog and manifest differ" in output) is compare
+        assert ">=9,<10" not in output
+
     @pytest.mark.parametrize(
         ("downloads", "stars", "expected"),
         [(0, 0, False), (12, 3, True)],

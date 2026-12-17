@@ -30,6 +30,29 @@ Two other uses of the word "catalog" are intentionally separate:
 
 Neither belongs in the shared remote catalog layer described here.
 
+## Spec Kit version bounds
+
+New releases submitted to any first-party or community catalog must declare
+the same `requires.speckit_version` range in the published manifest and in the
+catalog entry. The range must exclude the next major release and later
+versions. For example, a release submitted while Spec Kit is on 1.x can use
+`>=1.2.0,<2.0.0`. A tighter ceiling is allowed.
+
+Existing catalog entries have been capped for the 1.x migration. Their older
+published manifests may still carry the original range. During 1.x, the
+catalog and manifest can be compared for advisory warnings, and existing
+manifest compatibility checks still apply. The integration descriptor check
+accepts the migrated range when the only difference is the added
+`<2.0.0` clause. Contributors should publish matching bounded manifests with
+their next catalog submission.
+
+For 2.0, apply the catalog range when selecting a release and before
+downloading it. Select releases that admit the installed CLI. Report an
+explicitly requested incompatible release as unavailable for that version.
+Keep the existing manifest checks for catalog and direct installs. Components
+that support 2.x need a new release with a matching range such as
+`>=2.0.0,<3.0.0`.
+
 ## Current source models
 
 The implementations use two source-stack models.

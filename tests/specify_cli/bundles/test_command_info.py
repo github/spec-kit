@@ -113,7 +113,8 @@ def test_info_renders_reference_provenance(project: Path, monkeypatch):
                 "child-bundle", version="1.0.0", download_url="https://example.com/child.zip"
             ),
             "grandchild-bundle": catalog_entry_dict(
-                "grandchild-bundle", version="1.0.0", download_url="https://example.com/grandchild.zip"
+                "grandchild-bundle", version="1.0.0", download_url="https://example.com/grandchild.zip",
+                requires={"speckit_version": ">=9,<10"},
             ),
         },
     )
@@ -132,6 +133,11 @@ def test_info_renders_reference_provenance(project: Path, monkeypatch):
     result = runner.invoke(app, ["bundle", "info", "demo-bundle", "--json", "--offline"])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
+    assert any(
+        warning.get("bundle_id") == "grandchild-bundle"
+        and warning["code"] == "catalog-excludes-installed-version"
+        for warning in payload["compatibility_warnings"]
+    )
     assert payload["references"] == [
         {
             "id": "child-bundle",
@@ -158,6 +164,7 @@ def test_info_renders_reference_provenance(project: Path, monkeypatch):
     transitive = next(c for c in payload["components"] if c["id"] == "grandchild-extension")
     assert transitive["origin"] == ["child-bundle", "grandchild-bundle"]
     text = runner.invoke(app, ["bundle", "info", "demo-bundle", "--offline"])
+    assert "Bundle 'grandchild-bundle'" in text.output
     assert "References:" in text.output
     assert "    - child-bundle v1.0.0 (local; verified)" in text.output
     assert "    - grandchild-bundle v1.0.0 (local; verified; via child-bundle)" in text.output
@@ -400,6 +407,31 @@ def test_info_expands_full_component_set(project: Path, monkeypatch):
     assert overlap in text.output
     assert "preset-a v2.0.0" in text.output
     assert "Trust" in text.output
+
+
+def test_info_json_includes_structured_catalog_compatibility_warnings(project: Path, monkeypatch):
+    manifest = valid_manifest_dict()
+    manifest["requires"]["speckit_version"] = ">=1.0"
+    bundle_file = project / "bundle.yml"
+    bundle_file.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    catalog = project / "local-catalog.json"
+    entry = catalog_entry_dict("demo-bundle", download_url="https://example.com/demo-bundle.zip")
+    entry["requires"] = {"speckit_version": ">=1.3,<2"}
+    write_catalog_file(catalog, {"demo-bundle": entry})
+    added = runner.invoke(app, ["bundle", "catalog", "add", str(catalog), "--id", "local"])
+    assert added.exit_code == 0, added.output
+    _mock_manifest_download(monkeypatch, bundle_file)
+    monkeypatch.setattr("specify_cli.bundles.command_info._speckit_version", lambda: "1.2.0")
+
+    result = runner.invoke(app, ["bundle", "info", "demo-bundle", "--json", "--offline"])
+    assert result.exit_code == 0, result.output
+    messages = json.loads(result.stdout)["compatibility_warnings"]
+    assert {warning["code"] for warning in messages} == {
+        "catalog-excludes-installed-version",
+        "manifest-has-no-upper-bound",
+        "catalog-manifest-range-mismatch",
+    }
+    assert not result.stderr
 
 
 def test_info_versions_lists_history_without_downloading_manifest(project: Path):

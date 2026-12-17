@@ -282,6 +282,26 @@ def _locate(project_root: Path, step_id: str) -> PackageLocation:
     return _pi().PackageLocation(steps_base_dir, step_dir)
 
 
+def installed_step_compatibility(project_root: Path, step_id: str) -> tuple[str | None, str | None]:
+    """Read the installed version and requirement without loading the package code."""
+    from ..._catalog_compatibility import catalog_requirement
+    from ...file_helper import FileHelper, FileHelperError
+
+    try:
+        package = _locate(project_root, step_id).destination
+        _pi().check_package_shape(package, _step_spec(), ("step.yml",))
+        with FileHelper(project_root) as files:
+            manifest = yaml.safe_load(files.read_text(package / "step.yml"))
+    except (StepInstallError, FileHelperError, OSError, UnicodeError, yaml.YAMLError, RecursionError):
+        return None, None  # Registry information is still available without a readable manifest.
+    if not isinstance(manifest, dict):
+        return None, None
+    step = manifest.get("step")
+    version = step.get("version") if isinstance(step, dict) else None
+    requirement = catalog_requirement(manifest)
+    return (version if isinstance(version, str) else None, requirement if isinstance(requirement, str) else "")
+
+
 def _open_registry(project_root: Path):
     from .catalog import StepRegistry
 
@@ -369,7 +389,10 @@ def _build_entry(
         "source": source,
     }
     if source == "catalog":
+        from ..._catalog_compatibility import catalog_release_metadata
+
         entry["catalog_name"] = catalog_name
+        entry.update(catalog_release_metadata(catalog_metadata))
     return entry
 
 

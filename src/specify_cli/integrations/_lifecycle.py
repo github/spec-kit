@@ -18,6 +18,7 @@ from typing import Any
 import typer
 from rich.markup import escape
 
+from .._catalog_compatibility_cli import render_compatibility_warnings
 from .._console import console
 from ..integration_state import (
     default_integration_key,
@@ -646,7 +647,9 @@ def external_lifecycle(operation: str):
                     if download:
                         package, record = stack.enter_context(
                             installer.catalog_package(
-                                root, key, trusted=values.get("trust_integration", False)
+                                root, key,
+                                trusted=values.get("trust_integration", False),
+                                on_compatibility=render_compatibility_warnings,
                             )
                         )
                         candidate = (package, record)

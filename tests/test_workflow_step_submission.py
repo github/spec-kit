@@ -591,6 +591,9 @@ def test_workflow_invokes_the_tested_verifier_with_fixed_arguments():
         "--submission /tmp/gh-aw/step-submission.json",
         "python3 .github/scripts/validate_community_workflow_step.py generated "
         "--submission /tmp/gh-aw/step-submission.json",
+        "python3 .github/scripts/check_catalog_submission.py "
+        'workflows/step-catalog.community.json steps "$(jq -er \'.step_id\' '
+        '/tmp/gh-aw/step-submission.json)" /tmp/gh-aw/step-file.bin',
     ]
 
 

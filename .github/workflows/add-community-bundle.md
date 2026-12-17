@@ -39,6 +39,14 @@ permissions:
 checkout:
   fetch-depth: 0
 
+steps:
+  - name: Set up Python for catalog compatibility
+    uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+    with:
+      python-version: "3.13"
+  - name: Install catalog compatibility checker dependencies
+    run: python3 -m pip install 'PyYAML==6.0.3' 'packaging==26.3'
+
 safe-outputs:
   noop:
     report-as-issue: false
@@ -390,6 +398,18 @@ Validate the complete file:
 ```bash
 python3 -c "import json; json.load(open('bundles/catalog.community.json')); print('Valid JSON')"
 ```
+
+Write the validated bundle ID and a trailing newline to
+`/tmp/gh-aw/catalog-entry-id.txt`. Compare the proposed compatibility range
+with the bundle's published manifest in the downloaded archive.
+
+```bash
+python3 .github/scripts/check_catalog_submission.py bundles/catalog.community.json bundles "$(cat /tmp/gh-aw/catalog-entry-id.txt)" /tmp/gh-aw/community-archive.zip
+```
+
+Continue only on exit 0. Exit 1 is a submission failure. Exit 2 is blocked by
+the environment. Follow the matching validation outcome above, including
+removing `validation-passed`, and stop before creating a pull request.
 
 ## Step 5 - Catalog-Generated Community Documentation
 

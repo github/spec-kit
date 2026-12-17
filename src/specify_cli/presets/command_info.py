@@ -6,10 +6,11 @@ import typer
 from rich.markup import escape as _escape_markup
 
 from .._console import console
+from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings, saved_release_warnings
 from ._catalog import PresetCatalogValidationError
 from ._catalog_versions import available_versions
 from .._installed_info_json import preset_info_item
-from .._installed_list_json import InstalledListJSONCommand, emit_json, emit_json_error
+from .._installed_list_json import InstalledListJSONCommand, _normalized_source, emit_json, emit_json_error
 from .._project import resolve_specify_project_root
 from ._commands import preset_app
 
@@ -94,6 +95,10 @@ def preset_info(
         console.print("\n  [green]Status: installed[/green]")
         # Get priority from registry
         pack_metadata = manager.registry.get(preset_id)
+        if isinstance(pack_metadata, dict) and _normalized_source(pack_metadata.get("source"))["kind"] == "catalog":
+            render_compatibility_warnings(saved_release_warnings(
+                pack_metadata["source"], local_pack.version, local_pack.requires_speckit_version,
+            ))
         priority = normalize_priority(
             pack_metadata.get("priority") if isinstance(pack_metadata, dict) else None
         )
@@ -118,6 +123,7 @@ def preset_info(
         raise typer.Exit(1)
 
     name = _escape_markup(str(pack_info.get("name", preset_id)))
+    render_compatibility_warnings(catalog_warnings(pack_info))
     console.print(f"\n[bold cyan]Preset: {name}[/bold cyan]\n")
     console.print(f"  ID:          {_escape_markup(str(pack_info['id']))}")
     console.print(

@@ -9,6 +9,8 @@ import typer
 from packaging.version import InvalidVersion, Version
 from rich.markup import escape as _escape_markup
 
+from .._catalog_compatibility import catalog_release_metadata
+from .._catalog_compatibility_cli import catalog_warnings, render_compatibility_warnings
 from .._console import console
 from .._download_security import (
     archive_format_from_name,
@@ -365,8 +367,12 @@ def preset_add(
                             matches = False
                         if packaged_manifest.id == preset_id and matches:
                             manifest = manager.install_from_directory(
-                                packaged, speckit_version, priority
+                                packaged, speckit_version, priority,
+                                catalog_name=pack_info.get("_catalog_name"), **catalog_release_metadata(pack_info),
                             )
+                            render_compatibility_warnings(catalog_warnings(
+                                pack_info, manifest.requires_speckit_version, cli_version=speckit_version,
+                            ))
                             console.print(
                                 f"[green]✓[/green] Preset '{_escape_markup(str(manifest.name))}' v{_escape_markup(str(manifest.version))} installed (priority {priority})"
                             )
@@ -410,12 +416,16 @@ def preset_add(
                         speckit_version,
                         priority,
                         catalog_name=pack_info.get("_catalog_name"),
+                        **catalog_release_metadata(pack_info),
                         **(
                             {"expected_id": preset_id, "expected_version": pack_info["version"]}
                             if version is not None
                             else {}
                         ),
                     )
+                    render_compatibility_warnings(catalog_warnings(
+                        pack_info, manifest.requires_speckit_version, cli_version=speckit_version,
+                    ))
                     console.print(
                         f"[green]✓[/green] Preset '{_escape_markup(str(manifest.name))}' v{_escape_markup(str(manifest.version))} installed (priority {priority})"
                     )

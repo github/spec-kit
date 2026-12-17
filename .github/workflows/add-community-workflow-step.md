@@ -435,6 +435,16 @@ Before emitting a PR safe output, verify the generated catalog:
 python3 .github/scripts/validate_community_workflow_step.py generated --submission /tmp/gh-aw/step-submission.json
 ```
 
+Compare the proposed range with the published manifest retained by the fetch
+validator.
+
+```bash
+python3 .github/scripts/check_catalog_submission.py workflows/step-catalog.community.json steps "$(jq -er '.step_id' /tmp/gh-aw/step-submission.json)" /tmp/gh-aw/step-file.bin
+```
+
+Continue only on exit 0. Treat exit 1 as a submission failure and exit 2 as an
+environment blocker. Remove `validation-passed` and stop for either outcome.
+
 Exit zero means the complete catalog matches the snapshot, including prior
 release migration and unchanged historical records. Exit 3 is an agent-generated
 catalog error: repair the catalog and rerun this check using the original

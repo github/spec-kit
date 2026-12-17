@@ -6,6 +6,26 @@ from __future__ import annotations
 
 
 
+def test_installed_catalog_workflow_reports_unbounded_manifest(project_dir, monkeypatch):
+    from typer.testing import CliRunner
+    from specify_cli import app
+    from specify_cli.workflows.catalog import WorkflowRegistry
+
+    directory = project_dir / ".specify/workflows/demo"
+    directory.mkdir(parents=True)
+    (directory / "workflow.yml").write_text(
+        'schema_version: "1.0"\nworkflow: {id: demo, name: Demo, version: "1.0.0"}\n'
+        'requires: {speckit_version: ">=1"}\nsteps: [{id: gate1, type: gate, message: "Continue?"}]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(project_dir)
+    for source in ("local", "catalog"):
+        monkeypatch.setattr(WorkflowRegistry, "get", lambda registry, key, origin=source: {"source": origin})
+        result = CliRunner().invoke(app, ["workflow", "info", "demo"])
+        assert result.exit_code == 0, result.output
+        assert ("manifest has no upper bound" in " ".join(result.output.split())) is (source == "catalog")
+
+
 class TestWorkflowInfoStepGraph:
     """`workflow info` must render each step as `→ <id> [<type>]` with LITERAL
     brackets. Rich parses an unescaped `[<type>]` as a style tag and silently

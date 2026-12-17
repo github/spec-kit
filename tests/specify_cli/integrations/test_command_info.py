@@ -13,6 +13,27 @@ from tests.specify_cli.integrations._catalog_helpers import (
 )
 
 class TestIntegrationInfo(IntegrationCatalogCliTestBase):
+    @pytest.mark.parametrize(("installed_version", "compare"), [("1.0", True), ("0.8", False)])
+    def test_installed_descriptor_uses_its_own_release(self, tmp_path, monkeypatch, installed_version, compare):
+        project = self._make_project(tmp_path)
+        self._patch_catalog(monkeypatch, integrations=[{
+            **self.FAKE_INTEGRATIONS[0],
+            "requires": {"speckit_version": ">=9,<10"},
+            "releases": {"1.0.0": {"requires": {"speckit_version": ">=1,<2"}}},
+        }])
+        monkeypatch.setattr("specify_cli.integrations.installer.read_records", lambda root: {
+            "acme-coder": {
+                "version": installed_version, "catalog": "community",
+                "requires": {"speckit_version": ">=1"},
+            },
+        })
+        result = self._invoke(["integration", "info", "acme-coder"], project)
+        assert result.exit_code == 0, result.output
+        output = _normalize_cli_output(result.output)
+        assert "manifest has no upper bound" in output
+        assert ("catalog and manifest differ" in output) is compare
+        assert ">=9,<10" not in output
+
     def test_info_found(self, tmp_path, monkeypatch):
         project = self._make_project(tmp_path)
         self._patch_catalog(monkeypatch)
