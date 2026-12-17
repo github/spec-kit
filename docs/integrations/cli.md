@@ -420,6 +420,7 @@ semantics, examples, and migration caveats live in the relevant agent guide:
 
 | Integration | Guide |
 | --- | --- |
+| Code Puppy | [Skills and commands layouts](code-puppy.md#commands-layout) |
 | Generic | [Output directory and skills mode](generic.md#output-options-and-invocation) |
 | GitHub Copilot | [Skills and commands layouts](copilot.md#commands-layout) |
 | IBM Bob | [Legacy commands and migration](bob.md#legacy-commands-and-migration) |

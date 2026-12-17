@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-09-24T23:51:45Z",
+  "updated_at": "2026-12-11T12:56:49Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/integrations/catalog.json",
   "integrations": {
     "none": {
@@ -386,6 +386,15 @@
       "name": "MiniMax Code",
       "version": "1.0.0",
       "description": "MiniMax Code CLI skills-based integration",
+      "author": "spec-kit-core",
+      "repository": "https://github.com/github/spec-kit",
+      "tags": ["cli", "skills"]
+    },
+    "code-puppy": {
+      "id": "code-puppy",
+      "name": "Code Puppy",
+      "version": "1.0.0",
+      "description": "Code Puppy CLI skills-based integration",
       "author": "spec-kit-core",
       "repository": "https://github.com/github/spec-kit",
       "tags": ["cli", "skills"]

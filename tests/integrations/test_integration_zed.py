@@ -156,6 +156,8 @@ class TestSlashSkillsSets:
             ("agy", False, "/speckit.plan"),
             ("claude", True, "/speckit-plan"),
             ("claude", False, "/speckit.plan"),
+            ("code-puppy", True, "/speckit-plan"),
+            ("code-puppy", False, "/speckit.plan"),
             ("copilot", True, "/speckit-plan"),
             ("copilot", False, "/speckit.plan"),
             ("cursor-agent", True, "/speckit-plan"),

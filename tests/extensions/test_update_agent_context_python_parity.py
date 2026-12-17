@@ -751,7 +751,7 @@ def test_python_empty_config_matching_bash(tmp_path: Path) -> None:
 )
 @pytest.mark.parametrize(
     ("integration", "context_file"),
-    [("claude", "CLAUDE.md"), ("mcode", "AGENTS.md")],
+    [("claude", "CLAUDE.md"), ("code-puppy", "AGENTS.md"), ("mcode", "AGENTS.md")],
 )
 def test_python_self_seed_from_init_options_matching_shell(
     tmp_path: Path, run_shell, integration: str, context_file: str
