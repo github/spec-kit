@@ -1,5 +1,6 @@
 """Tests for preset skill artifacts in specify_cli.presets._manager_skills."""
 
+import json
 import os
 import shutil
 import warnings
@@ -1660,6 +1661,21 @@ class TestPresetSkills(PresetArtifactTestHelpers):
             ["speckit-specify"], "some-pack", "claude"
         ) == {"claude": ["speckit-specify"]}
 
+    def test_native_skill_fallback_requires_the_project_detection_marker(
+        self, project_dir, temp_dir, monkeypatch
+    ):
+        self._write_init_options(project_dir, ai="hermes", ai_skills=False)
+        home = temp_dir / "home"
+        monkeypatch.setattr(Path, "home", lambda: home)
+        skills_dir = home / ".hermes" / "skills"
+        skills_dir.mkdir(parents=True)
+        manager = PresetManager(project_dir)
+
+        assert manager._get_skills_dir() is None
+
+        (project_dir / ".hermes" / "skills").mkdir(parents=True)
+        assert manager._get_skills_dir() == skills_dir
+
     def test_infer_legacy_skill_provenance_excludes_home_outputs(
         self, project_dir, temp_dir, monkeypatch
     ):
@@ -3302,6 +3318,145 @@ class TestWrapStrategy:
         assert preset_fm["scripts"] == {"sh": "preset-run.sh"}
 
 
+@pytest.mark.parametrize("strategy", ["append", "prepend", "wrap"])
+@pytest.mark.parametrize(
+    ("agent", "mode", "artifact", "disable_base"),
+    [
+        ("claude", True, ".claude/skills/speckit-res-run/SKILL.md", False),
+        ("codex", False, ".agents/skills/speckit-res-run/SKILL.md", False),
+        ("codex", False, ".agents/skills/speckit-res-run/SKILL.md", True),
+        ("copilot", True, ".github/skills/speckit-res-run/SKILL.md", False),
+        ("copilot", False, ".github/agents/speckit.res.run.agent.md", False),
+    ],
+)
+def test_preset_composes_extension_copy_mode_command(
+    project_dir, temp_dir, agent, mode, artifact, disable_base, strategy, monkeypatch,
+):
+    from specify_cli.extensions import ExtensionManager
+
+    (project_dir / ".specify/init-options.json").write_text(
+        json.dumps({"ai": agent, "ai_skills": mode, "script": "sh"})
+    )
+    output = project_dir / artifact
+    agent_dir = output.parent.parent if output.name == "SKILL.md" else output.parent
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    ext = temp_dir / "resource-ext"
+    for folder in ("commands", "references", "scripts"):
+        (ext / folder).mkdir(parents=True)
+    (ext / "references/r.md").write_text("resource")
+    (ext / "scripts/run.sh").write_text("#!/bin/sh\n")
+    (ext / "commands/run.md").write_text(
+        "---\ndescription: Resource\nscripts:\n  sh: scripts/run.sh --json\n---\n\n"
+        "Read references/r.md and run {SCRIPT}.\n"
+    )
+    (ext / "extension.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0",
+        "extension": {"id": "res", "name": "Res", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"commands": [{
+            "name": "speckit.res.run", "aliases": ["speckit.res.alias", "speckit.res/group.alias"], "file": "commands/run.md",
+            "resources": ["references/r.md", "scripts/run.sh"],
+        }]},
+    }))
+    ExtensionManager(project_dir).install_from_directory(ext, "0.1.0")
+    assert output.is_file()
+    legacy = output.parent.parent / "speckit.res.run" / "SKILL.md"
+    if output.name == "SKILL.md" and strategy != "append":
+        legacy.parent.mkdir()
+        legacy.write_text("---\ndescription: Legacy skill\n---\n\nLegacy content.\n")
+
+    preset = temp_dir / "overlay"
+    (preset / "commands").mkdir(parents=True)
+    fragment = "{CORE_TEMPLATE}\n\n" if strategy == "wrap" else ""
+    (preset / "commands/run.md").write_text(
+        f"---\ndescription: Overlay\n---\n\n{fragment}Overlay text. See scripts/project.sh.\n"
+    )
+    (preset / "preset.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0",
+        "preset": {"id": "overlay", "name": "Overlay", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"templates": [{
+            "type": "command", "name": "speckit.res.run",
+            "file": "commands/run.md", "aliases": ["speckit.res.alias", "speckit.res/group.alias"], "strategy": strategy,
+        }]},
+    }))
+    missing = output.name == "SKILL.md" and strategy == "append"
+    if missing:
+        import shutil
+        shutil.rmtree(output.parent)
+    if agent == "codex":
+        from specify_cli.integrations import get_integration
+        integration = get_integration(agent)
+        transform = integration.process_registered_command
+        from specify_cli.agents import CommandRegistrar
+        config = CommandRegistrar.AGENT_CONFIGS[agent]
+        monkeypatch.setitem(config, "inject_name", True)
+        monkeypatch.setitem(config, "strip_frontmatter_keys", ["description"])
+
+        def mark(frontmatter, body, **kwargs):
+            assert "description" not in frontmatter
+            assert frontmatter.get("name")
+            fm, result = transform(frontmatter, body, **kwargs)
+            return fm, result.replace("Overlay text.", "Overlay text. Transformed.")
+        monkeypatch.setattr(integration, "process_registered_command", mark)
+    manager = PresetManager(project_dir)
+    manager.install_from_directory(preset, "0.1.0")
+
+    content = output.read_text()
+    assert "Overlay text." in content
+    assert "See .specify/scripts/project.sh." in content
+    assert (content.index("Overlay text.") < content.index("Read ")) == (strategy == "prepend")
+    if agent == "codex":
+        assert "Transformed." in content
+    if missing:
+        assert "Read .specify/extensions/res/references/r.md" in content
+        assert not (output.parent / "references/r.md").exists()
+    elif output.name == "SKILL.md":
+        assert "Read references/r.md and run scripts/run.sh --json." in content
+        assert (output.parent / "references/r.md").read_text() == "resource"
+        assert (output.parent / "scripts/run.sh").read_text() == "#!/bin/sh\n"
+        legacy_content = legacy.read_text()
+        assert "Overlay text." in legacy_content
+        assert "Read .specify/extensions/res/references/r.md" in legacy_content
+        assert "run .specify/extensions/res/scripts/run.sh --json." in legacy_content
+        assert not (legacy.parent / "references/r.md").exists()
+    else:
+        assert "Read .specify/extensions/res/references/r.md" in content
+        assert "run .specify/extensions/res/scripts/run.sh --json." in content
+
+    if agent == "codex":
+        alias = output.parent.parent / "speckit-res-alias"
+        alias_content = (alias / "SKILL.md").read_text()
+        assert "Overlay text." in alias_content
+        assert (alias / "references/r.md").is_file()
+        assert "Read references/r.md and run scripts/run.sh --json." in alias_content
+
+    if disable_base:
+        ExtensionManager(project_dir).registry.update("res", {"enabled": False})
+        manager.remove("overlay")
+        assert not (output.parent.parent / "speckit-res/group-alias/SKILL.md").exists()
+        return
+
+    if agent == "codex" and strategy == "prepend":
+        import shutil
+        upper = temp_dir / "upper"
+        shutil.copytree(preset, upper)
+        data = yaml.safe_load((upper / "preset.yml").read_text())
+        data["preset"]["id"] = "upper"
+        (upper / "preset.yml").write_text(yaml.safe_dump(data))
+        (upper / "commands/run.md").write_text("---\ndescription: Upper\n---\nUpper fragment.")
+        manager.install_from_directory(upper, "0.1.0", priority=1)
+        assert "Overlay text." in (alias / "SKILL.md").read_text()
+    manager.remove("overlay")
+    assert "Overlay text." not in output.read_text()
+    if agent == "codex":
+        assert "Overlay text." not in (alias / "SKILL.md").read_text()
+        nested = output.parent.parent / "speckit-res/group-alias/SKILL.md"
+        assert "Overlay text." not in nested.read_text()
+        if strategy == "prepend":
+            assert "Upper fragment." in nested.read_text()
+
+
 def test_preset_remove_restores_extension_copy_mode_resources(project_dir, temp_dir):
     from specify_cli.extensions import ExtensionManager
 
@@ -3382,3 +3537,41 @@ def test_preset_remove_warns_when_extension_resource_missing(project_dir, temp_d
     assert "Fix or remove that file" not in message
     assert skill_file.read_text() == preset_content
     assert manager.registry.get("override") is None
+
+
+def test_null_aliases_recompose_native_skill_after_lower_preset_removal(project_dir, temp_dir):
+    from specify_cli.extensions import ExtensionManager
+
+    (project_dir / ".specify/init-options.json").write_text('{"ai":"codex","ai_skills":false}')
+    skills = project_dir / ".agents/skills"
+    skills.mkdir(parents=True)
+    ext = temp_dir / "base"
+    (ext / "commands").mkdir(parents=True)
+    (ext / "commands/run.md").write_text("---\ndescription: Base\n---\nBase command")
+    (ext / "resource.txt").write_text("resource")
+    (ext / "extension.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0", "extension": {"id": "res", "name": "Base", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"}, "provides": {"commands": [{
+            "name": "speckit.res.run", "file": "commands/run.md", "resources": ["resource.txt"],
+        }]},
+    }))
+    ExtensionManager(project_dir).install_from_directory(ext, "0.1.0")
+    manager = PresetManager(project_dir)
+    for pack, priority in [("lower", 20), ("upper", 1)]:
+        preset = temp_dir / pack
+        (preset / "commands").mkdir(parents=True)
+        (preset / "commands/run.md").write_text(f"---\ndescription: Overlay\n---\n{pack} fragment")
+        (preset / "preset.yml").write_text(yaml.safe_dump({
+            "schema_version": "1.0", "preset": {"id": pack, "name": pack, "description": "test", "version": "1.0.0"},
+            "requires": {"speckit_version": ">=0.1.0"}, "provides": {"templates": [{
+                "type": "command", "name": "speckit.res.run", "file": "commands/run.md",
+                "strategy": "prepend", "aliases": None,
+            }]},
+        }))
+        manager.install_from_directory(preset, "0.1.0", priority=priority)
+    skill = skills / "speckit-res-run/SKILL.md"
+    assert "lower fragment" in skill.read_text()
+    manager.remove("lower")
+    content = skill.read_text()
+    assert "upper fragment" in content and "Base command" in content
+    assert "lower fragment" not in content
