@@ -19,6 +19,7 @@ from typing import Any
 _INDEXED_SEGMENT = re.compile(r"^([\w-]+)\[(-?\d+(?:\]\[-?\d+)*)\]$")
 
 _PLAIN_SEGMENT = re.compile(r"^[\w-]+$")
+_INPUT_READS = object()
 
 
 def _resolve_dot_path(obj: Any, path: str) -> Any:
@@ -28,6 +29,13 @@ def _resolve_dot_path(obj: Any, path: str) -> Any:
     indices. An invalid single index retains the legacy ``None`` result.
     """
     parts = path.split(".")
+    if parts[0] == "inputs" and isinstance(obj, dict):
+        reads = obj.get(_INPUT_READS)
+        if reads is not None:
+            if len(parts) == 1:
+                reads.update(obj.get("inputs", {}))
+            else:
+                reads.add(parts[1].split("[", 1)[0])
     current = obj
     for part in parts:
         idx_match = _INDEXED_SEGMENT.match(part)
@@ -55,9 +63,13 @@ def _resolve_dot_path(obj: Any, path: str) -> Any:
     return current
 
 
-def _build_namespace(context: Any) -> dict[str, Any]:
+def _build_namespace(
+    context: Any, *, input_reads: set[str] | None = None
+) -> dict[Any, Any]:
     """Build the variable namespace from a StepContext."""
-    ns: dict[str, Any] = {}
+    ns: dict[Any, Any] = {}
+    if input_reads is not None:
+        ns[_INPUT_READS] = input_reads
     if hasattr(context, "inputs"):
         ns["inputs"] = context.inputs or {}
     if hasattr(context, "steps"):

@@ -4222,7 +4222,7 @@ steps:
         assert result.status.value == status
         assert result.output.get("aborted", False) is aborted
         assert context.inputs["spec_verdict"] == (
-            "" if on_reject == "retry" else "reject"
+            "" if on_reject in ("retry", "skip") else "reject"
         )
 
     def test_validate_missing_message(self):
@@ -6851,11 +6851,7 @@ steps:
         assert not any("undeclared input" in e for e in errors)
 
     def test_retry_verdict_enum_must_allow_reset_sentinel(self):
-        # on_reject: retry resets the bound input to "" before pausing, and
-        # every resume re-resolves persisted inputs through _coerce_input. An
-        # enum that omits "" makes that reset value instantly illegal, so the
-        # next resume supplying any input dies with "value '' not in allowed
-        # values" and no verdict can reach the gate again.
+        # Keep authoring validation for new workflows that can consume a bound rejection.
         errors = self._errors("""
 workflow:
   id: wf
@@ -6899,10 +6895,9 @@ steps:
 """)
         assert not any("on_reject='retry'" in e for e in errors), errors
 
-    def test_verdict_enum_without_sentinel_passes_when_not_retry(self):
-        # abort/skip never reset the input, so the enum need not admit "".
-        for on_reject in ("abort", "skip"):
-            errors = self._errors(f"""
+    def test_verdict_enum_without_sentinel_passes_when_abort(self):
+        # abort never resets the input, so the enum need not admit "".
+        errors = self._errors("""
 workflow:
   id: wf
   name: wf
@@ -6916,13 +6911,54 @@ steps:
     type: gate
     message: "Review?"
     options: [approve, reject]
-    on_reject: {on_reject}
+    on_reject: abort
     verdict_input: spec_verdict
 """)
-            assert not any("on_reject='retry'" in e for e in errors), (
-                on_reject,
-                errors,
-            )
+        assert not any("resets verdict input" in e for e in errors), errors
+
+    def test_skip_verdict_enum_without_sentinel_is_rejected(self):
+        # Keep authoring validation for bound rejections on skip as well as retry.
+        errors = self._errors("""
+workflow:
+  id: wf
+  name: wf
+  version: "1.0.0"
+inputs:
+  spec_verdict:
+    type: string
+    enum: [approve, reject]
+steps:
+  - id: review
+    type: gate
+    message: "Review?"
+    options: [approve, reject]
+    on_reject: skip
+    verdict_input: spec_verdict
+""")
+        assert any(
+            "on_reject='skip' resets verdict input 'spec_verdict'" in e
+            for e in errors
+        ), errors
+
+    def test_skip_verdict_enum_without_sentinel_passes_without_rejection(self):
+        errors = self._errors("""
+workflow:
+  id: wf
+  name: wf
+  version: "1.0.0"
+inputs:
+  spec_verdict:
+    type: string
+    enum: [approve, defer]
+steps:
+  - id: review
+    type: gate
+    message: "Review?"
+    options: [approve, defer]
+    on_reject: skip
+    verdict_input: spec_verdict
+""")
+        assert not errors, errors
 
     def test_retry_verdict_without_enum_passes(self):
         # No enum means _coerce_input accepts "" — the documented shape.
@@ -6945,15 +6981,8 @@ steps:
 """)
         assert not any("on_reject='retry'" in e for e in errors), errors
 
-    def test_retry_verdict_enum_wedge_is_reachable_end_to_end(self, tmp_path):
-        """The validation error above guards a real, unrecoverable run state.
-
-        Without the guard this workflow installs and runs fine, then wedges:
-        the retry reset writes "" into the persisted inputs, and the next
-        resume that supplies *any* input re-resolves them and dies on the
-        enum. Only a resume with no inputs at all still works, so the bound
-        verdict can never be delivered.
-        """
+    def test_retry_can_resume_with_cleared_verdict_missing_from_enum(self, tmp_path):
+        """Retain a saved internal reset without admitting new empty inputs."""
         import pytest
         import yaml as _yaml
 
@@ -6987,11 +7016,14 @@ steps:
         definition = engine.load_workflow("wf")
         state = engine.execute(definition, inputs={"spec_verdict": "reject"})
         assert state.status.value == "paused"
-        # The retry reset persisted a value the input's own enum forbids.
+        # The retry reset is valid internally even with the older enum.
         assert state.inputs["spec_verdict"] == ""
-
+        state = engine.resume(state.run_id, inputs={"note": "b"})
+        assert state.status.value == "paused"
+        assert state.inputs == {"spec_verdict": "", "note": "b"}
         with pytest.raises(ValueError, match="not in allowed values"):
-            engine.resume(state.run_id, inputs={"note": "b"})
+            engine.resume(state.run_id, inputs={"spec_verdict": ""})
+        assert engine.resume(state.run_id, inputs={"spec_verdict": "approve"}).status.value == "completed"
 
     def test_verdict_input_in_switch_case(self):
         # Recursion coverage: bad reference inside a switch case must surface.
@@ -8206,6 +8238,68 @@ steps:
         assert state.status == RunStatus.COMPLETED
         assert state.step_results["attempt"]["output"]["stdout"] == "done"
         assert counter_file.read_text(encoding="utf-8").strip() == "2"
+
+    def test_do_while_gate_skip_reasks_gate_after_rework(self, project_dir):
+        """Regression: a skipped reject must be consumed so the loop re-asks.
+
+        ``on_reject: skip`` completed the gate but left the bound
+        ``verdict_input`` holding the old reject verdict. A do-while rework
+        loop therefore re-read that verdict on every iteration and never
+        paused again, running straight to ``max_iterations``. The verdict
+        must be consumed like ``on_reject: retry`` does so the next pass
+        pauses for a fresh decision.
+
+        See https://github.com/github/spec-kit/issues/5763
+        """
+        from specify_cli.workflows.engine import WorkflowEngine, WorkflowDefinition
+        from specify_cli.workflows.base import RunStatus
+
+        yaml_str = """
+schema_version: "1.0"
+workflow:
+  id: "gate-rework-loop"
+  name: "Gate Rework Loop"
+  version: "1.0.0"
+inputs:
+  verdict:
+    type: string
+    default: ""
+steps:
+  - id: review-loop
+    type: do-while
+    condition: "{{ steps.approve.output.choice != 'approve' }}"
+    max_iterations: 3
+    steps:
+      - id: rework
+        type: shell
+        run: "echo reworked"
+      - id: approve
+        type: gate
+        message: "Approve the rework?"
+        options: [approve, reject]
+        on_reject: skip
+        verdict_input: verdict
+"""
+        definition = WorkflowDefinition.from_string(yaml_str)
+        engine = WorkflowEngine(project_dir)
+        state = engine.execute(definition)
+        assert state.status == RunStatus.PAUSED
+
+        # Rejecting with ``skip`` completes the gate, loops back through the
+        # rework body, then the gate must pause for a fresh verdict.
+        state = engine.resume(state.run_id, inputs={"verdict": "reject"})
+        assert state.status == RunStatus.PAUSED
+        assert state.inputs["verdict"] == ""
+        # The second iteration reached the gate and paused with no auto-choice
+        # instead of re-reading the consumed reject verdict.
+        assert state.step_results["review-loop:approve:1"]["output"]["choice"] is None
+        # The second iteration's rework step ran before the gate paused.
+        assert "review-loop:rework:1" in state.step_results
+
+        # The fresh verdict is accepted and ends the loop.
+        state = engine.resume(state.run_id, inputs={"verdict": "approve"})
+        assert state.status == RunStatus.COMPLETED
+        assert state.step_results["approve"]["output"]["choice"] == "approve"
 
     def test_while_loop_runs_to_max_when_condition_stays_true(self, project_dir):
         """While loop must still run to max_iterations when the condition

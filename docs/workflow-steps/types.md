@@ -521,15 +521,19 @@ Supply a verdict when resuming:
 specify workflow resume <run_id> --input spec_verdict=approve
 ```
 
-For `on_reject: retry`, a bound reject verdict is consumed before the gate
-pauses: the named stored input is reset to `""`. A later resume therefore
-prompts or pauses again until another verdict is supplied. Approve, abort, and
-skip outcomes leave the input unchanged.
+For `on_reject: retry` and `on_reject: skip`, a bound reject verdict is
+consumed: the named stored input is reset to `""`. With `retry` the gate then
+pauses; with `skip` the gate completes and later steps (for example a
+`do-while` rework body) run, and the next pass through the gate pauses for a
+fresh verdict. A later resume therefore prompts or pauses again until another
+verdict is supplied. Approve and abort outcomes leave the input unchanged.
 
-Because of that reset, a verdict input used with `on_reject: retry` must accept
-`""`. If it declares an `enum`, include the empty string — otherwise the reset
-value violates the input's own `enum` and the run can no longer be resumed with
-any input. `specify workflow add` reports this as a validation error.
+If a bound input's enum allows a configured `reject` or `abort` option, include
+the empty string in new definitions that use `on_reject: retry` or
+`on_reject: skip`. Rejection offered only in the interactive prompt does not
+change the bound input and does not require the empty value in its enum.
+An older paused run keeps its original enum: resume can retain an internally
+cleared verdict, but explicitly supplied values still have to pass that enum.
 
 ```yaml
 inputs:

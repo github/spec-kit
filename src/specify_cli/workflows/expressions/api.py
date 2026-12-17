@@ -13,7 +13,9 @@ from .engine import _evaluate_template
 from .namespace import _build_namespace
 
 
-def evaluate_expression(template: str, context: Any) -> Any:
+def evaluate_expression(
+    template: str, context: Any, *, input_reads: set[str] | None = None
+) -> Any:
     """Evaluate a template string with ``{{ ... }}`` expressions.
 
     If the entire string is a single expression, returns the raw value
@@ -27,6 +29,8 @@ def evaluate_expression(template: str, context: Any) -> Any:
         or ``"Processed {{ inputs.spec }}"``.
     context:
         A ``StepContext`` or compatible object.
+    input_reads:
+        If supplied, collects the workflow input names actually read.
 
     Returns
     -------
@@ -36,7 +40,7 @@ def evaluate_expression(template: str, context: Any) -> Any:
     if not isinstance(template, str):
         return template
 
-    namespace = _build_namespace(context)
+    namespace = _build_namespace(context, input_reads=input_reads)
     return _evaluate_template(template, namespace)
 
 
