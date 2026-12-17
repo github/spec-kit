@@ -16,6 +16,9 @@ from specify_cli.events import (
     EVENTS_DISPATCHER_REL,
     collect_extension_events,
     install_integration_events,
+    planned_event_cleanup_outputs,
+    planned_event_merge_outputs,
+    planned_event_outputs,
     remove_integration_events,
     resolve_events,
     validate_events,
@@ -484,6 +487,155 @@ def test_native_event_formats_install_update_and_remove_owned_handlers(
     assert not handler_path.exists()
     manifest.uninstall(force=True)
     assert not handler_path.exists()
+
+
+def _event_capable_keys():
+    from specify_cli.integrations import INTEGRATION_REGISTRY
+
+    return sorted(
+        key for key, integration in INTEGRATION_REGISTRY.items()
+        if getattr(integration, "CANONICAL_TO_NATIVE", None)
+    )
+
+
+@pytest.mark.parametrize("integration_key", _event_capable_keys())
+def test_planned_event_outputs_are_the_files_install_rewrites(tmp_path, integration_key):
+    """The plan names every file install writes in full, and not the merged native config."""
+    integration = type(get_integration(integration_key))()
+    event_name = next(iter(integration.CANONICAL_TO_NATIVE))
+    events = {event_name: [{"command": "speckit.plan"}]}
+    manifest = IntegrationManifest(integration_key, tmp_path)
+
+    planned = planned_event_outputs(integration, events)
+    assert not any(tmp_path.iterdir())
+    created = install_integration_events(integration, tmp_path, manifest, events)
+
+    config_file = getattr(integration, "events_config_file", None)
+    merged = {tmp_path / config_file} if config_file else set()
+    assert {tmp_path / rel for rel in planned} == set(created) - merged
+    assert planned_event_outputs(integration, {}) == []
+    assert planned_event_outputs(integration, {"no_such_event": [{"command": "x"}]}) == []
+
+
+@pytest.mark.parametrize("integration_key", _event_capable_keys())
+def test_planned_event_merge_outputs_name_the_native_config_install_merges(tmp_path, integration_key):
+    """The merge plan names the native config install writes into, and nothing else."""
+    integration = type(get_integration(integration_key))()
+    event_name = next(iter(integration.CANONICAL_TO_NATIVE))
+    events = {event_name: [{"command": "speckit.plan"}]}
+    manifest = IntegrationManifest(integration_key, tmp_path)
+
+    merged = planned_event_merge_outputs(integration, events)
+    assert not any(tmp_path.iterdir())
+    created = install_integration_events(integration, tmp_path, manifest, events)
+
+    rewritten = {tmp_path / rel for rel in planned_event_outputs(integration, events)}
+    assert {tmp_path / rel for rel in merged} == set(created) - rewritten
+    assert planned_event_merge_outputs(integration, {}) == []
+    assert planned_event_merge_outputs(integration, {"no_such_event": [{"command": "x"}]}) == []
+
+
+@pytest.mark.parametrize("integration_key", _event_capable_keys())
+def test_planned_event_cleanup_outputs_name_the_config_an_empty_install_strips(
+    tmp_path, integration_key, caplog
+):
+    """With no events, the cleanup plan names the native config only while it holds Spec Kit hooks."""
+    from specify_cli.integrations import _file_changes
+
+    integration = type(get_integration(integration_key))()
+    event_name = next(iter(integration.CANONICAL_TO_NATIVE))
+    events = {event_name: [{"command": "speckit.plan"}]}
+    manifest = IntegrationManifest(integration_key, tmp_path)
+    config_file = getattr(integration, "events_config_file", None)
+    install_integration_events(integration, tmp_path, manifest, events)
+    if not config_file:
+        assert planned_event_cleanup_outputs(integration, tmp_path, {}) == []
+        return
+    config = tmp_path / config_file
+    fmt = getattr(integration, "events_format", "json-nested")
+    if fmt not in ("toml", "toml-vibe", "ts-plugin"):
+        # JSON decodes an escaped marker key to the same key, and so does the cleanup.
+        text = config.read_text(encoding="utf-8")
+        assert '"__speckit_event__"' in text
+        config.write_text(
+            text.replace('"__speckit_event__"', '"__speckit_\\u0065vent__"'), encoding="utf-8"
+        )
+    before = config.read_bytes()
+
+    assert planned_event_cleanup_outputs(integration, tmp_path, events) == []
+    # Planning runs the cleanup on a copy: the project file stays as it was and
+    # an active lifecycle transaction records nothing.
+    seen = []
+    token = _file_changes.file_change_observer.set(lambda path, *args: seen.append(path))
+    try:
+        assert planned_event_cleanup_outputs(integration, tmp_path, {}) == [Path(config_file)]
+    finally:
+        _file_changes.file_change_observer.reset(token)
+    assert seen == []
+    assert config.read_bytes() == before
+    install_integration_events(integration, tmp_path, manifest, {})
+    assert not config.exists() or config.read_bytes() != before
+    assert planned_event_cleanup_outputs(integration, tmp_path, {}) == []
+
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("# user notes\n", encoding="utf-8")
+    caplog.clear()
+    assert planned_event_cleanup_outputs(integration, tmp_path, {}) == []
+    # Install reports a config it can't parse; planning doesn't report it again.
+    assert caplog.records == []
+    install_integration_events(integration, tmp_path, manifest, {})
+    assert config.read_text(encoding="utf-8") == "# user notes\n"
+
+    # Text that only mentions a marker holds no hook for the cleanup to remove.
+    if fmt in ("toml", "toml-vibe"):
+        mention = "# speckit_marker = true marks Spec Kit's hooks\n"
+    else:
+        mention = '{"note": "__speckit_event__ and speckit-events.ts"}\n'
+    config.write_text(mention, encoding="utf-8")
+    assert planned_event_cleanup_outputs(integration, tmp_path, {}) == []
+    install_integration_events(integration, tmp_path, manifest, {})
+    assert config.read_text(encoding="utf-8") == mention
+
+
+@pytest.mark.parametrize(
+    "integration_key",
+    [
+        key for key in _event_capable_keys()
+        if getattr(get_integration(key), "events_config_file", None)
+    ],
+)
+def test_planned_event_cleanup_outputs_under_a_symlinked_temp_dir(
+    tmp_path, monkeypatch, integration_key
+):
+    """A temporary directory under a symlinked ancestor (macOS ``/var``) still gets the dry run."""
+    import tempfile
+
+    real_temp = tmp_path / "private-tmp"
+    real_temp.mkdir()
+    alias = tmp_path / "tmp-alias"
+    try:
+        alias.symlink_to(real_temp, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    monkeypatch.setattr(tempfile, "tempdir", str(alias))
+    assert tempfile.gettempdir() == str(alias)
+
+    integration = type(get_integration(integration_key))()
+    event_name = next(iter(integration.CANONICAL_TO_NATIVE))
+    project = tmp_path / "project"
+    project.mkdir()
+    manifest = IntegrationManifest(integration_key, project)
+    install_integration_events(
+        integration, project, manifest, {event_name: [{"command": "speckit.plan"}]}
+    )
+    config = project / integration.events_config_file
+    before = config.read_bytes()
+
+    assert planned_event_cleanup_outputs(integration, project, {}) == [
+        Path(integration.events_config_file)
+    ]
+    assert config.read_bytes() == before
+    assert list(real_temp.iterdir()) == []
 
 
 # -- Claude settings JSON merging -------------------------------------------

@@ -34,6 +34,23 @@ def _init_project(tmp_path, integration="copilot", integration_options=None):
     assert result.exit_code == 0, f"init failed: {result.output}"
     return project
 
+def _integration_mode_cases():
+    """Return ``(key, init options)`` for every integration in each of its output modes."""
+    from specify_cli.integrations import INTEGRATION_REGISTRY
+
+    cases = []
+    for key, integration in sorted(INTEGRATION_REGISTRY.items()):
+        if key == "none":
+            continue
+        names = {option.name for option in integration.options()}
+        base = "--commands-dir .myagent/out" if key == "generic" else ""
+        cases.append((key, base or None))
+        for flag in ("--skills", "--commands", "--legacy-commands"):
+            if flag in names:
+                cases.append((key, f"{base} {flag}".strip()))
+    return cases
+
+
 def _run_in_project(project, args):
     """Run a CLI command from inside a generated project."""
     old_cwd = os.getcwd()

@@ -1637,6 +1637,116 @@ def install_integration_events(
     return created
 
 
+def _maps_any_event(integration: IntegrationBase, events: ResolvedEvents) -> bool:
+    """Return True when *events* has handlers for an event *integration* supports."""
+    canonical_to_native = getattr(integration, "CANONICAL_TO_NATIVE", {})
+    return any(
+        isinstance(handlers, list) and ev in canonical_to_native
+        for ev, handlers in events.items()
+    )
+
+
+def planned_event_outputs(integration: IntegrationBase, events: ResolvedEvents) -> list[Path]:
+    """Return the project-relative files ``install_integration_events()`` rewrites in full.
+
+    Side-effect-free. Native config files are merged (user entries kept), so
+    only the shared dispatcher and opencode's TS plugin count; see
+    ``planned_event_merge_outputs()`` for the merged config.
+    """
+    if not _maps_any_event(integration, events):
+        return []
+    planned = [EVENTS_DISPATCHER_DIR / EVENTS_DISPATCHER_FILENAME]
+    if (
+        getattr(integration, "events_config_file", None)
+        and getattr(integration, "events_format", "json-nested") == "ts-plugin"
+    ):
+        planned.append(Path(".opencode/plugin/speckit-events.ts"))
+    return planned
+
+
+def planned_event_merge_outputs(integration: IntegrationBase, events: ResolvedEvents) -> list[Path]:
+    """Return the project-relative native config ``install_integration_events()`` merges into.
+
+    Side-effect-free. The merge keeps user entries, so the config itself is not
+    overwritten, but it is written in place: a hard link at that path carries
+    the write to the linked file.
+    """
+    config_file = getattr(integration, "events_config_file", None)
+    if not config_file or not _maps_any_event(integration, events):
+        return []
+    return [Path(config_file)]
+
+
+def planned_event_cleanup_outputs(
+    integration: IntegrationBase, project_root: Path, events: ResolvedEvents
+) -> list[Path]:
+    """Return the native config ``install_integration_events()`` strips in place.
+
+    With no event mapped, install still removes Spec Kit's own hooks from the
+    native config, rewriting it in place. The same cleanup runs here on a copy
+    in a temporary directory, and the config is listed only when the copy
+    changes, so a config the cleanup leaves untouched is not. The project
+    itself is not changed.
+    """
+    config_file = getattr(integration, "events_config_file", None)
+    if (
+        not config_file
+        or not getattr(integration, "CANONICAL_TO_NATIVE", {})
+        or _maps_any_event(integration, events)
+    ):
+        return []
+    import tempfile
+
+    from .._file_handles import real_path
+    from ..file_helper import FileHelper
+    from ..integrations import _file_changes
+    from ..integrations.manifest import IntegrationManifest
+
+    # A missing, symlinked, unreadable or non-UTF-8 config gets no in-place strip.
+    try:
+        with FileHelper(project_root) as files:
+            original = files.read_bytes(config_file)
+        original.decode("utf-8")
+    except (OSError, ValueError):
+        return []
+
+    # The real install reports a config it can't parse; don't report it twice,
+    # and keep the copy out of any lifecycle transaction's rollback journal.
+    loggers = [logging.getLogger(name) for name in {__name__, type(integration).__module__}]
+    disabled = [item.disabled for item in loggers]
+    tokens = (
+        _file_changes.file_change_observer.set(None),
+        _file_changes.directory_creation_observer.set(None),
+    )
+    try:
+        for item in loggers:
+            item.disabled = True
+        # The cleanup refuses a symlinked ancestor, and the temporary directory
+        # can sit under one (macOS /var -> /private/var), so stage under its
+        # real path.
+        temp_root = real_path(Path(tempfile.gettempdir()))
+        with FileHelper(temp_root) as temp, temp.temporary_directory(
+            ".", prefix="speckit-plan-"
+        ) as staging:
+            with FileHelper(staging) as copy:
+                copy.mkdir(Path(config_file).parent, parents=True, exist_ok=True)
+                copy.create_bytes(config_file, original)
+            _remove_native_event_hooks(
+                integration, staging, IntegrationManifest(integration.key, staging)
+            )
+            with FileHelper(staging) as copy:
+                try:
+                    cleaned = copy.read_bytes(config_file)
+                except FileNotFoundError:
+                    cleaned = None
+    finally:
+        _file_changes.file_change_observer.reset(tokens[0])
+        _file_changes.directory_creation_observer.reset(tokens[1])
+        for item, state in zip(loggers, disabled):
+            item.disabled = state
+    return [Path(config_file)] if cleaned != original else []
+
+
 def _remove_native_event_hooks(
     integration: IntegrationBase,
     project_root: Path,

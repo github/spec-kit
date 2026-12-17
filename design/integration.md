@@ -484,6 +484,37 @@ write shared templates, scripts or integration files. Override it to reject a
 setup that would fail partway, raising `ValueError` or `OSError`; the CLI then
 exits with the message and changes nothing. The default accepts every setup.
 
+`integration switch` calls
+`planned_setup_outputs(project_root, parsed_options=None, **opts)` before
+teardown to find the core command paths the target's `setup()` will write,
+and refuses without `--force` when any of them would overwrite a modified
+tracked file. The default covers command files under `commands_dest()` and
+skills under `skills_dest()` (or `_get_skills_dir()` for command integrations
+in skills mode). Override it when `setup()` writes core outputs elsewhere or
+adds companion files, returning the `Path` objects `setup()` will write.
+If it raises `ValueError` or `OSError`, an unforced switch stops before
+teardown with that message. The switch also counts the event files the
+target's `setup()` rewrites in full (`planned_event_outputs()`: the shared
+`.specify/events.py` dispatcher and OpenCode's plugin). The native config the
+installer merges hooks into keeps user entries, so it counts only through a
+hard link (`planned_event_merge_outputs()`, matched by device and inode): the
+merge writes in place. With no events for the target, the installer still
+strips Spec Kit's own hooks from that config in place, so it counts the same
+way while it holds them (`planned_event_cleanup_outputs()`). Files the
+target's own `setup()` merges into, such as Copilot's `.vscode/settings.json`
+in commands mode, count the same way too
+(`planned_setup_merge_outputs(project_root, parsed_options=None, **opts)`,
+empty by default). It counts the files enabled presets and extensions register
+for the target after `setup()` too (`PresetManager.planned_register_agent_outputs()`
+and `ExtensionManager.planned_register_agent_outputs()`, both built on
+`CommandRegistrar.planned_command_outputs()`): custom preset commands, command
+aliases with their Copilot prompts, the legacy `speckit.<command>` skill
+directories preset skill registration also rewrites, and the
+`.composed/<command>.md` files preset composition rewrites in place. Files the old
+agent's preset cleanup unlinks don't count while their `SKILL.md` frontmatter
+still names a preset as `metadata.source`, so a preset skill the user replaced
+keeps the guard.
+
 Event cleanup releases only the departing integration's dispatcher claim.
 It deletes `.specify/events.py` only when that integration's current or prior
 manifest records a produced copy and no other installed integration references
