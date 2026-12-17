@@ -1494,6 +1494,7 @@ class ExtensionManager:
         *, previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        dev_source_dir: Path | None = None,
     ) -> Dict[str, List[str]]:
         """Register extension commands for the active integration only.
 
@@ -1533,6 +1534,7 @@ class ExtensionManager:
                 create_missing_active_skills_dir=True,
                 previous_resource_hashes=previous_resource_hashes,
                 resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+                dev_source_dir=dev_source_dir,
             )
 
         if not agent_scope:
@@ -1554,6 +1556,7 @@ class ExtensionManager:
             only_agent=active_agent,
             previous_resource_hashes=previous_resource_hashes,
             resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+            dev_source_dir=dev_source_dir,
         )
 
     @project_registration
@@ -3206,6 +3209,7 @@ class ExtensionManager:
                     manifest, dest_dir, link_outputs=link_commands,
                     previous_resource_hashes=previous_resource_hashes,
                     resource_hashes=resource_hashes, overwrite_modified=force,
+                    dev_source_dir=source_dir if link_commands else None,
                 )
 
             # Auto-register extension commands as agent skills when skills mode
@@ -3963,7 +3967,7 @@ class ExtensionManager:
                     )
                 if command_names:
                     registrar.unregister_commands(
-                        {agent_name: command_names}, self.project_root
+                        {agent_name: command_names}, self.project_root, extension_id=ext_id,
                     )
 
                 new_registered = copy.deepcopy(registered_commands)
@@ -4436,7 +4440,7 @@ class ExtensionManager:
                                         extension_id=ext_id,
                                     )
                                 registrar.unregister_commands(
-                                    {agent_name: fully_replaced}, self.project_root
+                                    {agent_name: fully_replaced}, self.project_root, extension_id=ext_id,
                                 )
                                 registered_commands = metadata.get(
                                     "registered_commands", {}
@@ -4705,6 +4709,7 @@ class CommandRegistrar:
         *, previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        dev_source_dir: Path | None = None,
     ) -> Dict[str, List[str]]:
         """Register extension commands for all detected agents."""
         context_note = f"\n<!-- Extension: {manifest.id} -->\n<!-- Config: .specify/extensions/{manifest.id}/ -->\n"
@@ -4722,6 +4727,7 @@ class CommandRegistrar:
             version=manifest.version,
             previous_resource_hashes=previous_resource_hashes,
             resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+            dev_source_dir=dev_source_dir,
         )
 
     def unregister_commands(

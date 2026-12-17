@@ -238,6 +238,22 @@ def test_posix_parent_walk_closes_descriptors_after_open_failures(root, monkeypa
         assert selected.read_bytes() == b"inside"
 
 
+def test_read_can_require_a_single_link(root):
+    original = root / "original.txt"
+    original.write_text("content", encoding="utf-8")
+    with FileHelper(root) as files:
+        assert files.read_text(original, single_link=True) == "content"
+        alias = root / "alias.txt"
+        try:
+            alias.hardlink_to(original)
+        except (OSError, NotImplementedError):
+            pytest.skip("hard links unavailable")
+
+        assert files.read_text(original) == "content"
+        with pytest.raises(UnsupportedPathError, match="one link"):
+            files.read_text(original, single_link=True)
+
+
 @pytest.mark.parametrize("allow", [False, True])
 @pytest.mark.parametrize("operation", ["read_bytes", "read_text"])
 @pytest.mark.parametrize("kind", ["leaf", "parent", "resolved-link"])
