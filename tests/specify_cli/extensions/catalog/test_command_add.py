@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 import yaml
 from typer.testing import CliRunner
 
@@ -47,6 +48,73 @@ class TestExtensionCatalogAddCLI:
             assert runner.invoke(app, args).exit_code == 0
             assert config_path.read_bytes() == original
             assert runner.invoke(app, [*args, "--priority", "11"]).exit_code == 1
+
+    def test_catalog_add_rejects_blank_name_without_creating_config(self, tmp_path):
+        (tmp_path / ".specify").mkdir()
+        with patch.object(Path, "cwd", return_value=tmp_path):
+            result = CliRunner().invoke(
+                app, ["extension", "catalog", "add", "https://example.com/catalog.json", "--name", "   "],
+            )
+
+        assert result.exit_code == 1
+        assert "Catalog name must not be blank" in result.output
+        assert not (tmp_path / ".specify" / "extension-catalogs.yml").exists()
+
+    def test_catalog_add_compares_names_as_the_catalog_loader_displays_them(self, tmp_path):
+        (tmp_path / ".specify").mkdir()
+        config_path = tmp_path / ".specify" / "extension-catalogs.yml"
+        runner = CliRunner()
+        command = ["extension", "catalog", "add"]
+        with patch.object(Path, "cwd", return_value=tmp_path):
+            result = runner.invoke(app, [*command, "https://example.com/a.json", "--name", " team "])
+            assert result.exit_code == 0, result.output
+            config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            assert config["catalogs"][0]["name"] == "team"
+
+            # Older versions could write the padded spelling to the config.
+            config["catalogs"][0]["name"] = " team "
+            config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+            original = config_path.read_bytes()
+            identical = runner.invoke(app, [*command, "https://example.com/a.json", "--name", "team"])
+            duplicate = runner.invoke(app, [*command, "https://example.com/b.json", "--name", "team"])
+
+        assert identical.exit_code == 0, identical.output
+        assert duplicate.exit_code == 1, duplicate.output
+        assert config_path.read_bytes() == original
+
+    def test_catalog_add_detects_legacy_blank_name_by_display_fallback(self, tmp_path):
+        (tmp_path / ".specify").mkdir()
+        config_path = tmp_path / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        {
+                            "name": "   ",
+                            "url": "https://example.com/a.json",
+                            "priority": 10,
+                            "install_allowed": False,
+                            "description": "",
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        original = config_path.read_bytes()
+        runner = CliRunner()
+        command = ["extension", "catalog", "add"]
+        with patch.object(Path, "cwd", return_value=tmp_path):
+            identical = runner.invoke(
+                app, [*command, "https://example.com/a.json", "--name", "catalog-1"]
+            )
+            conflict = runner.invoke(
+                app, [*command, "https://example.com/b.json", "--name", "catalog-1"]
+            )
+
+        assert identical.exit_code == 0, identical.output
+        assert conflict.exit_code == 1, conflict.output
+        assert config_path.read_bytes() == original
 
     def test_catalog_add_escapes_url_markup(self, tmp_path):
         """Catalog add should render user-supplied URLs literally."""
@@ -219,3 +287,160 @@ class TestExtensionCatalogAddIntegrationCLI:
         assert result.exit_code == 0, result.output
         output = _normalize_cli_output(result.output)
         assert f"Added catalog '{catalog_name}'" in output
+
+    def test_catalog_add_ignores_legacy_entry_without_url(self, tmp_path):
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump({"catalogs": [{"name": " team ", "url": "   "}]}),
+            encoding="utf-8",
+        )
+
+        result = self._invoke([
+            "extension", "catalog", "add",
+            "https://example.com/extension-catalog.yml",
+            "--name", "team",
+        ], project)
+
+        assert result.exit_code == 0, result.output
+        saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert [c["url"] for c in saved["catalogs"]] == [
+            "   ",
+            "https://example.com/extension-catalog.yml",
+        ]
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("name", {"nested": "value"}),
+            ("url", ["https://example.com/a.json"]),
+        ],
+    )
+    def test_catalog_add_rejects_collection_valued_existing_fields(
+        self, tmp_path, field, value
+    ):
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        entry = {"name": "legacy", "url": "https://example.com/legacy.json"}
+        entry[field] = value
+        original = yaml.safe_dump({"catalogs": [entry]}, sort_keys=False).encode("utf-8")
+        config_path.write_bytes(original)
+
+        result = self._invoke([
+            "extension", "catalog", "add",
+            "https://example.com/extension-catalog.yml",
+            "--name", "team",
+        ], project)
+
+        assert result.exit_code == 1, result.output
+        assert config_path.read_bytes() == original
+        output = _normalize_cli_output(result.output)
+        assert f"Invalid catalog entry at index 0: '{field}' must be a scalar value" in output
+
+    def test_catalog_add_preserves_explicit_null_url_as_existing_entry(self, tmp_path):
+        """Explicit YAML `url: null` is not skipped by the loader and still blocks duplicate adds."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {"catalogs": [{"name": "team", "url": None}]},
+            sort_keys=False,
+        ).encode("utf-8")
+        config_path.write_bytes(original)
+
+        result = self._invoke([
+            "extension", "catalog", "add",
+            "https://example.com/extension-catalog.yml",
+            "--name", "team",
+        ], project)
+
+        assert result.exit_code == 1, result.output
+        assert config_path.read_bytes() == original
+        output = _normalize_cli_output(result.output)
+        assert "A catalog named 'team' already exists." in output
+
+    def test_catalog_add_ignores_blank_url_entry_with_collection_name(self, tmp_path):
+        """Blank-URL entries skipped by the loader do not block adding valid catalogs."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {"catalogs": [{"name": ["legacy"], "url": "   "}]},
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        result = self._invoke([
+            "extension", "catalog", "add",
+            "https://example.com/extension-catalog.yml",
+            "--name", "team",
+        ], project)
+
+        assert result.exit_code == 0, result.output
+        saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert saved["catalogs"] == [
+            {"name": ["legacy"], "url": "   "},
+            {
+                "name": "team",
+                "url": "https://example.com/extension-catalog.yml",
+                "priority": 10,
+                "install_allowed": False,
+                "description": "",
+            },
+        ]
+
+    @pytest.mark.parametrize("padded_first", [False, True])
+    def test_catalog_add_prefers_exact_stored_name_over_padded_collision_in_either_order(
+        self, tmp_path, padded_first
+    ):
+        """Re-adding identical `team` is a no-op regardless of whether ` team ` appears first."""
+        project = self._make_project(tmp_path)
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        exact_entry = {
+            "name": "team",
+            "url": "https://example.com/team.json",
+            "priority": 10,
+            "install_allowed": False,
+            "description": "",
+        }
+        padded_entry = {
+            "name": " team ",
+            "url": "https://example.com/padded.json",
+            "priority": 10,
+            "install_allowed": False,
+            "description": "",
+        }
+        entries = [padded_entry, exact_entry] if padded_first else [exact_entry, padded_entry]
+        original = yaml.safe_dump({"catalogs": entries}, sort_keys=False).encode("utf-8")
+        config_path.write_bytes(original)
+
+        identical = self._invoke(
+            [
+                "extension",
+                "catalog",
+                "add",
+                "https://example.com/team.json",
+                "--name",
+                "team",
+            ],
+            project,
+        )
+        assert identical.exit_code == 0, identical.output
+        assert config_path.read_bytes() == original
+
+        conflict = self._invoke(
+            [
+                "extension",
+                "catalog",
+                "add",
+                "https://example.com/other.json",
+                "--name",
+                "team",
+            ],
+            project,
+        )
+        assert conflict.exit_code == 1, conflict.output
+        assert config_path.read_bytes() == original
+        assert "A catalog named 'team' already exists." in _normalize_cli_output(
+            conflict.output
+        )
