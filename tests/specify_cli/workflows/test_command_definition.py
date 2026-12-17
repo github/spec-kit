@@ -11,6 +11,7 @@ import yaml
 
 from specify_cli.workflows.catalog import WorkflowRegistry
 from tests.specify_cli.workflows import helpers
+from tests.specify_cli.workflows.helpers import skip_unless_symlinks_supported
 
 
 def _invoke(project_dir, args):
@@ -710,12 +711,50 @@ class TestNegative:
         _assert_json_error(_definition(temp_dir, "x"), "Not a Spec Kit project")
 
     def test_symlinked_workflow_runs_storage(self, project_dir, tmp_path):
+        skip_unless_symlinks_supported(tmp_path)
         runs_dir = project_dir / ".specify" / "workflows" / "runs"
         runs_dir.mkdir(parents=True)
         runs_dir.rmdir()
         runs_dir.symlink_to(tmp_path, target_is_directory=True)
         result = _definition(project_dir, "run")
         _assert_json_error(result, "Refusing to use symlinked .specify/workflows/runs path")
+
+    def test_symlinked_run_directory_rejected(self, project_dir, tmp_path):
+        skip_unless_symlinks_supported(tmp_path)
+        run = _run(project_dir, GATE_WF)
+        run_dir = project_dir / ".specify" / "workflows" / "runs" / run["run_id"]
+        external_dir = tmp_path / "external-run"
+        run_dir.rename(external_dir)
+        (external_dir / "workflow.yml").write_text(
+            GATE_WF.replace('message: "Review"', 'message: "External secret"'),
+            encoding="utf-8",
+        )
+        run_dir.symlink_to(external_dir, target_is_directory=True)
+
+        result = _definition(project_dir, run["run_id"])
+
+        _assert_json_error(result, "Refusing to use symlinked workflow run path")
+        assert "External secret" not in result.stderr
+
+    def test_symlinked_snapshot_rejected(self, project_dir, tmp_path):
+        skip_unless_symlinks_supported(tmp_path)
+        run = _run(project_dir, GATE_WF)
+        snapshot = _snapshot(project_dir, run["run_id"])
+        external_snapshot = tmp_path / "external-workflow.yml"
+        external_snapshot.write_text(
+            GATE_WF.replace('message: "Review"', 'message: "External secret"'),
+            encoding="utf-8",
+        )
+        snapshot.unlink()
+        snapshot.symlink_to(external_snapshot)
+
+        result = _definition(project_dir, run["run_id"])
+
+        _assert_json_error(
+            result,
+            "Refusing to use symlinked workflow run artifact 'workflow.yml' path",
+        )
+        assert "External secret" not in result.stderr
 
     def test_invalid_specify_init_dir(self, project_dir, tmp_path, monkeypatch):
         invalid_root = tmp_path / "not-a-project"
