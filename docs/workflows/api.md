@@ -52,7 +52,15 @@ inputs:
 | `number` | Numeric strings → int/float | `"42"` → `42` |
 | `boolean` | `true`/`1`/`yes` → `True`, `false`/`0`/`no` → `False` | `"true"` → `True` |
 
-Number inputs preserve integer values and integer strings exactly, including values above `2**53`. Decimal/exponent strings use floating-point conversion, with whole-valued results stored as integers. Booleans, non-numeric values, and non-finite numbers are rejected. Required inputs must be supplied or prompted; defaults and enum membership are validated.
+Number inputs preserve integer values and integer strings exactly, including values above `2**53`. Decimal/exponent strings use floating-point conversion, with whole-valued results stored as integers. Booleans, non-numeric values, and non-finite numbers are rejected. Defaults and enum membership are validated.
+
+When you omit an input, the engine uses its `default` if present, even for a
+required input. An input's `prompt` field describes the value. The CLI does
+not ask for it.
+
+For the definition above, [run the workflow](cli.md#run-a-workflow) with a
+value for `spec`, such as `--input spec="Build a kanban board"`. If you omit
+`task_count`, the engine uses `5`.
 
 ## Execution Model
 
