@@ -610,7 +610,8 @@ def test_windows_read_never_reopens_leaf_after_in_place_reparse_change(tmp_path,
 
     monkeypatch.setattr(file_helper, "_windows_handle", change_after_validation)
     try:
-        content = FileHelper(root, allow_symlinks=allow).read_bytes(selected)
+        with FileHelper(root, allow_symlinks=allow) as helper:
+            content = helper.read_bytes(selected)
     except UnsupportedPathError:
         pass
     else:
