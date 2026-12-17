@@ -155,3 +155,21 @@ def prepare_init_root(target: Path) -> Path:
     with FileHelper(_existing_init_parent(target)) as files:
         files.mkdir(target, parents=True, exist_ok=True)
     return target
+
+
+def trusted_root(root: Path) -> Path:
+    """Resolve the directory that anchors a deny-mode containment check."""
+    return Path(root).resolve()
+
+
+def escapes_trusted_root(root: Path, path: Path) -> bool:
+    """Whether resolving ``path`` leaves an already resolved trusted root.
+
+    ``OSError`` and ``ValueError`` from resolution count as an escape. This
+    does not read project ``allow_symlinks``.
+    """
+    try:
+        path.resolve().relative_to(root)
+    except (OSError, ValueError):
+        return True
+    return False
