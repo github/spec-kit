@@ -10,7 +10,12 @@ from __future__ import annotations
 from typing import Any
 
 from .engine import _evaluate_template
+from .filters import FromJsonError
 from .namespace import _build_namespace
+
+
+class ExpressionEvaluationError(ValueError):
+    """A workflow template could not be evaluated."""
 
 
 def evaluate_expression(template: str, context: Any) -> Any:
@@ -37,7 +42,12 @@ def evaluate_expression(template: str, context: Any) -> Any:
         return template
 
     namespace = _build_namespace(context)
-    return _evaluate_template(template, namespace)
+    try:
+        return _evaluate_template(template, namespace)
+    except FromJsonError:
+        raise
+    except ValueError as exc:
+        raise ExpressionEvaluationError(str(exc)) from exc
 
 
 def evaluate_condition(condition: str, context: Any) -> bool:

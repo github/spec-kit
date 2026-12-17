@@ -12,6 +12,7 @@ from specify_cli.workflows.base import RunStatus, StepContext
 from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
 from specify_cli.workflows.expressions import (
     BUILTIN_FILTERS,
+    ExpressionEvaluationError,
     FILTER_TABLE,
     _REGISTERED_FILTERS,
     _evaluator_rejects,
@@ -372,10 +373,11 @@ class TestHandlerAdapter:
             raise TypeError("needs a string")
 
         reg("boom", handler)
-        with pytest.raises(ValueError) as info:
+        with pytest.raises(ExpressionEvaluationError, match="^boom: needs a string$") as info:
             evaluate_expression("{{ inputs.s | boom }}", ctx(s="x"))
-        assert str(info.value) == "boom: needs a string"
-        assert isinstance(info.value.__cause__, TypeError)
+        adapter_error = info.value.__cause__
+        assert isinstance(adapter_error, ValueError)
+        assert isinstance(adapter_error.__cause__, TypeError)
 
     def test_value_error_is_also_prefixed(self):
         def handler(value):

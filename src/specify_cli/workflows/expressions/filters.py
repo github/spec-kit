@@ -102,9 +102,13 @@ def _filter_contains(value: Any, substring: Any) -> bool:
     return False
 
 
+class FromJsonError(ValueError):
+    """A workflow expression could not decode a JSON value."""
+
+
 def _reject_json_constant(value: str) -> NoReturn:
     """Reject the non-JSON numeric constants accepted by Python's decoder."""
-    raise ValueError(f"from_json: invalid JSON constant: {value}")
+    raise FromJsonError(f"from_json: invalid JSON constant: {value}")
 
 
 def _filter_from_json(value: Any) -> Any:
@@ -115,13 +119,13 @@ def _filter_from_json(value: Any) -> Any:
     passing the unparsed value through would hide it.
     """
     if not isinstance(value, str):
-        raise ValueError(
+        raise FromJsonError(
             f"from_json: expected a JSON string, got {type(value).__name__}"
         )
     try:
         return json.loads(value, parse_constant=_reject_json_constant)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"from_json: invalid JSON: {exc}") from exc
+        raise FromJsonError(f"from_json: invalid JSON: {exc}") from exc
 
 
 def _filter_upper(value: Any) -> str:
