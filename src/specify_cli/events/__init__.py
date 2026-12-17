@@ -186,6 +186,30 @@ def _strip_yaml_comment(value):
     return value
 
 
+def _corrected_command_name(name, ext_id):
+    """Mirror ExtensionManifest._try_correct_command_name for legacy names.
+
+    Community extensions declare commands as ``speckit.check`` or
+    ``{ext_id}.check``; the manifest rewrites both to the canonical
+    ``speckit.{ext_id}.check`` that hooks reference. The inline scan reads
+    the raw YAML, so without the same rewrite a legacy-named guard never
+    resolves here and the guard event fails closed on every call.
+    """
+    parts = name.split(".")
+    if len(parts) != 2:
+        return None
+    if parts[0] != "speckit" and parts[0] != ext_id:
+        return None
+    candidate = "speckit." + ext_id + "." + parts[1]
+    segments = candidate.split(".")
+    if all(
+        segment and all(c.islower() or c.isdigit() or c == "-" for c in segment)
+        for segment in segments[1:]
+    ):
+        return candidate
+    return None
+
+
 def _find_command_template(command_name, project_root):
     """Locate the command's .md template. Returns (path, ext_id|None)."""
     exts_dir = project_root / ".specify" / "extensions"
@@ -261,7 +285,7 @@ def _find_command_template(command_name, project_root):
                                     file_match.group(1).strip()
                                 ).strip('"').strip("'")
                             if cur_name and cur_file:
-                                if cur_name == command_name:
+                                if cur_name == command_name or _corrected_command_name(cur_name, ext_dir.name) == command_name:
                                     candidate = ext_dir / cur_file
                                     if candidate.exists():
                                         return candidate, ext_dir.name

@@ -2236,6 +2236,41 @@ class TestCommandRunner:
             f"stderr={result.stderr!r} rc={result.returncode}"
         )
 
+    def test_dispatcher_inline_fallback_legacy_manifest_name_resolves(self, tmp_path):
+        """ExtensionManifest rewrites legacy command names (``speckit.check``
+        and ``{ext_id}.check``) to the canonical ``speckit.{ext_id}.check``
+        hooks reference. The inline scan reads raw YAML, so it must apply
+        the same rewrite or a legacy-named guard never resolves in the
+        fallback and the guard event fails closed on every call."""
+        if platform.system().lower().startswith("win"):
+            return  # sh is POSIX
+
+        out_file = tmp_path / "guard.out"
+        dispatcher, _out = self._install_extension_dispatcher(
+            tmp_path,
+            "schema_version: '1.0'\n"
+            "extension:\n"
+            "  id: guard-ext\n"
+            "  name: Guard Ext\n"
+            "  version: 1.0.0\n"
+            "  description: test\n"
+            "provides:\n"
+            "  commands:\n"
+            "    - name: speckit.check\n"
+            "      file: commands/guard-check.md\n",
+            "speckit.guard-ext.check",
+            "pre_tool_use",
+            f"#!/bin/sh\necho ran > {shlex.quote(str(out_file))}\nexit 0\n",
+        )
+        result = self._run_dispatcher_inline(
+            tmp_path, dispatcher, "speckit.guard-ext.check", "pre_tool_use", 60
+        )
+        assert result.returncode == 0, f"stderr={result.stderr!r}"
+        assert out_file.read_text().strip() == "ran", (
+            "inline fallback did not resolve the legacy-named guard; "
+            f"stderr={result.stderr!r} rc={result.returncode}"
+        )
+
     def test_dispatcher_inline_fallback_manifest_cross_pairing_runs_nothing(self, tmp_path):
         """The inline manifest scan must not pair a ``name:`` with the next
         entry's ``file:``: a guard entry with no file must not resolve to
