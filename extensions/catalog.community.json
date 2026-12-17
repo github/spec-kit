@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-16T00:00:00Z",
+  "updated_at": "2026-12-17T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/extensions/catalog.community.json",
   "extensions": {
     "ado": {
@@ -328,6 +328,51 @@
       "stars": 0,
       "created_at": "2026-12-07T00:00:00Z",
       "updated_at": "2026-12-07T00:00:00Z"
+    },
+    "agent-evidence": {
+      "name": "Agent Evidence",
+      "id": "agent-evidence",
+      "description": "Makes an agent prove its work: fresh-context blind review, labelled claims, cold reads, confidence scores and approvals bound to a hash of what was shown.",
+      "author": "nkdAgility",
+      "version": "1.2.0",
+      "download_url": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/releases/download/v1.2.0/agent-evidence-1.2.0.zip",
+      "sha256": "5fb760d25795c85ecc4ab9082320874b725baa91c3ba24896aa324649c1f74ff",
+      "repository": "https://github.com/nkdAgility/spec-kit-definition-of-workflow",
+      "homepage": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/tree/main/extensions/agent-evidence",
+      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/tree/main/docs",
+      "changelog": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.5,<1.6",
+        "tools": [
+          {
+            "name": "pwsh",
+            "version": ">=7.4",
+            "required": true
+          },
+          {
+            "name": "git",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 6,
+        "hooks": 0
+      },
+      "tags": [
+        "governance",
+        "review",
+        "evidence",
+        "quality"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-17T00:00:00Z",
+      "updated_at": "2026-12-17T00:00:00Z"
     },
     "agent-governance": {
       "name": "Agent Governance",
