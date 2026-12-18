@@ -4688,7 +4688,10 @@ class TestInstallWarnsOnFormatHookInterpreter:
             "version = 3.14.0\n",
             encoding="utf-8",
         )
-        paths = _venv_site_packages(candidate, tmp_path)
+        from specify_cli._file_policy import project_files
+
+        with project_files(tmp_path) as files:
+            paths = _venv_site_packages(candidate, tmp_path, files)
         assert paths == [
             tmp_path / ".venv" / "Lib" / "site-packages",
             Path("C:\\Python311") / "Lib" / "site-packages",
@@ -4974,6 +4977,40 @@ class TestInstallWarnsOnFormatHookInterpreter:
 
         monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_linked_lib_counts_when_symlinks_allowed(
+        self, tmp_path, monkeypatch
+    ):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Copilot review on #5714: the venv helpers rebuilt default-deny
+        # FileHelpers, losing the project's allow_symlinks setting, so a
+        # contained linked .venv/lib was rejected even when the project
+        # allows symlinks. The project_files owner must be passed through.
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        external = tmp_path / "elsewhere" / f"python{version.major}.{version.minor}"
+        site_packages = external / "site-packages"
+        site_packages.mkdir(parents=True)
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        lib = tmp_path / ".venv" / "lib"
+        import shutil as _shutil
+
+        _shutil.rmtree(lib)
+        os.symlink(tmp_path / "elsewhere", lib)
+        options = tmp_path / ".specify" / "init-options.json"
+        options.parent.mkdir()
+        options.write_text('{"allow_symlinks": true}\n', encoding="utf-8")
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is True
 
     def test_venv_probe_directory_editable_marker_is_not_counted(
         self, tmp_path, monkeypatch

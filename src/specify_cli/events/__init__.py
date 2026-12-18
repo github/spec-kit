@@ -1287,31 +1287,33 @@ def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
     return True
 
 
-def _venv_site_packages(candidate: Path, project_root: Path) -> list[Path]:
+def _venv_site_packages(
+    candidate: Path, project_root: Path, files: FileHelper
+) -> list[Path]:
     """Return a venv interpreter's site-packages dirs without executing it.
 
-    Reads ``.venv/pyvenv.cfg`` project-relative through a deny-mode
-    FileHelper rooted at *project_root* (``version``, ``home``,
-    ``include-system-site-packages``) and derives the layout: POSIX venvs
-    use ``lib/pythonX.Y/site-packages``, Windows venvs use
+    Reads ``.venv/pyvenv.cfg`` project-relative through *files*, the
+    ``project_files(project_root)`` owner, so the project's
+    ``allow_symlinks`` policy applies (``version``, ``home``,
+    ``include-system-site-packages``), and derives the layout: POSIX
+    venvs use ``lib/pythonX.Y/site-packages``, Windows venvs use
     ``Lib/site-packages``. A venv that shares the base interpreter's
     packages also contributes the base site-packages. A missing or
     unreadable config, or an unknown layout, yields no paths, so the
-    caller treats the venv as unverifiable instead of executing it. The
-    config is read under the project symlink policy, not through a
-    helper rooted at the venv with symlinks enabled: a linked ``.venv``
-    directory or a linked ``pyvenv.cfg`` is unverifiable, so the caller
-    warns instead of trusting config the venv controls.
+    caller treats the venv as unverifiable instead of executing it.
+    Under the default deny policy a linked ``.venv`` directory or a
+    linked ``pyvenv.cfg`` is unverifiable, so the caller warns instead
+    of trusting config the venv controls; a project that allows
+    symlinks accepts the contained link.
     """
-    from ..file_helper import FileHelper, FileHelperError
+    from ..file_helper import FileHelperError
 
     venv_root = candidate.parent.parent
     if not venv_root.is_relative_to(project_root):
         return []
     venv_rel = venv_root.relative_to(project_root)
     try:
-        with FileHelper(project_root) as files:
-            config = files.read_text(venv_rel / "pyvenv.cfg")
+        config = files.read_text(venv_rel / "pyvenv.cfg")
     except (OSError, FileHelperError, UnicodeDecodeError):
         return []
     version = ""
@@ -1339,8 +1341,7 @@ def _venv_site_packages(candidate: Path, project_root: Path) -> list[Path]:
     else:
         # Unknown version: enumerate lib/python*/site-packages.
         try:
-            with FileHelper(project_root) as files:
-                lib = files.iterdir(venv_rel / "lib")
+            lib = files.iterdir(venv_rel / "lib")
         except (OSError, FileHelperError):
             lib = ()
         for entry in lib:
@@ -1378,9 +1379,9 @@ def _venv_has_editable_specify_cli(files: FileHelper, site_packages: Path) -> bo
     distribution's marker (``__editable__.other_specify_cli_tool-...``)
     or a lone finder module with no ``.pth`` does not prove this
     distribution is installed. A missing or unreadable directory
-    simply counts as no marker. Contained links are denied, so a
-    linked marker file does not count either. The marker must be a
-    regular file: ``iterdir`` also returns directories, and Python
+    simply counts as no marker. Contained links are judged by the
+    owner's policy, so a linked marker counts only when the project
+    allows symlinks. The marker must be a regular file: ``iterdir`` also returns directories, and Python
     cannot process a directory as a ``.pth`` file. *files* is the
     helper that owns *site_packages* (the project helper for a
     venv-local path, a separate helper for a system root), so a
@@ -1416,9 +1417,10 @@ def _venv_site_packages_have_specify_cli(
     ``specify_cli`` package directory (or single-file module) in
     site-packages, so importability is verifiable without executing the
     venv interpreter. A missing or unreadable directory counts as no
-    package. Contained links are denied, so a linked package does not
-    count either. As with the editable probe, *files* owns
-    *site_packages*, so a linked ancestor is not trusted as a root.
+    package. Contained links are judged by the owner's policy, so a
+    linked package counts only when the project allows symlinks. As
+    with the editable probe, *files* owns *site_packages*, so a linked
+    ancestor is not trusted as a root.
     """
     from ..file_helper import FileHelperError
 
@@ -1454,37 +1456,54 @@ def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
     plain path ``.pth`` entry is not counted: resolving path entries
     would reintroduce the startup-code surface this check avoids.
     """
+    from .._file_policy import project_files
     from ..file_helper import FileHelper, FileHelperError
 
-    for candidate in (
-        project_root / ".venv" / "bin" / "python",
-        project_root / ".venv" / "Scripts" / "python.exe",
-    ):
-        site_packages = _venv_site_packages(candidate, project_root)
-        # A missing or unrunnable candidate is skipped without executing
-        # anything: its markers must not count, and there is no
-        # interpreter to verify.
-        if not _path_is_file(candidate) or not _path_is_executable(candidate):
-            continue
-        for path in site_packages:
-            # A venv-local path is probed through the project helper,
-            # project-relative, so a linked directory or ``lib``
-            # ancestor is denied instead of trusted as a root alias
-            # (design/file-helper.md). An explicit system-package root
-            # (include-system-site-packages) is a separate boundary
-            # and gets its own helper.
-            if path.is_relative_to(project_root):
-                root, base = project_root, path.relative_to(project_root)
-            else:
-                root, base = path, Path(".")
-            try:
-                with FileHelper(root) as files:
-                    if _venv_has_editable_specify_cli(files, base):
-                        return True
-                    if _venv_site_packages_have_specify_cli(files, base):
-                        return True
-            except (OSError, FileHelperError):
+    # One project_files owner for the whole check: rebuilding a
+    # default-deny helper here would lose the project's allow_symlinks
+    # setting (design/file-helper.md, policy handoff). An unreadable or
+    # invalid policy leaves the venv unverifiable, so the caller warns.
+    try:
+        owner = project_files(project_root)
+    except (OSError, FileHelperError, ValueError):
+        return False
+    with owner as files:
+        for candidate in (
+            project_root / ".venv" / "bin" / "python",
+            project_root / ".venv" / "Scripts" / "python.exe",
+        ):
+            site_packages = _venv_site_packages(candidate, project_root, files)
+            # A missing or unrunnable candidate is skipped without
+            # executing anything: its markers must not count, and there
+            # is no interpreter to verify.
+            if not _path_is_file(candidate) or not _path_is_executable(candidate):
                 continue
+            for path in site_packages:
+                # A venv-local path is probed through the project owner,
+                # project-relative, so a linked directory or ``lib``
+                # ancestor is judged by the project policy instead of
+                # trusted as a root alias. An explicit system-package
+                # root (include-system-site-packages) is a separate
+                # boundary and gets its own helper.
+                try:
+                    if path.is_relative_to(project_root):
+                        base = path.relative_to(project_root)
+                        if _venv_has_editable_specify_cli(files, base):
+                            return True
+                        if _venv_site_packages_have_specify_cli(files, base):
+                            return True
+                    else:
+                        with FileHelper(path) as system_files:
+                            if _venv_has_editable_specify_cli(
+                                system_files, Path(".")
+                            ):
+                                return True
+                            if _venv_site_packages_have_specify_cli(
+                                system_files, Path(".")
+                            ):
+                                return True
+                except (OSError, FileHelperError):
+                    continue
     return False
 
 
