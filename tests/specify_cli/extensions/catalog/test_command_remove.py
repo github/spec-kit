@@ -349,3 +349,99 @@ class TestExtensionCatalogRemoveCLI:
         assert yaml.safe_load(cfg_path.read_text(encoding="utf-8")) == {
             "catalogs": [keep]
         }
+
+    def test_extension_catalog_remove_uses_generated_name_from_list(
+        self, tmp_path, monkeypatch
+    ):
+        """Unnamed entries shown as ``catalog-N`` in list can be removed by that name."""
+        project = self._make_project(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.delenv("SPECKIT_CATALOG_URL", raising=False)
+
+        team = {
+            "name": "team",
+            "url": "https://example.com/team.json",
+            "priority": 9,
+        }
+        extra = {
+            "url": "https://example.com/extra.json",
+            "priority": 1,
+        }
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        cfg_path.write_text(
+            yaml.safe_dump({"catalogs": [team, extra]}, sort_keys=False),
+            encoding="utf-8",
+        )
+
+        listing = self._invoke(["extension", "catalog", "list"], project)
+        assert listing.exit_code == 0, listing.output
+        assert "catalog-2 (priority 1)" in _normalize_cli_output(listing.output)
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-2"], project)
+        assert remove.exit_code == 0, remove.output
+        assert "Removed catalog 'catalog-2'" in _normalize_cli_output(remove.output)
+        assert yaml.safe_load(cfg_path.read_text(encoding="utf-8")) == {
+            "catalogs": [team]
+        }
+
+    def test_extension_catalog_remove_generated_name_skips_empty_url_entries(
+        self, tmp_path
+    ):
+        """Empty-URL entries do not shift generated ``catalog-N`` numbering."""
+        project = self._make_project(tmp_path)
+        team = {"name": "team", "url": "https://example.com/team.json"}
+        no_url = {"name": "placeholder", "url": ""}
+        extra = {"url": "https://example.com/extra.json"}
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        cfg_path.write_text(
+            yaml.safe_dump({"catalogs": [team, no_url, extra]}, sort_keys=False),
+            encoding="utf-8",
+        )
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-2"], project)
+        assert remove.exit_code == 0, remove.output
+        assert yaml.safe_load(cfg_path.read_text(encoding="utf-8")) == {
+            "catalogs": [team, no_url]
+        }
+
+    def test_extension_catalog_remove_rejects_explicit_and_generated_collision(
+        self, tmp_path
+    ):
+        """Ambiguous explicit vs generated ``catalog-N`` names fail without mutating config."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"name": "catalog-2", "url": "https://example.com/first.json"},
+                    {"url": "https://example.com/second.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-2"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert "ambiguous" in output
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
+
+    def test_extension_catalog_remove_empty_name_does_not_match_unnamed_empty_url(
+        self, tmp_path
+    ):
+        """Passing an empty target name must not delete an unnamed empty-URL entry."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {"catalogs": [{"url": ""}]},
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", ""], project)
+        assert remove.exit_code == 1, remove.output
+        assert "Catalog '' not found." in _normalize_cli_output(remove.output)
+        assert cfg_path.read_bytes() == original
