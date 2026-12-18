@@ -63,7 +63,7 @@ def apply_flow_forward(specs_root: Path) -> dict[str, Path]:
         encoding="utf-8",
     )
     follow_up["plan"].write_text(
-        "# Plan\n\nSend an alert after the second failed retry.\n",
+        "# Plan\n\nSend an alert after retry exhaustion.\n",
         encoding="utf-8",
     )
     follow_up["tasks"].write_text(
@@ -81,6 +81,15 @@ def apply_living_spec(paths: dict[str, Path]) -> None:
     paths["spec"].write_text(
         "# 001-backup\n\n## Requirements\n\n"
         "- FR-001: Retry once, then notify the operator.\n",
+        encoding="utf-8",
+    )
+    paths["plan"].write_text(
+        "# Plan\n\nImplement retry and operator notification.\n",
+        encoding="utf-8",
+    )
+    paths["tasks"].write_text(
+        "# Tasks\n\n"
+        "- [ ] T001: Implement retry and notification behavior.\n",
         encoding="utf-8",
     )
 
@@ -150,13 +159,15 @@ def test_flow_forward_preserves_original_and_creates_linked_follow_up(tmp_path):
 
 def test_living_spec_updates_primary_specification(tmp_path):
     paths = write_feature(tmp_path / "001-backup")
-    original_plan = paths["plan"].read_text(encoding="utf-8")
-    original_tasks = paths["tasks"].read_text(encoding="utf-8")
 
     apply_living_spec(paths)
 
     primary_spec = paths["spec"].read_text(encoding="utf-8")
     assert "Retry once, then notify the operator." in primary_spec
     assert "FR-001: Retry once.\n" not in primary_spec
-    assert paths["plan"].read_text(encoding="utf-8") == original_plan
-    assert paths["tasks"].read_text(encoding="utf-8") == original_tasks
+    assert paths["plan"].read_text(encoding="utf-8") == (
+        "# Plan\n\nImplement retry and operator notification.\n"
+    )
+    assert paths["tasks"].read_text(encoding="utf-8") == (
+        "# Tasks\n\n- [ ] T001: Implement retry and notification behavior.\n"
+    )
