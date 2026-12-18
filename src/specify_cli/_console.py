@@ -8,8 +8,10 @@ layer, not out of it, to avoid circular imports.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from collections.abc import Callable
+from typing import TextIO
 
 import readchar
 import typer
@@ -143,6 +145,38 @@ class StepTracker:
         return tree
 
 
+def is_interactive_terminal(stream: TextIO) -> bool:
+    """Return True when *stream* is a terminal that can answer a prompt.
+
+    ``isatty()`` alone is not enough on Windows, where it is true for every
+    character device, including ``NUL``. CI jobs, services, and agent harnesses
+    often attach ``NUL`` as stdin, so trusting ``isatty()`` there opens prompts
+    that nobody can answer. Only a real console has a console mode.
+    """
+    if not stream.isatty():
+        return False
+    if os.name != "nt":
+        return True
+
+    try:
+        descriptor = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        # A substituted stream has no OS handle to inspect; trust its isatty().
+        return True
+
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    get_console_mode = ctypes.WinDLL("kernel32").GetConsoleMode
+    get_console_mode.argtypes = [wintypes.HANDLE, wintypes.LPDWORD]
+    get_console_mode.restype = wintypes.BOOL
+    mode = wintypes.DWORD()
+    return bool(
+        get_console_mode(msvcrt.get_osfhandle(descriptor), ctypes.byref(mode))
+    )
+
+
 def get_key():
     """Get a single keypress in a cross-platform way using readchar."""
     key = readchar.readkey()
@@ -189,7 +223,7 @@ def select_with_arrows(
 
     # readchar.readkey() blocks forever when stdin is not a TTY. Fail immediately
     # instead of hanging CI jobs and agent harnesses with no keyboard.
-    if not sys.stdin.isatty():
+    if not is_interactive_terminal(sys.stdin):
         console.print(
             "[red]Error:[/red] Interactive selection requires a terminal "
             "(stdin is not a TTY). Waiting for arrow keys would hang indefinitely."

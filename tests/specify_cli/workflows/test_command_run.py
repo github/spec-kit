@@ -1849,3 +1849,27 @@ def test_run_short_circuits_optional_json(tmp_path, monkeypatch, condition, empt
     branch = "provided" if payload else empty_branch
     assert state["step_results"][branch]["output"]["stdout"].strip() == branch
     assert set(state["step_results"]) == {"check", branch}
+
+
+def test_gate_with_null_stdin_pauses_instead_of_rejecting(project_dir):
+    """On Windows NUL passed the TTY check, so EOF became a user rejection."""
+    (project_dir / "review.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0",
+        "workflow": {"id": "review", "name": "Review", "version": "1.0.0"},
+        "steps": [{"id": "review", "type": "gate", "message": "Review the change"}],
+    }), encoding="utf-8")
+
+    result = subprocess.run(
+        [
+            sys.executable, "-c", "from specify_cli import main; main()",
+            "workflow", "run", "review.yml", "--json",
+        ],
+        cwd=project_dir,
+        env={**os.environ, "PYTHONUTF8": "1"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+
+    assert json.loads(result.stdout)["status"] == "paused", result.stdout + result.stderr
