@@ -163,6 +163,59 @@ applies.
 | Living spec | Edit `spec.md`; regenerate derived artifacts | Spec as contract | Lost rationale in regenerated files |
 | Constitution-only | Retain the constitution; retire completed feature artifacts from the repository | Delivery artifacts with enduring knowledge maintained elsewhere | Lost requirements or rationale without a lasting home |
 
+### Comparing the three feature-artifact-retaining models
+
+The comparison below covers the three models that retain and maintain feature
+artifacts after delivery. Constitution-only is a fourth persistence choice, but
+it retires those artifacts from the repository; its distinct retention policy
+and trade-offs are described above rather than compared as a feature-artifact
+maintenance model.
+
+| Model | Advantages | Trade-offs | Suitable use cases |
+|---|---|---|---|
+| Flow-back | Keeps the specification, plan, task record, and implementation in active conversation. It can absorb implementation discoveries quickly and is flexible enough for small teams to reconcile intent and evidence together. | Multiple artifacts can drift unless a review reconciles them deliberately. The team must decide which discovery represents intended behavior and preserve the rationale for the resulting changes. | Rapidly evolving products, small teams with close review habits, and work where implementation discoveries are likely to change the plan or reveal missing requirements. |
+| Flow-forward | Preserves an immutable, auditable delivery record for each feature. It makes requirement changes explicit through a new directory and gives reviewers a clear lineage across scoped feature increments. | Context and decisions can become fragmented across directories. Teams need naming, cross-references, and review conventions to find superseding or related requirements. | Regulated or audited environments, stable feature boundaries, long-lived products that need historical traceability, and teams that value append-only change records. |
+| Living spec | Establishes `spec.md` as the clearest contract, reduces competing sources of truth, and makes requirements the starting point for revising derived plans and task lists. Teams may regenerate those artifacts when that capability fits their workflow. | Regeneration can discard useful implementation rationale unless it is retained in the spec or an agreed decision record. Changing the contract requires discipline about downstream review and recreation. | Platforms or APIs with a durable behavior contract, teams that want one maintained source of intent, and environments where consistency matters more than preserving every intermediate plan. |
+
+The choice should follow retention and authority needs rather than a presumed
+default. Flow-back optimizes for quick reconciliation among co-equal evidence,
+flow-forward optimizes for immutable history and lineage, and living spec
+optimizes for one authoritative contract. For a mixed repository, document which
+model applies to each feature area and preserve the agreed change history;
+changing models does not change the delivery sequence.
+
+### Existing community extension
+
+The community
+[reconcile extension](https://github.com/stn1slv/spec-kit-reconcile) is
+flow-back-oriented prior art, not a general implementation of all three models.
+Its latest release, v1.3.1, accepts a one-feature gap report, asks which findings
+the team approves, updates the affected `spec.md` and `plan.md` content, and
+adds open remediation work to `tasks.md`. It is opt-in, records its changes, and
+hands implementation work back to the existing `/speckit.implement` and
+`/speckit.converge` steps; it does not change core workflow commands.
+
+The extension also respects the selected persistence convention: when a
+constitution declares flow-forward, it writes nothing and recommends a new
+feature directory. Under living spec, it reconciles approved findings but does
+not automate regeneration of `plan.md` and `tasks.md` from `spec.md`, an optional
+capability some living-spec teams may want. It also does not provide flow-forward
+link validation or immutability checks. The extension is a useful existing
+flow-back option, but its availability alone does not establish demand for
+first-party persistence features. Each interactive run handles one feature.
+
+The built-in community catalog is discovery-only: it can surface `reconcile`
+for review, but it does not authorize catalog-based installation or updates.
+After vetting a release, a team can install it from an explicit archive URL, as
+described in the extension's
+[installation instructions](https://github.com/stn1slv/spec-kit-reconcile#installation).
+Alternatively, an organization can add a vetted release to its own
+install-allowed catalog, which permits normal catalog-based installation and
+updates. See [Extension catalogs](../extensions/catalogs.md) for the trust
+distinction and configuration details.
+
+### Questions for choosing a model
+
 If your team has not chosen a model yet, start by answering three questions:
 
 1. Should completed feature artifacts remain in the repository? If not, where
