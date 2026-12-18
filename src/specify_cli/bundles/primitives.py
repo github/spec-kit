@@ -429,7 +429,56 @@ class _ExtensionKindManager:
         return self._do_install(component, force=False)
 
     def refresh(self, component: ComponentRef) -> BundledPatchWarning | None:
-        return self._do_install(component, force=True)
+        existing = self._manager.registry.get(component.id)
+        if not isinstance(existing, dict) or existing.get("enabled", True):
+            return self._do_install(component, force=True)
+
+        # Force installation registers enabled commands and hooks. Restore the
+        # extension-wide disablement even if a later phase (e.g. scaffolding)
+        # fails after the install has committed. This is not a package rollback.
+        try:
+            warning = self._do_install(component, force=True)
+        except Exception as exc:
+            try:
+                self._preserve_disabled(component.id)
+            except BundlerError as repair_error:
+                raise BundlerError(
+                    f"Failed to refresh extension '{component.id}': {exc}. "
+                    f"{repair_error}"
+                ) from exc
+            raise
+        self._preserve_disabled(component.id)
+        return warning
+
+    def _preserve_disabled(self, extension_id: str) -> None:
+        from .. import load_init_options
+        from ..extensions import HookExecutor
+
+        errors = []
+        # Repair independent readers separately: a registry write failure must
+        # not prevent disabling hooks in extensions.yml (or retiring generic
+        # invocations). Merge into current metadata, never resurrect an old entry.
+        try:
+            current = self._manager.registry.get(extension_id)
+            if not isinstance(current, dict):
+                raise RuntimeError("registry entry missing or corrupted after install")
+            self._manager.registry.update(extension_id, {"enabled": False})
+        except Exception as error:
+            errors.append(f"registry: {error}")
+        try:
+            HookExecutor(self._root).disable_hooks(extension_id)
+        except Exception as error:
+            errors.append(f"hooks: {error}")
+        try:
+            if load_init_options(self._root).get("ai") == "generic":
+                self._manager.disable_generic_extension_artifacts(extension_id)
+        except Exception as error:
+            errors.append(f"generic artifacts: {error}")
+        if errors:
+            raise BundlerError(
+                f"Could not preserve disabled state for extension '{extension_id}': "
+                + "; ".join(errors)
+            )
 
     def _do_install(
         self, component: ComponentRef, *, force: bool,
