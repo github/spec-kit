@@ -617,6 +617,68 @@ class TestIntegrationRefresh:
         assert not (project / ".github/agents/speckit.my-ext.hello.agent.md").exists()
         assert registry.read_bytes() == registry_before
 
+    @pytest.mark.parametrize(("owner", "rel", "modified"), [
+        ("copilot", ".github/agents/speckit.plan.agent.md", True),
+        ("claude", ".claude/skills/speckit-plan/SKILL.md", False),
+    ])
+    def test_refresh_protects_shared_target_when_tracked_file_and_prompt_both_link_it(
+        self, tmp_path: Path, owner: str, rel: str, modified: bool
+    ) -> None:
+        project = self._init_claude_and_command_copilot_with_ext(tmp_path)
+        opts_path = project / ".specify/init-options.json"
+        options = json.loads(opts_path.read_bytes())
+        options["allow_symlinks"] = True
+        opts_path.write_text(json.dumps(options), encoding="utf-8")
+
+        shared = project / ".github/shared-plan.md"
+        tracked = project / rel
+        if modified:
+            shared.write_bytes(b"local shared plan edits\n")
+        else:
+            shared.write_bytes(tracked.read_bytes())
+        original_bytes = shared.read_bytes()
+        original_hash = IntegrationManifest.load(owner, project).files[rel]
+
+        tracked.unlink()
+        _symlink_or_skip(tracked, shared)
+        prompt = project / ".github/prompts/speckit.my-ext.hello.prompt.md"
+        _symlink_or_skip(prompt, shared)
+        registry = project / ".specify/extensions/.registry"
+        registry_before = registry.read_bytes()
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert shared.read_bytes() == original_bytes
+        warning = "Preserving local edits" if modified else f"tracked by {owner}"
+        assert warning in " ".join(strip_ansi(result.output).split())
+        assert tracked.is_symlink()
+        assert prompt.is_symlink()
+        assert not (project / ".github/agents/speckit.my-ext.hello.agent.md").exists()
+        assert registry.read_bytes() == registry_before
+        assert IntegrationManifest.load(owner, project).files[rel] == original_hash
+
+    def test_protect_edits_tracks_resolved_target_identity_across_rename(self, tmp_path: Path) -> None:
+        from specify_cli.file_helper import FileHelper
+        from specify_cli.integrations._file_changes import write_text
+        from specify_cli.integrations._refresh import protect_edits, refresh_files, track_refresh
+
+        project = tmp_path.resolve()
+        shared = project / "shared.md"
+        shared.write_bytes(b"local shared edits")
+        link = project / "tracked-link.md"
+        _symlink_or_skip(link, shared)
+        with (
+            track_refresh() as result,
+            FileHelper(project, allow_symlinks=True) as files,
+            refresh_files(files),
+        ):
+            protect_edits(project, {"tracked-link.md"})
+            renamed = shared.rename(project / "renamed-shared.md")
+            with pytest.raises(OSError, match="Preserving local edits"):
+                write_text(renamed, "replacement")
+            assert result.failed
+            assert renamed.read_bytes() == b"local shared edits"
+
     def test_prompt_write_rechecks_target_and_removal_only_unlinks_prompt(self, tmp_path: Path) -> None:
         from specify_cli.agents import CommandRegistrar
         from specify_cli.file_helper import FileHelper

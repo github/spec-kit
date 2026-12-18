@@ -50,12 +50,16 @@ def protect_edits(root: Path, paths: set[str]) -> None:
         if result.files is not None:
             try:
                 identity = result.files.file_identity(target)
+                if identity is not None:
+                    result.protected_ids.add(identity)
+                resolved, resolved_id = result.files.resolved_file(target)
             except (OSError, ValueError):
                 # The manifest snapshot already warned about unsafe paths.
                 # Keep their lexical protection without traversing them.
                 continue
-            if identity is not None:
-                result.protected_ids.add(identity)
+            result.protected.add(resolved)
+            if resolved_id is not None:
+                result.protected_ids.add(resolved_id)
 
 
 @contextmanager
@@ -128,14 +132,29 @@ def _validate_destination(result: RefreshResult, root: Path, relative: Path, des
         result.failed = True
         raise OSError(f"Refusing to redirect a file change to {destination} (integration state)")
 
+    dest_identity = result.files.file_identity(destination) if result.files is not None else None
+
     def _check_manifest(key: str) -> None:
         try:
             manifest = IntegrationManifest.load(key, root)
         except FileNotFoundError:
             return
-        if any(os.path.normcase(tracked) == rel_key for tracked in manifest.files):
-            result.failed = True
-            raise OSError(f"Refusing to redirect a file change to {destination} tracked by {key}")
+        for tracked in manifest.files:
+            if os.path.normcase(tracked) == rel_key:
+                result.failed = True
+                raise OSError(f"Refusing to redirect a file change to {destination} tracked by {key}")
+            if result.files is not None:
+                try:
+                    tracked_dest, tracked_id = result.files.resolved_file(root / tracked)
+                except (OSError, ValueError):
+                    continue
+                if tracked_dest == destination or (
+                    dest_identity is not None and tracked_id == dest_identity
+                ):
+                    result.failed = True
+                    raise OSError(
+                        f"Refusing to redirect a file change to {destination} tracked by {key}"
+                    )
 
     _check_manifest("speckit")
     if relative_dest.parts and os.path.normcase(relative_dest.parts[0]) == ".specify":

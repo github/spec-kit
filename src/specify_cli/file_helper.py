@@ -607,6 +607,17 @@ class FileHelper:
             return None
         return entry.st_dev, entry.st_ino
 
+    def resolved_file(self, path: Path) -> tuple[Path, tuple[int, int] | None]:
+        """Resolve a path under policy and identify its regular-file target, if any."""
+        destination = self._path(path, allow_missing=True)
+        try:
+            entry = destination.lstat()
+        except FileNotFoundError:
+            return destination, None
+        if not stat.S_ISREG(entry.st_mode) or not entry.st_ino:
+            return destination, None
+        return destination, (entry.st_dev, entry.st_ino)
+
     def change_destination(self, path: Path, *, removal: bool = False) -> Path:
         """Check a pending mutation, preserving the lexical leaf for unlink."""
         if removal:
