@@ -178,6 +178,29 @@ optimizes for one authoritative contract. For a mixed repository, document which
 model applies to each feature area and preserve the agreed change history;
 changing models does not change the delivery sequence.
 
+### Existing community extension
+
+The community
+[reconcile extension](https://github.com/stn1slv/spec-kit-reconcile) is
+flow-back-oriented prior art, not a general implementation of all three models.
+Its latest release, v1.3.1, accepts a one-feature gap report, asks which findings
+the team approves, updates the affected `spec.md` and `plan.md` content, and
+adds open remediation work to `tasks.md`. It is opt-in, records its changes, and
+hands implementation work back to the existing `/speckit.implement` and
+`/speckit.converge` steps; it does not change core workflow commands.
+
+The extension also respects the selected persistence convention: when a
+constitution declares flow-forward, it writes nothing and recommends a new
+feature directory. Under living spec, it reconciles approved findings but does
+not provide the model's defining operation of regenerating `plan.md` and
+`tasks.md` from the authoritative `spec.md`. Teams seeking flow-forward
+validation or living-spec regeneration therefore need separate tooling or
+documented practices. The extension is a useful existing flow-back option, but
+its availability alone does not establish demand for first-party persistence
+features. Its trade-offs are that each interactive run handles one feature and
+installation or upgrades require an explicitly reviewed archive URL rather than
+the community catalog's update command.
+
 If your team has not chosen a model yet, start by answering three questions:
 
 1. Should completed feature artifacts remain in the repository? If not, where
