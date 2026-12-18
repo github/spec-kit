@@ -9,17 +9,22 @@ command files into agent-specific directories in the correct format.
 import hashlib
 import os
 import re
+from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 import yaml
 
+from .file_helper import FileHelper
+
 from ._init_options import is_ai_skills_enabled, load_init_options
 from ._invocation_style import get_invocation_prefix
 from ._toml_string import escape_toml_basic as _escape_toml_basic
 from ._toml_string import has_illegal_toml_control as _has_illegal_toml_control
 from ._utils import relative_extension_path_violation
+from .integrations._file_changes import make_directories, preflight_file_write
+from .integrations._refresh import prompt_destination_guard, refresh_active, report_registration_error
 from .integrations._registration import project_registration
 
 
@@ -37,6 +42,14 @@ def _build_agent_configs() -> dict[str, Any]:
     return configs
 
 
+class PartialCommandRegistrationError(Exception):
+    """A failed command batch with agent files already published."""
+
+    def __init__(self, names: list[str], cause: Exception):
+        self.names = names
+        super().__init__(str(cause))
+
+
 class CommandRegistrar:
     """Handles registration of commands with AI agents.
 
@@ -50,7 +63,14 @@ class CommandRegistrar:
     AGENT_CONFIGS: dict[str, dict[str, Any]] = {}
     _configs_loaded: bool = False
 
-    def __init__(self, project_root: Path | None = None, *, include_generic: bool = True) -> None:
+    def __init__(
+        self,
+        project_root: Path | None = None,
+        *,
+        include_generic: bool = True,
+        files: FileHelper | None = None,
+    ) -> None:
+        self._files = files
         from .integrations.installer import registry_synchronized
 
         @registry_synchronized
@@ -697,6 +717,7 @@ class CommandRegistrar:
         previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        files: FileHelper | None = None,
     ) -> List[str]:
         """Register commands for a specific agent.
 
@@ -743,10 +764,94 @@ class CommandRegistrar:
                 raise ValueError(
                     "resource_hashes is required when registering commands with skill resources"
                 )
-        commands_dir.mkdir(parents=True, exist_ok=True)
+        if agent_name != "copilot":
+            make_directories(commands_dir)
 
-        registered = []
         source_root = source_dir.resolve()
+        copilot_files = files if files is not None else self._files
+        with ExitStack() as registration_stack:
+            if agent_name == "copilot" and copilot_files is None:
+                from ._file_policy import project_files
+
+                copilot_files = registration_stack.enter_context(
+                    project_files(project_root)
+                )
+            registered: list[str] = []
+            try:
+                self._register_commands_with_files(
+                    agent_name,
+                    commands,
+                    source_id,
+                    source_dir,
+                    project_root,
+                    commands_dir,
+                    agent_config,
+                    resolved_resources,
+                    source_root,
+                    registered=registered,
+                    context_note=context_note,
+                    link_outputs=link_outputs,
+                    extension_id=extension_id,
+                    author=author,
+                    version=version,
+                    previous_resource_hashes=previous_resource_hashes,
+                    resource_hashes=resource_hashes,
+                    overwrite_modified=overwrite_modified,
+                    copilot_files=copilot_files,
+                )
+            except Exception as exc:
+                if not registered or not refresh_active():
+                    raise
+                # Preserve ownership of earlier writes if a later output fails.
+                if extension_id:
+                    raise PartialCommandRegistrationError(registered, exc) from exc
+                report_registration_error(agent_name, exc)
+            return registered
+
+    def _register_commands_with_files(
+        self,
+        agent_name: str,
+        commands: List[Dict[str, Any]],
+        source_id: str,
+        source_dir: Path,
+        project_root: Path,
+        commands_dir,
+        agent_config: Dict[str, Any],
+        resolved_resources: dict[str, list[str]],
+        source_root: Path,
+        *,
+        registered: list[str],
+        context_note: Optional[str] = None,
+        link_outputs: bool = False,
+        extension_id: Optional[str] = None,
+        author: object = "github-spec-kit",
+        version: str | None = None,
+        previous_resource_hashes: Optional[dict] = None,
+        resource_hashes: Optional[dict] = None,
+        overwrite_modified: bool = False,
+        copilot_files: FileHelper | None = None,
+    ) -> None:
+        copilot_outputs: list[tuple[str, str, Path, str]] = []
+
+        def write_output(output_name: str, dest_file: Path, output: str) -> None:
+            make_directories(dest_file.parent)
+            self._write_registered_output(
+                dest_file,
+                output,
+                source_dir,
+                agent_name,
+                output_name,
+                agent_config["extension"],
+                link_outputs,
+                agent_config,
+            )
+
+        def register_output(name: str, output_name: str, dest_file: Path, output: str) -> None:
+            if agent_name == "copilot":
+                copilot_outputs.append((name, output_name, dest_file, output))
+            else:
+                write_output(output_name, dest_file, output)
+                registered.append(name)
 
         # Resolve the command-reference separator for the file THIS registrar
         # is about to write.  The separator must match the *output layout* the
@@ -808,27 +913,37 @@ class CommandRegistrar:
             # whitespace, absolute/anchored, or ``..`` traversal); the
             # resolve()/relative_to() check below is the final containment
             # backstop.
-            if relative_extension_path_violation(cmd_file):
-                continue
             try:
+                reason = relative_extension_path_violation(cmd_file)
+                if reason:
+                    raise ValueError(reason)
                 source_file = (source_root / cmd_file).resolve()
-                source_file.relative_to(source_root)  # raises ValueError if outside
-            except (OSError, ValueError):
+                source_file.relative_to(source_root)
+            except (OSError, ValueError, RuntimeError) as exc:
+                report_registration_error(
+                    agent_name, ValueError(f"Skipping command '{cmd_name}' from '{cmd_file}': {exc}")
+                )
                 continue
 
             if not source_file.is_file():
+                report_registration_error(
+                    agent_name, FileNotFoundError(f"Missing command source '{cmd_file}' for '{cmd_name}'")
+                )
                 continue
 
             try:
                 content = source_file.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
-                import warnings
-
-                warnings.warn(
+                message = (
                     f"Skipping command '{cmd_name}': could not read source file "
-                    f"'{cmd_file}' ({exc.__class__.__name__}: {exc}).",
-                    stacklevel=2,
+                    f"'{cmd_file}' ({exc.__class__.__name__}: {exc})."
                 )
+                if refresh_active():
+                    report_registration_error(agent_name, ValueError(message))
+                else:
+                    import warnings
+
+                    warnings.warn(message, stacklevel=2)
                 continue
             frontmatter, body = self.parse_frontmatter(content)
 
@@ -949,22 +1064,7 @@ class CommandRegistrar:
             if agent_name == "generic" and (dest_file.exists() or dest_file.is_symlink()):
                 if not self._generic_owned_output(dest_file, source_id, project_root):
                     continue
-            dest_file.parent.mkdir(parents=True, exist_ok=True)
-            self._write_registered_output(
-                dest_file,
-                output,
-                source_dir,
-                agent_name,
-                output_name,
-                agent_config["extension"],
-                link_outputs,
-                agent_config,
-            )
-
-            if agent_name == "copilot":
-                self.write_copilot_prompt(project_root, cmd_name)
-
-            registered.append(cmd_name)
+            register_output(cmd_name, output_name, dest_file, output)
             if copy_mode:
                 from .extensions._skill_resources import deliver_skill_resources
 
@@ -1048,20 +1148,7 @@ class CommandRegistrar:
                 if agent_name == "generic" and (alias_file.exists() or alias_file.is_symlink()):
                     if not self._generic_owned_output(alias_file, source_id, project_root):
                         continue
-                alias_file.parent.mkdir(parents=True, exist_ok=True)
-                self._write_registered_output(
-                    alias_file,
-                    alias_output,
-                    source_dir,
-                    agent_name,
-                    alias_output_name,
-                    agent_config["extension"],
-                    link_outputs,
-                    agent_config,
-                )
-                if agent_name == "copilot":
-                    self.write_copilot_prompt(project_root, alias)
-                registered.append(alias)
+                register_output(alias, alias_output_name, alias_file, alias_output)
                 if copy_mode:
                     assert resource_hashes is not None
                     deliver_skill_resources(
@@ -1071,7 +1158,21 @@ class CommandRegistrar:
                         overwrite_modified=overwrite_modified,
                     )
 
-        return registered
+        if copilot_outputs:
+            assert copilot_files is not None
+            # The caller records ownership only after this batch returns.
+            # Validate every companion before writing any command or alias.
+            for name, _, _, _ in copilot_outputs:
+                prompt_rel = self._copilot_prompt_path(project_root, name)
+                copilot_files.preflight_write(
+                    prompt_rel,
+                    validate_destination=prompt_destination_guard(copilot_files.canonical_root, prompt_rel),
+                )
+                preflight_file_write(project_root / prompt_rel)
+            for name, output_name, dest_file, output in copilot_outputs:
+                write_output(output_name, dest_file, output)
+                registered.append(name)
+                self.write_copilot_prompt(project_root, name, files=copilot_files)
 
     @staticmethod
     def _write_registered_output(
@@ -1123,28 +1224,52 @@ class CommandRegistrar:
         after_file_change(dest_file)
 
     @staticmethod
-    def write_copilot_prompt(project_root: Path, cmd_name: str) -> None:
-        """Generate a companion .prompt.md file for a Copilot agent command.
-
-        Args:
-            project_root: Path to project root
-            cmd_name: Command name (e.g. 'speckit.my-ext.example')
-        """
+    def _copilot_prompt_path(project_root: Path, cmd_name: str) -> Path:
         name_reason = relative_extension_path_violation(cmd_name)
         if name_reason:
             raise ValueError(
                 f"Invalid Copilot prompt name {cmd_name!r}: {name_reason}"
             )
-        prompts_dir = project_root / ".github" / "prompts"
-        prompts_dir.mkdir(parents=True, exist_ok=True)
-        prompt_file = prompts_dir / f"{cmd_name}.prompt.md"
-        CommandRegistrar._ensure_inside(prompt_file, prompts_dir)
-        prompt_file.parent.mkdir(parents=True, exist_ok=True)
-        from .integrations._file_changes import after_file_change, before_file_change
+        prompts_rel = Path(".github") / "prompts"
+        prompt_rel = prompts_rel / f"{cmd_name}.prompt.md"
+        CommandRegistrar._ensure_inside(project_root / prompt_rel, project_root / prompts_rel)
+        return prompt_rel
 
-        before_file_change(prompt_file)
-        prompt_file.write_text(f"---\nagent: {cmd_name}\n---\n", encoding="utf-8")
-        after_file_change(prompt_file)
+    @staticmethod
+    def write_copilot_prompt(
+        project_root: Path,
+        cmd_name: str,
+        *,
+        files: FileHelper | None = None,
+    ) -> None:
+        """Generate a companion .prompt.md file for a Copilot agent command.
+
+        Args:
+            project_root: Path to project root
+            cmd_name: Command name (e.g. 'speckit.my-ext.example')
+            files: Optional policy-aware FileHelper established for ``project_root``
+        """
+        prompt_rel = CommandRegistrar._copilot_prompt_path(project_root, cmd_name)
+        prompt_file = project_root / prompt_rel
+        from ._file_policy import project_files
+        from .integrations._file_changes import changing_file
+
+        # Route through the project's policy-aware FileHelper so symlinked
+        # prompt directories or destinations cannot redirect writes outside
+        # the project (links are refused unless the project opts in, and even
+        # then must stay contained).
+        with ExitStack() as stack:
+            owner = (
+                files
+                if files is not None
+                else stack.enter_context(project_files(project_root))
+            )
+            with changing_file(prompt_file):
+                owner.mkdir(prompt_rel.parent, parents=True, exist_ok=True)
+                owner.write_text(
+                    prompt_rel, f"---\nagent: {cmd_name}\n---\n",
+                    validate_destination=prompt_destination_guard(owner.canonical_root, prompt_rel),
+                )
 
     @staticmethod
     def _resolve_agent_dir(
@@ -1209,6 +1334,7 @@ class CommandRegistrar:
         previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        files: FileHelper | None = None,
     ) -> Dict[str, List[str]]:
         """Register commands for all detected agents in the project.
 
@@ -1362,13 +1488,16 @@ class CommandRegistrar:
                     previous_resource_hashes=previous_resource_hashes,
                     resource_hashes=resource_hashes,
                     overwrite_modified=overwrite_modified,
+                    files=files if files is not None else self._files,
                 )
                 if registered:
                     results[agent_name] = registered
-            except ValueError:
+            except ValueError as exc:
+                report_registration_error(agent_name, exc)
                 continue
-            except OSError:
+            except OSError as exc:
                 if register_missing_active_skills_agent:
+                    report_registration_error(agent_name, exc)
                     continue
                 raise
 
@@ -1385,6 +1514,7 @@ class CommandRegistrar:
         extension_id: Optional[str] = None,
         only_agent: Optional[str] = None,
         extra_agents: Optional[Iterable[str]] = None,
+        files: FileHelper | None = None,
     ) -> Dict[str, List[str]]:
         """Register commands for all non-skill agents in the project.
 
@@ -1446,10 +1576,12 @@ class CommandRegistrar:
                         _resolved_dir=agent_dir,
                         link_outputs=link_outputs,
                         extension_id=extension_id,
+                        files=files if files is not None else self._files,
                     )
                     if registered:
                         results[agent_name] = registered
-                except ValueError:
+                except ValueError as exc:
+                    report_registration_error(agent_name, exc)
                     continue
         return results
 

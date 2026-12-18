@@ -233,7 +233,18 @@ class _PresetCommandMethods:
             version=manifest.version,
         )
 
-    def register_enabled_presets_for_agent(self, agent_name: str) -> None:
+    def register_enabled_presets_for_agent(
+        self, agent_name: str, *, files: Any = None
+    ) -> None:
+        """Re-register enabled presets' command overrides and skills for ``agent_name``."""
+        previous_files = getattr(self, "_registration_files", None)
+        self._registration_files = files
+        try:
+            self._register_enabled_presets_for_agent(agent_name)
+        finally:
+            self._registration_files = previous_files
+
+    def _register_enabled_presets_for_agent(self, agent_name: str) -> None:
         """Re-register enabled presets' command overrides and skills for ``agent_name``.
 
         Mirrors ``ExtensionManager.register_enabled_extensions_for_agent`` for
@@ -324,10 +335,13 @@ class _PresetCommandMethods:
             ]
         ] = []
         successful_command_replacements: set[tuple[str, str]] = set()
+        from ..integrations._refresh import refresh_active, report_registration_error
+
         for pack_id, metadata in reversed(presets_by_priority):
             pack_dir = self.presets_dir / pack_id
             manifest = resolver._get_manifest(pack_dir)
             if manifest is None:
+                report_registration_error(agent_name, ValueError(f"Missing or invalid {pack_id}/preset.yml"))
                 continue
 
             # Registration can write one command and then fail on a later
@@ -557,13 +571,16 @@ class _PresetCommandMethods:
             except Exception as exc:
                 import warnings
 
-                warnings.warn(
-                    f"Post-rescaffold reconciliation failed for '{agent_name}': "
-                    f"{exc}. Agent command files may be stale; re-run "
-                    f"'specify integration use {agent_name}' or reinstall "
-                    f"affected presets to refresh.",
-                    stacklevel=2,
-                )
+                if refresh_active():
+                    report_registration_error(agent_name, exc)
+                else:
+                    warnings.warn(
+                        f"Post-rescaffold reconciliation failed for '{agent_name}': "
+                        f"{exc}. Agent command files may be stale; re-run "
+                        f"'specify integration use {agent_name}' or reinstall "
+                        f"affected presets to refresh.",
+                        stacklevel=2,
+                    )
 
         successfully_replaced_winners = {
             command_name

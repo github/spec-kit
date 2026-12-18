@@ -164,9 +164,10 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         self.presets_dir = project_root / ".specify" / "presets"
         self.registry = PresetRegistry(self.presets_dir)
 
-    def _command_registrar(self):
+    def _command_registrar(self, *, files: Any = None):
         from ..agents import CommandRegistrar
-        return CommandRegistrar(self.project_root, include_generic=False)
+        active_files = files if files is not None else getattr(self, "_registration_files", None)
+        return CommandRegistrar(self.project_root, include_generic=False, files=active_files)
 
     def check_compatibility(
         self,
