@@ -9,6 +9,7 @@ from mcp.server import MCPServer
 from mcp.types import CallToolResult, TextContent
 
 from ..artifacts._mcp import register as register_artifacts
+from ..events._mcp import register as register_events
 from ..mcp_version import register as register_version
 from ..workflows._mcp import register as register_workflows
 from .catalog import (
@@ -90,6 +91,7 @@ def create_server(
 
     register_version(server)
     register_artifacts(server, launch_directory=server_launch_directory)
+    register_events(server, launch_directory=server_launch_directory)
     register_workflows(server, launch_directory=server_launch_directory)
 
     return server

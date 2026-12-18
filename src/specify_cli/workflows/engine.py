@@ -1141,6 +1141,7 @@ class WorkflowEngine:
         run_id: str | None = None,
         installed_workflow_id: str | None = None,
         installed_registry_root: Path | None = None,
+        allow_untrusted_hook_probes: bool = False,
     ) -> RunState:
         """Execute a workflow definition.
 
@@ -1216,6 +1217,7 @@ class WorkflowEngine:
             workflow_dir=workflow_dir,
             default_reasoning_effort=definition.default_reasoning_effort,
             default_context_size=definition.default_context_size,
+            allow_untrusted_hook_probes=allow_untrusted_hook_probes,
         )
 
         # Execute steps
@@ -1246,6 +1248,7 @@ class WorkflowEngine:
         self,
         run_id: str,
         inputs: dict[str, Any] | None = None,
+        allow_untrusted_hook_probes: bool = False,
     ) -> RunState:
         """Resume a paused or failed workflow run.
 
@@ -1317,6 +1320,7 @@ class WorkflowEngine:
             workflow_dir=state.workflow_dir,
             default_reasoning_effort=definition.default_reasoning_effort,
             default_context_size=definition.default_context_size,
+            allow_untrusted_hook_probes=allow_untrusted_hook_probes,
         )
 
         from . import STEP_REGISTRY

@@ -663,11 +663,19 @@ class TestCopilotJsonWriting:
         # args are shell-quoted for each target shell.
         assert "speckit.agent-context.update" in entry["powershell"]
         assert entry["bash"] != entry["powershell"]
-        # bash uses POSIX interpreter python3 (shlex.quote leaves safe tokens
-        # bare); powershell uses python single-quoted with the & call operator
-        # so the quoted command is actually invoked (C1).
-        assert entry["bash"].startswith("python3 ")
-        assert entry["powershell"].startswith("& 'python' ")
+        # bash uses POSIX portable fallback (.venv/bin/python -> python3 -> python -> py -3);
+        # powershell uses Windows PowerShell 5.1 portable fallback starting with & { ... }
+        # (.venv\Scripts\python.exe -> python -> py -3).
+        assert entry["bash"].startswith("set -- ")
+        assert ".venv/bin/python" in entry["bash"]
+        assert "python3" in entry["bash"]
+        assert "python" in entry["bash"]
+        assert "py -3" in entry["bash"]
+        assert entry["powershell"].startswith("& { ")
+        assert ".venv\\Scripts\\python.exe" in entry["powershell"]
+        assert "'python'" in entry["powershell"]
+        assert "'py'" in entry["powershell"]
+        assert "'-3'" in entry["powershell"]
         # PowerShell always single-quotes; POSIX leaves metacharacter-free
         # identifiers bare (shlex.quote only quotes when needed).
         assert "'speckit.agent-context.update'" in entry["powershell"]
@@ -676,9 +684,10 @@ class TestCopilotJsonWriting:
         # outer cap fires after the dispatcher's inner subprocess timeout.
         assert entry["timeoutSec"] == 65
         prompt = data["hooks"]["userPromptSubmitted"][0]
-        for shell in ("bash", "powershell"):
-            assert shlex.split(entry[shell])[-2:] == ["60", "additionalContext"]
-            assert shlex.split(prompt[shell])[-2:] == ["60", "suppress"]
+        assert "'.specify/events.py' 'speckit.agent-context.update' 'session_start' '60' 'additionalContext'" in entry["powershell"]
+        assert ".specify/events.py speckit.agent-context.update session_start 60 additionalContext" in entry["bash"]
+        assert "'.specify/events.py' 'speckit.agent-context.update' 'user_prompt_submit' '60' 'suppress'" in prompt["powershell"]
+        assert ".specify/events.py speckit.agent-context.update user_prompt_submit 60 suppress" in prompt["bash"]
 
 
 # -- Cursor hooks.json version + matcher grouping (#7, S3) -------------------
