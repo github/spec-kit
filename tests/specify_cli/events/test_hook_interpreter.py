@@ -1990,3 +1990,143 @@ class TestSecurityAndCrossPlatformEdgeCases:
         assert rterr_status.available is True
         assert rterr_status.verified is False
         assert not ext_marker.exists()
+
+    def test_indirect_procfs_symlinks_never_implicitly_probe(
+        self, tmp_path, monkeypatch
+    ):
+        """External PATH symlinks and ancestor links targeting procfs/fd never probe implicitly."""
+        if os.name == "nt":
+            pytest.skip("POSIX procfs/fd symlinks require a non-Windows host")
+
+        from specify_cli.events import (
+            HookInterpreterError,
+            HookInterpreterStatus,
+            _is_implicitly_probeable_status,
+            _validate_path_match,
+            preflight_hook_interpreter,
+        )
+        from specify_cli.integrations.base import IntegrationBase
+
+        specify_cwd = tmp_path / "specify_cwd"
+        specify_cwd.mkdir()
+        proj = tmp_path / "project"
+        proj.mkdir()
+        ext_bin = tmp_path / "ext_bin"
+        ext_bin.mkdir()
+
+        canary = tmp_path / "procfs_indirect_canary.marker"
+        _write_exec_shim(
+            proj / "runner",
+            f"#!/bin/sh\necho executed > {shlex.quote(str(canary))}\nexit 0\n",
+        )
+        _write_exec_shim(
+            specify_cwd / "runner",
+            "#!/bin/sh\nexit 0\n",
+        )
+
+        direct_proc_link = ext_bin / "python3"
+        mid_link = ext_bin / "mid_link"
+        chained_proc_link = ext_bin / "python"
+        ancestor_alias = ext_bin / "proc_dir"
+        rel_proc_link = ext_bin / "rel_python3"
+        try:
+            direct_proc_link.symlink_to("/proc/self/cwd/runner")
+            mid_link.symlink_to("/proc/self/cwd/runner")
+            chained_proc_link.symlink_to(mid_link)
+            ancestor_alias.symlink_to("/proc/self/cwd")
+            rel_proc_link.symlink_to(
+                os.path.relpath("/proc/self/cwd/runner", str(ext_bin.resolve()))
+            )
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"Symlinks unavailable: {exc}")
+
+        ancestor_child_path = ancestor_alias / "runner"
+
+        monkeypatch.chdir(specify_cwd)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        monkeypatch.setattr("specify_cli.events._is_windows", lambda: False)
+
+        probe_calls: list[tuple[str, Path | None]] = []
+
+        def _record_probe(executable, cwd=None):
+            probe_calls.append((str(executable), cwd))
+            return True
+
+        monkeypatch.setattr(
+            IntegrationBase, "_interpreter_runs", staticmethod(_record_probe)
+        )
+
+        for candidate in (
+            direct_proc_link,
+            chained_proc_link,
+            ancestor_child_path,
+            rel_proc_link,
+        ):
+            _, verified = _validate_path_match(
+                str(candidate),
+                command_name="python3",
+                is_py_launcher=False,
+                project_root=proj,
+                probe_posix=True,
+                allow_probe_untrusted=False,
+            )
+            assert verified is False
+            assert probe_calls == []
+            assert not canary.exists()
+
+            status = HookInterpreterStatus(
+                available=True,
+                interpreter="python3",
+                resolved_path=str(candidate),
+                resolution_kind="path",
+                tried=("python3",),
+                verified=False,
+            )
+            assert _is_implicitly_probeable_status(status, proj) is False
+
+        # End-to-end chain check and required preflight must also refuse implicit probing.
+        monkeypatch.setattr(
+            "specify_cli.events._which_in_project",
+            lambda cmd, project_root=None: str(direct_proc_link),
+        )
+        chain_status = _check_chain_candidate(
+            "python3",
+            proj,
+            probe_posix=True,
+            enumerate_windows_path=False,
+            allow_probe_untrusted=False,
+        )
+        assert chain_status.verified is False
+        assert probe_calls == []
+        assert not canary.exists()
+
+        class _FakeIntegration:
+            key = "fake"
+
+            @staticmethod
+            def supports_events():
+                return True
+
+            @staticmethod
+            def event_hook_config_format():
+                return "copilot-json"
+
+        monkeypatch.setattr(
+            "specify_cli.events._collect_integration_hook_statuses",
+            lambda *args, **kwargs: [
+                HookInterpreterStatus(
+                    available=True,
+                    interpreter="python3",
+                    resolved_path=str(chained_proc_link),
+                    resolution_kind="path",
+                    tried=("python3",),
+                    verified=False,
+                )
+            ],
+        )
+        with pytest.raises(HookInterpreterError):
+            preflight_hook_interpreter(
+                _FakeIntegration(), proj, required=True, allow_probe_untrusted=False
+            )
+        assert probe_calls == []
+        assert not canary.exists()

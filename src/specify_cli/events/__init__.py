@@ -1557,15 +1557,13 @@ def _check_executable_path(
     return (ok, ok)
 
 
-def _is_dynamic_proc_path(candidate_path: str | Path) -> bool:
-    """Return True for procfs/fd paths whose target can shift with subprocess cwd."""
-    raw = str(candidate_path).replace("\\", "/")
-    parts = PurePosixPath(raw).parts
-    if len(parts) >= 3 and parts[0] == "/" and parts[1] == "proc":
-        return parts[2] in ("self", "thread-self") or "cwd" in parts[2:] or "fd" in parts[2:]
-    if len(parts) >= 3 and parts[0] == "/" and parts[1] == "dev" and parts[2] == "fd":
-        return True
-    return False
+def _is_dynamic_proc_path(
+    candidate_path: str | Path, project_root: Path | None = None
+) -> bool:
+    """Return True if *candidate_path* or any link in it targets procfs/fd."""
+    from .._file_policy import references_dynamic_proc_path
+
+    return references_dynamic_proc_path(candidate_path, project_root)
 
 
 def _is_implicitly_probeable_status(
@@ -1585,7 +1583,7 @@ def _is_implicitly_probeable_status(
     )
     if not known_python:
         return False
-    if _is_dynamic_proc_path(status.resolved_path):
+    if _is_dynamic_proc_path(status.resolved_path, project_root):
         return False
     return not _is_path_inside_project(status.resolved_path, project_root)
 
@@ -1602,7 +1600,9 @@ def _validate_path_match(
     """Validate one PATH-resolved candidate and return ``(available, verified)``."""
     from ..integrations.base import IntegrationBase
 
-    inside_project = _is_path_inside_project(found, project_root) or _is_dynamic_proc_path(found)
+    inside_project = _is_path_inside_project(found, project_root) or _is_dynamic_proc_path(
+        found, project_root
+    )
     known_python = is_py_launcher or _is_known_python_command(command_name)
     if not allow_probe_untrusted and (inside_project or not known_python):
         candidate_path = Path(found)
@@ -2797,7 +2797,9 @@ def _resolve_interpreter(project_root: Path) -> str:
         if not found:
             continue
         if _is_windows():
-            if _is_path_inside_project(found, project_root):
+            if _is_path_inside_project(found, project_root) or _is_dynamic_proc_path(
+                found, project_root
+            ):
                 if not _check_executable_path_static(Path(found)):
                     continue
             elif not _invoke_interpreter_probe(
@@ -2808,7 +2810,9 @@ def _resolve_interpreter(project_root: Path) -> str:
     if _is_windows():
         py_launcher = _which_in_project("py", project_root)
         if py_launcher:
-            if _is_path_inside_project(py_launcher, project_root):
+            if _is_path_inside_project(
+                py_launcher, project_root
+            ) or _is_dynamic_proc_path(py_launcher, project_root):
                 if _check_executable_path_static(Path(py_launcher)):
                     return _PY_LAUNCHER_SENTINEL
             elif _invoke_interpreter_probe(
