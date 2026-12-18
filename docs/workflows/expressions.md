@@ -13,6 +13,33 @@ Steps can reference inputs and previous step outputs using `{{ expression }}` sy
 
 Available filters: `default`, `join`, `contains`, `map`, `from_json`, `to_json`, `upper`, `lower`, `split`, `length`.
 
+## Custom filters (Workflow Functions)
+
+Projects can install Python callables as pipe filters. See
+[Workflow functions](functions.md) for package and CLI details.
+
+```yaml
+# After installing a package that exports trim:
+message: "{{ inputs.message | trim | upper }}"
+```
+
+A function receives the piped value followed by the explicit filter
+arguments. Manifest `min_args` and `max_args` bounds are enforced when the
+expression is evaluated. Filter names and argument counts in wrapped
+`{{ ... }}` expressions are not checked during workflow validation. Bare form is available for zero-minimum functions;
+parenthesized calls contain one or more arguments. Function names share a flat
+namespace with built-in filters and other installed packages. Collisions are
+errors and built-ins are never shadowed.
+
+Function packages contain executable Python and are imported before workflow
+validation. Review package source before installing it. Handlers should be
+stateless and thread-safe because fan-out can evaluate filters concurrently.
+Function failures use the normal expression-error path, with the function name
+prefixed to the exception; return values use the existing expression consumer
+rules rather than a separate function-specific type contract. As with other
+workflow side effects, an interruption before a resume checkpoint can repeat a
+handler, so resume is at-least-once.
+
 ## Syntax
 
 | Form | Example |
@@ -25,6 +52,11 @@ Available filters: `default`, `join`, `contains`, `map`, `from_json`, `to_json`,
 | Filters | `{{ inputs.tags \| split(',') \| length }}` |
 
 This is a dedicated expression language, not full Jinja2 or Python.
+
+Numeric literals accept scientific notation such as `1e3` and `-2E-3`.
+A list from a named value can be indexed repeatedly, including with negative
+indices, as in `{{ inputs.matrix[0][-1] }}`. A chain raises `IndexError` for an
+out-of-range index and `TypeError` for indexing a non-list value.
 
 ## Filters
 
@@ -64,7 +96,11 @@ Notes on the newer filters:
 
 `and` and `or` return `true` or `false` and evaluate their right side only when the left side does not decide the result: `and` skips it when the left side is false, and `or` skips it when the left side is true. A condition can therefore guard a filter that would fail on an empty value. `{{ inputs.payload != '' and (inputs.payload | from_json | length) }}` is false for an empty optional `payload` instead of failing the run on invalid JSON. When the right side is evaluated, its errors still fail the run.
 
-Operators bind from loosest to tightest as `or`, `and`, `not`, then the comparisons. All comparisons (`==`, `!=`, `>`, `<`, `>=`, `<=`, `in`, `not in`) share one level and are evaluated left to right; none has priority over another. `{{ a == b > 0 }}` therefore means `{{ (a == b) > 0 }}`. To combine comparisons, use parentheses or `and`/`or`.
+To express a default value, use the `default` filter rather than an operand's value: `{{ inputs.retries | default(3) }}` renders `3` when `retries` is absent or empty, and `0` when it is `0` — the filter treats only `None` and the empty string as missing. The operators keep returning booleans, so `{{ inputs.retries or 3 }}` is `true`, not `3`; do not use `or` to supply a fallback.
+
+Operators bind from loosest to tightest as `or`, `and`, `not`, then the comparisons. All comparisons (`==`, `!=`, `>`, `<`, `>=`, `<=`, `in`, `not in`) share one level and chain as in Python and Jinja2: `{{ 0 <= inputs.n <= 10 }}` means `{{ 0 <= inputs.n and inputs.n <= 10 }}`, with the shared operand evaluated once and evaluation stopping at the first false pair — a later operand is evaluated only when every pair before it held, with the same guard behavior as `and`. Explicit parentheses end a chain: `{{ (0 <= inputs.n) <= 10 }}` compares the grouped `true`/`false` result with `10`, exactly as in Python.
+
+Comparisons follow Python's equality and ordering semantics, with numeric-string coercion applied when both operands are numbers or numeric strings (for example, captured stdout `"10"` compared with `10` or `"9"`). Booleans are not coerced against strings, so `"0" == false` and `"1" == true` evaluate to `false`, while `true == 1` remains `true` as in Python. Ordering comparisons between incompatible types (such as `"2" > true` or `10 > "abc"`) evaluate to `false` rather than raising an error.
 
 The body of every `{{ }}` block must be a valid expression. Text that is not one, such as prose (`{{ some text }}`), a key with characters other than letters, digits, `_` and `-` (`{{ inputs.weird:key }}`), or arithmetic (`{{ count + 1 }}`), raises a `ValueError` naming the offending token. Numbers may be written as `5`, `-5`, `+5`, `1_000`, `0.5`, `.5`, `5.`, or `1.5e3`.
 

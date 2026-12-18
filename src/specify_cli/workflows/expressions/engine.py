@@ -4,9 +4,12 @@ The grammar replaces the former hand-written parser. Only the block body is
 parsed here. The language is the same with these deliberate differences, all
 documented in https://github.github.io/spec-kit/workflows/expressions.html:
 
-* All comparison operators share one precedence level and group left to right
-  (``a == b > 0`` is ``(a == b) > 0``). The former engine's operator scan order
-  gave them accidental priorities; parenthesize to combine comparisons.
+* All comparison operators share one precedence level and chain like Python
+  and Jinja2 (``0 <= n <= 10`` is ``0 <= n and n <= 10``, with ``n`` evaluated
+  once and evaluation stopping at the first false pair). The former engine's
+  operator scan order gave them accidental priorities and compared a boolean
+  to the next operand; explicit parentheses still end a chain, so
+  ``(0 <= n) <= 10`` compares the grouped result, exactly as in Python.
 * Text that is not an expression -- prose inside ``{{ }}``, path keys with
   characters outside ``[\\w-]`` -- is a syntax error instead of a path lookup,
   which could resolve an existing key.
@@ -48,7 +51,7 @@ from lark import Lark, Token, Transformer_NonRecursive, Tree, v_args
 from lark.exceptions import UnexpectedCharacters, UnexpectedInput, UnexpectedToken, VisitError
 
 from . import namespace
-from .filters import FILTER_TABLE, _EXPECTED_FILTERS
+from .filters import FILTER_TABLE, _expected_filters, call_form_ok
 from .namespace import _resolve_dot_path
 from .operators import _safe_compare, _safe_equals, _safe_membership
 from .template import (
@@ -157,7 +160,7 @@ OR.2: /(?<![\w-])or(?![\w-])/
 FILTER_NAME: /[A-Za-z_][\w-]*/
 PATH: /""" + path_pattern + r"""/
 STRING: /'[^']*'/ | /"[^"]*"/
-NUMBER: /[+-]?(?:(?:\d(?:_?\d)*\.(?:\d(?:_?\d)*)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?|\d(?:_?\d)*)/
+NUMBER: /[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?/
 %import common.WS
 %ignore WS
 """
@@ -201,12 +204,19 @@ class _BuildAst(Transformer_NonRecursive):
 
     def number(self, token: Token) -> tuple[str, Any]:
         text = str(token)
-        return ("lit", float(text) if "." in text else int(text))
+        return ("lit", float(text) if "." in text or "e" in text.lower() else int(text))
 
     def path(self, token: Token) -> tuple[str, str]:
         return ("path", str(token))
 
     def group(self, inner: Any) -> Any:
+        # Parentheses end a comparison chain: ``(0 <= n) <= 10`` compares the
+        # grouped result instead of extending the chain, as in Python. The
+        # marker is unwrapped by ``_eval`` and ``_visit``; every other node is
+        # safe to splice in directly (re-grouping ``and``/``or`` operands does
+        # not change their result).
+        if inner[0] == "chain":
+            return ("group", inner)
         return inner
 
     def list_body(self, *items: Any) -> tuple[Any, ...]:
@@ -228,7 +238,14 @@ class _BuildAst(Transformer_NonRecursive):
         return ("pipe", head, (filt,))
 
     def cmp(self, left: Any, op: Token, right: Any) -> tuple[str, ...]:
-        return ("cmp", " ".join(str(op).split()), left, right)
+        # As for ``filtered`` and ``and_op``/``or_op``: the grammar nests a
+        # chain to the left; flatten it into one node so ``a < b < c`` keeps
+        # all its operands and operators side by side. ``("group", chain)``
+        # does not flatten, so a parenthesized comparison is one operand.
+        op_text = " ".join(str(op).split())
+        if left[0] == "chain":
+            return ("chain", left[1] + (right,), left[2] + (op_text,))
+        return ("chain", (left, right), (op_text,))
 
     def or_op(self, left: Any, _op: Token, right: Any) -> tuple[str, tuple[Any, ...]]:
         # As for ``filtered``: the grammar nests a chain to the left; flatten it
@@ -368,9 +385,9 @@ def _apply_filter(
     evaluated, so an unknown or misused filter is reported as such even when
     an argument would itself fail. The diagnostics walk the parse tree for
     argument leaves, so they do not need the arguments evaluated first. The
-    error wording comes from ``FILTER_TABLE`` and ``_EXPECTED_FILTERS``: the
-    same table the message lists, so adding a filter cannot leave the two
-    disagreeing.
+    error wording comes from the live ``FILTER_TABLE`` through
+    ``_expected_filters()``: the same table the message lists, so adding a
+    filter cannot leave the two disagreeing.
     """
     _, name, arg_nodes, has_parens = filt
     display = f"{name}(...)" if has_parens else name
@@ -378,25 +395,35 @@ def _apply_filter(
     spec = FILTER_TABLE.get(name)
     if spec is None:
         raise ValueError(
-            f"unknown filter '{name}': {_EXPECTED_FILTERS} (got '| {display}')"
+            f"unknown filter '{name}': {_expected_filters()} (got '| {display}')"
         )
-    if not spec.argument:
+    if has_parens and spec.max_args == 0:
         # A zero-argument filter tolerates no parentheses and no trailing
         # tokens; `from_json()` and `from_json('x')` are the same mistake.
-        if has_parens:
-            raise ValueError(
-                f"{name}: expected '| {name}' with no arguments or trailing "
-                f"tokens, got '| {display}'"
-            )
-        return spec.function(value)
-    if has_parens and len(arg_nodes) == 1:
-        return spec.function(value, _eval(arg_nodes[0], namespace_))
-    if not has_parens and spec.bare:
-        return spec.function(value)
-    raise ValueError(
-        f"filter '{name}' used in an unsupported form (got '| {display}'): "
-        f"{_EXPECTED_FILTERS}"
-    )
+        raise ValueError(
+            f"{name}: expected '| {name}' with no arguments or trailing "
+            f"tokens, got '| {display}'"
+        )
+    if not call_form_ok(spec, len(arg_nodes), has_parens):
+        raise ValueError(
+            f"filter '{name}' used in an unsupported form (got '| {display}'): "
+            f"{_expected_filters()}"
+        )
+    evaluated_args = [_eval(arg, namespace_) for arg in arg_nodes]
+    return spec.function(value, *evaluated_args)
+
+
+def _compare_pair(left: Any, right: Any, op: str) -> bool:
+    """One comparison of a chain, with the shared operator semantics."""
+    if op == "==":
+        return _safe_equals(left, right, negate=False)
+    if op == "!=":
+        return _safe_equals(left, right, negate=True)
+    if op == "in":
+        return _safe_membership(left, right, negate=False)
+    if op == "not in":
+        return _safe_membership(left, right, negate=True)
+    return _safe_compare(left, right, op)
 
 
 def _eval(node: Any, namespace_: dict[str, Any]) -> Any:
@@ -426,19 +453,23 @@ def _eval(node: Any, namespace_: dict[str, Any]) -> Any:
     if tag == "not":
         return not bool(_eval(node[1], namespace_))
 
-    if tag == "cmp":
-        op = node[1]
-        left = _eval(node[2], namespace_)
-        right = _eval(node[3], namespace_)
-        if op == "==":
-            return _safe_equals(left, right, negate=False)
-        if op == "!=":
-            return _safe_equals(left, right, negate=True)
-        if op == "in":
-            return _safe_membership(left, right, negate=False)
-        if op == "not in":
-            return _safe_membership(left, right, negate=True)
-        return _safe_compare(left, right, op)
+    if tag == "group":
+        return _eval(node[1], namespace_)
+
+    if tag == "chain":
+        # Python/Jinja2 chained-comparison semantics: ``a < b < c`` is
+        # ``a < b and b < c`` with ``b`` evaluated once, left to right,
+        # stopping at the first false pair, so a later operand is only
+        # evaluated when every pair before it held. Validation walks the
+        # parse tree instead, so it still visits every operand.
+        operands, ops = node[1], node[2]
+        left = _eval(operands[0], namespace_)
+        for op, operand in zip(ops, operands[1:]):
+            right = _eval(operand, namespace_)
+            if not _compare_pair(left, right, op):
+                return False
+            left = right
+        return True
 
     if tag in ("and", "or"):
         # Left to right, stopping at the first operand that decides the result,
@@ -551,9 +582,11 @@ def _visit(node: Any, paths: list[str] | None = None, filters: list[Any] | None 
     elif tag in ("and", "or"):
         for operand in node[1]:
             _visit(operand, paths, filters)
-    elif tag == "cmp":
-        _visit(node[2], paths, filters)
-        _visit(node[3], paths, filters)
+    elif tag == "group":
+        _visit(node[1], paths, filters)
+    elif tag == "chain":
+        for operand in node[1]:
+            _visit(operand, paths, filters)
 
 
 def _collect_leaves(text: str) -> list[str]:
@@ -580,13 +613,10 @@ def _check_filter(filt: tuple[str, str, tuple[Any, ...], bool]) -> str | None:
     spec = FILTER_TABLE.get(name)
     if spec is None:
         return f"unknown filter '{name}'"
-    if not spec.argument:
-        if has_parens:
-            return f"{name}: expected '| {name}' with no arguments or trailing tokens"
-        return None
-    if has_parens and len(args) == 1:
-        return None
-    if not has_parens and spec.bare:
+    if has_parens and spec.max_args == 0:
+        # Same wording as the evaluator's zero-argument branch in `_apply_filter`.
+        return f"{name}: expected '| {name}' with no arguments or trailing tokens"
+    if call_form_ok(spec, len(args), has_parens):
         return None
     return f"filter '{name}' used in an unsupported form"
 

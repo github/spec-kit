@@ -45,8 +45,8 @@ def extension_search(
         for ext in results:
             # Extension header
             verified_badge = " [green]✓ Verified[/green]" if ext.get("verified") else ""
-            console.print(f"[bold]{_escape_markup(str(ext['name']))}[/bold] (v{_escape_markup(str(ext['version']))}){verified_badge}")
-            console.print(f"  {_escape_markup(str(ext['description']))}")
+            console.print(f"[bold]{_escape_markup(str(ext.get('name', ext['id'])))}[/bold] (v{_escape_markup(str(ext.get('version', 'unknown')))}){verified_badge}")
+            console.print(f"  {_escape_markup(str(ext.get('description', '')))}")
 
             # Metadata
             console.print(f"\n  [dim]Author:[/dim] {_escape_markup(str(ext.get('author', 'Unknown')))}")
@@ -84,7 +84,8 @@ def extension_search(
                 # Same untrusted-value/Rich-markup hazard as `downloads` above,
                 # in the same joined string.
                 stats.append(f"Stars: {_escape_markup(str(stars))}")
-            if stats:
+            # Community catalog zeroes are placeholders, not measured usage.
+            if stats and not (downloads == 0 and stars == 0):
                 console.print(f"  [dim]{' | '.join(stats)}[/dim]")
 
             # Links
