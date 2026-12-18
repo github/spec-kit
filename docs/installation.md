@@ -69,7 +69,9 @@ Run directly without installing — see the [One-time usage (uvx)](install/one-t
 
 ### Specify Integration
 
-Interactive terminals prompt you to choose a coding agent integration during initialization. Non-interactive sessions, such as CI or piped runs, default to GitHub Copilot unless you pass `--integration`.
+When you omit `--integration` in an interactive terminal, Specify prompts you to choose an integration. In non-interactive sessions, it uses the integration set by
+[`SPECKIT_INTEGRATION_DEFAULT`](env-vars.md#project-and-feature-context) or GitHub Copilot
+when no valid override is set. An explicit `--integration` takes precedence.
 
 You can proactively specify your coding agent integration during initialization:
 
@@ -132,8 +134,9 @@ specify init my-project --non-interactive --ignore-agent-tools
 ```
 
 `--ignore-agent-tools` skips the agent executable check when the agent will run
-elsewhere; omit it when you want that check. Non-interactive initialization
-defaults to Copilot unless you select another integration explicitly.
+elsewhere; omit it when you want that check. Pass `--integration <key>` to
+select a fixed integration regardless of the runner's default. For shared
+scaffolding without agent-specific files, use `--integration none`.
 
 For a non-empty directory, `--force` acknowledges the merge warning. Review the
 [existing-project guide](how-to/existing-projects.md) and commit or back up local
