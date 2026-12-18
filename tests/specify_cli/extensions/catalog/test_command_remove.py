@@ -478,3 +478,62 @@ class TestExtensionCatalogRemoveCLI:
         )
         assert "Removed catalog" not in output
         assert cfg_path.read_bytes() == original
+
+    @pytest.mark.parametrize(
+        ("invalid_name", "expected_type"),
+        [
+            (["team"], "list"),
+            ({"nested": "team"}, "dict"),
+        ],
+    )
+    @pytest.mark.parametrize("url_value", ["https://example.com/a.json", ""])
+    def test_extension_catalog_remove_rejects_collection_name_without_mutation(
+        self, tmp_path, invalid_name, expected_type, url_value
+    ):
+        """Collection-valued names are rejected before str() expansion."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"name": invalid_name, "url": url_value},
+                    {"name": "keep", "url": "https://example.com/keep.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "keep"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert (
+            f"Invalid catalog entry at index 0: expected a scalar name, got {expected_type}"
+            in output
+        )
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
+
+    def test_extension_catalog_remove_rejects_distinct_names_normalizing_identically(
+        self, tmp_path
+    ):
+        """Distinct explicit names that normalize to the same value fail safely."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"name": "team", "url": "https://example.com/a.json"},
+                    {"name": " team ", "url": "https://example.com/b.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "team"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert "ambiguous" in output
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
