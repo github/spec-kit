@@ -3911,7 +3911,9 @@ class TestInstallWarnsOnMissingHookInterpreter:
 
         monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
         monkeypatch.setattr(_shutil, "which", lambda name: None)
-        fallback = tmp_path / "ephemeral" / "bin" / "python"
+        # A backslash in the path (every Windows path) must print as-is,
+        # not repr-escaped with doubled backslashes.
+        fallback = tmp_path / "ephemeral" / "bin\\python"
         fallback.parent.mkdir(parents=True)
         fallback.write_text("#!/bin/sh\n", encoding="utf-8")
         os.chmod(fallback, 0o755)
@@ -4939,3 +4941,95 @@ class TestInstallWarnsOnFormatHookInterpreter:
             f"{outside.parent}\n", encoding="utf-8"
         )
         assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_linked_lib_ancestor_is_not_trusted(self, tmp_path, monkeypatch):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Copilot review on #5714: rooting the marker/package probes at
+        # the venv's site-packages trusts that path's symlink alias, so
+        # a linked lib ancestor lets external markers count as verified
+        # even though the project symlink policy denies the link.
+        # Venv-local paths must be probed through the project helper.
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        external = tmp_path / "elsewhere" / f"python{version.major}.{version.minor}"
+        site_packages = external / "site-packages"
+        site_packages.mkdir(parents=True)
+        (site_packages / "__editable__.specify_cli-1.0.pth").write_text(
+            "import __editable___specify_cli_1_0_finder\n", encoding="utf-8"
+        )
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        lib = tmp_path / ".venv" / "lib"
+        import shutil as _shutil
+
+        _shutil.rmtree(lib)
+        os.symlink(tmp_path / "elsewhere", lib)
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_directory_editable_marker_is_not_counted(
+        self, tmp_path, monkeypatch
+    ):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Copilot review on #5714: iterdir() also returns directories,
+        # so a directory named like the editable .pth marker counted
+        # as an editable install. Python cannot process a directory
+        # as a .pth file; only a regular-file marker counts.
+        self._make_venv_python(tmp_path)
+        version = _sys.version_info
+        site_packages = (
+            tmp_path
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        (site_packages / "__editable__.specify_cli-1.0.pth").mkdir()
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
+    def test_venv_probe_system_site_packages_still_counts(self, tmp_path, monkeypatch):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # The explicit system root from include-system-site-packages is
+        # a separate boundary from the project: specify_cli there still
+        # counts, probed through its own helper.
+        project = tmp_path / "project"
+        project.mkdir()
+        self._make_venv_python(project)
+        version = _sys.version_info
+        base = tmp_path / "base"
+        site_packages = (
+            base / "lib" / f"python{version.major}.{version.minor}" / "site-packages"
+        )
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        (project / ".venv" / "pyvenv.cfg").write_text(
+            f"home = {base / 'bin'}\ninclude-system-site-packages = true\n"
+            f"version = {version.major}.{version.minor}.{version.micro}\n",
+            encoding="utf-8",
+        )
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(project) is True

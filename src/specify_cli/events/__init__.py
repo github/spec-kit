@@ -36,6 +36,7 @@ from ..integrations._file_changes import unlink as _unlink_file, write_text as _
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from ..file_helper import FileHelper
     from ..integrations.base import IntegrationBase
     from ..integrations.manifest import IntegrationManifest
 
@@ -1365,7 +1366,7 @@ def _venv_site_packages(candidate: Path, project_root: Path) -> list[Path]:
     return unique
 
 
-def _venv_has_editable_specify_cli(site_packages: Path) -> bool:
+def _venv_has_editable_specify_cli(files: FileHelper, site_packages: Path) -> bool:
     """Return True when site-packages holds an editable install of specify_cli.
 
     Static filename check only: a setuptools editable install leaves
@@ -1378,24 +1379,37 @@ def _venv_has_editable_specify_cli(site_packages: Path) -> bool:
     or a lone finder module with no ``.pth`` does not prove this
     distribution is installed. A missing or unreadable directory
     simply counts as no marker. Contained links are denied, so a
-    linked marker file does not count either.
+    linked marker file does not count either. The marker must be a
+    regular file: ``iterdir`` also returns directories, and Python
+    cannot process a directory as a ``.pth`` file. *files* is the
+    helper that owns *site_packages* (the project helper for a
+    venv-local path, a separate helper for a system root), so a
+    linked ancestor is judged by that boundary's policy instead of
+    being trusted as a root alias.
     """
-    from ..file_helper import FileHelper, FileHelperError
+    from ..file_helper import FileHelperError
 
     try:
-        with FileHelper(site_packages) as files:
-            entries = files.iterdir(
-                ".",
-                select=lambda name: (
-                    re.fullmatch(r"__editable__\.specify_cli-.+\.pth", name) is not None
-                ),
-            )
+        entries = files.iterdir(
+            site_packages,
+            select=lambda name: (
+                re.fullmatch(r"__editable__\.specify_cli-.+\.pth", name) is not None
+            ),
+        )
     except (OSError, FileHelperError):
         return False
-    return len(entries) > 0
+    for entry in entries:
+        try:
+            if files.file_exists(entry):
+                return True
+        except (OSError, FileHelperError):
+            continue
+    return False
 
 
-def _venv_site_packages_have_specify_cli(site_packages: Path) -> bool:
+def _venv_site_packages_have_specify_cli(
+    files: FileHelper, site_packages: Path
+) -> bool:
     """Return True when site-packages statically hold a specify_cli package.
 
     Static filename check only: a regular install leaves a
@@ -1403,15 +1417,15 @@ def _venv_site_packages_have_specify_cli(site_packages: Path) -> bool:
     site-packages, so importability is verifiable without executing the
     venv interpreter. A missing or unreadable directory counts as no
     package. Contained links are denied, so a linked package does not
-    count either.
+    count either. As with the editable probe, *files* owns
+    *site_packages*, so a linked ancestor is not trusted as a root.
     """
-    from ..file_helper import FileHelper, FileHelperError
+    from ..file_helper import FileHelperError
 
     try:
-        with FileHelper(site_packages) as files:
-            return files.file_exists(
-                "specify_cli/__init__.py"
-            ) or files.file_exists("specify_cli.py")
+        return files.file_exists(
+            site_packages / "specify_cli" / "__init__.py"
+        ) or files.file_exists(site_packages / "specify_cli.py")
     except (OSError, FileHelperError):
         return False
 
@@ -1440,6 +1454,8 @@ def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
     plain path ``.pth`` entry is not counted: resolving path entries
     would reintroduce the startup-code surface this check avoids.
     """
+    from ..file_helper import FileHelper, FileHelperError
+
     for candidate in (
         project_root / ".venv" / "bin" / "python",
         project_root / ".venv" / "Scripts" / "python.exe",
@@ -1450,12 +1466,25 @@ def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
         # interpreter to verify.
         if not _path_is_file(candidate) or not _path_is_executable(candidate):
             continue
-        if any(_venv_has_editable_specify_cli(path) for path in site_packages):
-            return True
-        if any(
-            _venv_site_packages_have_specify_cli(path) for path in site_packages
-        ):
-            return True
+        for path in site_packages:
+            # A venv-local path is probed through the project helper,
+            # project-relative, so a linked directory or ``lib``
+            # ancestor is denied instead of trusted as a root alias
+            # (design/file-helper.md). An explicit system-package root
+            # (include-system-site-packages) is a separate boundary
+            # and gets its own helper.
+            if path.is_relative_to(project_root):
+                root, base = project_root, path.relative_to(project_root)
+            else:
+                root, base = path, Path(".")
+            try:
+                with FileHelper(root) as files:
+                    if _venv_has_editable_specify_cli(files, base):
+                        return True
+                    if _venv_site_packages_have_specify_cli(files, base):
+                        return True
+            except (OSError, FileHelperError):
+                continue
     return False
 
 
@@ -1546,8 +1575,11 @@ def _warn_if_hook_interpreter_missing(
             return
         # The fallback does run here, so do not say it could not be
         # resolved: say why it may stop working instead.
+        # Plain quotes, not !r: repr doubles every backslash in a
+        # Windows path, so the warning would name a path that does
+        # not exist as printed.
         print(
-            f"⚠️  Hook interpreter {interpreter!r} is the Python running "
+            f"⚠️  Hook interpreter '{interpreter}' is the Python running "
             f"Spec Kit right now; no python3 or python is on PATH and there "
             f"is no project .venv. If this is a temporary environment (for "
             f"example a one-time uvx run), the event hooks installed for "
