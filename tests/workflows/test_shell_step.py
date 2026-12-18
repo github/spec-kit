@@ -73,6 +73,7 @@ class TestJsonOutput:
         ('{"items":[1,false,null]}', {"items": [1, False, None]}),
         ("[0,true,{}]", [0, True, {}]),
         ('"hello"', "hello"), ("42", 42), ("-2.5e2", -250.0),
+        ('[1e308, "1e400"]', [1e308, "1e400"]),
         ("true", True), ("false", False), ("null", None), ("0", 0),
         ("[]", []), ("{}", {}), ('""', ""),
         ('"\\u5b8c\\u6210"', "\u5b8c\u6210"),
@@ -137,10 +138,14 @@ class TestJsonOutput:
             "exit_code": 0, "stdout": stdout, "stderr": "producer diagnostic",
         }
 
+    @pytest.mark.parametrize("stdout, diagnostic", [
+        ("NaN", "NaN"),
+        ('{"score": -1e400}', "out of range"),
+    ])
     @pytest.mark.parametrize("continue_on_error", [False, True], ids=["halt", "continue"])
-    def test_failure_persistence_and_retry(self, project_dir, continue_on_error):
+    def test_failure_persistence_and_retry(self, project_dir, continue_on_error, stdout, diagnostic):
         run = _python_run(
-            project_dir, "import sys\nprint('NaN')\nsys.stderr.write('producer diagnostic')\n",
+            project_dir, f"import sys\nprint({stdout!r})\nsys.stderr.write('producer diagnostic')\n",
         )
         definition = WorkflowDefinition.from_string(yaml.safe_dump({
             "schema_version": "1.0",
@@ -153,11 +158,14 @@ class TestJsonOutput:
         }))
         engine = WorkflowEngine(project_dir)
         state = engine.execute(definition)
+        # RunState.load accepts bare Infinity, but strict JSON consumers cannot.
+        checkpoint = (state.runs_dir / "state.json").read_text(encoding="utf-8")
+        json.loads(checkpoint, parse_constant=pytest.fail)
         failed = state.step_results["emit"]
         assert failed["status"] == "failed"
-        assert "NaN" in failed["error"]
+        assert diagnostic in failed["error"]
         assert failed["output"] == {
-            "exit_code": 0, "stdout": "NaN\n", "stderr": "producer diagnostic",
+            "exit_code": 0, "stdout": stdout + "\n", "stderr": "producer diagnostic",
         }
         loaded = RunState.load(state.run_id, project_dir)
         assert loaded.step_results["emit"] == failed

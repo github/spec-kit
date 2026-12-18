@@ -20,6 +20,14 @@ def _reject_json_constant(value: str) -> Any:
     raise ValueError(f"Invalid JSON constant: {value}")
 
 
+def _parse_json_float(value: str) -> float:
+    # A valid exponent such as 1e400 can overflow to Infinity in state.json.
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("JSON number out of range")
+    return number
+
+
 def _read_text(data: bytes, encoding: str) -> str:
     # TextIOWrapper applies the same universal-newline translation as text=True.
     with io.TextIOWrapper(io.BytesIO(data), encoding=encoding) as stream:
@@ -171,7 +179,11 @@ class ShellStep(StepBase):
                 # (e.g. a fan-out's ``items:``). A parse failure fails the
                 # step — declaring ``output_format: json`` is a contract.
                 try:
-                    output["data"] = json.loads(output["stdout"], parse_constant=_reject_json_constant)
+                    output["data"] = json.loads(
+                        output["stdout"],
+                        parse_constant=_reject_json_constant,
+                        parse_float=_parse_json_float,
+                    )
                 except ValueError as exc:
                     return StepResult(
                         status=StepStatus.FAILED,
