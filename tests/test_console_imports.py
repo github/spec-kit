@@ -1,11 +1,18 @@
 """Regression guard: console symbols must remain importable from specify_cli."""
+import io
 import logging
+import os
+import subprocess
+import sys
+
+import pytest
 
 from specify_cli import (
     console,
     StepTracker,
     select_with_arrows,
 )
+from specify_cli._console import is_interactive_terminal
 from specify_cli._console import logger as console_logger
 
 
@@ -87,6 +94,55 @@ def test_select_with_arrows_tty_check_does_not_call_readkey_without_hint(monkeyp
         select_with_arrows({"a": "Option A"}, "Pick one")
 
     assert exc.value.exit_code == 1
+
+
+def test_null_device_is_not_an_interactive_terminal():
+    """Windows reports ``isatty() == True`` for NUL, which cannot answer a prompt."""
+    with open(os.devnull, encoding="utf-8") as null_device:
+        assert is_interactive_terminal(null_device) is False
+
+
+def test_piped_stream_is_not_an_interactive_terminal():
+    read_fd, write_fd = os.pipe()
+    os.close(write_fd)
+    with open(read_fd, encoding="utf-8") as pipe:
+        assert is_interactive_terminal(pipe) is False
+
+
+def test_substituted_stream_without_a_descriptor_keeps_its_own_answer():
+    class FakeTty(io.StringIO):
+        def isatty(self):
+            return True
+
+    assert is_interactive_terminal(FakeTty()) is True
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows console handles")
+def test_windows_console_is_an_interactive_terminal():
+    """A real console must keep its prompts."""
+    # CREATE_NO_WINDOW gives the child its own hidden console as stdin.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\n"
+            "from specify_cli._console import is_interactive_terminal\n"
+            "sys.exit(42 if is_interactive_terminal(sys.stdin) else 1)",
+        ],
+        creationflags=subprocess.CREATE_NO_WINDOW,
+        timeout=60,
+    )
+    assert result.returncode == 42
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX pseudo-terminals")
+def test_posix_pseudo_terminal_is_an_interactive_terminal():
+    controller, terminal = os.openpty()
+    try:
+        with open(terminal, encoding="utf-8") as stream:
+            assert is_interactive_terminal(stream) is True
+    finally:
+        os.close(controller)
 
 
 def test_step_tracker_refresh_error_is_logged(caplog):

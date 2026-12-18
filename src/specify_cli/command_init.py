@@ -29,6 +29,7 @@ from ._assets import (
 from ._console import (
     StepTracker,
     console,
+    is_interactive_terminal,
     select_with_arrows,
     show_banner,
     show_powershell_support_notice,
@@ -37,7 +38,7 @@ from ._utils import check_tool
 
 
 def _stdin_is_interactive() -> bool:
-    return sys.stdin.isatty()
+    return is_interactive_terminal(sys.stdin)
 
 
 def _prompts_allowed(non_interactive: bool) -> bool:

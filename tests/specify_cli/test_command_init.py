@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -903,3 +904,40 @@ def test_init_force_registers_extensions_in_the_new_generic_commands_dir(tmp_pat
         path.name for path in old_artifacts
     ]
     assert not list((project / ".old" / "commands").glob("speckit.git.*"))
+
+
+def _init_with_null_stdin(cwd, *args):
+    """Run the real CLI the way CI and agent harnesses do, with stdin=NUL or /dev/null."""
+    return subprocess.run(
+        [
+            sys.executable, "-c", "from specify_cli import main; main()",
+            "init", *args, "--integration", "claude", "--ignore-agent-tools",
+        ],
+        cwd=cwd,
+        env={**os.environ, "PYTHONUTF8": "1", "COLUMNS": "200"},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        timeout=60,
+    )
+
+
+def test_init_with_null_stdin_uses_defaults_instead_of_waiting_for_a_key(tmp_path):
+    """On Windows NUL passed the TTY check, so the script picker blocked forever."""
+    result = _init_with_null_stdin(tmp_path, "proj")
+
+    assert result.returncode == 0, result.stdout
+    assert (tmp_path / "proj" / ".specify").is_dir()
+
+
+def test_init_here_with_null_stdin_fails_when_the_merge_is_unconfirmed(tmp_path):
+    """On Windows this reported a user cancellation and exited 0 without a project."""
+    (tmp_path / "keep.txt").write_text("mine", encoding="utf-8")
+
+    result = _init_with_null_stdin(tmp_path, "--here")
+
+    assert result.returncode == 1, result.stdout
+    assert "--force" in result.stdout
+    assert "Operation cancelled" not in result.stdout
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["keep.txt"]
