@@ -158,6 +158,9 @@ class TestJsonOutput:
         }))
         engine = WorkflowEngine(project_dir)
         state = engine.execute(definition)
+        # RunState.load accepts bare Infinity, but strict JSON consumers cannot.
+        checkpoint = (state.runs_dir / "state.json").read_text(encoding="utf-8")
+        json.loads(checkpoint, parse_constant=pytest.fail)
         failed = state.step_results["emit"]
         assert failed["status"] == "failed"
         assert diagnostic in failed["error"]
