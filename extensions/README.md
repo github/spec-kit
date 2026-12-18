@@ -69,6 +69,21 @@ specify extension add <extension-name> --from https://github.com/org/spec-kit-ex
 
 **Tradeoff**: Extensions installed this way won't appear in `specify extension search` for other team members unless you also add them to your `catalog.json`.
 
+## Bundled Spec Size Extension
+
+The opt-in [Spec Size extension](spec-size/README.md) assesses reviewability
+before specification drafting and suggests dependency-ordered slices when
+needed. Install it from the bundled assets without a separate catalog:
+
+```bash
+specify extension add spec-size
+```
+
+Once installed, its mandatory `before_specify` hook publishes a sizing report.
+Fitting requests continue unchanged; oversized requests offer a choice to start
+the first slice, save the split plan and stop, or continue with the original
+scope. Sizing decisions are agent instructions, not machine-enforced gates.
+
 ## Available Community Extensions
 
 > [!NOTE]
