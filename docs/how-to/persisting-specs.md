@@ -163,6 +163,21 @@ applies.
 | Living spec | Edit `spec.md`; regenerate derived artifacts | Spec as contract | Lost rationale in regenerated files |
 | Constitution-only | Retain the constitution; retire completed feature artifacts from the repository | Delivery artifacts with enduring knowledge maintained elsewhere | Lost requirements or rationale without a lasting home |
 
+### Advantages, trade-offs, and suitable use cases
+
+| Model | Advantages | Trade-offs | Suitable use cases |
+|---|---|---|---|
+| Flow-back | Keeps the specification, plan, task record, and implementation in active conversation. It can absorb implementation discoveries quickly and is flexible enough for small teams to reconcile intent and evidence together. | Multiple artifacts can drift unless a review reconciles them deliberately. The team must decide which discovery represents intended behavior and preserve the rationale for the resulting changes. | Rapidly evolving products, small teams with close review habits, and work where implementation discoveries are likely to change the plan or reveal missing requirements. |
+| Flow-forward | Preserves an immutable, auditable delivery record for each feature. It makes requirement changes explicit through a new directory and gives reviewers a clear lineage across scoped feature increments. | Context and decisions can become fragmented across directories. Teams need naming, cross-references, and review conventions to find superseding or related requirements. | Regulated or audited environments, stable feature boundaries, long-lived products that need historical traceability, and teams that value append-only change records. |
+| Living spec | Establishes `spec.md` as the clearest contract, reduces competing sources of truth, and makes requirements the starting point for regenerating plans and task lists. | Regeneration can discard useful implementation rationale unless it is retained in the spec or an agreed decision record. Changing the contract requires discipline about downstream review and recreation. | Platforms or APIs with a durable behavior contract, teams that automate derived artifacts, and environments where consistency and regeneration matter more than preserving every intermediate plan. |
+
+The choice should follow retention and authority needs rather than a presumed
+default. Flow-back optimizes for quick reconciliation among co-equal evidence,
+flow-forward optimizes for immutable history and lineage, and living spec
+optimizes for one authoritative contract. For a mixed repository, document which
+model applies to each feature area and preserve the agreed change history;
+changing models does not change the delivery sequence.
+
 If your team has not chosen a model yet, start by answering three questions:
 
 1. Should completed feature artifacts remain in the repository? If not, where
