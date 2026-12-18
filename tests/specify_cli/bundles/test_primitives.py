@@ -955,6 +955,323 @@ def test_bundled_extension_install_scaffolds_config(tmp_path: Path, monkeypatch)
     assert scaffolded.read_text(encoding="utf-8") == "setting: default\n"
 
 
+def _extension_refresh_case(tmp_path, monkeypatch, route="directory", integration="copilot"):
+    """Use real installation/registration; replace only payload discovery/transport."""
+    import json
+    import socket
+    import zipfile
+
+    import yaml
+
+    import specify_cli._assets as assets
+    from specify_cli.extensions import ExtensionCatalog
+
+    def deny_network(*args, **kwargs):
+        pytest.fail("unexpected network access")
+
+    monkeypatch.setattr(socket.socket, "connect", deny_network)
+    monkeypatch.setattr(socket, "create_connection", deny_network)
+    project = tmp_path / "project"
+    marker = project / ".specify"
+    (marker / "templates").mkdir(parents=True)
+    (marker / "init-options.json").write_text(
+        json.dumps({"ai": integration}),
+        encoding="utf-8",
+    )
+    (marker / "integration.json").write_text(
+        json.dumps({
+            "integration": integration,
+            "integration_settings": {"generic": {
+                "parsed_options": {"commands_dir": ".generic/commands"},
+            }},
+        }), encoding="utf-8",
+    )
+    (project / ".github/prompts").mkdir(parents=True)
+    (project / ".github/agents").mkdir()
+    (project / ".generic/commands").mkdir(parents=True)
+    source = tmp_path / "ext-source"
+    _write_extension_with_config(source)
+    data = yaml.safe_load((source / "extension.yml").read_text(encoding="utf-8"))
+    data["hooks"] = {"before_specify": {"command": "speckit.my-ext.hello"}}
+    data["events"] = {"session_start": {"command": "speckit.my-ext.hello"}}
+    (source / "extension.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    downloads = []
+    if route == "directory":
+        monkeypatch.setattr(assets, "_locate_bundled_extension", lambda cid: source)
+    else:
+        monkeypatch.setattr(assets, "_locate_bundled_extension", lambda cid: None)
+        _patch_winning_entry(monkeypatch, {
+            "id": "my-ext", "version": "1.0.0", "_catalog_name": "fixture",
+            "_install_allowed": True,
+        })
+
+        def download(_self, _info):
+            archive = tmp_path / f"extension-{len(downloads)}.zip"
+            with zipfile.ZipFile(archive, "w") as zf:
+                for path in source.rglob("*"):
+                    if path.is_file():
+                        zf.write(path, path.relative_to(source))
+            downloads.append(archive)
+            return archive
+
+        monkeypatch.setattr(ExtensionCatalog, "download_extension_info", download)
+    manager = primitive_manager("extensions", project, allow_network=route == "catalog")
+    return project, source, manager, _component("extensions", "my-ext"), downloads
+
+
+def _disable_refresh_extension(project, manager):
+    from specify_cli import load_init_options
+    from specify_cli.extensions import HookExecutor
+
+    if load_init_options(project).get("ai") == "generic":
+        manager._manager.disable_generic_extension_artifacts("my-ext")
+    else:
+        manager._manager.registry.update("my-ext", {"enabled": False})
+    HookExecutor(project).disable_hooks("my-ext")
+
+
+def _assert_refresh_extension_disabled(project):
+    from specify_cli.events import _find_command_template, collect_extension_events
+    from specify_cli.extensions import ExtensionManager, HookExecutor
+
+    assert ExtensionManager(project).registry.get("my-ext")["enabled"] is False
+    executor = HookExecutor(project)
+    owned = [
+        hook for hooks in executor.get_project_config()["hooks"].values()
+        for hook in hooks if hook.get("extension") == "my-ext"
+    ]
+    assert owned and all(hook["enabled"] is False for hook in owned)
+    assert not any(
+        hook.get("extension") == "my-ext"
+        for event in ("before_specify", "after_specify")
+        for hook in executor.get_hooks_for_event(event)
+    )
+    assert collect_extension_events(project) == {}
+    assert _find_command_template("speckit.my-ext.hello", project) == (None, None)
+
+
+@pytest.mark.parametrize("route", ["directory", "catalog"])
+@pytest.mark.parametrize("state", ["disabled", "enabled", "default-enabled"])
+@pytest.mark.parametrize("integration", ["copilot", "generic"])
+def test_extension_refresh_lifecycle(tmp_path, monkeypatch, route, state, integration):
+    import yaml
+
+    from specify_cli.events import collect_extension_events
+    from specify_cli.extensions import ExtensionManager, HookExecutor
+
+    project, source, manager, component, downloads = _extension_refresh_case(
+        tmp_path, monkeypatch, route, integration,
+    )
+    manager.install(component)
+    assert ExtensionManager(project).registry.get("my-ext")["enabled"] is True
+    assert collect_extension_events(project)
+    if state == "disabled":
+        _disable_refresh_extension(project, manager)
+        _assert_refresh_extension_disabled(project)
+    elif state == "default-enabled":
+        metadata = dict(manager._manager.registry.get("my-ext"))
+        metadata.pop("enabled")
+        manager._manager.registry.restore("my-ext", metadata)
+    manager._manager.registry.update("my-ext", {"priority": 37})
+    installed = project / ".specify/extensions/my-ext"
+    for name in ("my-ext-config.yml", "my-ext-config.local.yml"):
+        (installed / name).write_text("setting: edited\n", encoding="utf-8")
+    executor = HookExecutor(project)
+    config = executor.get_project_config()
+    config["hooks"]["before_specify"].append({
+        "extension": "unrelated", "command": "speckit.other.run", "enabled": True,
+    })
+    executor.save_project_config(config)
+    data = yaml.safe_load((source / "extension.yml").read_text(encoding="utf-8"))
+    data["hooks"]["after_specify"] = {"command": "speckit.my-ext.hello"}
+    data["provides"]["commands"].append({
+        "name": "speckit.my-ext.new", "file": "commands/hello.md",
+    })
+    (source / "extension.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    manager.refresh(component)
+
+    metadata = ExtensionManager(project).registry.get("my-ext")
+    assert metadata["enabled"] is (state != "disabled")
+    assert metadata["priority"] == 37
+    assert metadata["manifest_hash"] == manager._manager.get_extension("my-ext").get_hash()
+    for name in ("my-ext-config.yml", "my-ext-config.local.yml"):
+        assert (installed / name).read_text(encoding="utf-8") == "setting: edited\n"
+    assert any(h["extension"] == "unrelated" for h in executor.get_hooks_for_event("before_specify"))
+    if state == "disabled":
+        _assert_refresh_extension_disabled(project)
+        if integration == "generic":
+            assert not metadata["registered_commands"].get("generic")
+            assert not list((project / ".generic/commands").glob("*.md"))
+    else:
+        assert collect_extension_events(project)
+        assert any(h["extension"] == "my-ext" for h in executor.get_hooks_for_event("after_specify"))
+        assert "speckit.my-ext.new" in metadata["registered_commands"][integration]
+    if route == "catalog":
+        assert metadata["source"] == {"kind": "catalog", "catalog": "fixture"}
+        assert len(downloads) == 2 and all(not path.exists() for path in downloads)
+
+
+@pytest.mark.parametrize("route", ["directory", "catalog"])
+def test_extension_refresh_scaffold_failure_keeps_disabled(tmp_path, monkeypatch, route):
+    project, _source, manager, component, downloads = _extension_refresh_case(
+        tmp_path, monkeypatch, route,
+    )
+    manager.install(component)
+    _disable_refresh_extension(project, manager)
+
+    def fail_scaffold(_id):
+        raise OSError("scaffold failed after install")
+
+    monkeypatch.setattr(manager._manager, "scaffold_config", fail_scaffold)
+    with pytest.raises(OSError, match="scaffold failed after install"):
+        manager.refresh(component)
+    _assert_refresh_extension_disabled(project)
+    assert all(not path.exists() for path in downloads)
+
+
+@pytest.mark.parametrize("failure", ["offline", "pin", "validation"])
+def test_disabled_extension_refresh_rejection_preserves_state(tmp_path, monkeypatch, failure):
+    import specify_cli._assets as assets
+    from specify_cli.extensions import ExtensionError, HookExecutor
+
+    project, source, manager, component, _downloads = _extension_refresh_case(tmp_path, monkeypatch)
+    manager.install(component)
+    _disable_refresh_extension(project, manager)
+    before = dict(manager._manager.registry.get("my-ext"))
+    hooks = HookExecutor(project).get_project_config()
+    if failure == "offline":
+        monkeypatch.setattr(assets, "_locate_bundled_extension", lambda cid: None)
+    elif failure == "pin":
+        component = ComponentRef(kind="extensions", id="my-ext", version="9.0.0")
+    else:
+        (source / "extension.yml").write_text("schema_version: '999'\n", encoding="utf-8")
+    with pytest.raises((BundlerError, ExtensionError)):
+        manager.refresh(component)
+    assert manager._manager.registry.get("my-ext") == before
+    assert HookExecutor(project).get_project_config() == hooks
+    _assert_refresh_extension_disabled(project)
+
+
+@pytest.mark.parametrize("repair", ["registry", "hooks", "generic"])
+@pytest.mark.parametrize("scaffold_fails", [False, True])
+def test_extension_refresh_reports_disable_repair_failure(
+    tmp_path, monkeypatch, repair, scaffold_fails,
+):
+    from specify_cli.events import collect_extension_events
+    from specify_cli.extensions import ExtensionManager, HookExecutor
+
+    project, _source, manager, component, _downloads = _extension_refresh_case(
+        tmp_path, monkeypatch, integration="generic" if repair == "generic" else "copilot",
+    )
+    manager.install(component)
+    _disable_refresh_extension(project, manager)
+    original = OSError("scaffold failed after install")
+
+    def fail_scaffold(_id):
+        raise original
+
+    def fail_repair(*args, **kwargs):
+        raise OSError(f"{repair} write denied")
+
+    if scaffold_fails:
+        monkeypatch.setattr(manager._manager, "scaffold_config", fail_scaffold)
+    if repair == "registry":
+        monkeypatch.setattr(manager._manager.registry, "update", fail_repair)
+    elif repair == "hooks":
+        monkeypatch.setattr(HookExecutor, "disable_hooks", fail_repair)
+    else:
+        monkeypatch.setattr(manager._manager, "disable_generic_extension_artifacts", fail_repair)
+    with pytest.raises(BundlerError, match=f"{repair}.*write denied") as caught:
+        manager.refresh(component)
+    if scaffold_fails:
+        assert caught.value.__cause__ is original
+        assert "scaffold failed after install" in str(caught.value)
+    # Failure of one repair must not prevent the independent one.
+    if repair != "hooks":
+        assert HookExecutor(project).get_hooks_for_event("before_specify") == []
+    if repair != "registry":
+        assert ExtensionManager(project).registry.get("my-ext")["enabled"] is False
+        assert collect_extension_events(project) == {}
+
+
+def test_extension_refresh_missing_registry_does_not_resurrect_old_metadata(tmp_path, monkeypatch):
+    from specify_cli.extensions import ExtensionManager, HookExecutor
+
+    project, _source, manager, component, _downloads = _extension_refresh_case(tmp_path, monkeypatch)
+    manager.install(component)
+    _disable_refresh_extension(project, manager)
+    original = OSError("partial install failed")
+
+    def partial_install(*args, **kwargs):
+        manager._manager.registry.remove("my-ext")
+        raise original
+
+    monkeypatch.setattr(manager._manager, "install_from_directory", partial_install)
+    with pytest.raises(BundlerError, match="registry entry missing") as caught:
+        manager.refresh(component)
+    assert caught.value.__cause__ is original
+    assert "partial install failed" in str(caught.value)
+    assert ExtensionManager(project).registry.get("my-ext") is None
+    assert HookExecutor(project).get_hooks_for_event("before_specify") == []
+
+
+def test_bundle_later_failure_keeps_refreshed_extension_disabled(tmp_path, monkeypatch):
+    from specify_cli.bundles.installer import install_bundle
+    from specify_cli.bundles.records import load_records
+    from specify_cli.bundles.resolver import InstallPlan
+
+    project, _source, _manager, component, _downloads = _extension_refresh_case(tmp_path, monkeypatch)
+    new_steps = set()
+    removed = []
+
+    class FailingInstaller(DefaultPrimitiveInstaller):
+        def validate_source(self, root, item):
+            if item.kind != "steps":
+                super().validate_source(root, item)
+
+        def is_installed(self, root, item):
+            if item.kind == "steps":
+                return item.id in new_steps
+            return super().is_installed(root, item)
+
+        def installed_version(self, root, item):
+            return None if item.kind == "steps" else super().installed_version(root, item)
+
+        def install(self, root, item):
+            if item.id == "fail-step":
+                raise BundlerError("later component failed")
+            if item.kind == "steps":
+                new_steps.add(item.id)
+                return None
+            return super().install(root, item)
+
+        def remove(self, root, item):
+            removed.append(item.id)
+            if item.kind == "steps":
+                new_steps.remove(item.id)
+            else:
+                super().remove(root, item)
+
+    installer = FailingInstaller(allow_network=False)
+    plan = InstallPlan("demo-bundle", "1.0.0", "developer", "copilot", [component])
+    install_bundle(project, plan, installer)
+    manager = primitive_manager("extensions", project, allow_network=False)
+    _disable_refresh_extension(project, manager)
+    records = load_records(project)
+    assert install_bundle(project, plan, installer).skipped == [component]
+    _assert_refresh_extension_disabled(project)
+    plan.version = "2.0.0"
+    plan.components += [_component("steps", "new-step"), _component("steps", "fail-step")]
+
+    with pytest.raises(BundlerError, match="later component failed"):
+        install_bundle(project, plan, installer, refresh=True)
+
+    _assert_refresh_extension_disabled(project)
+    assert load_records(project) == records
+    assert removed == ["new-step"] and not new_steps
+
+
 def test_catalog_extension_install_scaffolds_config(tmp_path: Path, monkeypatch):
     """A catalog-resolved (downloaded ZIP) extension install must also
     scaffold its provides.config templates, matching the bundled-directory
