@@ -580,6 +580,43 @@ class TestIntegrationRefresh:
         assert registry.read_bytes() == before
         assert IntegrationManifest.load(owner, project).files[rel] == original_hash
 
+    @pytest.mark.parametrize(("rel", "expected_warning", "modify_target"), [
+        (".specify/init-options.json", "project init options", False),
+        (".specify/integration.json", "integration state", False),
+        (".specify/templates/plan-template.md", "tracked by speckit", True),
+        (".specify/templates/custom-local.md", "inside .specify", False),
+    ])
+    def test_refresh_blocks_copilot_prompt_redirect_to_project_state_or_shared_files(
+        self, tmp_path: Path, rel: str, expected_warning: str, modify_target: bool
+    ) -> None:
+        project = self._init_claude_and_command_copilot_with_ext(tmp_path)
+        opts_path = project / ".specify/init-options.json"
+        options = json.loads(opts_path.read_bytes())
+        options["allow_symlinks"] = True
+        opts_path.write_text(json.dumps(options), encoding="utf-8")
+
+        target = project / rel
+        if rel == ".specify/templates/plan-template.md":
+            assert rel in IntegrationManifest.load("speckit", project).files
+            if modify_target:
+                target.write_bytes(b"local template edits\n")
+        elif rel == ".specify/templates/custom-local.md":
+            target.write_bytes(b"custom template bytes\n")
+        original_bytes = target.read_bytes()
+
+        prompt = project / ".github/prompts/speckit.my-ext.hello.prompt.md"
+        _symlink_or_skip(prompt, target)
+        registry = project / ".specify/extensions/.registry"
+        registry_before = registry.read_bytes()
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert expected_warning in " ".join(strip_ansi(result.output).split())
+        assert target.read_bytes() == original_bytes
+        assert prompt.is_symlink()
+        assert not (project / ".github/agents/speckit.my-ext.hello.agent.md").exists()
+        assert registry.read_bytes() == registry_before
+
     def test_prompt_write_rechecks_target_and_removal_only_unlinks_prompt(self, tmp_path: Path) -> None:
         from specify_cli.agents import CommandRegistrar
         from specify_cli.file_helper import FileHelper

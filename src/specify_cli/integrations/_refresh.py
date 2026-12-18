@@ -1,5 +1,6 @@
 """Operation-local results and manifest protections for explicit refresh."""
 
+import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -109,23 +110,41 @@ def _validate_destination(result: RefreshResult, root: Path, relative: Path, des
     if destination == root / relative:
         return
 
-    # Redirects may point at another installed integration's tracked output.
-    from ..integration_state import installed_integration_keys
+    # Redirects may target project state, shared speckit files, or another
+    # installed integration's tracked output.
+    from .._init_options import INIT_OPTIONS_FILE
+    from ..integration_state import INTEGRATION_JSON, installed_integration_keys
     from . import get_integration
     from ._helpers import _read_integration_json
     from .manifest import IntegrationManifest
 
-    rel = destination.relative_to(root).as_posix()
-    for key in installed_integration_keys(_read_integration_json(root)):
-        if get_integration(key) is None:
-            continue
+    relative_dest = destination.relative_to(root)
+    rel = relative_dest.as_posix()
+    rel_key = os.path.normcase(rel)
+    if rel_key == os.path.normcase(INIT_OPTIONS_FILE):
+        result.failed = True
+        raise OSError(f"Refusing to redirect a file change to {destination} (project init options)")
+    if rel_key == os.path.normcase(INTEGRATION_JSON):
+        result.failed = True
+        raise OSError(f"Refusing to redirect a file change to {destination} (integration state)")
+
+    def _check_manifest(key: str) -> None:
         try:
             manifest = IntegrationManifest.load(key, root)
         except FileNotFoundError:
-            continue
-        if rel in manifest.files:
+            return
+        if any(os.path.normcase(tracked) == rel_key for tracked in manifest.files):
             result.failed = True
             raise OSError(f"Refusing to redirect a file change to {destination} tracked by {key}")
+
+    _check_manifest("speckit")
+    if relative_dest.parts and os.path.normcase(relative_dest.parts[0]) == ".specify":
+        result.failed = True
+        raise OSError(f"Refusing to redirect a file change to {destination} inside .specify")
+    for key in installed_integration_keys(_read_integration_json(root)):
+        if get_integration(key) is None:
+            continue
+        _check_manifest(key)
 
 
 def prompt_destination_guard(root: Path, prompt_rel: Path):
@@ -135,7 +154,11 @@ def prompt_destination_guard(root: Path, prompt_rel: Path):
         return None
 
     def validate(destination: Path) -> None:
-        _validate_destination(result, root, prompt_rel, destination)
+        try:
+            _validate_destination(result, root, prompt_rel, destination)
+        except (ValueError, OSError):
+            result.failed = True
+            raise
 
     return validate
 
