@@ -445,3 +445,36 @@ class TestExtensionCatalogRemoveCLI:
         assert remove.exit_code == 1, remove.output
         assert "Catalog '' not found." in _normalize_cli_output(remove.output)
         assert cfg_path.read_bytes() == original
+
+    @pytest.mark.parametrize(
+        ("invalid_url", "expected_type"),
+        [
+            (["https://example.com/a.json"], "list"),
+            ({"nested": "value"}, "dict"),
+        ],
+    )
+    def test_extension_catalog_remove_rejects_collection_url_without_mutation(
+        self, tmp_path, invalid_url, expected_type
+    ):
+        """Collection-valued URLs are rejected before str() expansion."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"name": "keep", "url": invalid_url},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "keep"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert (
+            f"Invalid catalog entry at index 0: expected a scalar URL, got {expected_type}"
+            in output
+        )
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original

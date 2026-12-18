@@ -50,7 +50,14 @@ def catalog_remove(
     matches: list[tuple[int, bool]] = []
     active_position = 0
     for index, entry in enumerate(catalogs):
-        url = str(entry.get("url", "")).strip()
+        raw_url = entry.get("url", "")
+        if isinstance(raw_url, (dict, list, set)):
+            _commands.console.print(
+                f"[red]Error:[/red] Invalid catalog entry at index {index}: "
+                f"expected a scalar URL, got {type(raw_url).__name__}"
+            )
+            raise typer.Exit(1)
+        url = str(raw_url).strip()
         if url:
             active_position += 1
             effective_name, is_generated = resolve_catalog_entry_name(
