@@ -310,29 +310,32 @@ class TestIntegrationRefresh:
         assert manifest.files[edited_rel] == before_plan_hash
         assert edited_rel in manifest.check_modified()
 
-    def test_refresh_accepts_active_preset_override(self, tmp_path, tasks_preset_src):
-        project = _init_project(tmp_path, "codex")
-        result = _run_in_project(project, ["preset", "add", "--dev", str(tasks_preset_src)])
-        assert result.exit_code == 0, result.output
-        tasks = project / ".agents/skills/speckit-tasks/SKILL.md"
-        assert b"Preset tasks body" in tasks.read_bytes()
-
-        result = _run_in_project(project, ["integration", "refresh", "codex"])
-        assert result.exit_code == 0, result.output
-        tasks.write_bytes(b"local tasks edits")
-        result = _run_in_project(project, ["integration", "refresh", "codex"])
-        assert result.exit_code == 1, result.output
-        assert tasks.read_bytes() == b"local tasks edits"
-
-    def test_preset_removal_resyncs_restored_skill(self, tmp_path, tasks_preset_src):
+    def test_preset_add_and_remove_preserve_active_manifest(self, tmp_path, tasks_preset_src):
         project = _init_project(tmp_path, "codex")
         rel = ".agents/skills/speckit-tasks/SKILL.md"
-        for args in (["preset", "add", "--dev", str(tasks_preset_src)],
-                     ["preset", "remove", "tasks-preset"]):
-            result = _run_in_project(project, args)
-            assert result.exit_code == 0, result.output
-            manifest = IntegrationManifest.load("codex", project)
-            assert manifest.files[rel] == hashlib.sha256((project / rel).read_bytes()).hexdigest()
+        original_hash = IntegrationManifest.load("codex", project).files[rel]
+
+        result = _run_in_project(project, ["preset", "add", "--dev", str(tasks_preset_src)])
+        assert result.exit_code == 0, result.output
+        tasks = project / rel
+        assert b"Preset tasks body" in tasks.read_bytes()
+        assert IntegrationManifest.load("codex", project).files[rel] == original_hash
+
+        # Upgrade and refresh both keep treating the preset-modified active skill
+        # as changed until the integration is explicitly upgraded with --force.
+        upgrade = _run_in_project(project, ["integration", "upgrade", "codex"])
+        assert upgrade.exit_code != 0
+        assert "modified since installation" in upgrade.output
+
+        preset_bytes = tasks.read_bytes()
+        refresh = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert refresh.exit_code == 1, refresh.output
+        assert tasks.read_bytes() == preset_bytes
+
+        result = _run_in_project(project, ["preset", "remove", "tasks-preset"])
+        assert result.exit_code == 0, result.output
+        assert b"Preset tasks body" not in tasks.read_bytes()
+        assert IntegrationManifest.load("codex", project).files[rel] == original_hash
 
     def test_refresh_tracks_partial_preset_batch(self, tmp_path, tasks_preset_src):
         project = _init_project(tmp_path, "claude")
