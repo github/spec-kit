@@ -14,14 +14,20 @@ PERSISTING_SPECS = REPO_ROOT / "docs" / "how-to" / "persisting-specs.md"
 def test_persistence_guide_compares_the_three_issue_models():
     guide = PERSISTING_SPECS.read_text(encoding="utf-8")
     comparison = guide.split(
-        "### Advantages, trade-offs, and suitable use cases", maxsplit=1
+        "### Comparing the three feature-artifact-retaining models", maxsplit=1
     )[1]
 
+    assert "Constitution-only is a fourth persistence choice" in comparison
+    assert "retires those artifacts from the repository" in comparison
     assert "| Model | Advantages | Trade-offs | Suitable use cases |" in comparison
     for model in ("Flow-back", "Flow-forward", "Living spec"):
         assert f"| {model} |" in comparison
 
+    living_spec = comparison.split("| Living spec |", maxsplit=1)[1].splitlines()[0]
+    assert "may regenerate" in living_spec
+    assert "defining" not in living_spec
     assert "changing models does not change the delivery sequence" in guide
+    assert "### Questions for choosing a model" in guide
 
 
 def test_persistence_guide_evaluates_reconcile_extension_scope():
@@ -34,6 +40,14 @@ def test_persistence_guide_evaluates_reconcile_extension_scope():
     assert "asks which findings" in normalized_evaluation
     assert "it writes nothing and recommends a new" in normalized_evaluation
     assert (
-        "does not provide the model's defining operation of regenerating"
+        "does not automate regeneration"
         in normalized_evaluation
     )
+    assert (
+        "built-in community catalog is discovery-only" in normalized_evaluation
+    )
+    assert (
+        "does not authorize catalog-based installation or updates"
+        in normalized_evaluation
+    )
+    assert "install-allowed catalog" in normalized_evaluation
