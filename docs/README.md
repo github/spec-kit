@@ -12,14 +12,49 @@ To build the documentation locally:
    dotnet tool install -g docfx
    ```
 
-2. Build the documentation:
+2. Generate the community extension, integration, preset, bundle, workflow, and workflow step directories from the local catalogs:
+
+   ```bash
+   python3 docs/generate_extensions.py --fetch-stars
+   python3 docs/generate_integrations.py --fetch-stars
+   python3 docs/generate_presets.py --fetch-stars
+   python3 docs/generate_bundles.py --fetch-stars
+   python3 docs/generate_workflows.py --fetch-stars
+   python3 docs/generate_workflow_steps.py --fetch-stars
+   ```
+
+3. Build the documentation:
 
    ```bash
    cd docs
    docfx docfx.json --serve
    ```
 
-3. Open your browser to `http://localhost:8080` to view the documentation.
+4. Open your browser to `http://localhost:8080` to view the documentation.
+
+Run the corresponding generator again after editing `extensions/catalog.community.json`, `integrations/catalog.community.json`, `presets/catalog.community.json`,
+`bundles/catalog.community.json`, `workflows/catalog.community.json`, or
+`workflows/step-catalog.community.json`. They create
+the ignored `_generated/extension-directory.md`, `_generated/integration-directory.md`, `_generated/preset-directory.md`, `_generated/bundle-directory.md`,
+`_generated/workflow-directory.md`, and `_generated/workflow-step-directory.md`
+includes and `community/extensions/*.md`, `community/integrations/*.md`, `community/presets/*.md`, `community/bundles/*.md`,
+`community/workflows/*.md`, and `community/workflow-steps/*.md` detail pages,
+removing pages for deleted entries.
+Do not edit these generated files. The directory uses only catalog metadata:
+building it does not fetch or execute third-party extension, integration, preset, bundle, workflow, or
+executable step-package content. Extension, integration, and step pages reuse the workflow directory's
+stylesheet and build-time star lookup; only workflows have integration filters. With
+`--fetch-stars`, it reads star counts from the GitHub API once per repository.
+Set `GH_TOKEN` or `GITHUB_TOKEN` for authenticated API limits; the deployment
+workflow uses its repository token. Counts reflect the last build,
+and shared repositories have the same count. Failed lookups produce warnings
+and show "Stars unavailable", never an invented zero. Omit `--fetch-stars`
+for an offline build with unavailable counts. Search, tag, role/team (bundles),
+category/effect (extensions), declared integration (workflows), and sort controls enhance complete static listings, which remain readable
+without JavaScript.
+An empty integration catalog shows contribution and built-in integration links
+instead of search/filter controls; adding the first entry generates the listing
+and detail page automatically.
 
 ## Structure
 
@@ -38,12 +73,14 @@ the site homepage. Process command references and authentication remain under
 - `overview/history.md` - Project history and stewardship
 - `toc.yml` - Table of contents configuration
 - `overview/core.md` - Core CLI commands and shared project configuration
+- `env-vars.md` - Environment variables for Specify and its helpers
 - `overview/mcp.md` - Experimental local stdio MCP server
 - `overview/artifacts.md` - Artifact inventory and composition reference
 - `reference/authentication.md` - Authentication configuration guide and reference
 - `how-to/local-development.md` - Developing and checking Spec Kit locally
 - `installation.md` - Installation guide
 - `quickstart.md` - Spec-Driven Development walkthrough
+- `cheat-sheet.md` - Printable Spec Kit quick reference
 - `guides/agentic-sdlc.md` - How Spec Kit applies agentic and conventional SDLC practices to itself
 - `guides/bugfix.md` - Bug-fixing walkthrough
 - `guides/assessment.md` - Idea assessment walkthrough
@@ -91,10 +128,11 @@ the site homepage. Process command references and authentication remain under
 - `bundles/api.md` - Manifest, reference expansion, and installed-record contracts
 - `bundles/catalogs.md` - Bundle catalogs, policies, and release history
 - `bundles/publishing.md` - Bundle publishing and catalog submission guide
-- `community/extensions.md` - Community extension listing
-- `community/integrations.md` - Community integration discovery and contribution
+- `community/extensions.md` - Catalog-generated community extension directory
+- `community/integrations.md` - Catalog-generated community integration directory
 - `community/workflows.md` - Community workflow listing and contribution
-- `community/workflow-steps.md` - Community step listing and submission contract
+- `community/workflow-steps.md` - Catalog-generated community step directory
+- `workflow-steps/decision.md` - Version-specific Decision 0.9.0 dependency notes
 - `integrations/index.md` - Integration directory and shared setup guidance
 - `integrations/cli.md` - Shared integration management CLI reference
 - `integrations/api.md` - Public Python adapter and file ownership contracts
@@ -106,4 +144,11 @@ the site homepage. Process command references and authentication remain under
 
 ## Deployment
 
-Documentation is automatically built and deployed to GitHub Pages when changes are pushed to the `main` branch. The workflow is defined in `.github/workflows/docs.yml`.
+Documentation, community extension, integration, preset, bundle, workflow, or workflow step catalog, and docs workflow changes on the
+upstream `main` branch trigger the normal GitHub Pages deployment. Each build
+generates the extension, integration, preset, bundle, workflow, and workflow step directories and detail pages and refreshes repository star
+counts before running DocFX. A weekly run on Mondays at 04:17 UTC refreshes
+the site and its build-time star counts, using the same path as manual runs.
+It does not write star counts back to the catalogs.
+The workflow is defined in `.github/workflows/docs.yml` and
+runs only in the upstream repository.

@@ -12,6 +12,8 @@ if TYPE_CHECKING:
 from .._init_options import is_ai_skills_enabled
 from .._invocation_style import get_invocation_prefix
 from .._utils import dump_frontmatter
+from ..file_helper import FileHelper
+from ..integrations._file_changes import unlink_in_directory
 from ..integrations.base import IntegrationBase
 from ..integrations._registration import project_registration
 from ._manager_commands import _substitute_core_template
@@ -150,6 +152,10 @@ class _PresetSkillMethods:
         # directory-independent, so it's computed once and then applied to
         # every affected directory below.
         preset_cmds: Dict[str, List[str]] = {}
+        composed_winners: Dict[str, str] = {}
+        # Composing winners whose stack no longer has a replace base:
+        # their .composed cache and skill are stale.
+        unresolved_winners: Dict[str, str] = {}
         non_preset_skills: List[tuple] = []
         managed_skill_names: set = set()
         reconciled_skill_commands: set[str] = set()
@@ -193,7 +199,41 @@ class _PresetSkillMethods:
             for pack_id, _meta in presets_by_priority:
                 pack_dir = self.presets_dir / pack_id
                 if top_path.is_relative_to(pack_dir):
-                    preset_cmds.setdefault(pack_id, []).append(cmd_name)
+                    if layers[0]["strategy"] != "replace":
+                        if resolver.resolve_content(cmd_name, "command") is None:
+                            if not any(
+                                layer["strategy"] == "replace"
+                                for layer in layers
+                            ):
+                                # Nothing left to compose onto: drop stale
+                                # caches across the baseless stack so none can
+                                # be rendered back into a skill.
+                                unresolved_winners[cmd_name] = pack_id
+                                for layer_pack_id, _layer_meta in presets_by_priority:
+                                    if not PresetResolver._is_safe_registry_id(
+                                        layer_pack_id
+                                    ):
+                                        continue
+                                    layer_pack_dir = self.presets_dir / layer_pack_id
+                                    if any(
+                                        layer["path"].is_relative_to(layer_pack_dir)
+                                        for layer in layers
+                                    ):
+                                        unlink_in_directory(
+                                            layer_pack_dir / ".composed" / f"{cmd_name}.md",
+                                            root=self.project_root,
+                                        )
+                            else:
+                                # A replace base still exists, so a surviving
+                                # layer could not be read or decoded: keep the
+                                # cache and render the skill from it, as a
+                                # rescaffold does.
+                                preset_cmds.setdefault(pack_id, []).append(cmd_name)
+                        else:
+                            preset_cmds.setdefault(pack_id, []).append(cmd_name)
+                            composed_winners[cmd_name] = pack_id
+                    else:
+                        preset_cmds.setdefault(pack_id, []).append(cmd_name)
                     found_preset = True
                     break
             if not found_preset:
@@ -361,7 +401,12 @@ class _PresetSkillMethods:
                     # Preserve exact prior behaviour for the currently
                     # active directory (including the ability to create
                     # brand-new skill subdirectories when ai_skills is on).
-                    written = self._register_skills(filtered_manifest, pack_dir)
+                    # On removal, write only the skill names this directory
+                    # may manage, so a user-owned modern/legacy sibling of a
+                    # recomposed skill is left alone.
+                    written = self._register_skills(
+                        filtered_manifest, pack_dir, only_skill_names=managed_names,
+                    )
                 else:
                     written = self._register_skills(
                         filtered_manifest, pack_dir,
@@ -393,16 +438,40 @@ class _PresetSkillMethods:
         extra_dirs = extra_skills_dirs or {}
         if active_skills_dir:
             active_provenance = extra_dirs.get(active_skills_dir)
-            if extra_skills_dirs is None or active_provenance:
+            active_names: Optional[Set[str]] = None
+            if extra_skills_dirs is not None:
+                # Removal restores only skills the removed preset still owned,
+                # but a surviving preset composing over a removed lower layer
+                # owns its skill: recompose it while it keeps that marker.
+                active_names = set(active_provenance[1]) if active_provenance else set()
+                active_names |= self._skills_owned_by_preset(
+                    active_skills_dir, composed_winners
+                )
+                # Command-file agents unregister an uncomposable command;
+                # retire its skill too while it still carries the marker.
+                for stale_skill in self._skills_owned_by_preset(
+                    active_skills_dir, unresolved_winners
+                ):
+                    stale_dir = active_skills_dir / stale_skill
+                    if self._validate_skill_subdir(
+                        stale_dir, create=False, skills_root=active_skills_dir
+                    ):
+                        # Only the generated file: anything else the user
+                        # keeps in the directory stays.
+                        unlink_in_directory(
+                            stale_dir / "SKILL.md",
+                            root=(
+                                self.project_root
+                                if stale_dir.is_relative_to(self.project_root)
+                                else active_skills_dir
+                            ),
+                        )
+            if active_names is None or active_names:
                 apply_to_dir(
                     active_skills_dir,
                     active_ai,
                     is_active=True,
-                    managed_names=(
-                        set(active_provenance[1])
-                        if active_provenance
-                        else None
-                    ),
+                    managed_names=active_names,
                 )
 
         for extra_dir, (extra_agent, extra_names) in extra_dirs.items():
@@ -416,6 +485,33 @@ class _PresetSkillMethods:
             )
 
         return reconciled_skill_commands
+
+    def _skills_owned_by_preset(
+        self, skills_dir: Path, owners: Dict[str, str]
+    ) -> Set[str]:
+        """Return skills in ``skills_dir`` whose source marker names their preset.
+
+        ``owners`` maps command names to the expected owning preset id.
+        """
+        registrar = self._command_registrar()
+        owned: Set[str] = set()
+        for cmd_name, pack_id in owners.items():
+            for skill_name in self._skill_names_for_command(cmd_name):
+                if not self._validate_skill_subdir(
+                    skills_dir / skill_name, create=False, skills_root=skills_dir
+                ):
+                    continue
+                try:
+                    # Named from the helper's root, which may be relative.
+                    with FileHelper(skills_dir) as files:
+                        content = files.read_text(Path(skill_name) / "SKILL.md")
+                except (OSError, ValueError):
+                    # Missing, unreadable, not a regular file or not UTF-8.
+                    continue
+                metadata = registrar.parse_frontmatter(content)[0].get("metadata")
+                if isinstance(metadata, dict) and metadata.get("source") == f"preset:{pack_id}":
+                    owned.add(skill_name)
+        return owned
 
     def _resolve_agent_skills_dir(self, agent_name: str) -> Path:
         """Resolve the real skill output directory for an integration."""
@@ -607,8 +703,10 @@ class _PresetSkillMethods:
                     "source_file": source_file,
                     "source": f"extension:{manifest.id}",
                     "author": manifest.data["extension"].get("author"),
+                    "version": manifest.version,
                     "extension_id": manifest.id,
                     "extension_dir": ext_root,
+                    "resources": cmd_info.get("resources", []),
                 }
                 modern_skill_name, legacy_skill_name = self._skill_names_for_command(cmd_name)
                 restore_index.setdefault(modern_skill_name, restore_info)
@@ -625,6 +723,7 @@ class _PresetSkillMethods:
         *,
         target_dir: Optional[Path] = None,
         target_agent: Optional[str] = None,
+        only_skill_names: Optional[Set[str]] = None,
     ) -> Dict[str, List[str]]:
         """Generate SKILL.md files for preset command overrides.
 
@@ -650,6 +749,9 @@ class _PresetSkillMethods:
                 subdirectories are never created for a non-active,
                 explicitly targeted directory (that creation path is only
                 meaningful for the currently active agent).
+            only_skill_names: When given, write only these skill
+                directory names; any other existing modern or legacy
+                skill for the same command is left untouched.
 
         Returns:
             ``{agent_name: [skill_name, ...]}`` for the single active
@@ -735,6 +837,10 @@ class _PresetSkillMethods:
                 missing_skill_dir = skills_dir / skill_name
                 if not missing_skill_dir.exists():
                     target_skill_names.append(skill_name)
+            if only_skill_names is not None:
+                target_skill_names = [
+                    name for name in target_skill_names if name in only_skill_names
+                ]
             if not target_skill_names:
                 continue
 
@@ -802,6 +908,7 @@ class _PresetSkillMethods:
                     target_skill_name,
                     enhanced_desc,
                     f"preset:{manifest.id}",
+                    version=manifest.version,
                 )
                 registrar.apply_argument_hint(frontmatter, frontmatter_data, integration)
                 frontmatter_text = dump_frontmatter(frontmatter_data)
@@ -1305,6 +1412,29 @@ class _PresetSkillMethods:
             stacklevel=2,
         )
 
+    @staticmethod
+    def _warn_unrestored_skill_resources(
+        skill_name: str, extension_dir: Path, exc: BaseException
+    ) -> None:
+        """Warn that a skill kept preset content because its resources are unresolved.
+
+        The command file itself was read; the extension's declared ``resources``
+        no longer resolve. As for an unreadable source, leaving the skill in
+        place is the safe recovery, so say what is wrong and where to fix it.
+        """
+        import warnings
+
+        warnings.warn(
+            f"Skill '{skill_name}' still contains the removed preset's content: "
+            f"the resources declared by its extension command could not be "
+            f"resolved in '{extension_dir}' ({exc.__class__.__name__}: {exc}). "
+            f"The skill was left in place rather than deleted. Restore the "
+            f"missing resource in that extension or fix its 'resources' in "
+            f"extension.yml, then re-run 'specify preset add'/'specify preset "
+            f"remove' to refresh it.",
+            stacklevel=2,
+        )
+
     @project_registration
     def _unregister_skills_in_dir(
         self,
@@ -1330,7 +1460,7 @@ class _PresetSkillMethods:
         Returns:
             Skill names whose files were restored or removed.
         """
-        from .. import SKILL_DESCRIPTIONS
+        from .. import SKILL_DESCRIPTIONS, get_speckit_version
         from ..integrations import get_integration
         from ..shared_infra import _write_shared_text
 
@@ -1465,6 +1595,7 @@ class _PresetSkillMethods:
                     skill_name,
                     enhanced_desc,
                     f"templates/commands/{short_name}.md",
+                    version=get_speckit_version(),
                 )
                 registrar.apply_argument_hint(frontmatter, frontmatter_data, integration)
                 frontmatter_text = dump_frontmatter(frontmatter_data)
@@ -1496,20 +1627,30 @@ class _PresetSkillMethods:
                     )
                     continue
                 frontmatter, body = registrar.parse_frontmatter(content)
-                # Mirror the register-time rewrite (#2101): resolve
-                # extension-relative subdir references (agents/,
-                # knowledge-base/, etc.) to their installed location before
-                # the generic placeholder resolution below, otherwise
-                # restoring after a preset override removal would leave
-                # bare, unresolvable paths in the skill body.
-                body = registrar.rewrite_extension_paths(
-                    body,
-                    extension_restore["extension_id"],
-                    extension_restore["extension_dir"],
-                )
+                resources = extension_restore.get("resources", [])
+                resolved_resources = []
+                if resources:
+                    from ..extensions import ValidationError
+                    from ..extensions._skill_resources import resolve_skill_resources
+
+                    try:
+                        resolved_resources = resolve_skill_resources(
+                            extension_restore["extension_dir"], resources
+                        )
+                    except ValidationError as exc:
+                        self._warn_unrestored_skill_resources(
+                            skill_name, extension_restore["extension_dir"], exc
+                        )
+                        continue
+                else:
+                    body = registrar.rewrite_extension_paths(
+                        body, extension_restore["extension_id"],
+                        extension_restore["extension_dir"],
+                    )
                 if isinstance(selected_ai, str):
                     body = registrar.resolve_skill_placeholders(
-                        selected_ai, frontmatter, body, self.project_root
+                        selected_ai, frontmatter, body, self.project_root,
+                        rewrite_paths=not bool(resources),
                     )
                     body = self._resolve_skill_command_refs(
                         body, registrar, selected_ai, self.project_root
@@ -1524,6 +1665,7 @@ class _PresetSkillMethods:
                     frontmatter.get("description", f"Extension command: {command_name}"),
                     extension_restore["source"],
                     author=extension_restore.get("author", "github-spec-kit"),
+                    version=extension_restore.get("version"),
                 )
                 registrar.apply_argument_hint(frontmatter, frontmatter_data, integration)
                 frontmatter_text = dump_frontmatter(frontmatter_data)
@@ -1539,6 +1681,24 @@ class _PresetSkillMethods:
                         skill_content
                     )
                 _write_shared_text(skills_dir, skill_file, skill_content)
+                if resources:
+                    import copy
+                    from ..extensions import ExtensionRegistry
+                    from ..extensions._skill_resources import (
+                        deliver_skill_resources, recorded_resource_hashes,
+                    )
+
+                    registry = ExtensionRegistry(self.project_root / ".specify" / "extensions")
+                    ext_id = extension_restore["extension_id"]
+                    metadata = registry.get(ext_id)
+                    previous = recorded_resource_hashes(metadata)
+                    hashes = copy.deepcopy(previous)
+                    deliver_skill_resources(
+                        self.project_root, ext_id, skills_dir, skill_name,
+                        extension_restore["extension_dir"], resolved_resources, previous, hashes,
+                    )
+                    if metadata is not None and hashes != previous:
+                        registry.update(ext_id, {"skill_resource_hashes": hashes})
                 mutated_names.append(skill_name)
             else:
                 # No core or extension template — remove only the generated file

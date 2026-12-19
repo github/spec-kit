@@ -11,8 +11,26 @@ import pytest
 import yaml
 
 from specify_cli.presets import PresetRegistry
+from tests.powershell_helpers import HAS_PWSH, PWSH, powershell_version
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_PWSH_VERSION = pytest.StashKey[str]()
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if HAS_PWSH or os.environ.get("SPECKIT_TEST_REQUIRE_PWSH") == "1":
+        try:
+            version = powershell_version()
+        except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            raise pytest.UsageError(str(exc)) from exc
+        config.stash[_PWSH_VERSION] = version
+
+
+def pytest_report_header(config: pytest.Config) -> str:
+    version = config.stash.get(_PWSH_VERSION, None)
+    if version is not None:
+        return f"PowerShell {version} ({PWSH})"
+    return "PowerShell tests will be skipped: pwsh not found on PATH"
 
 
 def _has_working_bash() -> bool:

@@ -146,7 +146,7 @@ MIT License - see LICENSE file
 ## Support
 
 - **Issues**: <https://github.com/your-org/spec-kit-my-extension/issues>
-- **Spec Kit Docs**: <https://github.com/statsperform/spec-kit>
+- **Spec Kit Docs**: <https://github.github.io/spec-kit/>
 
 ## Changelog
 
