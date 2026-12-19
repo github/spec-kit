@@ -3999,6 +3999,32 @@ class TestInstallWarnsOnMissingHookInterpreter:
         err = capsys.readouterr().err
         assert "interpreter" not in err.lower()
 
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX execute-bit semantics: chmod cannot clear the execute bit on Windows",
+    )
+    def test_warns_venv_remedy_when_venv_interpreter_not_executable(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        import shutil as _shutil
+
+        # Copilot summary on #5714: the resolver selects an existing
+        # .venv interpreter on existence alone, so when it is not
+        # executable the PATH-and-upgrade remedy cannot fix the hooks
+        # (the .venv path keeps being selected). The warning must say
+        # so and name the .venv remedy instead.
+        venv_python = tmp_path / ".venv" / "bin" / "python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(venv_python, 0o644)
+        monkeypatch.setattr(_shutil, "which", lambda name: "/usr/bin/python3")
+        config_path = self._install(tmp_path)
+        assert config_path.is_file()
+        err = capsys.readouterr().err
+        assert ".venv/bin/python" in err
+        assert "recreate the .venv" in err
+        assert "PATH alone will not help" in err
+
     def test_warns_without_probing_current_directory_python_on_windows(
         self, tmp_path, monkeypatch, capsys
     ):

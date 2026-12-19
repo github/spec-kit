@@ -1615,6 +1615,23 @@ def _warn_if_hook_interpreter_missing(
             file=sys.stderr,
         )
         return
+    if interpreter.startswith(".venv/"):
+        # The resolver selects an existing .venv interpreter on
+        # existence alone, so a non-executable one keeps being
+        # selected: putting Python on PATH and rerunning the upgrade
+        # would leave the hooks broken. Name the remedy that works.
+        print(
+            f"⚠️  Hook interpreter '{interpreter}' is selected from the "
+            f"project .venv but cannot run on this machine, so the event "
+            f"hooks installed for {integration.key} may fail silently. "
+            f"Make it executable or recreate the .venv (or remove it so "
+            f"a PATH interpreter is selected instead), then rerun "
+            f"`specify integration upgrade {integration.key}`. Putting "
+            f"Python on PATH alone will not help while the .venv "
+            f"interpreter is selected.",
+            file=sys.stderr,
+        )
+        return
     print(
         f"⚠️  Hook interpreter {interpreter!r} could not be resolved on "
         f"this machine, so the event hooks installed for "
