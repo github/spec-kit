@@ -439,7 +439,43 @@ if [ "$DRY_RUN" != true ]; then
         FEATURE_DIR="$SPECS_DIR/$BRANCH_NAME"
         SPEC_FILE="$FEATURE_DIR/spec.md"
     }
-    RESERVED_NEW=false
+    # Resolve before exposing a directory to --allow-existing-branch.
+    SPEC_TEMPLATE_FOUND=false
+    SPEC_TEMPLATE_CONTENT=""
+    if [ "$ALLOW_EXISTING" != true ] || [ ! -f "$SPEC_FILE" ]; then
+        if SPEC_TEMPLATE_CONTENT=$(resolve_template_content "spec-template" "$REPO_ROOT"; status=$?; printf x; exit "$status"); then
+            SPEC_TEMPLATE_CONTENT="${SPEC_TEMPLATE_CONTENT%x}"
+            SPEC_TEMPLATE_FOUND=true
+        else
+            resolve_status=$?
+            if [ "$resolve_status" -ne 1 ]; then exit "$resolve_status"; fi
+        fi
+    fi
+
+    # MSYS Bash PIDs need not match native Windows PIDs. Recover only a
+    # Bash marker on this host, and only on ESRCH (never access denied).
+    owner_prefix="bash-$(uname -n)-"
+    recover_reservation() {
+        local token pid error
+        for token in "$RESERVATION/$owner_prefix"*; do
+            [ -d "$token" ] && [ ! -L "$token" ] || return 1
+            pid=${token##*/}
+            pid=${pid#"$owner_prefix"}
+            [[ "$pid" =~ ^([1-9][0-9]{0,8})\.[a-zA-Z0-9]{6}$ ]] || return 1
+            pid=${BASH_REMATCH[1]}
+            error=$(LC_ALL=C kill -0 "$pid" 2>&1) && return 1
+            [[ "$error" == *"No such process"* ]] || return 1
+            # Only one contender can remove this unique owner marker.
+            rmdir "$token" 2>/dev/null && rmdir "$RESERVATION" 2>/dev/null
+            return $?
+        done
+        return 1
+    }
+    release_reservation() {
+        if [ -n "$RESERVATION" ]; then
+            rmdir "$owner" && rmdir "$RESERVATION"
+        fi
+    }
     reservation_retries=0
     while true; do
         if [ "$ALLOW_EXISTING" = true ] && [ -d "$FEATURE_DIR" ]; then
@@ -449,34 +485,46 @@ if [ "$DRY_RUN" != true ]; then
         if [ "$USE_TIMESTAMP" != true ]; then
             RESERVATION="$SPECS_DIR/.$FEATURE_NUM-reservation"
             if ! mkdir "$RESERVATION" 2>/dev/null; then
-                if [ ! -d "$RESERVATION" ]; then
+                if [ ! -d "$RESERVATION" ] || [ -L "$RESERVATION" ]; then
                     # mkdir does not expose errno. Retry a released reservation,
                     # but never loop forever on permission or other I/O errors.
-                    if [ ! -e "$RESERVATION" ] && [ ! -L "$RESERVATION" ] && [ "$reservation_retries" -lt 3 ]; then
-                        reservation_retries=$((reservation_retries + 1))
-                        continue
+                    if [ ! -e "$RESERVATION" ] && [ ! -L "$RESERVATION" ]; then
+                        if [ "$ALLOW_EXISTING" = true ] && [ -d "$FEATURE_DIR" ]; then break; fi
+                        if spec_prefix_exists "$SPECS_DIR" "$FEATURE_NUM"; then
+                            reservation_retries=0
+                            advance_feature_number
+                            continue
+                        fi
+                        if [ "$reservation_retries" -lt 3 ]; then
+                            reservation_retries=$((reservation_retries + 1))
+                            continue
+                        fi
                     fi
                     echo "Error: Could not reserve feature number $FEATURE_NUM" >&2
                     exit 1
                 fi
                 reservation_retries=0
+                if recover_reservation; then continue; fi
                 advance_feature_number
                 continue
+            fi
+            if ! owner=$(mktemp -d "$RESERVATION/$owner_prefix$$.XXXXXX"); then
+                rmdir "$RESERVATION"
+                exit 1
             fi
             reservation_retries=0
             if spec_prefix_exists "$SPECS_DIR" "$FEATURE_NUM" &&
                 { [ "$ALLOW_EXISTING" != true ] || [ ! -d "$FEATURE_DIR" ]; }; then
-                rmdir "$RESERVATION"
+                release_reservation
                 advance_feature_number
                 continue
             fi
         fi
         if mkdir "$FEATURE_DIR" 2>/dev/null; then
-            if [ -n "$RESERVATION" ]; then rmdir "$RESERVATION"; fi
-            RESERVED_NEW=true
+            release_reservation
             break
         fi
-        if [ -n "$RESERVATION" ]; then rmdir "$RESERVATION"; fi
+        release_reservation
         if [ -d "$FEATURE_DIR" ]; then
             if [ "$ALLOW_EXISTING" = true ]; then
                 break
@@ -492,24 +540,7 @@ if [ "$DRY_RUN" != true ]; then
         fi
     done
 
-    NEEDS_SPEC=false
-    SPEC_TEMPLATE_FOUND=false
-    SPEC_TEMPLATE_CONTENT=""
     if [ ! -f "$SPEC_FILE" ]; then
-        NEEDS_SPEC=true
-        if SPEC_TEMPLATE_CONTENT=$(resolve_template_content "spec-template" "$REPO_ROOT"; status=$?; printf x; exit "$status"); then
-            SPEC_TEMPLATE_CONTENT="${SPEC_TEMPLATE_CONTENT%x}"
-            SPEC_TEMPLATE_FOUND=true
-        else
-            resolve_status=$?
-            if [ "$resolve_status" -ne 1 ]; then
-                if [ "$RESERVED_NEW" = true ]; then rmdir "$FEATURE_DIR" 2>/dev/null || true; fi
-                exit "$resolve_status"
-            fi
-        fi
-    fi
-
-    if [ "$NEEDS_SPEC" = true ]; then
         if [ "$SPEC_TEMPLATE_FOUND" = true ]; then
             # Fill the literal [DATE] placeholder with today's local date (#4335).
             # Parameter expansion keeps the template text literal; the escaped
@@ -520,15 +551,18 @@ if [ "$DRY_RUN" != true ]; then
             SPEC_TEMPLATE_CONTENT=""
             echo "Warning: Spec template not found; created empty spec file" >&2
         fi
-        # Ignore an exclusive-open collision only. A failed write must propagate.
-        if ! (
-            set -C
-            if { exec 3> "$SPEC_FILE"; } 2>/dev/null; then
-                printf '%s' "$SPEC_TEMPLATE_CONTENT" >&3
-            else
-                [ -f "$SPEC_FILE" ]
+        # Link a complete file without replacing a concurrent winner. Target
+        # the parent so ln never treats an existing spec.md as a directory.
+        stage=$(mktemp -d "$FEATURE_DIR/.spec.XXXXXX")
+        published=false
+        if (printf '%s' "$SPEC_TEMPLATE_CONTENT" > "$stage/spec.md"); then
+            if ln "$stage/spec.md" "$FEATURE_DIR" 2>/dev/null || [ -f "$SPEC_FILE" ]; then
+                published=true
             fi
-        ); then
+        fi
+        rm -f "$stage/spec.md"
+        rmdir "$stage"
+        if [ "$published" != true ]; then
             echo "Error: Could not write spec file '$SPEC_FILE'" >&2
             exit 1
         fi

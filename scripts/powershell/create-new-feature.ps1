@@ -316,38 +316,74 @@ public static class ExclusiveFeatureDirectory {
 '@
     }
     $existsError = if ([IO.Path]::DirectorySeparatorChar -eq '\') { 183 } else { 17 }
-    $reservedNew = $false
+    # Resolve before any reuser can see a directory we would need to roll back.
+    $content = $null
+    if (-not $AllowExistingBranch -or -not [IO.File]::Exists([ExclusiveFeatureDirectory]::NativePath($specFile))) {
+        $content = Resolve-TemplateContent -TemplateName 'spec-template' -RepoRoot $repoRoot
+    }
+    $ownerPrefix = "pwsh-$([Environment]::MachineName)-"
+    function Remove-AbandonedReservation([string]$Path) {
+        # Only reclaim a local marker whose process has definitely exited.
+        # Deleting that unique marker elects a single contender for cleanup.
+        try {
+            $entries = @([IO.Directory]::GetFileSystemEntries([ExclusiveFeatureDirectory]::NativePath($Path)))
+            if ($entries.Count -ne 1) { return $false }
+            $name = [IO.Path]::GetFileName($entries[0])
+            $pattern = '^' + [regex]::Escape($ownerPrefix) + '([0-9]{1,10})\.[0-9a-f]{32}$'
+            if ($name -notmatch $pattern -or ([IO.File]::GetAttributes($entries[0]) -band [IO.FileAttributes]::ReparsePoint)) {
+                return $false
+            }
+            $ownerPid = 0
+            if (-not [int]::TryParse($Matches[1], [ref]$ownerPid) -or $ownerPid -le 0) { return $false }
+            try {
+                [Diagnostics.Process]::GetProcessById($ownerPid).Dispose()
+                return $false
+            } catch [ArgumentException] {
+                [IO.Directory]::Delete($entries[0])
+                [IO.Directory]::Delete([ExclusiveFeatureDirectory]::NativePath($Path))
+                return $true
+            }
+        } catch [IO.IOException] { return $false }
+    }
     while ($true) {
         if ($AllowExistingBranch -and [IO.Directory]::Exists([ExclusiveFeatureDirectory]::NativePath($featureDir))) {
             break
         }
-        $acquired = $false
+        $owner = $null
         $conflict = $false
         if (-not $Timestamp) {
             $reservation = Join-Path $specsDir ".$featureNum-reservation"
             $reservationError = [ExclusiveFeatureDirectory]::Create($reservation)
             if ($reservationError -eq $existsError) {
-                if (-not (Test-Path -LiteralPath $reservation -PathType Container)) {
-                    if (-not (Test-Path -LiteralPath $reservation)) {
-                        continue # The other creator has already released it.
-                    }
+                # Test-Path misses dangling links. Enumerate without following
+                # them before treating a collision as an already released lock.
+                $entry = Get-ChildItem -LiteralPath $specsDir -Force |
+                    Where-Object { $_.Name -eq ".$featureNum-reservation" } |
+                    Select-Object -First 1
+                if (-not $entry) { continue }
+                if (-not $entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                     Write-Error "Error: Could not reserve feature number $featureNum (OS error $reservationError)"
                 }
+                if (Remove-AbandonedReservation $reservation) { continue }
                 $conflict = $true
             } elseif ($reservationError -ne 0) {
                 Write-Error "Error: Could not reserve feature number $featureNum (OS error $reservationError)"
             } else {
-                $acquired = $true
+                $owner = Join-Path $reservation "$ownerPrefix$PID.$([Guid]::NewGuid().ToString('N'))"
+                if ([ExclusiveFeatureDirectory]::Create($owner) -ne 0) {
+                    [IO.Directory]::Delete([ExclusiveFeatureDirectory]::NativePath($reservation))
+                    Write-Error "Error: Could not record owner of feature number $featureNum"
+                }
             }
         }
         try {
-            if ($acquired) {
+            if ($owner) {
                 $conflict = (Test-SpecPrefixInUse -SpecsDir $specsDir -FeatureNum $featureNum) -and
                     (-not $AllowExistingBranch -or -not (Test-Path -LiteralPath $featureDir -PathType Container))
             }
             if (-not $conflict) {
                 $mkdirError = [ExclusiveFeatureDirectory]::Create($featureDir)
-                if ($mkdirError -eq 0) { $reservedNew = $true; break }
+                if ($mkdirError -eq 0) { break }
                 if ($mkdirError -ne $existsError -or -not [IO.Directory]::Exists([ExclusiveFeatureDirectory]::NativePath($featureDir))) {
                     Write-Error "Error: Could not create feature directory '$featureDir' (OS error $mkdirError)"
                 }
@@ -357,7 +393,10 @@ public static class ExclusiveFeatureDirectory {
                 }
             }
         } finally {
-            if ($acquired) { [IO.Directory]::Delete([ExclusiveFeatureDirectory]::NativePath($reservation)) }
+            if ($owner) {
+                [IO.Directory]::Delete([ExclusiveFeatureDirectory]::NativePath($owner))
+                [IO.Directory]::Delete([ExclusiveFeatureDirectory]::NativePath($reservation))
+            }
         }
         $highestNumber = Get-HighestNumberFromSpecs -SpecsDir $specsDir
         if ($highestNumber -gt $resolvedNumber) { $resolvedNumber = $highestNumber }
@@ -372,20 +411,7 @@ public static class ExclusiveFeatureDirectory {
     }
 
     $nativeSpecFile = [ExclusiveFeatureDirectory]::NativePath($specFile)
-    $needsSpec = -not [IO.File]::Exists($nativeSpecFile)
-    $content = $null
-    if ($needsSpec) {
-        try {
-            $content = Resolve-TemplateContent -TemplateName 'spec-template' -RepoRoot $repoRoot
-        } catch {
-            if ($reservedNew) {
-                try { [IO.Directory]::Delete([ExclusiveFeatureDirectory]::NativePath($featureDir)) } catch [System.IO.IOException] { }
-            }
-            throw
-        }
-    }
-
-    if ($needsSpec) {
+    if (-not [IO.File]::Exists($nativeSpecFile)) {
         if ($null -ne $content) {
             # Fill the literal [DATE] placeholder with today's local date (#4335).
             # String.Replace is ordinal and literal (no regex, no expansion).
@@ -395,17 +421,20 @@ public static class ExclusiveFeatureDirectory {
             [Console]::Error.WriteLine("Warning: Spec template not found; created empty spec file")
             $content = ''
         }
-        $stream = $null
-        try { $stream = [IO.File]::Open($nativeSpecFile, [IO.FileMode]::CreateNew) }
-        catch [IO.IOException] {
-            if (-not [IO.File]::Exists($nativeSpecFile)) { throw }
-        }
-        if ($stream) {
+        # The two-argument File.Move publishes a closed file on the same
+        # volume and refuses to overwrite a concurrent winner.
+        $stage = [IO.Path]::Combine([ExclusiveFeatureDirectory]::NativePath($featureDir), ".spec-$([Guid]::NewGuid().ToString('N'))")
+        $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew)
+        try {
             try {
                 $writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($false))
                 try { $writer.Write($content) } finally { $writer.Dispose() }
             } finally { $stream.Dispose() }
-        }
+            try { [IO.File]::Move($stage, $nativeSpecFile) }
+            catch [IO.IOException] {
+                if (-not [IO.File]::Exists($nativeSpecFile)) { throw }
+            }
+        } finally { [IO.File]::Delete($stage) }
     }
 
     # Persist to .specify/feature.json so downstream commands can find the
