@@ -258,6 +258,15 @@ attempts to restore the prior package and all tracked outputs. Backup
 directories are unique per attempt; cleanup failures leave an isolated backup
 and produce a warning rather than contradicting a committed or restored state.
 
+An update refreshes previously registered secondary integrations only while
+their output directories and required project markers exist. Missing init options
+retain legacy detection. Invalid active settings suppress secondary registration.
+Generic commands use their persisted directory. A shared skills root is rendered
+once by the active integration. Secondary associations cover only the names
+actually rendered there. The update refuses to overwrite unregistered secondary
+outputs, including aliases and companion prompts, only for planned writes.
+Rollback restores the prior outputs and recorded skill resource hashes.
+
 Update orchestration currently lives in CLI-private
 `_command_update_*` modules. It is not a shared typed operation.
 
