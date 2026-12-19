@@ -504,10 +504,6 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: true\n---\n",
         ),
         (
-            "---\nglobs: *.ts\nalwaysApply: false\nalwaysApply: false\n---\n\n# Rules\n",
-            "---\nglobs: *.ts\nalwaysApply: true\nalwaysApply: true\n---\n",
-        ),
-        (
             "---\nglobs: *.ts\n\"alwaysApply\": false\n---\n\n# Rules\n",
             "---\nglobs: *.ts\n\"alwaysApply\": true\n---\n",
         ),
@@ -546,6 +542,38 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         (
             "---\nglobs: *.ts\nalwaysApply:\n  # note\nother: 1\n---\n\n# Rules\n",
             "---\nglobs: *.ts\nalwaysApply: true\n  # note\nother: 1\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply: 'false # note' # keep\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply: \"false # note\" # keep\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n",
+        ),
+        (
+            "---\nenabled: &flag false\nalwaysApply: # keep\n  *flag\n---\n\n# Rules\n",
+            "---\nenabled: &flag false\nalwaysApply: # keep\n  true\n---\n",
+        ),
+        (
+            "---\nalwaysApply: |\n  false\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\nalwaysApply: | # keep\n  false\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # keep\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\ndescription: Rules\nalwaysApply: |\n  false\n---\n\n# Rules\n",
+            "---\ndescription: Rules\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\ndescription: Rules\nalwaysApply: | # keep\n  false\n---\n\n# Rules\n",
+            "---\ndescription: Rules\nalwaysApply: true # keep\n---\n",
+        ),
+        (
+            "---\nalwaysApply: >- # keep\n  false\n\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # keep\ndescription: Rules\n---\n",
         ),
     ],
     ids=[
@@ -595,7 +623,6 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "invalid-yaml",
         "tab-after-colon",
         "deep-nesting",
-        "invalid-yaml-duplicate-lines",
         "invalid-yaml-quoted-key",
         "invalid-yaml-no-space-after-colon",
         "invalid-yaml-empty-value",
@@ -606,6 +633,14 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "invalid-yaml-quoted-value-comment",
         "invalid-yaml-empty-value-comment",
         "invalid-yaml-comment-line-after-empty-value",
+        "invalid-yaml-quoted-value-hash",
+        "invalid-yaml-double-quoted-value-hash",
+        "alias-value-after-comment",
+        "block-scalar-value-before-key",
+        "block-scalar-value-comment-before-key",
+        "block-scalar-value-last",
+        "block-scalar-value-comment-last",
+        "folded-scalar-value-before-key",
     ],
 )
 def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
@@ -663,6 +698,8 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "---\n---\n\n- *.ts files\n\n---\n",
         "---\n---\n\n# Rule\n\n```yaml\nalwaysApply: false\n```\n\n---\n",
         "---\nglobs: *.ts\nalwaysApply: false\n   more\n---\n",
+        "---\nglobs: *.ts\nalwaysApply: false\nalwaysApply: false\n---\n",
+        '---\nglobs: *.ts\nalwaysApply: false\ndescription: "Example:\nalwaysApply: false\n"\n---\n',
     ],
     ids=[
         "scalar-root",
@@ -695,6 +732,8 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "invalid-yaml-empty-frontmatter-body-rule",
         "invalid-yaml-fenced-key-after-empty-frontmatter",
         "invalid-yaml-unicode-space-line-after-key",
+        "invalid-yaml-duplicate-lines",
+        "invalid-yaml-root-and-quoted-value-lines",
     ],
 )
 def test_python_mdc_frontmatter_leaves_unrepairable_matching_bash(

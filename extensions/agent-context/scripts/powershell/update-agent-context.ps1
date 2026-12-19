@@ -41,25 +41,33 @@ function Find-YamlPython {
 
 function Repair-MdcFrontmatter {
     <#
-        Set alwaysApply: true in the existing YAML frontmatter of the .mdc file.
+        Return the .mdc content with alwaysApply: true in its existing YAML
+        frontmatter.
 
         Cursor only auto-loads .mdc rule files that carry frontmatter with
         alwaysApply: true. The Python port of this script parses the
-        frontmatter with PyYAML, then reads and writes the file itself.
+        frontmatter with PyYAML in a temporary copy of the content. On any
+        failure, the content comes back unchanged with a warning.
     #>
     param(
-        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Content,
         [AllowNull()][string]$Python
     )
 
     if (-not $Python) {
         [Console]::Error.WriteLine('agent-context: Python 3 with PyYAML is required to set alwaysApply: true in the .mdc frontmatter; leaving it unchanged.')
-        return
+        return $Content
     }
 
+    $warning = 'agent-context: unable to set alwaysApply: true in the .mdc frontmatter; leaving it unchanged.'
     $port = Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'python') 'update_agent_context.py'
-    $pyScript = [System.IO.Path]::GetTempFileName()
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $pyScript = $null
+    $mdcCopy = $null
     try {
+        $pyScript = [System.IO.Path]::GetTempFileName()
+        $mdcCopy = [System.IO.Path]::GetTempFileName()
+        [System.IO.File]::WriteAllText($mdcCopy, $Content, $utf8)
         Set-Content -LiteralPath $pyScript -Encoding UTF8 -Value @'
 import sys
 
@@ -79,12 +87,21 @@ if new_content != content:
         fh.write(new_content.encode("utf-8"))
 '@
         $ErrorActionPreference = 'Continue'
-        & $Python -B $pyScript $port $Path
+        $null = & $Python -B $pyScript $port $mdcCopy
         if ($LASTEXITCODE -ne 0) {
-            [Console]::Error.WriteLine('agent-context: unable to set alwaysApply: true in the .mdc frontmatter; leaving it unchanged.')
+            [Console]::Error.WriteLine($warning)
+            return $Content
         }
+        return [System.IO.File]::ReadAllText($mdcCopy, $utf8)
+    } catch {
+        [Console]::Error.WriteLine($warning)
+        return $Content
     } finally {
-        Remove-Item -LiteralPath $pyScript -Force -ErrorAction SilentlyContinue
+        foreach ($tempFile in @($pyScript, $mdcCopy)) {
+            if ($tempFile) {
+                Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
 }
 
@@ -503,20 +520,18 @@ foreach ($ContextFile in $ContextFiles) {
     }
 
     $newContent = $newContent.Replace("`r`n", "`n").Replace("`r", "`n")
-    $hasFrontmatter = $false
     if ($ContextFile -match '\.mdc$') {
         $hasFrontmatter = [regex]::IsMatch($newContent, '^\s*---[ \t]*\r?\n.*?\r?\n---[ \t]*(\r?\n|$)', [System.Text.RegularExpressions.RegexOptions]::Singleline)
-        if (-not $hasFrontmatter) {
+        if ($hasFrontmatter) {
+            if (-not $pythonCmd) {
+                $pythonCmd = Find-YamlPython
+            }
+            $newContent = Repair-MdcFrontmatter -Content $newContent -Python $pythonCmd
+        } else {
             $newContent = "---`nalwaysApply: true`n---`n`n" + $newContent
         }
     }
     [System.IO.File]::WriteAllText($CtxPath, $newContent, (New-Object System.Text.UTF8Encoding($false)))
-    if ($hasFrontmatter) {
-        if (-not $pythonCmd) {
-            $pythonCmd = Find-YamlPython
-        }
-        Repair-MdcFrontmatter -Path $CtxPath -Python $pythonCmd
-    }
 
     Write-Host "agent-context: updated $ContextFile"
 }

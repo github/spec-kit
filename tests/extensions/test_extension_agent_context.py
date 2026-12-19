@@ -992,11 +992,6 @@ _MDC_ROOT_KEY_CASES = [
         id="deep-nesting",
     ),
     pytest.param(
-        "---\nglobs: *.ts\nalwaysApply: false\nalwaysApply: false\n---\n\nUser notes\n",
-        "---\nglobs: *.ts\nalwaysApply: true\nalwaysApply: true\n---\n",
-        id="invalid-yaml-duplicate-lines",
-    ),
-    pytest.param(
         "---\nglobs: *.ts\n\"alwaysApply\": false\n---\n\nUser notes\n",
         "---\nglobs: *.ts\n\"alwaysApply\": true\n---\n",
         id="invalid-yaml-quoted-key",
@@ -1045,6 +1040,46 @@ _MDC_ROOT_KEY_CASES = [
         "---\nglobs: *.ts\nalwaysApply:\n  # note\nother: 1\n---\n\nUser notes\n",
         "---\nglobs: *.ts\nalwaysApply: true\n  # note\nother: 1\n---\n",
         id="invalid-yaml-comment-line-after-empty-value",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: 'false # note' # keep\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n",
+        id="invalid-yaml-quoted-value-hash",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: \"false # note\" # keep\n---\n\nUser notes\n",
+        "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n",
+        id="invalid-yaml-double-quoted-value-hash",
+    ),
+    pytest.param(
+        "---\nenabled: &flag false\nalwaysApply: # keep\n  *flag\n---\n\nUser notes\n",
+        "---\nenabled: &flag false\nalwaysApply: # keep\n  true\n---\n",
+        id="alias-value-after-comment",
+    ),
+    pytest.param(
+        "---\nalwaysApply: |\n  false\ndescription: Rules\n---\n\nUser notes\n",
+        "---\nalwaysApply: true\ndescription: Rules\n---\n",
+        id="block-scalar-value-before-key",
+    ),
+    pytest.param(
+        "---\nalwaysApply: | # keep\n  false\ndescription: Rules\n---\n\nUser notes\n",
+        "---\nalwaysApply: true # keep\ndescription: Rules\n---\n",
+        id="block-scalar-value-comment-before-key",
+    ),
+    pytest.param(
+        "---\ndescription: Rules\nalwaysApply: |\n  false\n---\n\nUser notes\n",
+        "---\ndescription: Rules\nalwaysApply: true\n---\n",
+        id="block-scalar-value-last",
+    ),
+    pytest.param(
+        "---\ndescription: Rules\nalwaysApply: | # keep\n  false\n---\n\nUser notes\n",
+        "---\ndescription: Rules\nalwaysApply: true # keep\n---\n",
+        id="block-scalar-value-comment-last",
+    ),
+    pytest.param(
+        "---\nalwaysApply: >- # keep\n  false\n\ndescription: Rules\n---\n\nUser notes\n",
+        "---\nalwaysApply: true # keep\ndescription: Rules\n---\n",
+        id="folded-scalar-value-before-key",
     ),
 ]
 
@@ -1159,6 +1194,14 @@ _MDC_UNREPAIRABLE_CASES = [
     pytest.param(
         "---\nglobs: *.ts\nalwaysApply: false\n   more\n---\n",
         id="invalid-yaml-unicode-space-line-after-key",
+    ),
+    pytest.param(
+        "---\nglobs: *.ts\nalwaysApply: false\nalwaysApply: false\n---\n",
+        id="invalid-yaml-duplicate-lines",
+    ),
+    pytest.param(
+        '---\nglobs: *.ts\nalwaysApply: false\ndescription: "Example:\nalwaysApply: false\n"\n---\n',
+        id="invalid-yaml-root-and-quoted-value-lines",
     ),
 ]
 
@@ -1425,6 +1468,91 @@ class TestMdcFrontmatter:
         assert result.returncode == 0, result.stderr + result.stdout
         assert not marker.exists()
         assert "alwaysApply: true" in target.read_text(encoding="utf-8")
+
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    def test_powershell_script_does_not_pass_context_file_to_python(self, tmp_path):
+        project = tmp_path / "project"
+        project.mkdir()
+        _install_agent_context_config(project, context_file=_MDC_CONTEXT_FILE)
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            "---\ndescription: My rules\nalwaysApply: false\n---\n\nUser notes\n",
+            encoding="utf-8",
+        )
+        log = tmp_path / "python-args.log"
+        shim_dir = tmp_path / "logging-python"
+        shim_dir.mkdir()
+        python_exe = Path(sys.executable).resolve()
+        if os.name == "nt":
+            shim = shim_dir / "python3.cmd"
+            shim.write_text(
+                f'@echo off\r\necho %*>>"{log}"\r\n"{python_exe}" %*\r\n',
+                encoding="utf-8",
+            )
+        else:
+            shim = shim_dir / "python3"
+            shim.write_text(
+                "#!/bin/sh\n"
+                f"printf '%s\\n' \"$*\" >> {shlex_quote(str(log))}\n"
+                f"exec {shlex_quote(str(python_exe))} \"$@\"\n",
+                encoding="utf-8",
+            )
+            shim.chmod(0o755)
+
+        result = _run_powershell_agent_context_script_with_env(
+            project, speckit_python=str(shim)
+        )
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith("---\ndescription: My rules\nalwaysApply: true\n---\n")
+        assert "<!-- SPECKIT START -->" in text
+        calls = log.read_text(encoding="utf-8")
+        assert "update_agent_context.py" in calls
+        assert "specify-rules.mdc" not in calls
+
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
+    def test_powershell_script_continues_when_repair_setup_fails(self, tmp_path):
+        project = tmp_path / "project"
+        project.mkdir()
+        config = project / ".specify" / "extensions" / "agent-context"
+        config.mkdir(parents=True)
+        (config / "agent-context-config.yml").write_text(
+            json.dumps({"context_files": [_MDC_CONTEXT_FILE, "AGENTS.md"]}),
+            encoding="utf-8",
+        )
+        frontmatter = "---\ndescription: My rules\nalwaysApply: false\n---\n"
+        target = project / _MDC_CONTEXT_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(frontmatter + "\nUser notes\n", encoding="utf-8")
+        env = _bundled_script_env(project)
+        for name in ("TMPDIR", "TEMP", "TMP"):
+            env[name] = str(tmp_path / "missing-tmp")
+
+        result = subprocess.run(
+            [
+                PWSH,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(EXT_DIR / "scripts" / "powershell" / "update-agent-context.ps1"),
+            ],
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert _MDC_UNREPAIRABLE_WARNING in result.stderr
+        text = target.read_text(encoding="utf-8")
+        assert text.startswith(frontmatter + "\nUser notes\n")
+        assert "<!-- SPECKIT START -->" in text
+        agents = (project / "AGENTS.md").read_text(encoding="utf-8")
+        assert agents.startswith("<!-- SPECKIT START -->")
 
     @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     @pytest.mark.parametrize(

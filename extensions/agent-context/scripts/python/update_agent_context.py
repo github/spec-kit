@@ -228,13 +228,13 @@ def ensure_mdc_frontmatter(content: str) -> str:
     ``alwaysApply: true``. Prepend it when missing. Otherwise parse the
     frontmatter with PyYAML and set the root ``alwaysApply`` key in place, so
     the rest of the frontmatter keeps its bytes. When PyYAML cannot parse the
-    frontmatter, as with an unquoted glob such as ``globs: *.ts``, each
+    frontmatter, as with an unquoted glob such as ``globs: *.ts``, the
     ``alwaysApply`` key line at column 0 gets the value ``true``, or the key is
     appended when no such line exists. A key line inside a multi-line quoted
     value or flow collection also changes. The frontmatter stays unchanged,
-    with a warning on stderr, when it holds a ``---`` or ``...`` line, or when
-    its first content line is indented or starts a sequence or a flow
-    collection. The same applies when a key line has a value that is not one
+    with a warning on stderr, when it holds a ``---`` or ``...`` line or more
+    than one such key line, or when its first content line is indented or
+    starts a sequence or a flow collection. The same applies when a key line has a value that is not one
     plain or quoted token, when the next content line is indented, or when an
     empty value comes before a sequence entry. The frontmatter also stays
     unchanged, with the warning, when it is not a mapping, or when the check
@@ -283,29 +283,32 @@ def ensure_mdc_frontmatter(content: str) -> str:
         lines = list(
             re.finditer(r"(?m)^([\"']?)alwaysApply\1[ \t]*:([^\r\n]*)", fm_text)
         )
+        if len(lines) > 1:
+            print(warning, file=sys.stderr)
+            return content
         next_line = re.compile(
             r"(?:[ \t]*(?:#[^\r\n]*)?\r?\n)+([ \t]+[^ \t\r\n#]|-(?:\s|$))"
         )
         token = re.compile(
-            r"[^\s\"'{}\[\],#&*!|>%@`][^\s\"'{}\[\],#]*|\"[^\"\\]*\"|'[^']*'"
+            r"([ \t]*)"
+            r"([^\s\"'{}\[\],#&*!|>%@`][^\s\"'{}\[\],#]*|\"[^\"\\]*\"|'[^']*')?"
+            r"(?:[ \t]+#[^\r\n]*)?[ \t]*"
         )
         pieces = []
         pos = 0
         for line in lines:
             after = line.group(2)
-            comment = re.search(r"[ \t]#", after)
-            value = (after[: comment.start()] if comment else after).strip(" \t")
+            parsed = token.fullmatch(after)
+            value = (parsed.group(2) or "") if parsed else ""
             follow = next_line.match(fm_text, line.end())
-            if (follow and (not value or follow.group(1)[0] != "-")) or (
-                value and not token.fullmatch(value)
-            ):
+            if not parsed or (follow and (not value or follow.group(1)[0] != "-")):
                 print(warning, file=sys.stderr)
                 return content
             if value == "true" and after[:1] in (" ", "\t"):
                 continue
             start = line.start(2)
             pieces += [fm_text[pos:start], " true"]
-            pos = start + len(after) - len(after.lstrip(" \t")) + len(value) if value else start
+            pos = start + len(parsed.group(1)) + len(value) if value else start
         new_text = "".join(pieces) + fm_text[pos:]
         if not lines:
             new_text += newline + new_key
@@ -340,7 +343,8 @@ def ensure_mdc_frontmatter(content: str) -> str:
             ):
                 continue
             if value.start_mark.index < key.end_mark.index:
-                alias = re.compile(r"\s*:\s*(\*[^\s,\[\]{}]+)").match(
+                gap = r"(?:\s|#[^\r\n]*(?=[\r\n]))*"
+                alias = re.compile(gap + ":" + gap + r"(\*[^\s,\[\]{}]+)").match(
                     fm_text, key.end_mark.index
                 )
                 if not alias:
@@ -354,7 +358,13 @@ def ensure_mdc_frontmatter(content: str) -> str:
                     return content
                 edits.append((colon + 1, colon + 1, " true"))
             else:
-                edits.append((value.start_mark.index, value.end_mark.index, "true"))
+                text = "true"
+                if value.style in ("|", ">"):
+                    span = fm_text[value.start_mark.index : value.end_mark.index]
+                    header = re.match(r"[^\r\n]*?([ \t]+#[^\r\n]*)?(?:\r?\n|\Z)", span)
+                    tail = re.search(r"\r?\n\Z", span)
+                    text += (header.group(1) or "") + (tail.group(0) if tail else "")
+                edits.append((value.start_mark.index, value.end_mark.index, text))
         if keys and not edits:
             return content
         if not keys and root.flow_style:
