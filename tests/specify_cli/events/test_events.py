@@ -4674,6 +4674,23 @@ class TestInstallWarnsOnFormatHookInterpreter:
         )
         assert _venv_interpreter_imports_specify_cli(tmp_path) is False
 
+    @pytest.mark.skipif(
+        platform.system() == "Windows",
+        reason="POSIX shell wrapper cannot run on native Windows",
+    )
+    def test_venv_probe_nul_in_pyvenv_cfg_is_unverifiable(self, tmp_path):
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # A NUL byte in pyvenv.cfg `home` survives parsing into a path
+        # whose probe raises ValueError; that must make the venv
+        # unverifiable, not abort the advisory check.
+        self._make_venv_python(tmp_path)
+        (tmp_path / ".venv" / "pyvenv.cfg").write_bytes(
+            b"home = /us\x00r/bin\n"
+            b"include-system-site-packages = true\nversion = 3.14.0\n"
+        )
+        assert _venv_interpreter_imports_specify_cli(tmp_path) is False
+
     def test_venv_site_packages_windows_system_site_uses_home(self, tmp_path):
         from specify_cli.events import _venv_site_packages
 

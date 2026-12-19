@@ -1319,6 +1319,10 @@ def _venv_site_packages(
         config = files.read_text(venv_rel / "pyvenv.cfg")
     except (OSError, FileHelperError, UnicodeDecodeError):
         return []
+    if "\0" in config:
+        # A NUL byte would survive into a derived path and raise
+        # ValueError when probed; treat the config as unverifiable.
+        return []
     version = ""
     home = ""
     system_site = False
