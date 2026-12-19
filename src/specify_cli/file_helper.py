@@ -402,15 +402,22 @@ class FileHelper:
         self._require_directory(directory)
         return True
 
-    def file_exists(self, path: Path | str) -> bool:
+    def file_exists(
+        self, path: Path | str, *, allow_external_leaf: bool = False
+    ) -> bool:
         """Return False for absence only; reject wrong types and forbidden paths.
 
-        A leaf symlink is not followed while walking, so it may name a
-        regular file outside the root (a venv interpreter); the type check
-        stats through it. A dangling leaf link counts as absent.
+        Containment is preserved by default: a leaf symlink is walked
+        like any other link, so with ``allow_symlinks`` only a contained
+        regular-file target counts and a leaf naming a file outside the
+        root is rejected. ``allow_external_leaf`` is the explicit
+        boundary for a leaf that legitimately lives outside the root
+        (a venv interpreter linked to a system Python): the leaf is not
+        followed while walking and the type check stats through it.
+        A dangling leaf link counts as absent either way.
         """
         try:
-            entry = self._path(path, follow_leaf=False)
+            entry = self._path(path, follow_leaf=not allow_external_leaf)
         except FileNotFoundError:
             return False
         except _SpecialFileError as exc:
@@ -421,19 +428,22 @@ class FileHelper:
             return False
         return True
 
-    def file_is_executable(self, path: Path | str) -> bool:
+    def file_is_executable(
+        self, path: Path | str, *, allow_external_leaf: bool = False
+    ) -> bool:
         """Return False for absence only; reject wrong types and forbidden paths.
 
-        A leaf symlink is not followed while walking, so it may name a
-        regular file outside the root (a venv interpreter); the type check
-        stats through it. A dangling leaf link counts as absent.
+        Containment matches ``file_exists``: only a contained leaf
+        target counts unless ``allow_external_leaf`` explicitly permits
+        a leaf naming a file outside the root (a venv interpreter).
+        A dangling leaf link counts as absent either way.
         ``os.access`` checks the caller's execute permission without
         executing the file; on Windows it reports any existing file as
         executable, which matches how the platform launches ``.exe``
         files.
         """
         try:
-            entry = self._path(path, follow_leaf=False)
+            entry = self._path(path, follow_leaf=not allow_external_leaf)
         except FileNotFoundError:
             return False
         except _SpecialFileError as exc:

@@ -5012,6 +5012,44 @@ class TestInstallWarnsOnFormatHookInterpreter:
         monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
         assert _venv_interpreter_imports_specify_cli(tmp_path) is True
 
+    def test_venv_probe_external_package_leaf_is_not_counted(
+        self, tmp_path, monkeypatch
+    ):
+        import sys as _sys
+
+        from specify_cli.events import _venv_interpreter_imports_specify_cli
+
+        # Copilot review on #5714: with allow_symlinks the shared file
+        # probe followed a leaf link outside the project root, so an
+        # external specify_cli/__init__.py counted as project-local
+        # evidence. The probe stays contained; only the interpreter
+        # check uses the explicit external-leaf boundary.
+        project = tmp_path / "project"
+        project.mkdir()
+        self._make_venv_python(project)
+        version = _sys.version_info
+        site_packages = (
+            project
+            / ".venv"
+            / "lib"
+            / f"python{version.major}.{version.minor}"
+            / "site-packages"
+        )
+        pkg = site_packages / "specify_cli"
+        pkg.mkdir()
+        outside = tmp_path / "outside_init.py"
+        outside.write_text("", encoding="utf-8")
+        os.symlink(outside, pkg / "__init__.py")
+        options = project / ".specify" / "init-options.json"
+        options.parent.mkdir()
+        options.write_text('{"allow_symlinks": true}\n', encoding="utf-8")
+
+        def fail_run(cmd, **kwargs):
+            raise AssertionError(f"check executed the interpreter: {cmd}")
+
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fail_run)
+        assert _venv_interpreter_imports_specify_cli(project) is False
+
     def test_venv_probe_directory_editable_marker_is_not_counted(
         self, tmp_path, monkeypatch
     ):

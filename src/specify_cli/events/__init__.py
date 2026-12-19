@@ -1209,15 +1209,17 @@ def _path_is_file(path: Path) -> bool:
 
     Probed through FileHelper: the migration guard forbids direct
     ``Path.exists``/``stat`` calls in this module. The helper is rooted
-    at the path's parent with leaf symlinks allowed, so a venv
-    interpreter that is a symlink to a system interpreter still counts.
+    at the path's parent as a separate, explicit boundary with an
+    external leaf allowed, so a venv interpreter that is a symlink to
+    a system interpreter still counts. The shared probe itself stays
+    contained for every other caller.
     Any policy or OS failure counts as absent.
     """
     from ..file_helper import FileHelper, FileHelperError
 
     try:
         with FileHelper(path.parent, allow_symlinks=True) as files:
-            return files.file_exists(path.name)
+            return files.file_exists(path.name, allow_external_leaf=True)
     except (OSError, FileHelperError):
         return False
 
@@ -1228,15 +1230,16 @@ def _path_is_executable(path: Path) -> bool:
     Probed through FileHelper, like _path_is_file: the migration guard
     forbids direct ``os.access``/``stat`` calls in this module. The
     check does not execute the file, so it is safe for a
-    project-controlled venv interpreter. A symlink to a system
-    interpreter still counts. Any policy or OS failure counts as not
-    executable.
+    project-controlled venv interpreter. As in _path_is_file, the
+    parent-rooted helper with an external leaf is the explicit
+    boundary, so a symlink to a system interpreter still counts.
+    Any policy or OS failure counts as not executable.
     """
     from ..file_helper import FileHelper, FileHelperError
 
     try:
         with FileHelper(path.parent, allow_symlinks=True) as files:
-            return files.file_is_executable(path.name)
+            return files.file_is_executable(path.name, allow_external_leaf=True)
     except (OSError, FileHelperError):
         return False
 

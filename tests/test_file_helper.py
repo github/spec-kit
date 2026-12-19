@@ -4682,12 +4682,25 @@ def test_file_probe_distinguishes_absent_and_invalid_entries(root):
         files.file_exists("directory")
 
 
-def test_file_probe_follows_a_leaf_symlink_to_a_regular_file(root, link, tmp_path):
+def test_file_probe_follows_a_contained_leaf_symlink(root, link):
+    (root / "target.py").write_text("data", encoding="utf-8")
+    link(root / "alias", root / "target.py")
+    with FileHelper(root, allow_symlinks=True) as files:
+        assert files.file_exists("alias")
+
+
+def test_file_probe_rejects_an_external_leaf_symlink(root, link, tmp_path):
+    # Containment holds even with allow_symlinks: a leaf naming a file
+    # outside the root must not count as project-local evidence. Only
+    # the explicit external-leaf boundary (a venv interpreter) may
+    # stat through it.
     target = tmp_path / "outside.py"
     target.write_text("data", encoding="utf-8")
     link(root / "alias", target)
     with FileHelper(root, allow_symlinks=True) as files:
-        assert files.file_exists("alias")
+        with pytest.raises(PathEscapeError):
+            files.file_exists("alias")
+        assert files.file_exists("alias", allow_external_leaf=True)
 
 
 def test_file_probe_rejects_a_leaf_symlink_in_deny_mode(root, link, tmp_path):
@@ -4720,16 +4733,18 @@ def test_file_probe_executable_distinguishes_executable_and_plain_files(root):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX execute-bit semantics")
-def test_file_probe_executable_follows_a_leaf_symlink(root, link, tmp_path):
+def test_file_probe_executable_external_leaf_needs_explicit_boundary(root, link, tmp_path):
     target = tmp_path / "outside.py"
     target.write_text("data", encoding="utf-8")
     os.chmod(target, 0o755)
     link(root / "alias", target)
     with FileHelper(root, allow_symlinks=True) as files:
-        assert files.file_is_executable("alias")
+        with pytest.raises(PathEscapeError):
+            files.file_is_executable("alias")
+        assert files.file_is_executable("alias", allow_external_leaf=True)
     os.chmod(target, 0o644)
     with FileHelper(root, allow_symlinks=True) as files:
-        assert not files.file_is_executable("alias")
+        assert not files.file_is_executable("alias", allow_external_leaf=True)
 
 
 def test_file_probe_executable_returns_false_for_a_dangling_leaf_link(root, link):
