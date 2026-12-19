@@ -92,7 +92,46 @@ def create_server(
     register_artifacts(server, launch_directory=server_launch_directory)
     register_workflows(server, launch_directory=server_launch_directory)
 
+    _allow_error_envelope_in_output_schemas(server)
+
     return server
+
+
+_ERROR_ENVELOPE_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "required": ["error"],
+    "properties": {
+        "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+                "code": {"type": "string"},
+                "message": {"type": "string"},
+            },
+        }
+    },
+}
+
+
+def _allow_error_envelope_in_output_schemas(server: MCPServer) -> None:
+    """Extend each tool's output_schema with the structured error envelope."""
+    tool_manager = getattr(server, "_tool_manager", None)
+    tools = getattr(tool_manager, "_tools", None)
+    if not isinstance(tools, dict):
+        return
+    for tool in tools.values():
+        schema = getattr(tool, "output_schema", None)
+        if not isinstance(schema, dict) or "anyOf" in schema:
+            continue
+        defs = schema.get("$defs")
+        success_branch = {k: v for k, v in schema.items() if k != "$defs"}
+        wrapped: dict[str, object] = {
+            "type": "object",
+            "anyOf": [success_branch, _ERROR_ENVELOPE_SCHEMA],
+        }
+        if defs is not None:
+            wrapped["$defs"] = defs
+        tool.output_schema = wrapped
 
 
 def run_stdio_server() -> None:
