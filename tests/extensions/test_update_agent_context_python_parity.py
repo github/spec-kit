@@ -573,7 +573,19 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         ),
         (
             "---\nalwaysApply: >- # keep\n  false\n\ndescription: Rules\n---\n\n# Rules\n",
-            "---\nalwaysApply: true # keep\ndescription: Rules\n---\n",
+            "---\nalwaysApply: true # keep\n\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\nalwaysApply: |+ # keep\n  false\n\n\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # keep\n\n\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\nalwaysApply: [false]\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\nalwaysApply: {}\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\n---\n",
         ),
     ],
     ids=[
@@ -641,6 +653,9 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "block-scalar-value-last",
         "block-scalar-value-comment-last",
         "folded-scalar-value-before-key",
+        "keep-scalar-value-before-key",
+        "sequence-value",
+        "mapping-value",
     ],
 )
 def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
@@ -700,6 +715,7 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "---\nglobs: *.ts\nalwaysApply: false\n   more\n---\n",
         "---\nglobs: *.ts\nalwaysApply: false\nalwaysApply: false\n---\n",
         '---\nglobs: *.ts\nalwaysApply: false\ndescription: "Example:\nalwaysApply: false\n"\n---\n',
+        "---\nalwaysApply:\n  a: 1\ndescription: Rules\n---\n",
     ],
     ids=[
         "scalar-root",
@@ -734,6 +750,7 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "invalid-yaml-unicode-space-line-after-key",
         "invalid-yaml-duplicate-lines",
         "invalid-yaml-root-and-quoted-value-lines",
+        "block-mapping-value",
     ],
 )
 def test_python_mdc_frontmatter_leaves_unrepairable_matching_bash(

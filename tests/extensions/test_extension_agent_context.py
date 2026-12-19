@@ -1078,8 +1078,23 @@ _MDC_ROOT_KEY_CASES = [
     ),
     pytest.param(
         "---\nalwaysApply: >- # keep\n  false\n\ndescription: Rules\n---\n\nUser notes\n",
-        "---\nalwaysApply: true # keep\ndescription: Rules\n---\n",
+        "---\nalwaysApply: true # keep\n\ndescription: Rules\n---\n",
         id="folded-scalar-value-before-key",
+    ),
+    pytest.param(
+        "---\nalwaysApply: |+ # keep\n  false\n\n\ndescription: Rules\n---\n\nUser notes\n",
+        "---\nalwaysApply: true # keep\n\n\ndescription: Rules\n---\n",
+        id="keep-scalar-value-before-key",
+    ),
+    pytest.param(
+        "---\nalwaysApply: [false]\ndescription: Rules\n---\n\nUser notes\n",
+        "---\nalwaysApply: true\ndescription: Rules\n---\n",
+        id="sequence-value",
+    ),
+    pytest.param(
+        "---\nalwaysApply: {}\n---\n\nUser notes\n",
+        "---\nalwaysApply: true\n---\n",
+        id="mapping-value",
     ),
 ]
 
@@ -1202,6 +1217,10 @@ _MDC_UNREPAIRABLE_CASES = [
     pytest.param(
         '---\nglobs: *.ts\nalwaysApply: false\ndescription: "Example:\nalwaysApply: false\n"\n---\n',
         id="invalid-yaml-root-and-quoted-value-lines",
+    ),
+    pytest.param(
+        "---\nalwaysApply:\n  a: 1\ndescription: Rules\n---\n",
+        id="block-mapping-value",
     ),
 ]
 
@@ -1487,7 +1506,7 @@ class TestMdcFrontmatter:
         if os.name == "nt":
             shim = shim_dir / "python3.cmd"
             shim.write_text(
-                f'@echo off\r\necho %*>>"{log}"\r\n"{python_exe}" %*\r\n',
+                f'@echo off\r\n>>"{log}" echo(%*\r\n"{python_exe}" %*\r\n',
                 encoding="utf-8",
             )
         else:

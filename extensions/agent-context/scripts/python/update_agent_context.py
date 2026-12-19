@@ -234,12 +234,12 @@ def ensure_mdc_frontmatter(content: str) -> str:
     value or flow collection also changes. The frontmatter stays unchanged,
     with a warning on stderr, when it holds a ``---`` or ``...`` line or more
     than one such key line, or when its first content line is indented or
-    starts a sequence or a flow collection. The same applies when a key line has a value that is not one
-    plain or quoted token, when the next content line is indented, or when an
-    empty value comes before a sequence entry. The frontmatter also stays
-    unchanged, with the warning, when it is not a mapping, or when the check
-    cannot confirm the repair. The check reads a merge key (``<<``) as a plain
-    key and does not expand it.
+    starts a sequence or a flow collection. The same applies when a key line
+    has a value that is not one plain or quoted token, when the next content
+    line is indented, or when an empty value comes before a sequence entry. The
+    frontmatter also stays unchanged, with the warning, when it is not a
+    mapping, or when the check cannot confirm the repair. The check reads a
+    merge key (``<<``) as a plain key and does not expand it.
     """
     import yaml
 
@@ -290,25 +290,30 @@ def ensure_mdc_frontmatter(content: str) -> str:
             r"(?:[ \t]*(?:#[^\r\n]*)?\r?\n)+([ \t]+[^ \t\r\n#]|-(?:\s|$))"
         )
         token = re.compile(
-            r"([ \t]*)"
-            r"([^\s\"'{}\[\],#&*!|>%@`][^\s\"'{}\[\],#]*|\"[^\"\\]*\"|'[^']*')?"
-            r"(?:[ \t]+#[^\r\n]*)?[ \t]*"
+            r"[^\s\"'{}\[\],#&*!|>%@`][^\s\"'{}\[\],#]*|\"[^\"\\]*\"|'[^']*'"
         )
         pieces = []
         pos = 0
         for line in lines:
             after = line.group(2)
-            parsed = token.fullmatch(after)
-            value = (parsed.group(2) or "") if parsed else ""
+            body = after.lstrip(" \t")
+            lead = len(after) - len(body)
+            found = token.match(body)
+            value = found.group(0) if found else ""
+            tail = body[len(value) :].rstrip(" \t")
             follow = next_line.match(fm_text, line.end())
-            if not parsed or (follow and (not value or follow.group(1)[0] != "-")):
+            if (
+                tail
+                and not (tail[0] == "#" and lead and not value)
+                and not re.match(r"[ \t]+#", tail)
+            ) or (follow and (not value or follow.group(1)[0] != "-")):
                 print(warning, file=sys.stderr)
                 return content
-            if value == "true" and after[:1] in (" ", "\t"):
+            if value == "true" and lead:
                 continue
             start = line.start(2)
             pieces += [fm_text[pos:start], " true"]
-            pos = start + len(parsed.group(1)) + len(value) if value else start
+            pos = start + lead + len(value) if value else start
         new_text = "".join(pieces) + fm_text[pos:]
         if not lines:
             new_text += newline + new_key
@@ -359,11 +364,14 @@ def ensure_mdc_frontmatter(content: str) -> str:
                 edits.append((colon + 1, colon + 1, " true"))
             else:
                 text = "true"
-                if value.style in ("|", ">"):
+                if isinstance(value, yaml.ScalarNode) and value.style in ("|", ">"):
                     span = fm_text[value.start_mark.index : value.end_mark.index]
-                    header = re.match(r"[^\r\n]*?([ \t]+#[^\r\n]*)?(?:\r?\n|\Z)", span)
-                    tail = re.search(r"\r?\n\Z", span)
-                    text += (header.group(1) or "") + (tail.group(0) if tail else "")
+                    header = span.split("\n", 1)[0].rstrip("\r")
+                    hash_mark = re.search(r"[ \t]#", header)
+                    if hash_mark:
+                        cut = len(header[: hash_mark.start()].rstrip(" \t"))
+                        text += header[cut:]
+                    text += span[len(span.rstrip("\r\n")) :]
                 edits.append((value.start_mark.index, value.end_mark.index, text))
         if keys and not edits:
             return content
