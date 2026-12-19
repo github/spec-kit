@@ -1618,6 +1618,7 @@ class ExtensionManager:
         if not isinstance(selected_ai, str) or not selected_ai:
             return []
         registrar = CommandRegistrar(self.project_root)
+        other_outputs = registrar._other_extension_outputs(self.project_root, manifest.id)
         agent_config = registrar.AGENT_CONFIGS.get(selected_ai, {})
         integration = get_integration(selected_ai)
         ai_skills_enabled = is_ai_skills_enabled(opts)
@@ -1671,6 +1672,8 @@ class ExtensionManager:
             # Check if skill already exists before creating the directory
             skill_subdir = skills_dir / skill_name
             skill_file = skill_subdir / "SKILL.md"
+            if registrar._skip_claimed_output(skill_file, cmd_name, other_outputs):
+                continue
             cache_root = extension_dir / ".specify-dev" / "extension-skills"
             cache_file = cache_root / skill_name / "SKILL.md"
             use_dev_symlink = link_outputs and not agent_config.get("dev_no_symlink")
@@ -2362,20 +2365,24 @@ class ExtensionManager:
         skill subdirectory is required to stay within it before any file
         is read.
         """
+        owned = {name for name, _ in self._extension_owned_skill_paths(skill_names, extension_id)}
+        return [name for name in skill_names if name in owned]
+
+    def _extension_owned_skill_paths(
+        self, skill_names: List[str], extension_id: str
+    ) -> Iterable[tuple[str, Path]]:
+        """Yield each marker-verified copy, including shared skills roots."""
         if not skill_names:
-            return []
+            return
 
         from ..shared_infra import _validate_safe_shared_directory
         from ._skill_resources import skill_name_parts
 
         marker = f"extension:{extension_id}"
-        owned: set = set()
         for (
             skills_candidate,
             trusted_root,
         ) in self._extension_skill_candidate_dirs().items():
-            if len(owned) == len(skill_names):
-                break  # every name already confirmed owned somewhere
             if not skills_candidate.is_dir():
                 continue
             # Reject the candidate directory itself (any path component)
@@ -2390,8 +2397,6 @@ class ExtensionManager:
             except (ValueError, OSError):
                 continue
             for skill_name in skill_names:
-                if skill_name in owned:
-                    continue
                 name_parts = skill_name_parts(skill_name)
                 if name_parts is None:
                     continue
@@ -2425,9 +2430,7 @@ class ExtensionManager:
                 except (OSError, UnicodeDecodeError, Exception):
                     continue
                 if source == marker:
-                    owned.add(skill_name)
-
-        return [name for name in skill_names if name in owned]
+                    yield skill_name, skill_md
 
     def check_compatibility(
         self, manifest: ExtensionManifest, speckit_version: str
@@ -3963,7 +3966,7 @@ class ExtensionManager:
                     )
                 if command_names:
                     registrar.unregister_commands(
-                        {agent_name: command_names}, self.project_root
+                        {agent_name: command_names}, self.project_root, extension_id=ext_id
                     )
 
                 new_registered = copy.deepcopy(registered_commands)
@@ -4436,7 +4439,7 @@ class ExtensionManager:
                                         extension_id=ext_id,
                                     )
                                 registrar.unregister_commands(
-                                    {agent_name: fully_replaced}, self.project_root
+                                    {agent_name: fully_replaced}, self.project_root, extension_id=ext_id
                                 )
                                 registered_commands = metadata.get(
                                     "registered_commands", {}

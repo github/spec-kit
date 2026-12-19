@@ -3249,21 +3249,8 @@ class TestExtensionManager:
         with pytest.raises(ValidationError, match="already provided by extension 'ext-one'"):
             manager.install_from_directory(second_dir, "0.1.0", register_commands=False)
 
-    @pytest.mark.parametrize(("first", "second", "output"), [
-        ("shared.sync", "shared-sync", "speckit-shared-sync"),
-        ("speckit-shared-sync", "speckit.speckit-shared-sync", "speckit-speckit-shared-sync"),
-    ])
-    def test_install_warns_and_skips_alias_with_same_skill_output_name(
-        self, temp_dir, project_dir, first, second, output
-    ):
-        """A second extension must not overwrite an installed alias skill (#5081)."""
-        import yaml
-
-        (project_dir / ".specify" / "init-options.json").write_text(
-            json.dumps({"ai": "claude", "ai_skills": True, "script": "py"})
-        )
-        (project_dir / ".claude" / "skills").mkdir(parents=True)
-
+    @pytest.fixture
+    def extension_source(self, temp_dir):
         def extension_source(ext_id, alias):
             source = temp_dir / ext_id
             (source / "commands").mkdir(parents=True)
@@ -3281,6 +3268,21 @@ class TestExtensionManager:
             }))
             return source
 
+        return extension_source
+
+    @pytest.mark.parametrize(("first", "second", "output"), [
+        ("shared.sync", "shared-sync", "speckit-shared-sync"),
+        ("speckit-shared-sync", "speckit.speckit-shared-sync", "speckit-speckit-shared-sync"),
+    ])
+    def test_install_warns_and_skips_alias_with_same_skill_output_name(
+        self, extension_source, project_dir, first, second, output
+    ):
+        """A second extension must not overwrite an installed alias skill (#5081)."""
+        (project_dir / ".specify" / "init-options.json").write_text(
+            json.dumps({"ai": "claude", "ai_skills": True, "script": "py"})
+        )
+        (project_dir / ".claude" / "skills").mkdir(parents=True)
+
         manager = ExtensionManager(project_dir)
         manager.install_from_directory(extension_source("alpha", first), "0.1.0")
         skill = project_dir / ".claude" / "skills" / output / "SKILL.md"
@@ -3294,9 +3296,99 @@ class TestExtensionManager:
             assert second in str(warnings[0].message)
             assert manager.registry.is_installed("beta")
             assert skill.read_bytes() == original
+        # Simulate a project installed before collision checks were introduced.
+        metadata = manager.registry.get("beta")
+        registered = metadata["registered_commands"]
+        registered["claude"].append(second)
+        manager.registry.update("beta", {"registered_commands": registered})
+        unshared = project_dir / ".claude" / "skills" / "speckit-beta-hello" / "SKILL.md"
+        assert unshared.is_file()
         assert manager.remove("beta")
+        assert not unshared.exists()
         assert manager.registry.is_installed("alpha")
         assert skill.read_bytes() == original
+
+    def test_install_keeps_alias_when_primary_skill_is_claimed(self, project_dir, extension_source):
+        (project_dir / ".specify" / "init-options.json").write_text(
+            json.dumps({"ai": "codex", "ai_skills": True, "script": "py"})
+        )
+        skills = project_dir / ".agents" / "skills"
+        skills.mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_source("alpha", "beta.hello"), "0.1.0")
+        primary = skills / "speckit-beta-hello" / "SKILL.md"
+        original = primary.read_bytes()
+        with pytest.warns(UserWarning, match="Skipping.*beta.hello.*alpha"):
+            manager.install_from_directory(extension_source("beta", "beta-alt"), "0.1.0")
+        assert primary.read_bytes() == original
+        assert b"beta" in (skills / "speckit-beta-alt" / "SKILL.md").read_bytes()
+        assert manager.registry.get("beta")["registered_commands"]["codex"] == ["beta-alt"]
+
+    def test_disabled_amp_skill_blocks_codex_alias(self, project_dir, extension_source):
+        options = project_dir / ".specify" / "init-options.json"
+        options.write_text(json.dumps({"ai": "amp", "ai_skills": True, "script": "py"}))
+        skills = project_dir / ".agents" / "skills"
+        skills.mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_source("alpha", "alpha-alt"), "0.1.0")
+        assert "speckit-alpha-hello" in manager.registry.get("alpha")["registered_skills"]
+        skill = skills / "speckit-alpha-hello" / "SKILL.md"
+        original = skill.read_bytes()
+        manager.registry.update("alpha", {"enabled": False})
+        options.write_text(json.dumps({"ai": "codex", "ai_skills": True, "script": "py"}))
+        with pytest.warns(UserWarning, match="Skipping.*alpha-hello.*alpha"):
+            manager.install_from_directory(extension_source("beta", "alpha-hello"), "0.1.0")
+        assert skill.read_bytes() == original
+        assert (skills / "speckit-beta-hello" / "SKILL.md").is_file()
+        assert manager.remove("beta")
+        assert skill.read_bytes() == original
+
+    def test_forced_skill_refresh_preserves_native_alias(self, project_dir, extension_source):
+        options = project_dir / ".specify" / "init-options.json"
+        options.write_text(json.dumps({"ai": "codex", "ai_skills": True, "script": "py"}))
+        skills = project_dir / ".agents" / "skills"
+        skills.mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_source("alpha", "beta.hello"), "0.1.0")
+        skill = skills / "speckit-beta-hello" / "SKILL.md"
+        original = skill.read_bytes()
+        options.write_text(json.dumps({"ai": "amp", "ai_skills": True, "script": "py"}))
+        source = extension_source("beta", "beta-alt")
+        manifest = ExtensionManifest(source / "extension.yml")
+        with pytest.warns(UserWarning, match="Skipping.*beta.hello.*alpha"):
+            assert manager._register_extension_skills(manifest, source, force=True) == []
+        assert skill.read_bytes() == original
+
+    def test_agent_cleanup_preserves_other_agent_shared_registration(self, project_dir):
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("alpha", {"registered_commands": {"zed": ["shared.sync"]}})
+        manager.registry.add(
+            "beta", {"registered_commands": {"codex": ["shared-sync", "beta-only"]}}
+        )
+        skills = project_dir / ".agents" / "skills"
+        shared = skills / "speckit-shared-sync" / "SKILL.md"
+        unshared = skills / "speckit-beta-only" / "SKILL.md"
+        for file in (shared, unshared):
+            file.parent.mkdir(parents=True)
+            file.write_text("keep")
+        manager.unregister_agent_artifacts("codex", commands_only=True)
+        assert shared.read_text() == "keep"
+        assert not unshared.exists()
+
+    def test_cleanup_preserves_shared_commands_in_both_opencode_roots(self, project_dir):
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("alpha", {"registered_commands": {"opencode": ["shared"]}})
+        roots = [project_dir / ".opencode" / name for name in ("commands", "command")]
+        for root in roots:
+            root.mkdir(parents=True)
+            (root / "shared.md").write_text("keep")
+            (root / "beta-only.md").write_text("remove")
+        CommandRegistrar(project_dir).unregister_commands(
+            {"opencode": ["shared", "beta-only"]}, project_dir, extension_id="beta"
+        )
+        for root in roots:
+            assert (root / "shared.md").read_text() == "keep"
+            assert not (root / "beta-only.md").exists()
 
     def test_install_rejects_alias_shadowing_core_command(self, temp_dir, project_dir):
         """An alias equal to a core command's qualified name must not install.

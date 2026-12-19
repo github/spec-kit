@@ -631,27 +631,38 @@ class CommandRegistrar:
         """Map actual registered outputs, including roots shared by integrations."""
         if not extension_id:
             return {}
-        from .extensions import ExtensionRegistry
+        from .extensions import ExtensionManager
 
+        manager = ExtensionManager(project_root)
         owners = {}
-        for owner, metadata in ExtensionRegistry(project_root / ".specify" / "extensions").list().items():
+        for owner, metadata in manager.registry.list().items():
+            if owner == extension_id or not isinstance(metadata, dict):
+                continue
+            # Supplemental registrations are flat across agents. Only claim
+            # actual copies carrying the extension's ownership marker.
+            skills = manager._valid_name_list(metadata.get("registered_skills"))
+            for _, path in manager._extension_owned_skill_paths(skills, owner):
+                owners[path] = owner
             registrations = metadata.get("registered_commands")
-            if owner == extension_id or not isinstance(registrations, dict):
+            if not isinstance(registrations, dict):
                 continue
             for agent, names in registrations.items():
                 config = self.AGENT_CONFIGS.get(agent)
                 if not config or not isinstance(names, list):
                     continue
-                root = self._resolve_agent_dir(agent, config, project_root)
+                roots = {self._resolve_agent_dir(agent, config, project_root)}
+                if config.get("legacy_dir"):
+                    roots.add(project_root / config["legacy_dir"])
                 for name in names:
                     if isinstance(name, str):
                         output = self._compute_output_name(agent, name, config)
-                        owners[root / f"{output}{config['extension']}"] = owner
+                        for root in roots:
+                            owners[Path(os.path.abspath(root / f"{output}{config['extension']}"))] = owner
         return owners
 
     @staticmethod
     def _skip_claimed_output(path: Path, name: str, owners: dict[Path, str]) -> bool:
-        owner = owners.get(path)
+        owner = owners.get(Path(os.path.abspath(path)))
         if not owner:
             return False
         import warnings
@@ -983,47 +994,17 @@ class CommandRegistrar:
                 if _integration is not None:
                     output = _integration.post_process_command_content(output)
 
-            dest_file = commands_dir / f"{output_name}{agent_config['extension']}"
-            self._ensure_inside(dest_file, commands_dir)
-            if self._skip_claimed_output(dest_file, cmd_name, other_outputs):
-                continue
-            if agent_name == "generic" and (dest_file.exists() or dest_file.is_symlink()):
-                if not self._generic_owned_output(dest_file, source_id, project_root):
-                    continue
-            dest_file.parent.mkdir(parents=True, exist_ok=True)
-            self._write_registered_output(
-                dest_file,
-                output,
-                source_dir,
-                agent_name,
-                output_name,
-                agent_config["extension"],
-                link_outputs,
-                agent_config,
-            )
-
-            if agent_name == "copilot":
-                self.write_copilot_prompt(project_root, cmd_name)
-
-            registered.append(cmd_name)
             if copy_mode:
                 from .extensions._skill_resources import deliver_skill_resources
 
-                assert resource_hashes is not None
-                deliver_skill_resources(
-                    project_root, extension_id, commands_dir, output_name, source_dir,
-                    resolved_resources[cmd_name], previous_resource_hashes or {},
-                    resource_hashes,
-                    overwrite_modified=overwrite_modified,
-                )
-
-            for alias in aliases:
+            # A collision on one rendered path must not suppress siblings.
+            for alias in (cmd_name, *aliases):
                 alias_output_name = self._compute_output_name(
                     agent_name, alias, agent_config
                 )
-
-                # For agents with inject_name, render with alias-specific frontmatter
-                if agent_config.get("inject_name"):
+                if alias == cmd_name:
+                    alias_output = output
+                elif agent_config.get("inject_name"):
                     alias_frontmatter = deepcopy(frontmatter)
                     # Use custom name formatter if provided (e.g., Forge's hyphenated format)
                     format_name = agent_config.get("format_name")
@@ -1090,6 +1071,8 @@ class CommandRegistrar:
                     continue
                 if agent_name == "generic" and (alias_file.exists() or alias_file.is_symlink()):
                     if not self._generic_owned_output(alias_file, source_id, project_root):
+                        if alias == cmd_name:
+                            break  # Preserve generic user-owned command handling.
                         continue
                 alias_file.parent.mkdir(parents=True, exist_ok=True)
                 self._write_registered_output(
@@ -1562,7 +1545,7 @@ class CommandRegistrar:
                         except ValueError:
                             continue
                         # Older registrations can claim the same file twice.
-                        if cmd_file in other_outputs:
+                        if Path(os.path.abspath(cmd_file)) in other_outputs:
                             continue
                         if cmd_file.exists() or cmd_file.is_symlink():
                             from .integrations._file_changes import after_file_change, before_file_change
