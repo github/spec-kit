@@ -2206,7 +2206,8 @@ class ExtensionManager:
         return list(dict.fromkeys(registered + retained))
 
     def _remove_generic_artifact_paths(
-        self, extension_id: str, metadata: Dict[str, Any], *, skills: bool = True
+        self, extension_id: str, metadata: Dict[str, Any], *,
+        skills: bool = True, preserve_shared: bool = True,
     ) -> None:
         """Clean recorded generic paths even after the configured directory moves."""
         from ..shared_infra import _validate_safe_shared_directory
@@ -2233,6 +2234,19 @@ class ExtensionManager:
             return
         root = self.project_root.resolve()
         source = (self.extensions_dir / extension_id).resolve()
+        other_outputs = set()
+        if preserve_shared and isinstance(registered, dict):
+            registrar = CommandRegistrar(self.project_root, include_generic=False)
+            for agent, names in registered.items():
+                config = registrar.AGENT_CONFIGS.get(agent)
+                if agent == "generic" or not config:
+                    continue
+                directory = registrar._registrar._resolve_agent_dir(agent, config, root)
+                for command in self._valid_name_list(names):
+                    output = registrar._registrar._compute_output_name(
+                        agent, command, config
+                    )
+                    other_outputs.add(directory / f"{output}{config['extension']}")
         for relative, expected in hashes.items():
             if not isinstance(relative, str) or not isinstance(expected, str):
                 continue
@@ -2249,6 +2263,8 @@ class ExtensionManager:
             }:
                 continue
             path = root / name
+            if preserve_shared and path in other_outputs:
+                continue
             try:
                 _validate_safe_shared_directory(root, path.parent)
             except (OSError, ValueError):
@@ -3671,6 +3687,29 @@ class ExtensionManager:
         if registered_commands:
             safe_commands = dict(registered_commands)
             safe_commands.pop("generic", None)
+            generic_hashes = metadata.get("generic_artifact_hashes", {}) if metadata else {}
+            if isinstance(generic_hashes, dict) and generic_hashes:
+                registrar = CommandRegistrar(self.project_root, include_generic=False)
+                for agent, names in list(safe_commands.items()):
+                    config = registrar._registrar.AGENT_CONFIGS.get(agent)
+                    if not config:
+                        continue
+                    directory = registrar._registrar._resolve_agent_dir(
+                        agent, config, self.project_root
+                    )
+                    retained = []
+                    for name in self._valid_name_list(names):
+                        output = registrar._registrar._compute_output_name(
+                            agent, name, config
+                        )
+                        path = directory / f"{output}{config['extension']}"
+                        if (
+                            path.is_relative_to(self.project_root)
+                            and path.relative_to(self.project_root).as_posix() in generic_hashes
+                        ):
+                            continue
+                        retained.append(name)
+                    safe_commands[agent] = retained
             if safe_commands:
                 CommandRegistrar(self.project_root, include_generic=False).unregister_commands(
                     safe_commands, self.project_root, extension_id=extension_id,
@@ -3689,7 +3728,9 @@ class ExtensionManager:
             extra_roots=self._historical_generic_roots(metadata or {}, skill_names),
         )
         if metadata:
-            self._remove_generic_artifact_paths(extension_id, metadata)
+            self._remove_generic_artifact_paths(
+                extension_id, metadata, preserve_shared=False
+            )
 
         # Unregister agent skills
         self._unregister_extension_skills(
@@ -3918,10 +3959,49 @@ class ExtensionManager:
 
             registered = metadata.get("registered_commands", {})
             config = registrar.AGENT_CONFIGS[agent_name]
+            command_names = (
+                self._valid_name_list(registered.get(agent_name))
+                if isinstance(registered, dict) else []
+            )
+            protected = set()
+            if command_names:
+                directory = registrar._registrar._resolve_agent_dir(
+                    agent_name, config, self.project_root
+                )
+                generic_hashes = metadata.get("generic_artifact_hashes", {})
+                if not isinstance(generic_hashes, dict):
+                    generic_hashes = {}
+                for name in command_names:
+                    output = registrar._registrar._compute_output_name(
+                        agent_name, name, config
+                    )
+                    path = directory / f"{output}{config['extension']}"
+                    if path.is_relative_to(self.project_root):
+                        relative = path.relative_to(self.project_root).as_posix()
+                        if relative in generic_hashes:
+                            protected.add(name)
+                            continue
+                    for other, other_names in registered.items():
+                        other_config = registrar.AGENT_CONFIGS.get(other)
+                        if other == agent_name or not other_config:
+                            continue
+                        other_dir = registrar._registrar._resolve_agent_dir(
+                            other, other_config, self.project_root
+                        )
+                        other_outputs = (
+                            other_dir / (
+                                f"{registrar._registrar._compute_output_name(other, candidate, other_config)}"
+                                f"{other_config['extension']}"
+                            )
+                            for candidate in self._valid_name_list(other_names)
+                        )
+                        if path in other_outputs:
+                            protected.add(name)
+                            break
             if config.get("extension") == "/SKILL.md" and isinstance(registered, dict):
                 skill_names = {
                     registrar._registrar._compute_output_name(agent_name, name, config)
-                    for name in self._valid_name_list(registered.get(agent_name))
+                    for name in command_names if name not in protected
                 }
                 native_dir = registrar._registrar._resolve_agent_dir(
                     agent_name, config, self.project_root
@@ -3954,9 +4034,7 @@ class ExtensionManager:
                 isinstance(registered_commands, dict)
                 and agent_name in registered_commands
             ):
-                command_names = self._valid_name_list(
-                    registered_commands.get(agent_name)
-                )
+                command_names = [name for name in command_names if name not in protected]
                 if agent_name == "generic":
                     command_names = self._generic_owned_names(
                         metadata, command_names, skills=False, extension_id=ext_id

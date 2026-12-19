@@ -15,11 +15,134 @@ import typer
 from rich.markup import escape as _escape_markup
 
 from .._console import console
-from .._init_options import is_ai_skills_enabled
+from .._init_options import is_ai_skills_enabled, resolve_active_agent_for_registration
 from . import _commands
 from ._command_update_artifacts import preflight_update_archive
 from ._command_update_discovery import discover_updates
 from ._skill_resources import recorded_resource_hashes, skill_name_parts
+
+
+def _secondary_targets(registrar, root, previous, active):
+    """Only refresh existing registrations whose integration is still present."""
+    from ..agents import CommandRegistrar
+
+    if resolve_active_agent_for_registration(root) is None:
+        return {}
+    targets = {}
+    for agent, commands in previous.items():
+        config = registrar.AGENT_CONFIGS.get(agent)
+        if not commands or not config or agent in active:
+            continue
+        directory = CommandRegistrar._resolve_agent_dir(agent, config, root)
+        marker = config.get("detect_dir")
+        if directory.is_dir() and (not marker or (root / marker).is_dir()):
+            targets[agent] = directory
+    return targets
+
+
+def _restore_secondary_commands(
+    manager, registrar, extension_id, targets, names, previous, fallback_conflicts,
+):
+    """Refresh inactive integrations without overriding the active renderer."""
+    import copy
+
+    from ..agents import CommandRegistrar
+
+    root = manager.project_root
+    entry = manager.registry.get(extension_id)
+    manifest = manager.get_extension(extension_id)
+    if not entry or manifest is None:
+        raise RuntimeError(f"Extension '{extension_id}' missing after install")
+    refreshed = dict(entry.get("registered_commands", {}))
+    resources = recorded_resource_hashes(entry)
+    previous_resources = recorded_resource_hashes(previous)
+    skills = set(entry.get("registered_skills", []))
+    active = CommandRegistrar._active_skills_agent(root)
+    skills_dir = manager._get_skills_dir(create=False) if active else None
+    shared = {}
+    for agent, commands in refreshed.items():
+        config = registrar.AGENT_CONFIGS.get(agent)
+        if config and config["extension"] == "/SKILL.md":
+            shared[CommandRegistrar._resolve_agent_dir(agent, config, root)] = commands
+
+    for agent, directory in targets.items():
+        if agent in refreshed:
+            continue
+        config = registrar.AGENT_CONFIGS[agent]
+        skill_layout = config["extension"] == "/SKILL.md"
+        if agent == "generic" and not skill_layout:
+            for active_agent, active_names in refreshed.items():
+                active_config = registrar.AGENT_CONFIGS.get(active_agent)
+                if (
+                    active_config
+                    and active_config["extension"] == config["extension"]
+                    and CommandRegistrar._same_lexical_path(
+                        CommandRegistrar._resolve_agent_dir(active_agent, active_config, root),
+                        directory,
+                    )
+                    and all(
+                        CommandRegistrar._compute_output_name(agent, name, config)
+                        == CommandRegistrar._compute_output_name(
+                            active_agent, name, active_config
+                        )
+                        for name in active_names
+                    )
+                ):
+                    refreshed[agent] = list(active_names)
+                    break
+            if agent in refreshed:
+                continue
+        if skill_layout and directory in shared:
+            refreshed[agent] = list(shared[directory])
+            continue
+        if skill_layout and skills_dir and CommandRegistrar._same_lexical_path(directory, skills_dir):
+            # Skills-only renderers write primaries but no aliases.
+            primaries = [
+                cmd["name"] for cmd in manifest.commands
+                if manager._skill_name_for_command(cmd["name"]) in skills
+            ]
+            if primaries:
+                refreshed[agent] = primaries
+            continue
+
+        candidate = manifest
+        expected = set(names)
+        if agent == active and not skill_layout:
+            # A replacement skill covers the primary and all of its aliases.
+            candidate = copy.deepcopy(manifest)
+            candidate.data["provides"]["commands"] = [
+                command for command in manifest.commands
+                if manager._skill_name_for_command(command["name"]) not in skills
+            ]
+            expected = set(manager._collect_manifest_command_names(candidate))
+            for name in expected:
+                if name in fallback_conflicts:
+                    raise RuntimeError(
+                        f"Cannot overwrite unregistered output '{fallback_conflicts[name]}'"
+                    )
+        if not expected:
+            continue
+        registered = registrar.register_commands_for_all_agents(
+            candidate, manager.extensions_dir / extension_id, root, only_agent=agent,
+            previous_resource_hashes=previous_resources, resource_hashes=resources,
+        ).get(agent, [])
+        if set(registered) != expected:
+            raise RuntimeError(f"Incomplete extension registration for '{agent}'")
+        refreshed[agent] = registered
+        if skill_layout:
+            shared[directory] = registered
+
+    updates = {}
+    if refreshed != entry.get("registered_commands", {}):
+        updates["registered_commands"] = refreshed
+    if resources != recorded_resource_hashes(entry):
+        updates["skill_resource_hashes"] = resources
+    if "generic" in targets and refreshed.get("generic"):
+        updates["generic_artifact_hashes"] = manager._generic_artifact_hashes(
+            refreshed, [], previous=entry.get("generic_artifact_hashes")
+        )
+    if updates:
+        manager.registry.update(extension_id, updates)
 
 
 def run_update_command(extension: str | None) -> None:
@@ -77,7 +200,7 @@ def run_update_command(extension: str | None) -> None:
         updated_extensions = []
         failed_updates = []
         try:
-            registrar = CommandRegistrar(project_root)
+            default_registrar = CommandRegistrar(project_root)
         except (OSError, ValueError) as exc:
             raise ExtensionError(
                 f"Cannot resolve extension update registration settings: {exc}"
@@ -89,6 +212,7 @@ def run_update_command(extension: str | None) -> None:
         UNSET = object()
 
         for update in updates_available:
+            registrar = default_registrar
             extension_id = update.extension_id
             ext_name = update.name
             safe_ext_name = _escape_markup(str(ext_name))
@@ -291,6 +415,20 @@ def run_update_command(extension: str | None) -> None:
 
                 # 3. Backup command files for all agents
                 registered_commands = backup_registry_entry.get("registered_commands", {}) if isinstance(backup_registry_entry, dict) else {}
+                if (
+                    registered_commands.get("generic")
+                    and "generic" not in registrar.AGENT_CONFIGS
+                    and resolve_active_agent_for_registration(project_root) is not None
+                ):
+                    # Only this update may target the persisted secondary root.
+                    try:
+                        generic_config = _AgentReg._generic_command_config(project_root)
+                    except ValueError as exc:
+                        if "--commands-dir is required" not in str(exc):
+                            raise
+                    else:
+                        registrar = CommandRegistrar(project_root)
+                        registrar.AGENT_CONFIGS["generic"] = generic_config
                 for agent_name, cmd_names in registered_commands.items():
                     if agent_name not in registrar.AGENT_CONFIGS:
                         continue
@@ -432,11 +570,43 @@ def run_update_command(extension: str | None) -> None:
                     # already exists, and remember paths that are absent now so
                     # rollback can remove files created before registry state is
                     # available. Include aliases and Copilot companion prompts.
-                    for (
-                        agent_name,
-                        commands_dir,
-                    ) in manager._command_registration_targets().items():
+                    command_targets = manager._command_registration_targets()
+                    secondary_targets = _secondary_targets(
+                        registrar, project_root, registered_commands, command_targets
+                    )
+                    command_targets.update(secondary_targets)
+                    active_skills = _AgentReg._active_skills_agent(project_root)
+                    active_root = manager._get_skills_dir(create=False) if active_skills else None
+                    # A command-backed integration in skills mode may need
+                    # fallback commands only if a primary skill was not written.
+                    fallback_conflicts = {}
+                    owned_paths = set(backed_up_command_files)
+                    for agent_name, commands_dir in command_targets.items():
                         agent_config = registrar.AGENT_CONFIGS[agent_name]
+                        secondary = agent_name in secondary_targets
+                        native = agent_config["extension"] == "/SKILL.md"
+                        if secondary and agent_name == "generic" and not native and any(
+                            other != agent_name
+                            and registrar.AGENT_CONFIGS[other]["extension"] == agent_config["extension"]
+                            and _AgentReg._same_lexical_path(commands_dir, other_dir)
+                            and all(
+                                _AgentReg._compute_output_name(
+                                    agent_name, name, agent_config
+                                ) == _AgentReg._compute_output_name(
+                                    other, name, registrar.AGENT_CONFIGS[other]
+                                )
+                                for name in new_command_names
+                            )
+                            for other, other_dir in command_targets.items()
+                            if other not in secondary_targets
+                        ):
+                            continue
+                        if secondary and native and active_root is not None and (
+                            _AgentReg._same_lexical_path(commands_dir, active_root)
+                        ):
+                            # The active renderer owns the shared output plan.
+                            continue
+                        fallback = secondary and not native and agent_name == active_skills
                         for command_name in new_command_names:
                             output_name = _AgentReg._compute_output_name(
                                 agent_name, command_name, agent_config
@@ -450,12 +620,21 @@ def run_update_command(extension: str | None) -> None:
                                 skill_dir = command_file.parent
                                 if not (skill_dir.exists() or skill_dir.is_symlink()):
                                     new_skill_paths_absent_before_update.append(skill_dir)
+                                elif agent_name in secondary_targets:
+                                    backup_extension_skills(
+                                        [output_name], skills_dir=commands_dir, native=True,
+                                    )
                             backup_command_path = (
                                 backup_commands_dir
                                 / agent_name
                                 / command_file.relative_to(commands_dir)
                             )
                             if command_file.exists() or command_file.is_symlink():
+                                if secondary and str(command_file) not in owned_paths:
+                                    if fallback:
+                                        fallback_conflicts[command_name] = command_file
+                                        continue
+                                    raise RuntimeError(f"Cannot overwrite unregistered command '{command_file}'")
                                 backup_command_artifact(
                                     command_file, backup_command_path
                                 )
@@ -478,6 +657,9 @@ def run_update_command(extension: str | None) -> None:
                                     prompt_file, prompts_dir
                                 )
                                 if prompt_file.is_symlink():
+                                    if fallback and str(prompt_file) not in owned_paths:
+                                        fallback_conflicts[command_name] = prompt_file
+                                        continue
                                     raise RuntimeError(
                                         "Cannot safely update symlinked Copilot "
                                         f"prompt artifact '{prompt_file}'"
@@ -491,6 +673,11 @@ def run_update_command(extension: str | None) -> None:
                                     prompt_file.exists()
                                     or prompt_file.is_symlink()
                                 ):
+                                    if secondary and str(prompt_file) not in owned_paths:
+                                        if fallback:
+                                            fallback_conflicts[command_name] = prompt_file
+                                            continue
+                                        raise RuntimeError(f"Cannot overwrite unregistered prompt '{prompt_file}'")
                                     backup_command_artifact(
                                         prompt_file, backup_prompt_path
                                     )
@@ -585,6 +772,12 @@ def run_update_command(extension: str | None) -> None:
                         speckit_version,
                         catalog_name=update.catalog_name,
                     )
+
+                    if secondary_targets:
+                        _restore_secondary_commands(
+                            manager, registrar, extension_id, secondary_targets,
+                            new_command_names, backup_registry_entry, fallback_conflicts,
+                        )
 
                     # Restore user config files from backup after successful install.
                     new_extension_dir = manager.extensions_dir / extension_id
