@@ -1516,6 +1516,51 @@ def test_builtin_journal_keeps_a_file_flag_set_after_the_operation_wrote(tmp_pat
     shutil.rmtree(backups[0])
 
 
+@pytest.mark.parametrize("attempt", [
+    1, pytest.param(2, marks=pytest.mark.skipif(os.name == "nt", reason="Windows takes no pins")),
+], ids=["first-open", "retry"])
+def test_builtin_journal_keeps_an_in_place_edit_made_while_the_snapshot_opens(
+    tmp_path, monkeypatch, capsys, attempt
+):
+    """An edit landing after the opened file was checked, while its backup opens, is not truncated."""
+    import errno
+
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.integrations import _lifecycle
+    from specify_cli.integrations._file_changes import write_text
+
+    backups = _record_rollback_backups(monkeypatch)
+    project = tmp_path / "plain"
+    target = project / ".specify" / "templates" / "plan.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("original\n", encoding="utf-8")
+    real_open_read = FileHelper.open_read
+    opens = []
+
+    def edit_then_open(self, path):
+        if Path(self.root).name == "writes" and str(path) == "0":
+            opens.append(path)
+            if len(opens) < attempt:
+                raise OSError(errno.EMFILE, "Too many open files")
+            with target.open("r+b") as stream:  # same inode
+                # Over "generated" only, leaving the line ending Windows text mode wrote.
+                stream.write(b"EDITED!!!")
+            os.utime(target, ns=(3_000_000_000, 3_000_000_000))
+        return real_open_read(self, path)
+
+    with pytest.raises(OSError, match="disk full"):
+        with _lifecycle.builtin_journal(project, "claude", {}):
+            write_text(target, "generated\n")
+            monkeypatch.setattr(FileHelper, "open_read", edit_then_open)
+            raise OSError("disk full")
+
+    assert len(opens) == attempt
+    assert target.read_text(encoding="utf-8") == "EDITED!!!\n"
+    assert "Preserved concurrent edits" in " ".join(capsys.readouterr().out.split())
+    assert len(backups) == 1 and (backups[0] / "writes" / "0").read_text(encoding="utf-8") == "original\n"
+    shutil.rmtree(backups[0])
+
+
 def test_builtin_journal_keeps_an_in_place_edit_made_just_before_the_restore_opens(
     tmp_path, monkeypatch, capsys
 ):

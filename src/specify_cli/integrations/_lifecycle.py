@@ -664,7 +664,8 @@ def _restore_file_in_place(
     caller's content check saw; when given, a path that no longer holds that
     entry, before or after the open, returns ``"modified"`` with nothing
     written, so the caller keeps it as a conflict rather than recreating over
-    it. ``file_flags`` are the file's BSD flags when
+    it. So does an opened file that changes while its snapshot is opened,
+    checked immediately before it is truncated. ``file_flags`` are the file's BSD flags when
     snapshotted; Python has no descriptor form of ``chflags()``, so changed
     flags are reported, not set back. A failed byte write raises.
 
@@ -728,6 +729,12 @@ def _restore_file_in_place(
                     return "unopened"
                 # Before reading the snapshot, which can move its access time.
                 original = os.fstat(incoming)
+                # Opening the snapshot, or retrying it, takes time in which the
+                # live file can be edited in place. Checked through the write
+                # descriptor: it needs no further descriptor, and the pin
+                # ``is_original`` relies on may have been given up above.
+                if _stat_state(os.fstat(descriptor)) != _stat_state(opened):
+                    return "modified"
                 os.ftruncate(descriptor, 0)
                 _copy_descriptor(incoming, descriptor)
             unheld = False
