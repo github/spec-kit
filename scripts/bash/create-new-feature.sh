@@ -425,14 +425,60 @@ FEATURE_DIR="$SPECS_DIR/$BRANCH_NAME"
 SPEC_FILE="$FEATURE_DIR/spec.md"
 
 if [ "$DRY_RUN" != true ]; then
-    if [ -d "$FEATURE_DIR" ] && [ "$ALLOW_EXISTING" != true ]; then
-        if [ "$USE_TIMESTAMP" = true ]; then
-            >&2 echo "Error: Feature directory '$FEATURE_DIR' already exists. Rerun to get a new timestamp or use a different --short-name."
-        else
-            >&2 echo "Error: Feature directory '$FEATURE_DIR' already exists. Please use a different feature name or specify a different number with --number."
+    advance_feature_number() {
+        local highest current
+        highest=$(get_highest_from_specs "$SPECS_DIR")
+        current=$((10#$FEATURE_NUM))
+        if [ "$highest" -gt "$current" ]; then current=$highest; fi
+        if [ "$current" -eq "$MAX_FEATURE_NUMBER" ]; then
+            echo "Error: feature number must be between 0 and $MAX_FEATURE_NUMBER, got '9223372036854775808'" >&2
+            exit 1
         fi
-        exit 1
-    fi
+        FEATURE_NUM=$(printf "%03d" "$((current + 1))")
+        BRANCH_NAME=$(fit_branch_name "$FEATURE_NUM" "$BRANCH_SUFFIX")
+        FEATURE_DIR="$SPECS_DIR/$BRANCH_NAME"
+        SPEC_FILE="$FEATURE_DIR/spec.md"
+    }
+    RESERVED_NEW=false
+    while true; do
+        RESERVATION=""
+        if [ "$USE_TIMESTAMP" != true ]; then
+            RESERVATION="$SPECS_DIR/.$FEATURE_NUM-reservation"
+            if ! mkdir "$RESERVATION" 2>/dev/null; then
+                if [ ! -d "$RESERVATION" ]; then
+                    echo "Error: Could not reserve feature number $FEATURE_NUM" >&2
+                    exit 1
+                fi
+                advance_feature_number
+                continue
+            fi
+            if spec_prefix_exists "$SPECS_DIR" "$FEATURE_NUM" &&
+                { [ "$ALLOW_EXISTING" != true ] || [ ! -d "$FEATURE_DIR" ]; }; then
+                rmdir "$RESERVATION"
+                advance_feature_number
+                continue
+            fi
+        fi
+        if mkdir "$FEATURE_DIR" 2>/dev/null; then
+            if [ -n "$RESERVATION" ]; then rmdir "$RESERVATION"; fi
+            RESERVED_NEW=true
+            break
+        fi
+        if [ -n "$RESERVATION" ]; then rmdir "$RESERVATION"; fi
+        if [ -d "$FEATURE_DIR" ]; then
+            if [ "$ALLOW_EXISTING" = true ]; then
+                break
+            fi
+            if [ "$USE_TIMESTAMP" = true ]; then
+                >&2 echo "Error: Feature directory '$FEATURE_DIR' already exists. Rerun to get a new timestamp or use a different --short-name."
+                exit 1
+            fi
+            advance_feature_number
+        else
+            >&2 echo "Error: Could not create feature directory '$FEATURE_DIR'"
+            exit 1
+        fi
+    done
 
     NEEDS_SPEC=false
     SPEC_TEMPLATE_FOUND=false
@@ -445,12 +491,11 @@ if [ "$DRY_RUN" != true ]; then
         else
             resolve_status=$?
             if [ "$resolve_status" -ne 1 ]; then
+                if [ "$RESERVED_NEW" = true ]; then rmdir "$FEATURE_DIR" 2>/dev/null || true; fi
                 exit "$resolve_status"
             fi
         fi
     fi
-
-    mkdir -p "$FEATURE_DIR"
 
     if [ "$NEEDS_SPEC" = true ]; then
         if [ "$SPEC_TEMPLATE_FOUND" = true ]; then
@@ -459,7 +504,10 @@ if [ "$DRY_RUN" != true ]; then
             # brackets match only the exact token.
             SPEC_TODAY=$(date +%Y-%m-%d)
             SPEC_TEMPLATE_CONTENT=${SPEC_TEMPLATE_CONTENT//\[DATE\]/$SPEC_TODAY}
-            printf '%s' "$SPEC_TEMPLATE_CONTENT" > "$SPEC_FILE"
+            if ! ( set -C; printf '%s' "$SPEC_TEMPLATE_CONTENT" > "$SPEC_FILE" ) 2>/dev/null && [ ! -f "$SPEC_FILE" ]; then
+                echo "Error: Could not create spec file '$SPEC_FILE'" >&2
+                exit 1
+            fi
         else
             echo "Warning: Spec template not found; created empty spec file" >&2
             touch "$SPEC_FILE"

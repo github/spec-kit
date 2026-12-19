@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -65,6 +66,95 @@ def repo(tmp_path: Path) -> Path:
 @pytest.fixture
 def repo_pair(tmp_path: Path) -> tuple[Path, Path]:
     return _setup_repo(tmp_path, "proj-a"), _setup_repo(tmp_path, "proj-b")
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        pytest.param("bash", marks=requires_bash),
+        "python",
+        pytest.param(
+            "powershell",
+            marks=pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available"),
+        ),
+    ],
+)
+@pytest.mark.parametrize("short_names", [("same-feature", "same-feature"), ("first", "second")])
+def test_parallel_creators_reserve_distinct_feature_directories(
+    repo: Path, variant: str, short_names: tuple[str, str]
+) -> None:
+    command = {"bash": bash_cmd, "python": py_cmd, "powershell": ps_cmd}[variant]
+    env = clean_env()
+    env["SPECIFY_FEATURE_NO_PERSIST"] = "1"
+    for _ in range(6):
+        shutil.rmtree(repo / "specs", ignore_errors=True)
+        processes = [
+            subprocess.Popen(
+                command(
+                    repo, SCRIPT,
+                    *("-Json", "-ShortName", name, "A feature")
+                    if variant == "powershell"
+                    else ("--json", "--short-name", name, "A feature"),
+                ),
+                cwd=repo,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for name in short_names
+        ]
+        results = [process.communicate(timeout=30) for process in processes]
+        assert all(process.returncode == 0 for process in processes), results
+        feature_names = [json.loads(stdout)["BRANCH_NAME"] for stdout, _ in results]
+        assert len(set(feature_names)) == 2, feature_names
+        assert len({name.split("-", 1)[0] for name in feature_names}) == 2
+        for name in feature_names:
+            assert (repo / "specs" / name / "spec.md").read_text(
+                encoding="utf-8"
+            ) == TEMPLATE_BODY
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        pytest.param("bash", marks=requires_bash),
+        "python",
+        pytest.param(
+            "powershell",
+            marks=pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available"),
+        ),
+    ],
+)
+def test_feature_path_file_is_not_reused(repo: Path, variant: str) -> None:
+    (repo / "specs").mkdir()
+    blocked = repo / "specs" / "001-blocked"
+    blocked.write_text("keep", encoding="utf-8")
+    command = {"bash": bash_cmd, "python": py_cmd, "powershell": ps_cmd}[variant]
+    args = (
+        (
+            "-Json",
+            "-Number",
+            "1",
+            "-ShortName",
+            "blocked",
+            "-AllowExistingBranch",
+            "A feature",
+        )
+        if variant == "powershell"
+        else (
+            "--json",
+            "--number",
+            "1",
+            "--short-name",
+            "blocked",
+            "--allow-existing-branch",
+            "A feature",
+        )
+    )
+    result = run(command(repo, SCRIPT, *args), repo)
+    assert result.returncode != 0
+    assert blocked.read_text(encoding="utf-8") == "keep"
 
 
 @pytest.mark.parametrize(
