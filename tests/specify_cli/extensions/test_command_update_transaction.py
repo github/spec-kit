@@ -2660,6 +2660,24 @@ def test_secondary_shared_root_keeps_active_commands(project_dir, secondary_upda
     assert "Updated" in (project_dir / ".agents/skills/speckit-test-ext-run/SKILL.md").read_text()
 
 
+def test_uninstall_secondary_shared_root_keeps_active_skill(project_dir, secondary_update):
+    secondary_update(active="codex", secondary="zed", resources=True)
+    result = _run_secondary_update()
+    assert result.exit_code == 0, result.output
+    skill = project_dir / ".agents/skills/speckit-test-ext-run/SKILL.md"
+    before = skill.read_bytes()
+    resource = skill.parent / "references/a.md"
+    resource_before = resource.read_bytes()
+
+    manager = ExtensionManager(project_dir)
+    manager.unregister_agent_artifacts("zed")
+    assert skill.read_bytes() == before
+    assert resource.read_bytes() == resource_before
+    entry = manager.registry.get("test-ext")
+    assert "zed" not in entry["registered_commands"]
+    assert "codex" in entry["registered_commands"]
+
+
 def test_secondary_copilot_does_not_recreate_replaced_commands(project_dir, secondary_update):
     secondary_update(active="copilot", secondary="copilot", skills=True)
     result = _run_secondary_update()
@@ -2695,6 +2713,46 @@ def test_secondary_codex_preserves_active_generic_skill_hash(project_dir, second
     assert entry["generic_artifact_hashes"][relative] == sha256(content).hexdigest()
     assert alias.read_text() == "user"
     assert entry["registered_commands"]["codex"] == ["speckit.test-ext.run"]
+
+
+def test_uninstall_codex_keeps_shared_generic_skill(project_dir, secondary_update):
+    from specify_cli import save_init_options
+    from specify_cli.integration_state import write_integration_json
+
+    secondary_update()
+    write_integration_json(
+        project_dir, version="1.0.0", integration_key="generic",
+        settings={"generic": {"parsed_options": {"commands_dir": ".agents/skills", "skills": True}}},
+    )
+    save_init_options(project_dir, {"ai": "generic", "ai_skills": True, "script": "sh"})
+    result = _run_secondary_update()
+    assert result.exit_code == 0, result.output
+    skill = project_dir / ".agents/skills/speckit-test-ext-run/SKILL.md"
+    skill.write_text("user-edited generic skill")
+
+    manager = ExtensionManager(project_dir)
+    manager.unregister_agent_artifacts("codex")
+    assert skill.read_text() == "user-edited generic skill"
+    assert "codex" not in manager.registry.get("test-ext")["registered_commands"]
+
+
+def test_remove_extension_keeps_edited_shared_generic_skill(project_dir, secondary_update):
+    from specify_cli import save_init_options
+    from specify_cli.integration_state import write_integration_json
+
+    secondary_update()
+    write_integration_json(
+        project_dir, version="1.0.0", integration_key="generic",
+        settings={"generic": {"parsed_options": {"commands_dir": ".agents/skills", "skills": True}}},
+    )
+    save_init_options(project_dir, {"ai": "generic", "ai_skills": True, "script": "sh"})
+    result = _run_secondary_update()
+    assert result.exit_code == 0, result.output
+    skill = project_dir / ".agents/skills/speckit-test-ext-run/SKILL.md"
+    skill.write_text("user-edited generic skill")
+
+    assert ExtensionManager(project_dir).remove("test-ext")
+    assert skill.read_text() == "user-edited generic skill"
 
 
 @pytest.mark.parametrize("opts", ["{}", '{"ai":null}'])
@@ -2755,6 +2813,64 @@ def test_secondary_generic_uses_persisted_root(project_dir, secondary_update):
     content = (project_dir / rel).read_bytes()
     assert b"Updated" in content
     assert entry["generic_artifact_hashes"][rel] == sha256(content).hexdigest()
+
+
+def test_secondary_generic_shares_active_flat_commands(project_dir, secondary_update):
+    from hashlib import sha256
+
+    from specify_cli import save_init_options
+    from specify_cli.integration_state import write_integration_json
+
+    write_integration_json(
+        project_dir, version="1.0.0", integration_key="generic",
+        settings={"generic": {"parsed_options": {"commands_dir": ".qwen/commands"}}},
+    )
+    (project_dir / ".qwen/commands").mkdir(parents=True)
+    secondary_update(active="generic", secondary="qwen")
+    write_integration_json(
+        project_dir, version="1.0.0", integration_key="qwen",
+        installed_integrations=["qwen", "generic"],
+        settings={"generic": {"parsed_options": {"commands_dir": ".qwen/commands"}}},
+    )
+    save_init_options(project_dir, {"ai": "qwen", "script": "sh"})
+
+    result = _run_secondary_update()
+    assert result.exit_code == 0, result.output
+    entry = ExtensionManager(project_dir).registry.get("test-ext")
+    path = project_dir / ".qwen/commands/speckit.test-ext.run.md"
+    assert b"Updated" in path.read_bytes()
+    assert entry["registered_commands"]["generic"] == entry["registered_commands"]["qwen"]
+    assert entry["generic_artifact_hashes"][path.relative_to(project_dir).as_posix()] == sha256(path.read_bytes()).hexdigest()
+
+    before = path.read_bytes()
+    save_init_options(project_dir, {"ai": "generic", "script": "sh"})
+    manager = ExtensionManager(project_dir)
+    manager.unregister_agent_artifacts("generic")
+    assert path.read_bytes() == before
+    assert "qwen" in manager.registry.get("test-ext")["registered_commands"]
+
+
+def test_secondary_generic_without_saved_directory_is_skipped(project_dir, secondary_update):
+    from specify_cli import save_init_options
+    from specify_cli.integration_state import write_integration_json
+
+    write_integration_json(
+        project_dir, version="1.0.0", integration_key="generic",
+        settings={"generic": {"parsed_options": {"commands_dir": "custom"}}},
+    )
+    (project_dir / "custom").mkdir()
+    secondary_update(active="generic", secondary="codex")
+    write_integration_json(
+        project_dir, version="1.0.0", integration_key="codex",
+        installed_integrations=["codex"],
+    )
+    save_init_options(project_dir, {"ai": "codex", "script": "sh"})
+
+    result = _run_secondary_update()
+    assert result.exit_code == 0, result.output
+    entry = ExtensionManager(project_dir).registry.get("test-ext")
+    assert "generic" not in entry["registered_commands"]
+    assert "codex" in entry["registered_commands"]
 
 
 def test_copilot_fallback_still_protects_unregistered_prompt(project_dir, secondary_update):

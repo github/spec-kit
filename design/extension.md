@@ -265,6 +265,11 @@ Generic commands use their persisted directory. A shared skills root is rendered
 once by the active integration. Secondary associations cover only the names
 actually rendered there. The update refuses to overwrite unregistered secondary
 outputs, including aliases and companion prompts, only for planned writes.
+When generic and the active integration share a flat commands directory, the
+active rendering is reused and generic records its hashes for those files.
+An unavailable secondary generic directory is skipped. Removing one integration
+preserves a shared output while another recorded integration still uses its path;
+generic-owned outputs also retain their hash-based cleanup protection.
 Rollback restores the prior outputs and recorded skill resource hashes.
 
 Update orchestration currently lives in CLI-private

@@ -68,7 +68,30 @@ def _restore_secondary_commands(
     for agent, directory in targets.items():
         if agent in refreshed:
             continue
-        skill_layout = registrar.AGENT_CONFIGS[agent]["extension"] == "/SKILL.md"
+        config = registrar.AGENT_CONFIGS[agent]
+        skill_layout = config["extension"] == "/SKILL.md"
+        if agent == "generic" and not skill_layout:
+            for active_agent, active_names in refreshed.items():
+                active_config = registrar.AGENT_CONFIGS.get(active_agent)
+                if (
+                    active_config
+                    and active_config["extension"] == config["extension"]
+                    and CommandRegistrar._same_lexical_path(
+                        CommandRegistrar._resolve_agent_dir(active_agent, active_config, root),
+                        directory,
+                    )
+                    and all(
+                        CommandRegistrar._compute_output_name(agent, name, config)
+                        == CommandRegistrar._compute_output_name(
+                            active_agent, name, active_config
+                        )
+                        for name in active_names
+                    )
+                ):
+                    refreshed[agent] = list(active_names)
+                    break
+            if agent in refreshed:
+                continue
         if skill_layout and directory in shared:
             refreshed[agent] = list(shared[directory])
             continue
@@ -398,8 +421,14 @@ def run_update_command(extension: str | None) -> None:
                     and resolve_active_agent_for_registration(project_root) is not None
                 ):
                     # Only this update may target the persisted secondary root.
-                    registrar = CommandRegistrar(project_root)
-                    registrar.AGENT_CONFIGS["generic"] = _AgentReg._generic_command_config(project_root)
+                    try:
+                        generic_config = _AgentReg._generic_command_config(project_root)
+                    except ValueError as exc:
+                        if "--commands-dir is required" not in str(exc):
+                            raise
+                    else:
+                        registrar = CommandRegistrar(project_root)
+                        registrar.AGENT_CONFIGS["generic"] = generic_config
                 for agent_name, cmd_names in registered_commands.items():
                     if agent_name not in registrar.AGENT_CONFIGS:
                         continue
@@ -556,6 +585,22 @@ def run_update_command(extension: str | None) -> None:
                         agent_config = registrar.AGENT_CONFIGS[agent_name]
                         secondary = agent_name in secondary_targets
                         native = agent_config["extension"] == "/SKILL.md"
+                        if secondary and agent_name == "generic" and not native and any(
+                            other != agent_name
+                            and registrar.AGENT_CONFIGS[other]["extension"] == agent_config["extension"]
+                            and _AgentReg._same_lexical_path(commands_dir, other_dir)
+                            and all(
+                                _AgentReg._compute_output_name(
+                                    agent_name, name, agent_config
+                                ) == _AgentReg._compute_output_name(
+                                    other, name, registrar.AGENT_CONFIGS[other]
+                                )
+                                for name in new_command_names
+                            )
+                            for other, other_dir in command_targets.items()
+                            if other not in secondary_targets
+                        ):
+                            continue
                         if secondary and native and active_root is not None and (
                             _AgentReg._same_lexical_path(commands_dir, active_root)
                         ):

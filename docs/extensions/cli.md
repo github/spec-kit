@@ -139,6 +139,11 @@ New installs register with the default integration. An extension update also
 refreshes previously registered commands for other integrations if their
 output directories and any required project markers still exist. Integrations
 sharing a skills directory keep the active integration's rendering.
+Generic and another integration sharing a flat commands directory also keep
+the active rendering, with generic ownership recorded for those files.
+If a new command or alias would overwrite a file outside the extension's
+registration, the update fails and preserves that file. An integration whose
+saved output directory is missing is skipped during the secondary refresh.
 
 ```bash
 specify extension update [<name>]
