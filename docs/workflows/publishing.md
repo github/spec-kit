@@ -115,6 +115,12 @@ the release's real values. Keep `requires` consistent with the definition.
 The current release stays at the top level; use `releases` for historical
 versions as described in the catalog reference.
 
+The [community workflow directory](../community/workflows.md) and its detail
+pages are generated from this catalog during documentation builds. Do not
+maintain a separate Markdown listing or edit generated pages. To preview a
+catalog change locally, run `python3 docs/generate_workflows.py` before DocFX;
+add `--fetch-stars` to refresh build-time repository stars.
+
 Submit a focused catalog PR with:
 
 - Workflow ID, name, version, repository, and license.

@@ -168,7 +168,14 @@ def _stable_release_tag_for_version(version_text: str) -> str | None:
     parsed = _parse_version_text(version_text)
     if parsed is None:
         return None
-    if parsed.pre or parsed.post or parsed.dev or parsed.local:
+    # `post` and `dev` are ints, so `.post0`/`.dev0` are 0 and falsy: compare
+    # against None instead of relying on truthiness.
+    if (
+        parsed.pre is not None
+        or parsed.post is not None
+        or parsed.dev is not None
+        or parsed.local is not None
+    ):
         return None
     release = parsed.release
     if len(release) != 3:
@@ -202,6 +209,7 @@ _INSTALLER_PATH_PREFIXES: dict[str, list[str]] = {
         "%LOCALAPPDATA%\\pipx\\venvs\\specify-cli\\",
     ],
     "uvx-ephemeral": [
+        "${UV_CACHE_DIR}/archive-v0/",
         "~/.cache/uv/archive-v0/",
         "%LOCALAPPDATA%\\uv\\cache\\archive-v0\\",
     ],
@@ -380,8 +388,8 @@ def _expand_prefix(prefix: str) -> Path | None:
         return None
     try:
         expanded_path = Path(expanded)
-        # uv and pipx resolve their relative tool directories against the working directory.
-        if expanded_path.is_absolute() or prefix.startswith(("${UV_TOOL_DIR}/", "${PIPX_HOME}/")):
+        # uv and pipx resolve their relative directory overrides against the working directory.
+        if expanded_path.is_absolute() or prefix.startswith(("${UV_TOOL_DIR}/", "${UV_CACHE_DIR}/", "${PIPX_HOME}/")):
             return expanded_path.resolve()
         return expanded_path
     except OSError:
@@ -584,6 +592,9 @@ def _detect_install_method(
 
     # --- Tier 1: path prefix match ---
     for method_str, prefixes in _INSTALLER_PATH_PREFIXES.items():
+        # uv consults XDG_CACHE_HOME only on Unix and only without an explicit cache.
+        if method_str == "uvx-ephemeral" and sys.platform != "win32" and not os.environ.get("UV_CACHE_DIR"):
+            prefixes = ["${XDG_CACHE_HOME}/uv/archive-v0/", *prefixes]
         for prefix in prefixes:
             expanded = _expand_prefix(prefix)
             if expanded is None:
@@ -632,6 +643,8 @@ def _detect_install_method(
                     [uv_bin, "tool", "list"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=_TIER3_REGISTRY_TIMEOUT_SECS,
                     env=_scrubbed_env(),
                     check=False,
@@ -656,6 +669,8 @@ def _detect_install_method(
                     [pipx_bin, "list", "--json"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=_TIER3_REGISTRY_TIMEOUT_SECS,
                     env=_scrubbed_env(),
                     check=False,
@@ -1032,6 +1047,8 @@ def _verify_upgrade(plan: _UpgradePlan) -> str | None:
             check=False,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_VERIFY_TIMEOUT_SECS,
             env=_scrubbed_env(),
         )

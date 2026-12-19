@@ -13,10 +13,114 @@ from specify_cli.presets import (
     PresetResolver,
     PresetValidationError,
 )
+from specify_cli.presets._manifest import PresetSectionValidationError
 from tests.specify_cli.presets._helpers import (
     CORE_TEMPLATE_NAMES,
     install_self_test_preset,
 )
+from tests.parity_helpers import install_section_stack
+
+
+@pytest.mark.parametrize("kind", ["template", "command"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_section_replacement_preserves_raw_document(tmp_path, kind, newline):
+    base = "---\ndescription: 'Keep exact quoting'\n---\n\n# Doc\n## Target\nold\n### Child\nnested\n## Next\nupstream"
+    base = base.replace("\n", newline)
+    name, _ = install_section_stack(tmp_path, base, "new\n", kind=kind)
+    expected = base[:base.index("old")] + "new\n" + base[base.index("## Next"):]
+    assert PresetResolver(tmp_path).resolve_content(name, kind) == expected
+
+
+@pytest.mark.parametrize(
+    "content,code,count",
+    [("# Missing\n", "SECTION_NOT_FOUND", 0), ("## Target\n## TARGET!\n", "SECTION_AMBIGUOUS", 2)],
+)
+def test_section_replacement_selection_errors(tmp_path, content, code, count):
+    name, body = install_section_stack(tmp_path, content, "")
+    with pytest.raises(PresetValidationError) as caught:
+        PresetResolver(tmp_path).resolve_content(name)
+    details = json.loads(str(caught.value))
+    assert details["code"] == code
+    assert details["match_count"] == count
+    assert details["contribution"] == str(body)
+    assert details["preset"] == "team"
+
+
+def test_section_invalid_declaration_cannot_fall_back_to_whole_file(tmp_path):
+    name, _ = install_section_stack(tmp_path, "## Target\nold\n", "wrong full file", selector=None)
+    with pytest.raises(PresetValidationError, match="selector"):
+        PresetResolver(tmp_path).resolve_content(name)
+
+
+def test_section_without_base_fails_explicitly(tmp_path):
+    name, _ = install_section_stack(tmp_path, "## Target\nold\n", "new\n")
+    (tmp_path / ".specify/templates" / f"{name}.md").unlink()
+    with pytest.raises(PresetValidationError, match="no replace base"):
+        PresetResolver(tmp_path).resolve_content(name)
+
+
+@pytest.mark.parametrize("unreadable", ["body", "base"])
+def test_section_unreadable_input_fails_explicitly(tmp_path, unreadable):
+    name, body = install_section_stack(tmp_path, "## Target\nold\n", "new\n")
+    path = body if unreadable == "body" else tmp_path / ".specify/templates" / f"{name}.md"
+    path.write_bytes(b"\xff")
+    with pytest.raises(PresetValidationError, match="Could not read"):
+        PresetResolver(tmp_path).resolve_content(name)
+
+
+@pytest.mark.parametrize("field", ["file", "name", "type", "version", "schema_version"])
+def test_invalid_section_manifest_never_uses_convention_fallback(tmp_path, field):
+    name, body = install_section_stack(tmp_path, "## Target\nold\n", "new\n")
+    manifest_path = body.parent / "preset.yml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    if field == "version":
+        data["preset"][field] = 5
+    elif field == "schema_version":
+        data[field] = "invalid"
+    else:
+        data["provides"]["templates"][0][field] = 5
+    manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    conventional = body.parent / "templates" / f"{name}.md"
+    conventional.parent.mkdir()
+    conventional.write_text("Wrong full-file fallback\n", encoding="utf-8")
+    with pytest.raises(PresetValidationError):
+        PresetResolver(tmp_path).resolve_content(name)
+
+
+@pytest.mark.parametrize("kind", ["template", "command"])
+@pytest.mark.parametrize("winner", ["override", "preset", "wrapped-preset"])
+def test_hidden_invalid_section_presets_do_not_block_replace(tmp_path, kind, winner):
+    name, body = install_section_stack(
+        tmp_path, "## Target\nold\n", "invalid lower contribution\n", selector=None, kind=kind,
+    )
+    expected = "# Winning replacement\n"
+    presets = body.parent.parent
+    data = yaml.safe_load((body.parent / "preset.yml").read_text(encoding="utf-8"))
+    registry = PresetRegistry(presets)
+    registry.add("team", {"priority": 20, "enabled": True})
+    if winner == "override":
+        override = tmp_path / ".specify/templates/overrides" / f"{name}.md"
+        override.parent.mkdir()
+        override.write_bytes(expected.encode("utf-8"))
+    else:
+        for preset_id, priority, strategy, content in [
+            ("winner", 10, "replace", expected),
+            *([("outer", 5, "wrap", "before\n{CORE_TEMPLATE}\nafter")] if winner == "wrapped-preset" else []),
+        ]:
+            directory = presets / preset_id
+            directory.mkdir()
+            manifest = json.loads(json.dumps(data))
+            manifest["preset"]["id"] = preset_id
+            entry = manifest["provides"]["templates"][0]
+            entry["strategy"] = strategy
+            del entry["selector"]
+            (directory / "preset.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+            (directory / "body.md").write_bytes(content.encode("utf-8"))
+            registry.add(preset_id, {"priority": priority, "enabled": True})
+        if winner == "wrapped-preset":
+            expected = f"before\n{expected}\nafter"
+    resolver = PresetResolver(tmp_path)
+    assert resolver.resolve_content(name, kind) == expected
 
 
 class TestPresetResolver:
@@ -1567,6 +1671,270 @@ class TestResolveContent:
         # Core frontmatter should NOT appear in the body
         assert content.count("---") == 2  # only one frontmatter block (opening + closing)
 
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+    def test_resolve_content_legacy_bom_frontmatter_strategy(
+        self, project_dir, temp_dir, valid_pack_data, newline
+    ):
+        """A frontmatter strategy after a UTF-8 BOM is still honoured."""
+        commands_dir = project_dir / ".specify" / "templates" / "commands"
+        commands_dir.mkdir(parents=True, exist_ok=True)
+        (commands_dir / "bom-legacy.md").write_text(
+            "Core body content\n", encoding="utf-8"
+        )
+        preset_content = (
+            "\ufeff---\ndescription: BOM preset\nstrategy: append\n---\n"
+            "Appended body content\n"
+        ).replace("\n", newline)
+        pack_dir = _create_pack(
+            temp_dir,
+            valid_pack_data,
+            "bom-legacy-pack",
+            preset_content,
+            template_type="command",
+            template_name="speckit.bom-legacy",
+        )
+        PresetManager(project_dir).install_from_directory(pack_dir, "0.1.5")
+
+        resolver = PresetResolver(project_dir)
+        layers = resolver.collect_all_layers("speckit.bom-legacy", "command")
+        content = resolver.resolve_content("speckit.bom-legacy", "command")
+
+        assert layers[0]["strategy"] == "append"
+        assert content is not None
+        assert "Core body content" in content
+        assert "Appended body content" in content
+
+    def test_resolve_content_strips_bom_frontmatter_from_composed_command(
+        self, project_dir, temp_dir, valid_pack_data
+    ):
+        """A BOM-prefixed layer's frontmatter must not leak into the body."""
+        commands_dir = project_dir / ".specify" / "templates" / "commands"
+        commands_dir.mkdir(parents=True, exist_ok=True)
+        (commands_dir / "bom-compose.md").write_text(
+            "---\ndescription: Core command\n---\nCore body content\n",
+            encoding="utf-8",
+        )
+        pack_dir = _create_pack(
+            temp_dir,
+            valid_pack_data,
+            "bom-compose-pack",
+            "\ufeff---\ndescription: BOM preset\nstrategy: append\n---\n"
+            "Appended body content\n",
+            strategy="append",
+            template_type="command",
+            template_name="speckit.bom-compose",
+        )
+        PresetManager(project_dir).install_from_directory(pack_dir, "0.1.5")
+
+        content = PresetResolver(project_dir).resolve_content(
+            "speckit.bom-compose", "command"
+        )
+
+        assert content is not None
+        assert "\ufeff" not in content
+        assert "strategy: append" not in content
+        assert "Appended body content" in content
+        frontmatter = yaml.safe_load(content.split("---", 2)[1])
+        assert frontmatter == {"description": "BOM preset"}
+
+    @pytest.mark.parametrize(
+        "preset_content",
+        [
+            "\ufeffPlain appended content\n",
+            "\ufeff---\ndescription: Unterminated frontmatter\nAppended body content\n",
+        ],
+        ids=["no-frontmatter", "unterminated-frontmatter"],
+    )
+    def test_resolve_content_keeps_bom_without_complete_frontmatter(
+        self, project_dir, temp_dir, valid_pack_data, preset_content
+    ):
+        """Without complete frontmatter the layer is appended unchanged."""
+        commands_dir = project_dir / ".specify" / "templates" / "commands"
+        commands_dir.mkdir(parents=True, exist_ok=True)
+        core_content = "Core body content\n"
+        (commands_dir / "bom-guard.md").write_text(
+            core_content, encoding="utf-8"
+        )
+        pack_dir = _create_pack(
+            temp_dir,
+            valid_pack_data,
+            "bom-guard-pack",
+            preset_content,
+            strategy="append",
+            template_type="command",
+            template_name="speckit.bom-guard",
+        )
+        PresetManager(project_dir).install_from_directory(pack_dir, "0.1.5")
+
+        content = PresetResolver(project_dir).resolve_content(
+            "speckit.bom-guard", "command"
+        )
+
+        # No complete frontmatter means content stays unchanged, matching #5562.
+        assert content == core_content + "\n\n" + preset_content
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+    @pytest.mark.parametrize(
+        ("opening", "closing"),
+        [
+            ("---", "--- "),
+            ("---", "---\t"),
+            ("--- ", "---"),
+            ("---\t", "---"),
+        ],
+        ids=["end-space", "end-tab", "start-space", "start-tab"],
+    )
+    def test_resolve_content_strips_frontmatter_with_trailing_whitespace_on_fences(
+        self, project_dir, temp_dir, valid_pack_data, opening, closing, newline
+    ):
+        """A space or tab after a frontmatter delimiter must not leak the block."""
+        commands_dir = project_dir / ".specify" / "templates" / "commands"
+        commands_dir.mkdir(parents=True, exist_ok=True)
+        (commands_dir / "fence-ws-compose.md").write_text(
+            "---\ndescription: Core command\n---\nCore body content\n",
+            encoding="utf-8",
+        )
+        preset_content = (
+            f"{opening}\ndescription: Fence whitespace preset\nstrategy: append\n{closing}\n"
+            "Appended body content\n"
+        ).replace("\n", newline)
+        pack_dir = _create_pack(
+            temp_dir,
+            valid_pack_data,
+            "fence-ws-compose-pack",
+            preset_content,
+            strategy="append",
+            template_type="command",
+            template_name="speckit.fence-ws-compose",
+        )
+        PresetManager(project_dir).install_from_directory(pack_dir, "0.1.5")
+
+        content = PresetResolver(project_dir).resolve_content(
+            "speckit.fence-ws-compose", "command"
+        )
+
+        assert content is not None
+        assert "strategy: append" not in content
+        assert "Appended body content" in content
+        assert "Core body content" in content
+        frontmatter = yaml.safe_load(content.split("---", 2)[1])
+        assert frontmatter == {"description": "Fence whitespace preset"}
+        assert content.count("---") == 2
+
+    @pytest.mark.parametrize(
+        ("opening", "closing"),
+        [
+            ("---", "--- "),
+            ("---", "---\t"),
+            ("--- ", "---"),
+            ("---\t", "---"),
+        ],
+        ids=["end-space", "end-tab", "start-space", "start-tab"],
+    )
+    def test_resolve_content_legacy_frontmatter_strategy_with_trailing_whitespace_on_fences(
+        self, project_dir, temp_dir, valid_pack_data, opening, closing
+    ):
+        """A frontmatter strategy is still honoured when a delimiter has trailing whitespace."""
+        commands_dir = project_dir / ".specify" / "templates" / "commands"
+        commands_dir.mkdir(parents=True, exist_ok=True)
+        (commands_dir / "fence-ws-legacy.md").write_text(
+            "Core body content\n", encoding="utf-8"
+        )
+        pack_dir = _create_pack(
+            temp_dir,
+            valid_pack_data,
+            "fence-ws-legacy-pack",
+            f"{opening}\ndescription: Fence whitespace preset\nstrategy: append\n{closing}\n"
+            "Appended body content\n",
+            template_type="command",
+            template_name="speckit.fence-ws-legacy",
+        )
+        PresetManager(project_dir).install_from_directory(pack_dir, "0.1.5")
+
+        resolver = PresetResolver(project_dir)
+        layers = resolver.collect_all_layers("speckit.fence-ws-legacy", "command")
+        content = resolver.resolve_content("speckit.fence-ws-legacy", "command")
+
+        assert layers[0]["strategy"] == "append"
+        assert content is not None
+        assert "Core body content" in content
+        assert "Appended body content" in content
+        assert "strategy: append" not in content
+
+    @pytest.mark.parametrize(
+        ("opening", "closing"),
+        [
+            ("---- ", "---"),
+            (" ---", "---"),
+            ("---", "---- "),
+            ("---", "--- text"),
+            ("---", " ---"),
+        ],
+        ids=[
+            "start-four-dashes",
+            "start-indented",
+            "end-four-dashes",
+            "end-text-after-dashes",
+            "end-indented",
+        ],
+    )
+    def test_resolve_content_keeps_layer_without_exact_frontmatter_fences(
+        self, project_dir, temp_dir, valid_pack_data, opening, closing
+    ):
+        """Only ``---`` delimits frontmatter: longer, labelled or indented lines do not."""
+        commands_dir = project_dir / ".specify" / "templates" / "commands"
+        commands_dir.mkdir(parents=True, exist_ok=True)
+        core_content = "Core body content\n"
+        (commands_dir / "fence-exact.md").write_text(core_content, encoding="utf-8")
+        preset_content = (
+            f"{opening}\ndescription: Not a fence\nstrategy: append\n{closing}\n"
+            "Appended body content\n"
+        )
+        pack_dir = _create_pack(
+            temp_dir,
+            valid_pack_data,
+            "fence-exact-pack",
+            preset_content,
+            strategy="append",
+            template_type="command",
+            template_name="speckit.fence-exact",
+        )
+        PresetManager(project_dir).install_from_directory(pack_dir, "0.1.5")
+
+        content = PresetResolver(project_dir).resolve_content(
+            "speckit.fence-exact", "command"
+        )
+
+        # No complete frontmatter means the layer is appended unchanged.
+        assert content == core_content + "\n\n" + preset_content
+
+    @pytest.mark.parametrize("prefix", ["", "\ufeff"], ids=["plain", "bom"])
+    def test_legacy_frontmatter_replace_section_requires_manifest_declaration(
+        self, project_dir, valid_pack_data, prefix
+    ):
+        """replace-section in command frontmatter is rejected, BOM or not."""
+        presets_dir = project_dir / ".specify" / "presets"
+        presets_dir.mkdir(parents=True)
+        _create_pack(
+            presets_dir,
+            valid_pack_data,
+            "replace-section-pack",
+            prefix + "---\nstrategy: replace-section\n---\nReplacement body\n",
+            template_type="command",
+            template_name="speckit.replace-section",
+        )
+        PresetRegistry(presets_dir).add(
+            "replace-section-pack", {"version": "1.0.0", "priority": 10}
+        )
+
+        with pytest.raises(
+            PresetSectionValidationError,
+            match="Declare replace-section and selector",
+        ):
+            PresetResolver(project_dir).collect_all_layers(
+                "speckit.replace-section", "command"
+            )
+
     def test_resolve_content_blank_line_separator(self, project_dir, temp_dir, valid_pack_data):
         """Test that prepend/append use blank line separator."""
         pack_data = {**valid_pack_data}
@@ -1849,7 +2217,7 @@ def _create_pack(temp_dir, valid_pack_data, pack_id, content,
     elif template_type == "command":
         subdir = pack_dir / "commands"
         subdir.mkdir(exist_ok=True)
-        (subdir / f"{template_name}.md").write_text(content)
+        (subdir / f"{template_name}.md").write_text(content, encoding="utf-8")
     else:
         subdir = pack_dir / "templates"
         subdir.mkdir(exist_ok=True)

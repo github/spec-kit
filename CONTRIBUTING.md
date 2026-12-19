@@ -37,7 +37,7 @@ On [GitHub Codespaces](https://github.com/features/codespaces) it's even simpler
 
 1. Fork and clone the repository
 1. Set up this checkout's `.venv` and editable install using the [local development guide](https://github.github.io/spec-kit/how-to/local-development.html)
-1. Make sure the CLI works: `.venv/bin/specify --help` (Windows PowerShell: `.\.venv\Scripts\specify.exe --help`)
+1. Make sure the CLI works: `.venv/bin/specify --help` (PowerShell on Windows: `.\.venv\Scripts\specify.exe --help`)
 1. Create a new branch (see [Branch naming](#branch-naming) below)
 1. Make your change, add tests, and make sure everything still works
 1. Test the CLI functionality with a sample project if relevant
@@ -237,11 +237,14 @@ execution wiring such as script selection, workflow shell steps, and CI `run:`
 steps. Existing tests count when they cover the changed behavior.
 
 Behavioral changes to repository-maintained or generated PowerShell
-functionality must include evidence from Windows PowerShell 5.1 or reproducible
-evidence that demonstrates 5.1 compatibility. All PowerShell scripts in the
-repository and all generated PowerShell functionality MUST target Windows
-PowerShell 5.1. Check syntax, cmdlet and parameter availability, .NET Framework
-APIs, encoding, and process/runtime behavior against that target.
+functionality must include reproducible evidence of compatibility with
+PowerShell 7, the minimum supported version. All PowerShell scripts in the
+repository and all generated PowerShell functionality MUST support PowerShell
+7 and later. Check syntax, cmdlet and parameter availability, .NET APIs,
+encoding, and process/runtime behavior against that baseline.
+
+The repository test suite and CI run PowerShell tests only on PowerShell 7+
+(`pwsh`).
 
 Bug fixes also need a regression test that fails before the fix and passes
 afterward. If a baseline or an execution path cannot be tested automatically,
@@ -265,7 +268,7 @@ For the smoothest review experience, validate changes in this order:
 ```
 
 Run this when you change agent metadata, context update scripts, or integration wiring.
-On Windows PowerShell, use `.\.venv\Scripts\python.exe` instead of
+In PowerShell on Windows, use `.\.venv\Scripts\python.exe` instead of
 `.venv/bin/python`. Complete the [local environment setup](https://github.github.io/spec-kit/how-to/local-development.html#1-prepare-the-checkout)
 first.
 
@@ -278,7 +281,7 @@ then run `pytest` through this checkout's interpreter:
 .venv/bin/python -m pytest tests -q
 ```
 
-On Windows PowerShell:
+In PowerShell on Windows:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests -q
@@ -286,6 +289,11 @@ On Windows PowerShell:
 
 On macOS, use `LC_ALL=en_US.UTF-8 .venv/bin/python -m pytest tests -q`
 so Bash Unicode handling uses a UTF-8 locale.
+
+Install PowerShell 7+ and put `pwsh` on `PATH` to exercise the PowerShell
+cases. Without `pwsh`, those cases are skipped locally. Set
+`SPECKIT_TEST_REQUIRE_PWSH=1` (as CI does) to fail instead of skipping when
+`pwsh` is missing. An installed host older than 7 fails the version check.
 
 Explicit environment paths prevent tests from importing another checkout's
 editable install. Start with the affected test files; run the full suite when
@@ -313,8 +321,13 @@ uv pip compile pyproject.toml --extra test --universal --upgrade --generate-hash
 The scheduled CI audit resolves the runtime and `test` extra dependency set
 across the supported Python and OS matrix to catch newly published advisories.
 Upstream package releases drift over time, so even an unrelated PR touching
-`pyproject.toml` can fail the `dependency-audit` check until the committed file
+`pyproject.toml` can fail the `Lint & dependency audit` check until the committed file
 is regenerated with the command above and re-committed.
+
+The `lint.yml` workflow runs Ruff, documentation lint, shell checks, and the
+committed dependency audit in one job with shared checkout and tool setup.
+Independent checks still run after another check fails, and any failure fails
+the job. The scheduled dependency-audit matrix runs separately.
 
 #### Shell scripts
 
@@ -322,9 +335,9 @@ is regenerated with the command above and re-committed.
 git ls-files -z -- '*.sh' | xargs -0 shellcheck --severity=error
 ```
 
-The CI `lint.yml` `shellcheck` job currently reports and blocks only
+The CI `lint.yml` ShellCheck step currently reports and blocks only
 error-severity findings. Warnings such as SC2155 are intentionally outside this
-job until a follow-up cleanup tightens the threshold.
+check until a follow-up cleanup tightens the threshold.
 
 ### Manual testing
 
@@ -339,7 +352,7 @@ Spec Kit repository root, initialize a separate test project with that CLI:
 cd <temp-dir>/speckit-test
 ```
 
-On Windows PowerShell, use `.\.venv\Scripts\specify.exe` instead of
+In PowerShell on Windows, use `.\.venv\Scripts\specify.exe` instead of
 `.venv/bin/specify`. Open the generated project in your agent. If further CLI
 commands are needed from that directory, use the absolute path to the original
 checkout's `.venv` executable, not a globally installed `specify`.

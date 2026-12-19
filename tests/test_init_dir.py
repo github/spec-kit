@@ -12,30 +12,19 @@ See proposals/monorepo-support and github/spec-kit discussion #2834.
 import json
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from tests.conftest import requires_bash
-
+from tests.powershell_helpers import HAS_PWSH, PWSH
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 COMMON_SH = PROJECT_ROOT / "scripts" / "bash" / "common.sh"
 COMMON_PS = PROJECT_ROOT / "scripts" / "powershell" / "common.ps1"
 GIT_CREATE_FEATURE_SH = (
     PROJECT_ROOT / "extensions" / "git" / "scripts" / "bash" / "create-new-feature-branch.sh"
 )
-
-HAS_PWSH = shutil.which("pwsh") is not None
-_POWERSHELL = shutil.which("powershell.exe") or shutil.which("powershell")
-_PS_EXE = "pwsh" if HAS_PWSH else _POWERSHELL
-
-# Windows PowerShell 5.1 (.NET Framework) specifically, never pwsh: the only
-# host that lacks the .NET Core-only [System.IO.Path] members, so it is the only
-# one that can pin a 5.1 compatibility regression (issue #3749).
-_WINDOWS_POWERSHELL = _POWERSHELL if os.name == "nt" else None
-
 
 def _clean_env() -> dict[str, str]:
     """Inherited env minus all SPECIFY_* vars, so a developer/CI override
@@ -70,7 +59,7 @@ def _bash(func_call: str, cwd: Path, env: dict[str, str]) -> subprocess.Complete
 def _ps(script: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
     """Dot-source the real common.ps1 and run PowerShell, from a given cwd/env."""
     return subprocess.run(
-        [_PS_EXE, "-NoProfile", "-Command", f'. "{COMMON_PS}"; {script}'],
+        [PWSH, "-NoProfile", "-Command", f'. "{COMMON_PS}"; {script}'],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -103,13 +92,7 @@ def _bash_path(path: Path) -> str:
     return path_str
 
 
-requires_pwsh = pytest.mark.skipif(
-    not (HAS_PWSH or _POWERSHELL), reason="no PowerShell available"
-)
-
-requires_windows_powershell = pytest.mark.skipif(
-    _WINDOWS_POWERSHELL is None, reason="Windows PowerShell 5.1 not available"
-)
+requires_pwsh = pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 
 
 # ── Bash: positive cases ────────────────────────────────────────────────────
@@ -479,10 +462,8 @@ def test_ps_file_path_errors_no_fallback(tmp_path: Path) -> None:
 
 # ── Windows PowerShell 5.1 compatibility (issue #3749) ──────────────────────
 #
-# The CI matrix runs these PowerShell tests under `pwsh` on every OS, and pwsh
-# is .NET Core, so a .NET Framework-only regression is invisible to it. The
-# static test below therefore runs everywhere and is the one that actually
-# guards CI; the runtime tests pin the real behavior where a 5.1 host exists.
+# Keep the static guard while shipped scripts still support .NET Framework.
+# The runtime cases below check the supported path behavior under pwsh.
 
 # .NET Core-only [System.IO.Path] members. Absent on .NET Framework, so calling
 # one throws "does not contain a method named ..." on Windows PowerShell 5.1.
@@ -530,33 +511,21 @@ def test_shipped_ps1_avoids_dotnet_core_only_path_members(member: str) -> None:
     )
 
 
-@requires_windows_powershell
-def test_ps51_init_dir_resolves(tmp_path: Path) -> None:
-    """SPECIFY_INIT_DIR must resolve under Windows PowerShell 5.1 (issue #3749).
-
-    Before the fix, Resolve-SpecifyInitDir called the .NET Core-only
-    [System.IO.Path]::TrimEndingDirectorySeparator, so every 5.1 invocation
-    threw at that line -- root resolution failed before the requested command
-    ran, and $initRoot stayed $null so the very next Join-Path threw too.
-    """
+@requires_pwsh
+@pytest.mark.skipif(os.name != "nt", reason="Windows project paths required")
+def test_pwsh_windows_init_dir_resolves(tmp_path: Path) -> None:
+    """An explicit Windows project root resolves from outside it (#3749)."""
     web = _make_project(tmp_path, "web")
     env = {**_clean_env(), "SPECIFY_INIT_DIR": str(web)}
-    result = subprocess.run(
-        [_WINDOWS_POWERSHELL, "-NoProfile", "-Command", f'. "{COMMON_PS}"; Get-RepoRoot'],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-    )
-    assert "does not contain a method named" not in result.stderr, result.stderr
+    result = _ps("Get-RepoRoot", cwd=tmp_path, env=env)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == str(web)
 
 
-@requires_windows_powershell
-def test_ps51_init_dir_trailing_separator_trimmed(tmp_path: Path) -> None:
-    """The 5.1-safe trim must still strip a trailing separator, for bash parity.
+@requires_pwsh
+@pytest.mark.skipif(os.name != "nt", reason="Windows path separators required")
+def test_pwsh_windows_init_dir_trailing_separator_trimmed(tmp_path: Path) -> None:
+    """Both Windows path separators must be normalized, for Bash parity.
 
     Resolve-Path echoes back the input's trailing separator; the bash resolver's
     `cd && pwd` never yields one, so the two must agree.
@@ -564,19 +533,7 @@ def test_ps51_init_dir_trailing_separator_trimmed(tmp_path: Path) -> None:
     web = _make_project(tmp_path, "web")
     for suffix in ("/", "\\"):
         env = {**_clean_env(), "SPECIFY_INIT_DIR": f"{web}{suffix}"}
-        result = subprocess.run(
-            [
-                _WINDOWS_POWERSHELL,
-                "-NoProfile",
-                "-Command",
-                f'. "{COMMON_PS}"; Get-RepoRoot',
-            ],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=env,
-        )
+        result = _ps("Get-RepoRoot", cwd=tmp_path, env=env)
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == str(web)
 

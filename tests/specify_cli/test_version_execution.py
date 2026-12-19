@@ -545,6 +545,43 @@ class TestInstallerFailed:
         assert "https://github.com/github/spec-kit/releases" in out
         assert "git+https://github.com/github/spec-kit.git@v1.0.0rc1" not in out
 
+    def test_dev0_failure_does_not_suggest_unreleased_tag_as_rollback(
+        self, uv_tool_argv0, clean_environ
+    ):
+        # `packaging` reports `.dev0` as `dev == 0`, which is falsy; a
+        # main-branch install (`1.3.4.dev0`) must not be pinned "back" to the
+        # very release that just failed to install.
+        with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli._version.shutil.which", return_value=sys.executable
+        ), patch("specify_cli._version.subprocess.run") as mock_run, patch(
+            "specify_cli._version._get_installed_version", return_value="1.3.4.dev0"
+        ):
+            mock_urlopen.return_value = mock_urlopen_response({"tag_name": "v1.3.4"})
+            mock_run.side_effect = [_completed_process(2)]
+            result = runner.invoke(app, ["self", "upgrade"])
+
+        assert result.exit_code == 2
+        out = strip_ansi(result.output)
+        assert "Previous version was not an exact stable release tag" in out
+        assert "To pin back to the previous version" not in out
+
+    def test_post0_failure_degrades_rollback_hint_to_releases_page(
+        self, uv_tool_argv0, clean_environ
+    ):
+        with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
+            "specify_cli._version.shutil.which", return_value=sys.executable
+        ), patch("specify_cli._version.subprocess.run") as mock_run, patch(
+            "specify_cli._version._get_installed_version", return_value="1.3.3.post0"
+        ):
+            mock_urlopen.return_value = mock_urlopen_response({"tag_name": "v1.3.4"})
+            mock_run.side_effect = [_completed_process(2)]
+            result = runner.invoke(app, ["self", "upgrade"])
+
+        assert result.exit_code == 2
+        out = strip_ansi(result.output)
+        assert "Previous version was not an exact stable release tag" in out
+        assert "To pin back to the previous version" not in out
+
 
 class TestWindowsUvToolEnvironment:
     """Windows uv-tool installs cannot reinstall the environment they run from."""
@@ -712,11 +749,19 @@ class TestWindowsUvToolEnvironment:
         assert manual_steps in outputs[2]
 
     def test_non_windows_uv_tool_dry_run_still_previews_installer(
-        self, uv_tool_argv0, clean_environ
+        self, uv_tool_argv0, clean_environ, monkeypatch, tmp_path
     ):
+        installer_dir = tmp_path / "工具 [release] installer"
+        installer_dir.mkdir()
+        installer = installer_dir / ("uv.exe" if os.name == "nt" else "uv")
+        installer.write_text("#!/bin/sh\n", encoding="utf-8")
+        installer.chmod(0o755)
+        installer_path = str(installer.resolve())
+        monkeypatch.setenv("COLUMNS", "64")
+
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
-            "specify_cli._version.shutil.which", return_value=sys.executable
-        ), patch("specify_cli._version.subprocess.run"), patch(
+            "specify_cli._version.shutil.which", return_value=installer_path
+        ), patch("specify_cli._version.subprocess.run") as mock_run, patch(
             "specify_cli._version._get_installed_version", return_value="1.2.2"
         ), patch(
             "specify_cli._version._runs_from_uv_tool_env_on_windows", return_value=False
@@ -725,10 +770,11 @@ class TestWindowsUvToolEnvironment:
             result = runner.invoke(app, ["self", "upgrade", "--dry-run"])
 
         assert result.exit_code == 0
+        mock_run.assert_not_called()
         out = strip_ansi(result.output)
         expected_argv = _render_argv(
             [
-                sys.executable,
+                installer_path,
                 "tool",
                 "install",
                 "specify-cli",
@@ -737,9 +783,7 @@ class TestWindowsUvToolEnvironment:
                 "git+https://github.com/github/spec-kit.git@v1.2.4",
             ]
         )
-        assert f"Command that would be executed: {expected_argv}" in " ".join(
-            out.split()
-        )
+        assert f"Command that would be executed: {expected_argv}" in out.splitlines()
         assert "then run this once this command exits" not in out
 
     def test_windows_uv_tool_dry_run_without_uv_reports_missing_installer(

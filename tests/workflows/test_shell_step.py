@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import locale
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -11,7 +13,8 @@ import pytest
 import yaml
 
 from specify_cli.workflows.base import RunStatus, StepContext, StepStatus
-from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
+from specify_cli.workflows.engine import RunState, WorkflowDefinition, WorkflowEngine
+from specify_cli.workflows.expressions import evaluate_expression
 from specify_cli.workflows.step.shell import ShellStep
 
 
@@ -25,6 +28,170 @@ def _python_run(project_dir: Path, body: str) -> str:
     script = project_dir / "emit.py"
     script.write_text(body, encoding="utf-8")
     return f'"{sys.executable}" "{script}"'
+
+
+class TestJsonOutput:
+    """The opted-in stdout decoder rejects constants without losing raw output."""
+
+    @staticmethod
+    def _execute(project_dir, stdout, *, output_format="json", exit_code=0):
+        run = _python_run(
+            project_dir,
+            f"import sys\nsys.stdout.write({stdout!r})\n"
+            f"sys.stderr.write('producer diagnostic')\nsys.exit({exit_code})\n",
+        )
+        config = {"id": "emit", "run": run}
+        if output_format is not None:
+            config["output_format"] = output_format
+        return ShellStep().execute(config, StepContext(project_root=str(project_dir)))
+
+    @pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+    @pytest.mark.parametrize("template", [
+        " %s \n", "[%s]", '{"value":%s}', '{"outer":[{"inner":%s}]}',
+        "[%s,0,%s]", '{"value":%s,"value":0}',
+    ], ids=["root", "array", "object", "nested", "repeated", "overwritten"])
+    def test_rejects_constants(self, project_dir, token, template):
+        stdout = template % ((token, token) if template.count("%s") == 2 else token)
+        result = self._execute(project_dir, stdout)
+
+        assert result.status == StepStatus.FAILED
+        assert result.output == {
+            "exit_code": 0, "stdout": stdout, "stderr": "producer diagnostic",
+        }
+        assert result.error.startswith(
+            "Shell step 'emit' declared output_format: json but stdout is not valid JSON: "
+        )
+        assert token in result.error
+
+    def test_rejects_mixed_constants(self, project_dir):
+        result = self._execute(project_dir, "[NaN,Infinity,-Infinity]")
+        assert result.status == StepStatus.FAILED
+        assert "data" not in result.output
+        assert "NaN" in result.error
+
+    @pytest.mark.parametrize("stdout, expected", [
+        ('{"items":[1,false,null]}', {"items": [1, False, None]}),
+        ("[0,true,{}]", [0, True, {}]),
+        ('"hello"', "hello"), ("42", 42), ("-2.5e2", -250.0),
+        ("true", True), ("false", False), ("null", None), ("0", 0),
+        ("[]", []), ("{}", {}), ('""', ""),
+        ('"\\u5b8c\\u6210"', "\u5b8c\u6210"),
+        ('["NaN","Infinity","-Infinity","\\u004eaN"]',
+         ["NaN", "Infinity", "-Infinity", "NaN"]),
+        ('{"NaN":1,"Infinity":2,"-Infinity":3}', {"NaN": 1, "Infinity": 2, "-Infinity": 3}),
+        ('{"value":1,"value":2}', {"value": 2}),
+    ])
+    def test_preserves_valid_values(self, project_dir, stdout, expected):
+        result = self._execute(project_dir, stdout)
+        assert result.status == StepStatus.COMPLETED
+        assert result.error is None
+        assert result.output == {
+            "exit_code": 0, "stdout": stdout, "stderr": "producer diagnostic", "data": expected,
+        }
+        assert type(result.output["data"]) is type(expected)
+        context = StepContext(steps={"emit": {"output": result.output}})
+        assert evaluate_expression("{{ steps.emit.output.data }}", context) == expected
+        encoded = evaluate_expression("{{ steps.emit.output.data | to_json }}", context)
+        assert json.loads(encoded) == expected
+
+    @pytest.mark.parametrize("stdout", [
+        "not-json", "", " \n\t", "{} trailing", "nan", "inf", "+Infinity", "-NaN",
+        "01", "[1,]", '{"v":1,}', '"unescaped\x01"',
+    ])
+    def test_malformed_json_still_fails(self, project_dir, stdout):
+        result = self._execute(project_dir, stdout)
+        assert result.status == StepStatus.FAILED
+        assert "output_format: json but stdout is not valid JSON:" in result.error
+        assert result.output == {
+            "exit_code": 0, "stdout": stdout, "stderr": "producer diagnostic",
+        }
+
+    @pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+    def test_raw_default_preserves_constants(self, project_dir, token):
+        result = self._execute(project_dir, token, output_format=None)
+        assert result.status == StepStatus.COMPLETED
+        assert result.error is None
+        assert result.output == {
+            "exit_code": 0, "stdout": token, "stderr": "producer diagnostic",
+        }
+
+    @pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+    def test_nonzero_exit_precedes_json_parsing(self, project_dir, token):
+        result = self._execute(project_dir, token, exit_code=7)
+        assert result.status == StepStatus.FAILED
+        assert result.error == "Shell command exited with code 7."
+        assert result.output == {
+            "exit_code": 7, "stdout": token, "stderr": "producer diagnostic",
+        }
+
+    def test_integer_conversion_error_is_contained(self, project_dir):
+        limit = sys.get_int_max_str_digits()
+        if not limit:
+            pytest.skip("Python integer string conversion limit is disabled")
+        stdout = "1" * (limit + 1)
+        result = self._execute(project_dir, stdout)
+        assert result.status == StepStatus.FAILED
+        assert "output_format: json but stdout is not valid JSON:" in result.error
+        assert "integer string conversion" in result.error
+        assert result.output == {
+            "exit_code": 0, "stdout": stdout, "stderr": "producer diagnostic",
+        }
+
+    @pytest.mark.parametrize("continue_on_error", [False, True], ids=["halt", "continue"])
+    def test_failure_persistence_and_retry(self, project_dir, continue_on_error):
+        run = _python_run(
+            project_dir, "import sys\nprint('NaN')\nsys.stderr.write('producer diagnostic')\n",
+        )
+        definition = WorkflowDefinition.from_string(yaml.safe_dump({
+            "schema_version": "1.0",
+            "workflow": {"id": "json-failure", "name": "JSON failure", "version": "1.0.0"},
+            "steps": [
+                {"id": "emit", "type": "shell", "run": run, "output_format": "json",
+                 "continue_on_error": continue_on_error},
+                {"id": "after", "type": "shell", "run": "echo recovered"},
+            ],
+        }))
+        engine = WorkflowEngine(project_dir)
+        state = engine.execute(definition)
+        failed = state.step_results["emit"]
+        assert failed["status"] == "failed"
+        assert "NaN" in failed["error"]
+        assert failed["output"] == {
+            "exit_code": 0, "stdout": "NaN\n", "stderr": "producer diagnostic",
+        }
+        loaded = RunState.load(state.run_id, project_dir)
+        assert loaded.step_results["emit"] == failed
+        if continue_on_error:
+            assert loaded.status == RunStatus.COMPLETED
+            assert loaded.step_results["after"]["output"]["stdout"].strip() == "recovered"
+        else:
+            assert loaded.status == RunStatus.FAILED
+            assert "after" not in loaded.step_results
+            _python_run(project_dir, "print('[1,2]')\n")
+            resumed = engine.resume(state.run_id)
+            assert resumed.status == RunStatus.COMPLETED
+            assert resumed.step_results["emit"]["output"]["data"] == [1, 2]
+            assert resumed.step_results["after"]["status"] == "completed"
+
+    def test_completed_valid_producer_replays(self, project_dir):
+        run = _python_run(project_dir, "print('[1,2]')\n")
+        definition = WorkflowDefinition.from_string(yaml.safe_dump({
+            "schema_version": "1.0",
+            "workflow": {"id": "json-replay", "name": "JSON replay", "version": "1.0.0"},
+            "inputs": {"command": {"type": "string", "default": "exit 7"}},
+            "steps": [
+                {"id": "emit", "type": "shell", "run": run, "output_format": "json"},
+                {"id": "after", "type": "shell", "run": "{{ inputs.command }}"},
+            ],
+        }))
+        engine = WorkflowEngine(project_dir)
+        state = engine.execute(definition)
+        assert state.status == RunStatus.FAILED
+        assert state.step_results["emit"]["output"]["data"] == [1, 2]
+        _python_run(project_dir, "raise RuntimeError('completed producer must not rerun')\n")
+        resumed = engine.resume(state.run_id, {"command": "exit 0"})
+        assert resumed.status == RunStatus.COMPLETED
+        assert resumed.step_results["emit"] == state.step_results["emit"]
 
 
 @pytest.mark.parametrize("run", [
@@ -133,6 +300,45 @@ def test_environment_expression_error_fails_before_execution(monkeypatch):
     assert result.status == StepStatus.FAILED
     assert "VALUE" in result.error
     assert "upper" in result.error
+
+
+@pytest.mark.parametrize(
+    ("data", "diagnostic"), [([[0]], "out of range"), ([0], "Cannot index a non-list value")],
+    ids=["index-error", "type-error"],
+)
+@pytest.mark.parametrize("continue_on_error", [False, True], ids=["halt", "continue"])
+def test_chained_env_index_failure_respects_continue_on_error(
+    project_dir, data, diagnostic, continue_on_error,
+):
+    seed = _python_run(project_dir, f"print({json.dumps(data)!r})")
+    definition = WorkflowDefinition.from_string(yaml.safe_dump({
+        "schema_version": "1.0",
+        "workflow": {"id": "chained-env-index", "name": "Chained Env Index", "version": "1.0.0"},
+        "steps": [
+            {"id": "seed", "type": "shell", "run": seed, "output_format": "json"},
+            {
+                "id": "invalid", "type": "shell", "strict": True,
+                "run": "echo should-not-run",
+                "env": {"VALUE": "{{ steps.seed.output.data[0][1] }}"},
+                "continue_on_error": continue_on_error,
+            },
+            {"id": "after", "type": "shell", "run": "echo after"},
+        ],
+    }))
+    engine = WorkflowEngine(project_dir)
+    assert engine.validate(definition) == []
+    state = engine.execute(definition)
+    failure = state.step_results["invalid"]
+    assert failure["status"] == "failed"
+    assert "env 'VALUE'" in failure["error"]
+    assert diagnostic in failure["error"]
+    assert failure["output"]["stdout"] == ""
+    if continue_on_error:
+        assert state.status == RunStatus.COMPLETED
+        assert state.step_results["after"]["status"] == "completed"
+    else:
+        assert state.status == RunStatus.FAILED
+        assert "after" not in state.step_results
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process environment encoding")
@@ -516,9 +722,196 @@ def test_output_invalid_in_code_page_too_fails_step(project_dir, utf8_mode_code_
     assert result.output["stdout"] == ""
 
 
+class TestOutputEncoding:
+    """``output_encoding`` opts into strict decoding; the default stays locale-first."""
+
+    @staticmethod
+    def _set_locale(monkeypatch, preferred: str, system: str | None = None) -> None:
+        monkeypatch.setattr(
+            locale, "getpreferredencoding", lambda do_setlocale=True: preferred
+        )
+        monkeypatch.setattr(
+            locale, "getencoding", lambda: preferred if system is None else system
+        )
+
+    @staticmethod
+    def _execute(project_dir, body, *, encoding=None, output_format=None):
+        config = {
+            "id": "encoded-output",
+            "type": "shell",
+            "run": _python_run(project_dir, body),
+        }
+        if encoding is not None:
+            config["output_encoding"] = encoding
+        if output_format is not None:
+            config["output_format"] = output_format
+        return ShellStep().execute(config, StepContext(project_root=str(project_dir)))
+
+    @pytest.mark.parametrize("output_format", [None, "json"], ids=["text", "json"])
+    def test_default_keeps_locale_decoding_for_ambiguous_bytes(
+        self, project_dir, monkeypatch, output_format
+    ):
+        # cp936 bytes for 路 are also valid UTF-8 for ·. Without an explicit
+        # encoding, the locale must keep deciding, as text mode always has.
+        self._set_locale(monkeypatch, "cp936")
+        stdout = '{"path": "路"}\r\n'
+        result = self._execute(
+            project_dir,
+            f"import os\nos.write(1, {stdout.encode('cp936')!r})\n",
+            output_format=output_format,
+        )
+
+        assert result.status == StepStatus.COMPLETED
+        assert result.error is None
+        assert result.output["stdout"] == '{"path": "路"}\n'
+        if output_format == "json":
+            assert result.output["data"] == {"path": "路"}
+
+    @pytest.mark.parametrize("output_format", [None, "json"], ids=["text", "json"])
+    def test_explicit_utf8_decodes_output_invalid_in_the_locale(
+        self, project_dir, monkeypatch, output_format
+    ):
+        # U+540E encodes to E5 90 8E; 0x90 is undefined in cp1252, so the
+        # default decoder fails and only output_encoding: utf-8 can read it.
+        self._set_locale(monkeypatch, "cp1252")
+        stdout = '{"title": "后台"}\r\n'
+        body = f"import os\nos.write(1, {stdout.encode('utf-8')!r})\n"
+        config = {
+            "id": "explicit-utf8",
+            "type": "shell",
+            "run": _python_run(project_dir, body),
+        }
+        if output_format is not None:
+            config["output_format"] = output_format
+
+        default_result = ShellStep().execute(
+            config, StepContext(project_root=str(project_dir))
+        )
+        assert default_result.status == StepStatus.FAILED
+        assert "stdout could not be decoded" in default_result.error
+
+        config["output_encoding"] = "utf-8"
+        result = ShellStep().execute(config, StepContext(project_root=str(project_dir)))
+        assert result.status == StepStatus.COMPLETED
+        assert result.error is None
+        assert result.output["stdout"] == '{"title": "后台"}\n'
+        if output_format == "json":
+            assert result.output["data"] == {"title": "后台"}
+
+    def test_explicit_encoding_decodes_stderr(self, project_dir, monkeypatch):
+        self._set_locale(monkeypatch, "utf-8")
+        stderr = "avertissement: café\r\n"
+        result = self._execute(
+            project_dir,
+            f"import os\nos.write(2, {stderr.encode('cp1252')!r})\n",
+            encoding="cp1252",
+        )
+
+        assert result.status == StepStatus.COMPLETED
+        assert result.error is None
+        assert result.output["stderr"] == "avertissement: café\n"
+
+    @pytest.mark.parametrize("stream", ["stdout", "stderr"], ids=["stdout", "stderr"])
+    def test_invalid_bytes_for_explicit_encoding_fail_cleanly(
+        self, project_dir, monkeypatch, stream
+    ):
+        self._set_locale(monkeypatch, "cp1252")
+        number = 1 if stream == "stdout" else 2
+        result = self._execute(
+            project_dir,
+            f"import os\nos.write({number}, b'\\xff')\nraise SystemExit(2)\n",
+            encoding="utf-8",
+        )
+
+        assert result.status == StepStatus.FAILED
+        assert result.output["exit_code"] == 2
+        assert result.output[stream] == ""
+        assert f"{stream} could not be decoded" in result.error
+        assert "utf-8" in result.error
+        assert "data" not in result.output
+
+    def test_unknown_output_encoding_fails_before_execution(self, project_dir, monkeypatch):
+        def fail_if_called(*args, **kwargs):
+            raise AssertionError("subprocess.run must not be called")
+
+        monkeypatch.setattr(subprocess, "run", fail_if_called)
+        result = self._execute(
+            project_dir, "print('hello')\n", encoding="nonexistent-codec-xyz"
+        )
+
+        assert result.status == StepStatus.FAILED
+        assert "not a known text encoding" in result.error
+        assert "nonexistent-codec-xyz" in result.error
+        assert result.output == {
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": "invalid output encoding",
+        }
+
+    def test_non_string_output_encoding_fails_before_execution(self, project_dir, monkeypatch):
+        def fail_if_called(*args, **kwargs):
+            raise AssertionError("subprocess.run must not be called")
+
+        monkeypatch.setattr(subprocess, "run", fail_if_called)
+        result = self._execute(project_dir, "print('hello')\n", encoding=65001)
+
+        assert result.status == StepStatus.FAILED
+        assert "'output_encoding' must be a string" in result.error
+        assert "int" in result.error
+
+    @pytest.mark.parametrize(
+        "encoding", ["base64_codec", "utf\x008"], ids=["binary-codec", "nul-in-name"]
+    )
+    def test_non_text_or_malformed_encoding_fails_before_execution(
+        self, project_dir, monkeypatch, encoding
+    ):
+        def fail_if_called(*args, **kwargs):
+            raise AssertionError("subprocess.run must not be called")
+
+        monkeypatch.setattr(subprocess, "run", fail_if_called)
+        result = self._execute(project_dir, "print('hello')\n", encoding=encoding)
+
+        assert result.status == StepStatus.FAILED
+        assert "is not a known text encoding" in result.error
+        assert result.output["exit_code"] == -1
+
+    def test_validate_accepts_known_encodings_and_rejects_unknown(self):
+        step = ShellStep()
+        assert (
+            step.validate({"id": "known", "run": "echo hi", "output_encoding": "utf-8"})
+            == []
+        )
+        assert step.validate(
+            {
+                "id": "unknown",
+                "run": "echo hi",
+                "output_encoding": "nonexistent-codec-xyz",
+            }
+        ) == [
+            "Shell step 'unknown': 'output_encoding' 'nonexistent-codec-xyz' "
+            "is not a known text encoding."
+        ]
+        assert step.validate(
+            {"id": "number", "run": "echo hi", "output_encoding": 65001}
+        ) == ["Shell step 'number': 'output_encoding' must be a string, got int."]
+        assert step.validate(
+            {"id": "binary", "run": "echo hi", "output_encoding": "base64_codec"}
+        ) == [
+            "Shell step 'binary': 'output_encoding' 'base64_codec' "
+            "is not a known text encoding."
+        ]
+
+
 @pytest.mark.parametrize("continue_on_error", [False, True], ids=["halt", "continue"])
-def test_decoding_failure_respects_continue_on_error(project_dir, utf8_locale, continue_on_error):
-    run = _python_run(project_dir, "import os\nos.write(1, bytes([255]))\n")
+@pytest.mark.parametrize(
+    ("encoding", "payload"),
+    [(None, b"\xff"), ("utf-16", b"A\x00")],
+    ids=["invalid-utf8", "missing-utf16-bom"],
+)
+def test_decoding_failure_respects_continue_on_error(
+    project_dir, utf8_locale, continue_on_error, encoding, payload
+):
+    run = _python_run(project_dir, f"import os\nos.write(1, {payload!r})\n")
     definition = WorkflowDefinition.from_string(yaml.safe_dump({
         "schema_version": "1.0",
         "workflow": {
@@ -532,6 +925,7 @@ def test_decoding_failure_respects_continue_on_error(project_dir, utf8_locale, c
                 "type": "shell",
                 "run": run,
                 "continue_on_error": continue_on_error,
+                **({"output_encoding": encoding} if encoding else {}),
             },
             {"id": "after", "type": "shell", "run": "echo did-run"},
         ],
@@ -601,3 +995,55 @@ def test_decoding_failure_preserves_exit_code_for_branching(project_dir, utf8_lo
     assert result["output"]["stdout"] == "usable output"
     assert result["output"]["stderr"] == ""
     assert "stderr could not be decoded" in result["error"]
+
+
+@pytest.mark.parametrize(
+    ("printed", "condition", "expected_branch"),
+    [
+        ("10", "== 10", "then-ran"),
+        ("10", "!= 10", "else-ran"),
+        ("10", "== 11", "else-ran"),
+        ("10", "!= 11", "then-ran"),
+        ("10", ">= 10", "then-ran"),
+        ("10", "<= 10", "then-ran"),
+        ("2.5", "== 2.5", "then-ran"),
+        ("10x", "== 10", "else-ran"),
+        ("10x", "!= 10", "then-ran"),
+    ],
+)
+def test_captured_stdout_with_newline_compares_as_number(
+    project_dir, printed, condition, expected_branch
+):
+    """Raw stdout keeps its trailing newline, yet compares as a number.
+
+    A command such as ``echo 10`` captures ``"10\\n"``. ``==``/``!=`` must
+    agree with ``>=``/``<=`` on that value, while non-numeric output is still
+    compared as a string.
+    """
+    run = _python_run(project_dir, f"print({printed!r})\n")
+    definition = WorkflowDefinition.from_string(yaml.safe_dump({
+        "schema_version": "1.0",
+        "workflow": {
+            "id": "shell-stdout-compare",
+            "name": "Shell Stdout Compare",
+            "version": "1.0.0",
+        },
+        "steps": [
+            {"id": "count", "type": "shell", "run": run},
+            {
+                "id": "route",
+                "type": "if",
+                "condition": "{{ steps.count.output.stdout " + condition + " }}",
+                "then": [{"id": "then-ran", "type": "shell", "run": "echo then"}],
+                "else": [{"id": "else-ran", "type": "shell", "run": "echo else"}],
+            },
+        ],
+    }))
+
+    state = WorkflowEngine(project_dir).execute(definition)
+
+    assert state.status == RunStatus.COMPLETED
+    assert state.step_results["count"]["output"]["stdout"] == f"{printed}\n"
+    other_branch = "else-ran" if expected_branch == "then-ran" else "then-ran"
+    assert expected_branch in state.step_results
+    assert other_branch not in state.step_results

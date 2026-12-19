@@ -13,7 +13,8 @@ This reference describes workflow YAML and execution/state semantics. The CLI's 
 | `workflow.version` | String in `X.Y.Z` form; omitted defaults to `0.0.0` |
 | `workflow.author`, `workflow.description` | Descriptive metadata |
 | `workflow.integration`, `workflow.model` | Optional string/null dispatch defaults |
-| `workflow.options` | Optional mapping/null of dispatch options |
+| `workflow.reasoning_effort`, `workflow.context_size` | Optional string/null dispatch defaults for `command` and `prompt` steps; literals must follow the [value rules](../workflow-steps/types.md#reasoning-effort-and-context-size) |
+| `workflow.options` | Optional mapping/null of default command-step `options`; recorded in step output, not passed to the integration CLI |
 | `requires` | Optional mapping accepting `speckit_version` and `integrations` only |
 | `inputs` | Mapping of input definitions |
 | `outputs` | Mapping of declared workflow-call outputs |
@@ -253,6 +254,9 @@ Each workflow run persists its state at `.specify/workflows/runs/<run_id>/`:
   [`capture: true`](../workflow-steps/types.md#capturing-command-and-prompt-output) is stored here in
   plain text.
 - `inputs.json` — resolved input values
+- `workflow.yml` — the workflow definition saved when the run started, with
+  project overlays applied. [`specify workflow definition`](cli.md#workflow-definition)
+  reads this snapshot when reporting the root workflow.
 - `log.jsonl` — step-by-step execution log
 
 This enables `specify workflow resume` to replay completed occurrences and
@@ -268,6 +272,7 @@ gate) or failed.
 | Project overlays | `.specify/workflows/overlays/{id}/*.yml` | YAML | Project-local workflow edits |
 | Run state | `.specify/workflows/runs/{run_id}/state.json` | JSON | Persisted execution state |
 | Run inputs | `.specify/workflows/runs/{run_id}/inputs.json` | JSON | Resolved input values |
+| Run definition | `.specify/workflows/runs/{run_id}/workflow.yml` | YAML | Snapshot of the root workflow definition |
 | Run log | `.specify/workflows/runs/{run_id}/log.jsonl` | JSONL | Append-only event log |
 | Catalog cache | `.specify/workflows/.cache/*.json` | JSON | Cached catalog entries (1hr TTL) |
 | Project catalogs | `.specify/workflow-catalogs.yml` | YAML | Project-level catalog sources |
