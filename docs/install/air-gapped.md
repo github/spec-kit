@@ -39,18 +39,17 @@ specify init my-project --integration copilot
 
 > **Note:** Python 3.11+ is required.
 >
-> **Windows note:** Windows PowerShell 5.1 (`powershell.exe`), which is included
-> with Windows, remains supported but is deprecated. PowerShell 7 or later
-> (`pwsh`) is not required for offline scaffolding in this release, but will
-> be required to run Spec Kit's PowerShell scripts starting with the next
-> minor release. Pass `--script ps` to select the
+> **PowerShell scripts:** Running these scripts requires PowerShell 7 or later
+> (`pwsh`). Pass `--script ps` to select the
 > PowerShell scripts explicitly; non-interactive initialization on Windows
-> selects them by default.
+> selects them by default. Select `--script py` instead if you cannot install
+> PowerShell on the target.
 >
-> To install PowerShell 7 or later offline, download an installer or ZIP on a connected
+> For an offline Windows installation, download a PowerShell 7 installer or ZIP on a connected
 > machine using [Microsoft's installation guide](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows),
 > then transfer it to the target. Run the installer, or extract the ZIP and
-> add the extracted directory to `PATH`. Use `pwsh` to run the scripts. See also
+> add the extracted directory to `PATH`. Run `pwsh --version` on the target to
+> check the version. See also
 > [Installing PowerShell 7 or later](../installation.md#installing-powershell-7-or-later).
 
 ## Component catalogs and sources

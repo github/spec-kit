@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import requires_bash
+from tests.powershell_helpers import HAS_PWSH, PWSH
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CREATE_FEATURE = PROJECT_ROOT / "scripts" / "bash" / "create-new-feature.sh"
@@ -25,13 +26,6 @@ EXT_CREATE_FEATURE_PS = (
     PROJECT_ROOT / "extensions" / "git" / "scripts" / "powershell" / "create-new-feature-branch.ps1"
 )
 COMMON_SH = PROJECT_ROOT / "scripts" / "bash" / "common.sh"
-
-HAS_PWSH = shutil.which("pwsh") is not None
-
-
-def _has_pwsh() -> bool:
-    """Check if pwsh is available."""
-    return HAS_PWSH
 
 
 @pytest.fixture
@@ -340,7 +334,7 @@ class TestSequentialBranchPowerShell:
         assert "[long]::TryParse($matches[1], [ref]$num)" in content
         assert "$num = [int]$matches[1]" not in content
 
-    @pytest.mark.skipif(not _has_pwsh(), reason="pwsh not installed")
+    @pytest.mark.skipif(not HAS_PWSH, reason="pwsh not installed")
     def test_branch_name_short_word_case_sensitivity(self, ps_git_repo: Path):
         """Core create-new-feature.ps1 must drop a short word unless it appears as
         an acronym in UPPERCASE (case-sensitive -cmatch), matching the bash twin."""
@@ -348,7 +342,7 @@ class TestSequentialBranchPowerShell:
 
         def _run(desc: str) -> subprocess.CompletedProcess:
             return subprocess.run(
-                ["pwsh", "-NoProfile", "-File", str(script), "-Json", "-DryRun", desc],
+                [PWSH, "-NoProfile", "-File", str(script), "-Json", "-DryRun", desc],
                 cwd=ps_git_repo, capture_output=True, text=True,
             )
 
@@ -359,7 +353,7 @@ class TestSequentialBranchPowerShell:
         assert r2.returncode == 0, r2.stderr
         assert json.loads(r2.stdout)["BRANCH_NAME"] == "001-use-go-now"
 
-    @pytest.mark.skipif(not _has_pwsh(), reason="pwsh not installed")
+    @pytest.mark.skipif(not HAS_PWSH, reason="pwsh not installed")
     def test_explicit_number_zero_is_honored_matching_bash(self, ps_git_repo: Path):
         """An explicit -Number 0 must be honored (FEATURE_NUM 000) like the bash twin,
         even when higher-numbered specs exist. Before the fix, PowerShell could not
@@ -367,7 +361,7 @@ class TestSequentialBranchPowerShell:
         script = ps_git_repo / "scripts" / "powershell" / "create-new-feature.ps1"
         (ps_git_repo / "specs" / "003-existing").mkdir(parents=True)
         result = subprocess.run(
-            ["pwsh", "-NoProfile", "-File", str(script),
+            [PWSH, "-NoProfile", "-File", str(script),
              "-Json", "-DryRun", "-Number", "0", "-ShortName", "zero", "Zero feature"],
             cwd=ps_git_repo, capture_output=True, text=True,
         )
@@ -376,7 +370,7 @@ class TestSequentialBranchPowerShell:
         assert data["FEATURE_NUM"] == "000"
         assert data["BRANCH_NAME"] == "000-zero"
 
-    @pytest.mark.skipif(not _has_pwsh(), reason="pwsh not installed")
+    @pytest.mark.skipif(not HAS_PWSH, reason="pwsh not installed")
     def test_explicit_conflicting_number_uses_next_spec_prefix(
         self, ps_git_repo: Path
     ):
@@ -387,7 +381,7 @@ class TestSequentialBranchPowerShell:
 
         result = subprocess.run(
             [
-                "pwsh", "-NoProfile", "-File", str(script), "-Json", "-DryRun",
+                PWSH, "-NoProfile", "-File", str(script), "-Json", "-DryRun",
                 "-Number", "1", "-ShortName", "test", "Test feature",
             ],
             cwd=ps_git_repo, capture_output=True, text=True,
@@ -400,7 +394,7 @@ class TestSequentialBranchPowerShell:
         assert "-Number 001 conflicts with an existing spec directory" in result.stderr
         assert "using 1001 instead" in result.stderr
 
-    @pytest.mark.skipif(not _has_pwsh(), reason="pwsh not installed")
+    @pytest.mark.skipif(not HAS_PWSH, reason="pwsh not installed")
     def test_explicit_number_ignores_matching_file(self, ps_git_repo: Path):
         """PowerShell ignores files that resemble numbered spec directories."""
         script = ps_git_repo / "scripts" / "powershell" / "create-new-feature.ps1"
@@ -410,7 +404,7 @@ class TestSequentialBranchPowerShell:
 
         result = subprocess.run(
             [
-                "pwsh", "-NoProfile", "-File", str(script), "-Json", "-DryRun",
+                PWSH, "-NoProfile", "-File", str(script), "-Json", "-DryRun",
                 "-Number", "1", "-ShortName", "test", "Test feature",
             ],
             cwd=ps_git_repo, capture_output=True, text=True,
@@ -420,7 +414,7 @@ class TestSequentialBranchPowerShell:
         assert json.loads(result.stdout)["FEATURE_NUM"] == "001"
         assert "conflicts with an existing spec directory" not in result.stderr
 
-    @pytest.mark.skipif(not _has_pwsh(), reason="pwsh not installed")
+    @pytest.mark.skipif(not HAS_PWSH, reason="pwsh not installed")
     def test_missing_spec_template_warns_matching_bash(self, ps_git_repo: Path):
         """When no spec template can be resolved, create-new-feature.ps1 must warn on
         stderr (and still create an empty spec file), matching the bash twin's
@@ -430,7 +424,7 @@ class TestSequentialBranchPowerShell:
         (ps_git_repo / ".specify" / "templates" / "spec-template.md").unlink()
         script = ps_git_repo / "scripts" / "powershell" / "create-new-feature.ps1"
         result = subprocess.run(
-            ["pwsh", "-NoProfile", "-File", str(script),
+            [PWSH, "-NoProfile", "-File", str(script),
              "-Json", "-ShortName", "no-tmpl", "No template feature"],
             cwd=ps_git_repo, capture_output=True, text=True, encoding="utf-8",
         )
@@ -490,7 +484,7 @@ class TestGetFeaturePathsSinglePrefix:
         assert result.returncode != 0
         assert "Feature directory not found" in result.stderr
 
-    @pytest.mark.skipif(not _has_pwsh(), reason="pwsh not installed")
+    @pytest.mark.skipif(not HAS_PWSH, reason="pwsh not installed")
     def test_ps_specify_feature_prefixed_requires_explicit_feature_context(
         self, git_repo: Path
     ):
@@ -500,7 +494,7 @@ class TestGetFeaturePathsSinglePrefix:
         spec_dir.mkdir(parents=True)
         ps_cmd = f'. "{common_ps}"; $r = Get-FeaturePathsEnv; Write-Output "FEATURE_DIR=$($r.FEATURE_DIR)"'
         result = subprocess.run(
-            ["pwsh", "-NoProfile", "-Command", ps_cmd],
+            [PWSH, "-NoProfile", "-Command", ps_cmd],
             cwd=git_repo,
             capture_output=True,
             text=True,
@@ -687,7 +681,7 @@ class TestAllowExistingBranchPowerShell:
         assert "Feature directory '$featureDir' already exists" in contents
         assert "-not $AllowExistingBranch" in contents
 
-    @pytest.mark.skipif(not _has_pwsh(), reason="pwsh not installed")
+    @pytest.mark.skipif(not HAS_PWSH, reason="pwsh not installed")
     def test_powershell_reuses_exact_feature_dir(self, ps_git_repo: Path):
         """PowerShell exact-directory reuse bypasses prefix auto-correction."""
         script = ps_git_repo / "scripts" / "powershell" / "create-new-feature.ps1"
@@ -696,7 +690,7 @@ class TestAllowExistingBranchPowerShell:
 
         result = subprocess.run(
             [
-                "pwsh", "-NoProfile", "-File", str(script), "-Json",
+                PWSH, "-NoProfile", "-File", str(script), "-Json",
                 "-AllowExistingBranch", "-Number", "4", "-ShortName",
                 "pre-exist", "Pre-existing feature",
             ],
@@ -707,16 +701,12 @@ class TestAllowExistingBranchPowerShell:
         assert json.loads(result.stdout)["BRANCH_NAME"] == "004-pre-exist"
         assert (feature_dir / "spec.md").is_file()
 
-    @pytest.mark.skipif(not _has_pwsh(), reason="pwsh not installed")
-    @pytest.mark.skipif(
-        os.name != "nt" or shutil.which("powershell.exe") is None,
-        reason="Windows PowerShell not installed",
-    )
+    @pytest.mark.skipif(not HAS_PWSH, reason="pwsh not installed")
     def test_ps_spec_file_written_without_bom(self, ps_git_repo: Path):
         """spec.md generated from a BOM-prefixed template must not contain a UTF-8 BOM."""
         result = subprocess.run(
             [
-                "powershell.exe",
+                PWSH,
                 "-NoProfile",
                 "-ExecutionPolicy",
                 "Bypass",
@@ -981,11 +971,11 @@ class TestDryRun:
 def run_ps_script(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     """Run create-new-feature.ps1 from the temp repo's scripts directory."""
     script = cwd / "scripts" / "powershell" / "create-new-feature.ps1"
-    cmd = ["pwsh", "-NoProfile", "-File", str(script), *args]
+    cmd = [PWSH, "-NoProfile", "-File", str(script), *args]
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
 
 
-@pytest.mark.skipif(not _has_pwsh(), reason="pwsh not available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 class TestPowerShellDryRun:
     def test_ps_dry_run_outputs_name(self, ps_git_repo: Path):
         """PowerShell -DryRun computes correct branch name."""
@@ -1089,7 +1079,7 @@ class TestShortWordRetentionBash:
         assert _branch_from_output(result.stdout) == expected
 
 
-@pytest.mark.skipif(not _has_pwsh(), reason="pwsh not available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 class TestShortWordRetentionPowerShell:
     """PowerShell must match bash: a short word is kept only when uppercase.
 
@@ -1163,14 +1153,14 @@ class TestGitBranchNameOverrideBash:
         assert "dry-run-override" not in branches.stdout
 
 
-@pytest.mark.skipif(not _has_pwsh(), reason="pwsh not installed")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not installed")
 class TestGitBranchNameOverridePowerShell:
     """Tests for GIT_BRANCH_NAME env var override in extension create-new-feature-branch.ps1."""
 
     def _run_ext(self, ext_ps_git_repo: Path, env_extras: dict):
         script = ext_ps_git_repo / ".specify" / "extensions" / "git" / "scripts" / "powershell" / "create-new-feature-branch.ps1"
         return subprocess.run(
-            ["pwsh", "-NoProfile", "-File", str(script), "-Json", "ignored"],
+            [PWSH, "-NoProfile", "-File", str(script), "-Json", "ignored"],
             cwd=ext_ps_git_repo, capture_output=True, text=True,
             env={**os.environ, **env_extras},
         )
@@ -1308,7 +1298,7 @@ class TestFeatureDirectoryResolution:
         assert result.returncode != 0
         assert "Feature directory not found" in result.stderr
 
-    @pytest.mark.skipif(not _has_pwsh(), reason="pwsh not installed")
+    @pytest.mark.skipif(not HAS_PWSH, reason="pwsh not installed")
     def test_ps_env_var_overrides_branch_lookup(self, git_repo: Path):
         """PowerShell: SPECIFY_FEATURE_DIRECTORY env var takes priority."""
         common_ps = PROJECT_ROOT / "scripts" / "powershell" / "common.ps1"
@@ -1317,7 +1307,7 @@ class TestFeatureDirectoryResolution:
 
         ps_cmd = f'. "{common_ps}"; $r = Get-FeaturePathsEnv; Write-Output "FEATURE_DIR=$($r.FEATURE_DIR)"'
         result = subprocess.run(
-            ["pwsh", "-NoProfile", "-Command", ps_cmd],
+            [PWSH, "-NoProfile", "-Command", ps_cmd],
             cwd=git_repo,
             capture_output=True,
             text=True,
@@ -1332,7 +1322,7 @@ class TestFeatureDirectoryResolution:
         else:
             pytest.fail("FEATURE_DIR not found in PowerShell output")
 
-    @pytest.mark.skipif(not _has_pwsh(), reason="pwsh not installed")
+    @pytest.mark.skipif(not HAS_PWSH, reason="pwsh not installed")
     def test_ps_feature_json_overrides_branch_lookup(self, git_repo: Path):
         """PowerShell: feature.json takes priority over branch-based lookup."""
         common_ps = PROJECT_ROOT / "scripts" / "powershell" / "common.ps1"
@@ -1347,7 +1337,7 @@ class TestFeatureDirectoryResolution:
 
         ps_cmd = f'. "{common_ps}"; $r = Get-FeaturePathsEnv; Write-Output "FEATURE_DIR=$($r.FEATURE_DIR)"'
         result = subprocess.run(
-            ["pwsh", "-NoProfile", "-Command", ps_cmd],
+            [PWSH, "-NoProfile", "-Command", ps_cmd],
             cwd=git_repo,
             capture_output=True,
             text=True,

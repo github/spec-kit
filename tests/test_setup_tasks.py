@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import requires_bash
+from tests.powershell_helpers import HAS_PWSH, PWSH
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 COMMON_SH = PROJECT_ROOT / "scripts" / "bash" / "common.sh"
@@ -18,9 +19,6 @@ COMMON_PS = PROJECT_ROOT / "scripts" / "powershell" / "common.ps1"
 SETUP_TASKS_PS = PROJECT_ROOT / "scripts" / "powershell" / "setup-tasks.ps1"
 CHECK_PREREQ_PS = PROJECT_ROOT / "scripts" / "powershell" / "check-prerequisites.ps1"
 TASKS_TEMPLATE = PROJECT_ROOT / "templates" / "tasks-template.md"
-
-HAS_PWSH = shutil.which("pwsh") is not None
-_WINDOWS_POWERSHELL = (shutil.which("powershell.exe") or shutil.which("powershell")) if os.name == "nt" else None
 
 
 # ---------------------------------------------------------------------------
@@ -123,10 +121,9 @@ def _powershell_literal(value: str | Path) -> str:
 
 def _run_powershell_format_command(repo: Path, command_name: str) -> subprocess.CompletedProcess:
     script = repo / ".specify" / "scripts" / "powershell" / "common.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
     return subprocess.run(
         [
-            exe,
+            PWSH,
             "-NoProfile",
             "-Command",
             '& { param($common, $commandName) . $common; Format-SpecKitCommand -CommandName $commandName -RepoRoot (Get-Location).Path } '
@@ -143,10 +140,9 @@ def _run_powershell_format_command(repo: Path, command_name: str) -> subprocess.
 def _run_powershell_json_utf8(repo: Path) -> subprocess.CompletedProcess:
     """Run setup-tasks.ps1 -Json with a process-local UTF-8 stdout encoding."""
     script = repo / ".specify" / "scripts" / "powershell" / "setup-tasks.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
     return subprocess.run(
         [
-            exe,
+            PWSH,
             "-NoProfile",
             "-Command",
             (
@@ -211,19 +207,14 @@ def tasks_repo(tmp_path: Path) -> Path:
     return repo
 
 
-@pytest.fixture(params=["pwsh", "windows-powershell"])
-def powershell_command_engine(request, monkeypatch) -> None:
-    """Exercise both supported engines rather than always preferring Core."""
-    exe = shutil.which("pwsh") if request.param == "pwsh" else _WINDOWS_POWERSHELL
-    if exe is None:
-        pytest.skip(f"{request.param} not available")
-    monkeypatch.setitem(globals(), "HAS_PWSH", False)
-    monkeypatch.setitem(globals(), "_WINDOWS_POWERSHELL", exe)
-
-
-@pytest.fixture(params=["project with spaces", "project's", "project's files"])
-def powershell_command_repo(powershell_command_engine, tasks_repo: Path, request) -> Path:
+@pytest.fixture(params=[
+    "project with spaces", "project's", "project's files",
+    "project [v2]", "project; do not split", "project's $draft [v2]",
+])
+def powershell_command_repo(tasks_repo: Path, request) -> Path:
     """Put special characters in the script path, above the installed scripts."""
+    if not HAS_PWSH:
+        pytest.skip("pwsh not available")
     return tasks_repo.rename(tasks_repo.with_name(request.param))
 
 
@@ -753,7 +744,7 @@ def test_setup_tasks_bash_errors_without_feature_context(
 # POWERSHELL TESTS
 # ===========================================================================
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_setup_tasks_ps_core_template_resolved(tasks_repo: Path) -> None:
     """
     When the core tasks-template.md is present and all prerequisites are met,
@@ -773,7 +764,7 @@ def test_setup_tasks_ps_core_template_resolved(tasks_repo: Path) -> None:
     assert tasks_tmpl.name == "tasks-template.md"
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_setup_tasks_ps_override_wins(tasks_repo: Path) -> None:
     """
     When an override exists at .specify/templates/overrides/tasks-template.md,
@@ -787,10 +778,9 @@ def test_setup_tasks_ps_override_wins(tasks_repo: Path) -> None:
     override_file.write_text("# override tasks template\n", encoding="utf-8")
 
     script = tasks_repo / ".specify" / "scripts" / "powershell" / "setup-tasks.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
 
     result = subprocess.run(
-        [exe, "-NoProfile", "-File", str(script), "-Json"],
+        [PWSH, "-NoProfile", "-File", str(script), "-Json"],
         cwd=tasks_repo,
         capture_output=True,
         text=True,
@@ -809,7 +799,7 @@ def test_setup_tasks_ps_override_wins(tasks_repo: Path) -> None:
     )
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_setup_tasks_ps_missing_template_errors(tasks_repo: Path) -> None:
     """
     When tasks-template.md is absent from all locations, setup-tasks.ps1 must
@@ -821,10 +811,9 @@ def test_setup_tasks_ps_missing_template_errors(tasks_repo: Path) -> None:
     core.unlink()
 
     script = tasks_repo / ".specify" / "scripts" / "powershell" / "setup-tasks.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
 
     result = subprocess.run(
-        [exe, "-NoProfile", "-File", str(script), "-Json"],
+        [PWSH, "-NoProfile", "-File", str(script), "-Json"],
         cwd=tasks_repo,
         capture_output=True,
         text=True,
@@ -836,7 +825,7 @@ def test_setup_tasks_ps_missing_template_errors(tasks_repo: Path) -> None:
     assert "tasks-template" in result.stderr.lower() or "tasks-template" in result.stdout.lower()
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_setup_tasks_ps_text_output_lists_available_docs(tasks_repo: Path) -> None:
     """Text mode must print a status line per document, like the bash/Python twins.
 
@@ -849,10 +838,9 @@ def test_setup_tasks_ps_text_output_lists_available_docs(tasks_repo: Path) -> No
     (feat / "research.md").write_text("# research\n", encoding="utf-8")
 
     script = tasks_repo / ".specify" / "scripts" / "powershell" / "setup-tasks.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
 
     result = subprocess.run(
-        [exe, "-NoProfile", "-File", str(script)],
+        [PWSH, "-NoProfile", "-File", str(script)],
         cwd=tasks_repo,
         capture_output=True,
         text=True,
@@ -869,7 +857,7 @@ def test_setup_tasks_ps_text_output_lists_available_docs(tasks_repo: Path) -> No
     assert "[FAIL] data-model.md" in normalized, normalized
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_setup_tasks_ps_handles_literal_bracketed_feature_directory(
     tasks_repo: Path,
 ) -> None:
@@ -886,10 +874,9 @@ def test_setup_tasks_ps_handles_literal_bracketed_feature_directory(
     _write_feature_json(tasks_repo, f"specs/{feature_name}")
 
     script = tasks_repo / ".specify" / "scripts" / "powershell" / "setup-tasks.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
     json_result = _run_powershell_json_utf8(tasks_repo)
     text_result = subprocess.run(
-        [exe, "-NoProfile", "-File", str(script)],
+        [PWSH, "-NoProfile", "-File", str(script)],
         cwd=tasks_repo,
         capture_output=True,
         text=True,
@@ -912,7 +899,7 @@ def test_setup_tasks_ps_handles_literal_bracketed_feature_directory(
         assert f"[OK] {document}" in text_result.stdout, text_result.stdout
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_setup_tasks_ps_does_not_match_wildcard_shaped_neighbor(
     tasks_repo: Path,
 ) -> None:
@@ -930,7 +917,7 @@ def test_setup_tasks_ps_does_not_match_wildcard_shaped_neighbor(
     assert "plan.md not found" in result.stderr
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_powershell_command_hint_normalizes_mixed_separators(
     tasks_repo: Path,
 ) -> None:
@@ -949,7 +936,7 @@ def test_powershell_command_hint_normalizes_mixed_separators(
     assert result.stdout.strip() == "/speckit-git-commit"
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_installed_powershell_formatter_uses_dollar_prefix(tmp_path: Path) -> None:
     from specify_cli import _install_shared_infra
 
@@ -967,7 +954,7 @@ def test_installed_powershell_formatter_uses_dollar_prefix(tmp_path: Path) -> No
     assert result.stdout.strip() == "$speckit-plan"
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_powershell_command_hint_preserves_hyphens_inside_segments(
     tasks_repo: Path,
 ) -> None:
@@ -979,7 +966,7 @@ def test_powershell_command_hint_preserves_hyphens_inside_segments(
     assert result.stdout.strip() == "/speckit.jira.sync-status"
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_setup_tasks_ps_uses_invoke_separator_in_plan_hint(tasks_repo: Path) -> None:
     _write_integration_state(tasks_repo, "claude", "-")
     feat = tasks_repo / "specs" / "001-my-feature"
@@ -988,10 +975,9 @@ def test_setup_tasks_ps_uses_invoke_separator_in_plan_hint(tasks_repo: Path) -> 
     _write_feature_json(tasks_repo)
 
     script = tasks_repo / ".specify" / "scripts" / "powershell" / "setup-tasks.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
 
     result = subprocess.run(
-        [exe, "-NoProfile", "-File", str(script), "-Json"],
+        [PWSH, "-NoProfile", "-File", str(script), "-Json"],
         cwd=tasks_repo,
         capture_output=True,
         text=True,
@@ -1005,7 +991,7 @@ def test_setup_tasks_ps_uses_invoke_separator_in_plan_hint(tasks_repo: Path) -> 
     assert "/speckit.plan" not in output
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_check_prerequisites_ps_uses_invoke_separator_in_tasks_hint(
     tasks_repo: Path,
 ) -> None:
@@ -1013,10 +999,9 @@ def test_check_prerequisites_ps_uses_invoke_separator_in_tasks_hint(
     _minimal_feature(tasks_repo)
 
     script = tasks_repo / ".specify" / "scripts" / "powershell" / "check-prerequisites.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
 
     result = subprocess.run(
-        [exe, "-NoProfile", "-File", str(script), "-RequireTasks"],
+        [PWSH, "-NoProfile", "-File", str(script), "-RequireTasks"],
         cwd=tasks_repo,
         capture_output=True,
         text=True,
@@ -1030,7 +1015,7 @@ def test_check_prerequisites_ps_uses_invoke_separator_in_tasks_hint(
     assert "/speckit.tasks" not in output
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_setup_tasks_ps_passes_custom_branch_when_feature_json_valid(
     tasks_repo: Path,
 ) -> None:
@@ -1055,7 +1040,7 @@ def test_setup_tasks_ps_passes_custom_branch_when_feature_json_valid(
     assert result.returncode == 0, result.stderr + result.stdout
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_setup_tasks_ps_errors_without_feature_context(
     tasks_repo: Path,
 ) -> None:
@@ -1066,10 +1051,9 @@ def test_setup_tasks_ps_errors_without_feature_context(
     (main_feat / "plan.md").write_text("# plan\n", encoding="utf-8")
 
     script = tasks_repo / ".specify" / "scripts" / "powershell" / "setup-tasks.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
 
     result = subprocess.run(
-        [exe, "-NoProfile", "-File", str(script), "-Json"],
+        [PWSH, "-NoProfile", "-File", str(script), "-Json"],
         cwd=tasks_repo,
         capture_output=True,
         text=True,
@@ -1099,9 +1083,8 @@ def _run_bash_check_dir(repo: Path, target: Path) -> subprocess.CompletedProcess
 
 def _run_powershell_test_dir(repo: Path, target: Path) -> subprocess.CompletedProcess:
     script = repo / ".specify" / "scripts" / "powershell" / "common.ps1"
-    exe = "pwsh" if HAS_PWSH else _WINDOWS_POWERSHELL
     return subprocess.run(
-        [exe, "-NoProfile", "-Command",
+        [PWSH, "-NoProfile", "-Command",
          '& { param($common, $dir) . $common; Test-DirHasFiles -Path $dir -Description "contracts/" } '
          f"{_powershell_literal(script)} {_powershell_literal(target)}"],
         cwd=repo, capture_output=True, text=True, encoding="utf-8", check=False, env=_clean_env(),
@@ -1120,7 +1103,7 @@ def test_check_dir_bash_counts_subdir_only_contracts(tasks_repo: Path) -> None:
     assert "✓" in result.stdout and "✗" not in result.stdout, result.stderr + result.stdout
 
 
-@pytest.mark.skipif(not (HAS_PWSH or _WINDOWS_POWERSHELL), reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_dir_has_files_ps_counts_subdir_only_contracts(tasks_repo: Path) -> None:
     """Test-DirHasFiles must match bash: a subdir-only dir counts as non-empty."""
     contracts = tasks_repo / "contracts" / "v1"
@@ -1182,13 +1165,12 @@ def test_powershell_json_utf8_preserves_status(
     powershell_command_repo: Path, script_end: str, exit_code: int
 ) -> None:
     script = powershell_command_repo / ".specify" / "scripts" / "powershell" / "setup-tasks.ps1"
-    # Windows PowerShell 5.1 requires a BOM to decode non-ASCII script source.
     script.write_text(
         "param([switch]$Json)\n"
         "if (-not $Json) { throw 'missing -Json' }\n"
         "Write-Output 'héllo ⚠️'\n"
         f"{script_end}\n",
-        encoding="utf-8-sig",
+        encoding="utf-8",
     )
 
     result = _run_powershell_json_utf8(powershell_command_repo)

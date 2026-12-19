@@ -3,7 +3,7 @@
 If you want to try Spec Kit without installing it permanently, use `uvx` to run it in an isolated environment. uv caches this disposable environment for reuse; it does not install a persistent `specify` command on your PATH.
 
 > [!NOTE]
-> The commands below require **[uv](https://docs.astral.sh/uv/)**. If you see `command not found: uvx`, [install uv first](uv.md).
+> All commands below require **[uv](https://docs.astral.sh/uv/)**. The GitHub examples additionally require **[Git](https://git-scm.com/downloads)** on `PATH`. If you see `command not found: uvx`, [install uv first](uv.md).
 
 ## Run Specify CLI
 
@@ -20,6 +20,12 @@ uvx --from git+https://github.com/github/spec-kit.git specify init . --integrati
 
 # Or use the --here flag
 uvx --from git+https://github.com/github/spec-kit.git specify init --here --integration copilot
+```
+
+To run from PyPI without Git, use:
+
+```bash
+uvx --from specify-cli specify init <PROJECT_NAME>
 ```
 
 ## When to use persistent installation instead
