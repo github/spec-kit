@@ -615,6 +615,58 @@ class TestResolvePythonInterpreter:
         )
         assert IntegrationBase.resolve_python_interpreter() == "python3"
 
+    def test_windows_skips_current_directory_python(self, tmp_path, monkeypatch):
+        # Copilot review 12 on #5714 (comment 4867859556): on Windows
+        # shutil.which also searches the current directory, so a
+        # repository-local python.exe would be handed to the run probe and
+        # executed during install/refresh. A match sitting in the working
+        # directory must be skipped before the probe runs, and the
+        # resolver must fall through to the running interpreter.
+        monkeypatch.setattr("specify_cli.integrations.base.sys.platform", "win32")
+        monkeypatch.setattr(
+            "specify_cli.integrations.base.shutil.which",
+            lambda name: str(tmp_path / f"{name}.exe")
+            if name in ("python3", "python")
+            else None,
+        )
+        monkeypatch.chdir(tmp_path)
+        probed = []
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: probed.append(path) or True),
+        )
+        monkeypatch.setattr(
+            "specify_cli.integrations.base.sys.executable",
+            "C:\\Python\\python.exe",
+        )
+        assert (
+            IntegrationBase.resolve_python_interpreter()
+            == "C:\\Python\\python.exe"
+        )
+        assert probed == []
+
+    def test_windows_probes_python_outside_current_directory(
+        self, tmp_path, monkeypatch
+    ):
+        # Positive control for the guard above: a match outside the
+        # working directory is still probed and returned as before.
+        monkeypatch.setattr("specify_cli.integrations.base.sys.platform", "win32")
+        outside = str(tmp_path.parent / "python311" / "python.exe")
+        monkeypatch.setattr(
+            "specify_cli.integrations.base.shutil.which",
+            lambda name: outside if name == "python3" else None,
+        )
+        monkeypatch.chdir(tmp_path)
+        probed = []
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: probed.append(path) or True),
+        )
+        assert IntegrationBase.resolve_python_interpreter() == "python3"
+        assert probed == [outside]
+
 
 class TestProcessTemplatePyScriptType:
     CONTENT = (
