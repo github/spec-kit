@@ -423,17 +423,22 @@ descriptor-relative or change their documented concurrency limitations.
   leaf after the walk still gets the times, so a caller that holds a verified
   descriptor uses the module-level `futime(fd, ns=...)` instead, which sets
   them through the descriptor (POSIX only; it raises `ENOTSUP` on Windows).
+  The root itself is also accepted, under the same rules as `chmod` below.
 - `chmod(path, mode)` sets an existing entry's permission bits the same way.
-  Where no no-follow `fchmodat` exists (Linux), the leaf is checked with a
-  no-follow stat relative to the anchored parent and a link is refused; a link
-  swapped in between that check and the change is followed. Windows sets the
+  Where no no-follow `fchmodat` exists (Linux), the leaf is opened `O_PATH`
+  without following a link, relative to the anchored parent, and changed
+  through that descriptor's `/proc/self/fd` entry. A link found there is
+  refused, and one swapped in later is not followed. This needs no access to
+  the file itself; without `O_PATH` or `/proc` the call fails with `ENOTSUP`
+  instead of using the name. Windows sets the
   read-only attribute by path after pinning the parent hierarchy, without
   following a leaf reparse point on Python 3.13 and later. Both methods also
-  accept the root itself; outside Windows, `chmod` changes the root through the
-  search-only (or `O_PATH`) descriptor pinned at construction, so like native
-  `chmod` it needs no read or search access to the root. It acts only while the
-  root's path still names that directory, so a root renamed and replaced since
-  construction is refused.
+  accept the root itself, and act only while the root's path still names the
+  directory the helper was built on, so a root renamed and replaced since
+  construction is refused. Outside Windows they change the root through the
+  search-only (or `O_PATH`) descriptor pinned at construction, so like the
+  native calls they need no read or search access to the root. Windows changes
+  it by path while a verified handle keeps it from being renamed or replaced.
   Callers that hold a descriptor should prefer `os.fchmod`.
 - `rewrite_descriptor(fd, content)` (static) replaces the whole content of an
   open descriptor. It is intended only for descriptors returned by

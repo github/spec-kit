@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from copy import copy
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import TypeVar
 from weakref import finalize
@@ -139,6 +140,26 @@ def _write_all(fd: int, content: bytes) -> None:
         if count == 0:
             raise OSError(errno.EIO, "Write made no progress")
         view = view[count:]
+
+
+def _change_descriptor(fd: int, change: Callable[[int | str], None]) -> None:
+    """Apply ``change`` (a bound ``os.chmod`` or ``os.utime``) to the open file ``fd``.
+
+    Linux refuses both on an ``O_PATH`` descriptor; its ``/proc`` entry names the
+    same file, as glibc's own ``fchmodat`` fallback uses. Without ``/proc`` this
+    raises ``ENOTSUP``.
+    """
+    try:
+        change(fd)
+    except OSError as exc:
+        if exc.errno != errno.EBADF or not sys.platform.startswith("linux"):
+            raise
+        try:
+            change(f"/proc/self/fd/{fd}")
+        except FileNotFoundError:
+            raise OSError(
+                errno.ENOTSUP, "Changing metadata through a path-only descriptor needs /proc"
+            ) from exc
 
 
 def _strip_extended_length_prefix(path: _PathType) -> _PathType:
@@ -1116,11 +1137,19 @@ class FileHelper:
         anchored parent). Windows pins the parent hierarchy and sets the times by
         path, without following a leaf reparse point where Python supports that.
         A regular file renamed over the leaf after the walk still gets the times;
-        callers holding a verified descriptor should use ``futime``.
+        callers holding a verified descriptor should use ``futime``. The root
+        itself is changed only while its path still names the root the helper was
+        built on, and on POSIX through the descriptor pinned at construction.
         """
         destination = self._path(path)
         if destination == self._canonical_root:
-            os.utime(destination, ns=ns, **_NO_FOLLOW_UTIME)
+            with self._pinned_root() as root:
+                if isinstance(root, Path):
+                    os.utime(root, ns=ns, **_NO_FOLLOW_UTIME)
+                    return
+                if os.utime not in os.supports_fd:
+                    raise OSError(errno.ENOTSUP, "Descriptor-based utime is unsupported on this platform")
+                _change_descriptor(root, partial(os.utime, ns=ns))
             return
         if os.name == "nt":
             with self._windows_parents(destination):
@@ -1136,64 +1165,83 @@ class FileHelper:
         """Set an existing entry's permission bits, without following a leaf link.
 
         Where the platform has no no-follow ``fchmodat`` (Linux), the leaf is
-        checked with a no-follow stat relative to the anchored parent first and a
-        link is refused; a link swapped in between that check and the change is
-        followed. The root itself is changed through the descriptor pinned at
-        construction, without read access, and only while its path still names
-        the root the helper was built on. Windows pins the
-        parent hierarchy and sets the mode by path,
+        opened ``O_PATH`` without following a link, checked, and changed through
+        that descriptor, so a link swapped in at any point is refused or ignored,
+        never followed. Without ``O_PATH`` or ``/proc`` the call fails with
+        ``ENOTSUP`` rather than use the name. The root itself is changed through
+        the descriptor pinned at construction, without read access, and only
+        while its path still names the root the helper was built on. Windows pins
+        the parent hierarchy (or the root) and sets the mode by path,
         which only toggles the read-only attribute, without following a leaf
         reparse point where Python supports that (3.13 and later). Prefer
         ``os.fchmod`` on an open descriptor where it exists.
         """
         destination = self._path(path)
         if destination == self._canonical_root:
-            if os.name == "nt":
-                os.chmod(destination, mode, **_NO_FOLLOW_CHMOD)
-                return
-            self._chmod_root(mode)
+            with self._pinned_root() as root:
+                if isinstance(root, Path):
+                    os.chmod(root, mode, **_NO_FOLLOW_CHMOD)
+                else:
+                    _change_descriptor(root, partial(os.chmod, mode=mode))
             return
         if os.name == "nt":
             with self._windows_parents(destination):
                 os.chmod(destination, mode, **_NO_FOLLOW_CHMOD)
             return
         unsupported = "Anchored chmod is unsupported on this platform"
-        if os.chmod not in os.supports_dir_fd:
+        no_follow = os.chmod in os.supports_dir_fd and os.chmod in os.supports_follow_symlinks
+        path_only = getattr(os, "O_PATH", 0)
+        if not no_follow and not path_only:
             raise OSError(errno.ENOTSUP, unsupported)
         with self._posix_directory(destination.parent, unsupported_message=unsupported) as directory:
-            if os.chmod in os.supports_follow_symlinks:
+            if no_follow:
                 os.chmod(destination.name, mode, dir_fd=directory, follow_symlinks=False)
                 return
-            if stat.S_ISLNK(os.stat(destination.name, dir_fd=directory, follow_symlinks=False).st_mode):
-                raise SymlinkDeniedError(f"Refusing to change the mode of a link: {destination}")
-            os.chmod(destination.name, mode, dir_fd=directory)
+            # O_PATH needs no permission on the file itself, like native chmod.
+            leaf = os.open(
+                destination.name, path_only | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), dir_fd=directory,
+            )
+            try:
+                kind = os.fstat(leaf).st_mode
+                if stat.S_ISLNK(kind):
+                    raise SymlinkDeniedError(f"Refusing to change the mode of a link: {destination}")
+                if not (stat.S_ISREG(kind) or stat.S_ISDIR(kind)):
+                    raise UnsupportedPathError(f"Unsupported filesystem object: {destination}")
+                _change_descriptor(leaf, partial(os.chmod, mode=mode))
+            finally:
+                os.close(leaf)
 
-    def _chmod_root(self, mode: int) -> None:
-        """Change the established root's mode without needing to read it.
+    @contextmanager
+    def _pinned_root(self) -> Iterator[int | Path]:
+        """Yield the established root to change its own metadata through.
 
         A root renamed and replaced by a link or another directory since the
-        helper was built is refused, never changed. The change goes through the
-        root descriptor pinned at construction (search-only or ``O_PATH``), so
-        like native ``chmod`` it needs no read or search access to the root.
+        helper was built is refused, never changed. POSIX yields the root
+        descriptor pinned at construction (search-only or ``O_PATH``), so like
+        the native calls a change needs no read or search access to the root.
+        Windows yields the path, while a handle verified to be the established
+        root keeps it from being renamed or replaced.
         """
         self._require_open()
-        if not os.path.samestat(self._root_stat, os.lstat(self._canonical_root)):
-            raise FileHelperError(f"Established root changed: {self.root}")
+        changed = f"Established root changed: {self.root}"
         with ExitStack() as resources:
+            if os.name == "nt":
+                handle = resources.enter_context(
+                    _windows_handle(self._canonical_root, directory=True, traverse=True)
+                )
+                if not os.path.samestat(self._root_stat, _windows_stat(handle)):
+                    raise FileHelperError(changed)
+                yield self._canonical_root
+                return
+            if not os.path.samestat(self._root_stat, os.lstat(self._canonical_root)):
+                raise FileHelperError(changed)
             descriptor = self._root_anchor
             if not isinstance(descriptor, int):
                 descriptor = os.open(self._canonical_root, self._directory_flags())
                 resources.callback(os.close, descriptor)
                 if not os.path.samestat(self._root_stat, os.fstat(descriptor)):
-                    raise FileHelperError(f"Established root changed: {self.root}")
-            try:
-                os.fchmod(descriptor, mode)
-            except OSError as exc:
-                # Linux refuses fchmod on an O_PATH descriptor; its /proc entry
-                # names the same directory, as glibc's own fchmodat fallback uses.
-                if exc.errno != errno.EBADF or not sys.platform.startswith("linux"):
-                    raise
-                os.chmod(f"/proc/self/fd/{descriptor}", mode)
+                    raise FileHelperError(changed)
+            yield descriptor
 
     @contextmanager
     def _windows_parents(self, destination: Path) -> Iterator[None]:
