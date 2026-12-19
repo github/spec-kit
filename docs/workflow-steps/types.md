@@ -623,6 +623,11 @@ with independent item contexts and ordered results:
     command: speckit.implement
 ```
 
+The engine saves `items` as JSON before starting the first item. Use string
+keys in mappings and quote dates in YAML, for example
+`items: ["2026-01-01", "2026-01-02"]`. Validation checks literal lists.
+For an expression, the step checks the resolved list before dispatch.
+
 ## Fan-In Steps
 
 Aggregate results from fan-out steps:
