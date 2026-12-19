@@ -387,6 +387,28 @@ class TestExpressions:
         ctx = StepContext(inputs={"a": False, "b": True})
         assert evaluate_expression("{{ inputs.a or inputs.b }}", ctx) is True
 
+    def test_boolean_operators_keep_returning_booleans(self):
+        """`and`/`or` return `true`/`false`, not an operand's value.
+
+        The default-value idiom is the `default` filter, so a falsy operand
+        must not leak through as itself: `{{ inputs.retries or 3 }}` is
+        `true`, and a deciding `'false'` string still reads true.
+        """
+        from specify_cli.workflows.expressions import evaluate_expression, evaluate_condition
+        from specify_cli.workflows.base import StepContext
+
+        ctx = StepContext(inputs={"retries": 0, "name": ""})
+        assert evaluate_expression("{{ 0 or 3 }}", ctx) is True
+        assert evaluate_expression("{{ '' or 'd' }}", ctx) is True
+        assert evaluate_expression("{{ '' and 'x' }}", ctx) is False
+        assert evaluate_expression("{{ 0 and 'x' }}", ctx) is False
+        assert evaluate_expression("{{ 'a' and 'b' }}", ctx) is True
+        assert evaluate_expression("{{ inputs.retries or 3 }}", ctx) is True
+        assert evaluate_expression("{{ inputs.name or 'unnamed' }}", ctx) is True
+        # A deciding 'false' string keeps the historical boolean result.
+        assert evaluate_expression("{{ 'false' or 'fallback' }}", ctx) is True
+        assert evaluate_condition("{{ 'false' or 'fallback' }}", ctx) is True
+
     @pytest.mark.parametrize(("expression", "expected"), [
         ("inputs.payload != '' and (inputs.payload | from_json | length)", False),
         ("inputs.payload == '' or (inputs.payload | from_json | length)", True),
@@ -506,6 +528,34 @@ class TestExpressions:
         assert evaluate_expression("{{ [[1, 2], 3] }}", ctx) == [[1, 2], 3]
         assert evaluate_expression("{{ ['a]', 'b'] }}", ctx) == ["a]", "b"]
 
+    def test_exponent_literals_and_chained_list_indexes(self):
+        from specify_cli.workflows.base import StepContext
+        from specify_cli.workflows.expressions import evaluate_expression
+
+        context = StepContext(inputs={"matrix": [[10, 20], [30, 40]], "label": "1e3"})
+        assert evaluate_expression("{{ -2E+3 }}", context) == -2000.0
+        assert evaluate_expression("{{ inputs.matrix[-1][0] }}", context) == 30
+        assert evaluate_expression("{{ inputs.matrix[-1][1] < 1e2 }}", context) is True
+        assert evaluate_expression("{{ inputs.label == 1e3 }}", context) is False
+        assert evaluate_expression("{{ inputs.matrix[9] }}", context) is None
+
+    @pytest.mark.parametrize(
+        ("expression", "error"),
+        [
+            ("{{ inputs.matrix[0][5] }}", IndexError),
+            ("{{ inputs.scalar[0][1] }}", TypeError),
+            ("{{ inputs .matrix }}", ValueError),
+            ("{{ inputs. matrix }}", ValueError),
+        ],
+    )
+    def test_invalid_index_chains_and_path_syntax_raise(self, expression, error):
+        from specify_cli.workflows.base import StepContext
+        from specify_cli.workflows.expressions import evaluate_expression
+
+        context = StepContext(inputs={"matrix": [[10]], "scalar": "text"})
+        with pytest.raises(error):
+            evaluate_expression(expression, context)
+
     def test_operator_splitting_is_quote_aware(self):
         from specify_cli.workflows.expressions import (
             evaluate_condition,
@@ -597,6 +647,33 @@ class TestExpressions:
 
         ctx = StepContext()
         assert evaluate_expression("{{ inputs.missing | default('fallback') }}", ctx) == "fallback"
+
+    def test_filter_default_is_the_fallback_idiom(self):
+        """`default` supplies a fallback without changing `and`/`or`.
+
+        It replaces only `None` and the empty string, so a zero retry count
+        still renders `0`, and the fallback keeps its own type.
+        """
+        from specify_cli.workflows.expressions import evaluate_expression
+        from specify_cli.workflows.base import StepContext
+
+        ctx = StepContext(inputs={"retries": 0, "name": ""})
+        assert evaluate_expression("{{ inputs.missing | default(3) }}", ctx) == 3
+        assert evaluate_expression("{{ inputs.retries | default(3) }}", ctx) == 0
+        assert evaluate_expression("{{ inputs.name | default('unnamed') }}", ctx) == "unnamed"
+        assert evaluate_expression("{{ 'x' | default(3) }}", ctx) == "x"
+        assert evaluate_expression("{{ inputs.missing | default(false) }}", ctx) is False
+        assert evaluate_expression(
+            "{{ inputs.missing | default([1, 2]) }}", ctx
+        ) == [1, 2]
+        assert evaluate_expression(
+            "retry --attempts {{ inputs.missing | default(3) }}", ctx
+        ) == "retry --attempts 3"
+        # `default` takes at most one argument, like the other filters.
+        with pytest.raises(ValueError, match="unsupported form"):
+            evaluate_expression("{{ inputs.missing | default() }}", ctx)
+        with pytest.raises(ValueError, match="unsupported form"):
+            evaluate_expression("{{ inputs.missing | default(1, 2) }}", ctx)
 
     def test_filter_join(self):
         from specify_cli.workflows.expressions import evaluate_expression
@@ -1762,51 +1839,103 @@ class TestExpressions:
         # Explicit grouping overrides the default and flips the result.
         assert evaluate_expression("{{ (inputs.a or inputs.b) and inputs.c }}", ctx) is False
 
-    def test_comparisons_share_one_level_and_group_left_to_right(self):
-        """No comparison operator has priority over another.
+    def test_comparisons_chain_like_python(self):
+        """Comparisons share one level and chain as in Python and Jinja2 (#5071).
 
-        The former engine's operator scan order made ``==``/``!=`` bind looser
-        than ``<``/``>``/``in`` and grouped repeated comparisons from the right.
-        The grammar puts every comparison on one level, left-associative, so
-        ``a == b > 0`` is ``(a == b) > 0``. Each case is checked against its
-        explicit grouping and against the other grouping, which gives a
-        different result, so the assertion fails if the precedence moves.
+        ``a OP b OP c`` means ``a OP b and b OP c`` with the shared operand
+        evaluated once -- not ``(a OP b) OP c``. The former left-to-right
+        grouping compared a boolean with the next operand, so the range check
+        ``0 <= inputs.n <= 10`` answered True for ``n = 50`` and an
+        ``if``/``while`` step silently took the wrong branch. Every case is
+        asserted against Python's own result for the same expression.
         """
         from specify_cli.workflows.expressions import evaluate_expression
         from specify_cli.workflows.base import StepContext
 
         ctx = StepContext(
-            inputs={"enabled": True, "count": 5, "mode": "x", "tags": ["x"]}
+            inputs={"n": 50, "m": 5, "enabled": True, "count": 5,
+                    "mode": "x", "tags": ["x"]}
         )
-        cases = [
-            ("inputs.enabled == inputs.count > 0",
-             "(inputs.enabled == inputs.count) > 0",
-             "inputs.enabled == (inputs.count > 0)"),
-            ("true == inputs.mode in inputs.tags",
-             "(true == inputs.mode) in inputs.tags",
-             "true == (inputs.mode in inputs.tags)"),
-            ("inputs.enabled != inputs.count >= 10",
-             "(inputs.enabled != inputs.count) >= 10",
-             "inputs.enabled != (inputs.count >= 10)"),
-            ("1 < 2 < 3", "(1 < 2) < 3", "1 < (2 < 3)"),
-            ("3 > 2 > 1", "(3 > 2) > 1", "3 > (2 > 1)"),
+        chained = [
+            # The #5071 repro: out of range must be False.
+            ("0 <= inputs.n <= 10", 0 <= 50 <= 10),
+            ("0 <= inputs.m <= 10", 0 <= 5 <= 10),
+            ("1 < 2 < 3", 1 < 2 < 3),
+            ("3 > 2 > 1", 3 > 2 > 1),
+            ("1 < 2 > 1", 1 < 2 > 1),
+            ("'a' < 'b' < 'c'", "a" < "b" < "c"),
+            ("inputs.count == 5 == 5", 5 == 5 == 5),
+            # Mixed operators chain pairwise instead of comparing a boolean.
+            ("inputs.enabled == inputs.count > 0", True == 5 > 0),
+            ("inputs.enabled != inputs.count >= 10", True != 5 >= 10),
+            ("true == inputs.mode in inputs.tags", True == "x" in ["x"]),
+            # Four operands, three pairs.
+            ("1 <= 1 == 1 != 2", 1 <= 1 == 1 != 2),
         ]
-        for plain, left, right in cases:
-            result = evaluate_expression("{{ " + plain + " }}", ctx)
-            assert result == evaluate_expression("{{ " + left + " }}", ctx), plain
-            assert result != evaluate_expression("{{ " + right + " }}", ctx), plain
+        for expr, want in chained:
+            assert evaluate_expression("{{ " + expr + " }}", ctx) is want, expr
+        # A chain is its explicit and-form.
+        assert evaluate_expression(
+            "{{ 0 <= inputs.n <= 10 }}", ctx
+        ) == evaluate_expression("{{ 0 <= inputs.n and inputs.n <= 10 }}", ctx)
+        # Explicit parentheses end a chain, exactly as in Python: the grouped
+        # boolean is the operand of the next comparison.
+        assert evaluate_expression(
+            "{{ (0 <= inputs.n) <= 10 }}", ctx
+        ) is ((0 <= 50) <= 10)
+        assert evaluate_expression("{{ 1 < (2 < 3) }}", ctx) is (1 < (2 < 3))
         # Comparisons still bind tighter than not/and/or.
         assert evaluate_expression("{{ not inputs.count > 9 }}", ctx) is True
         assert evaluate_expression(
             "{{ inputs.count > 9 or inputs.mode == 'x' }}", ctx
         ) is True
 
-    def test_number_literal_forms(self):
-        """Every number form the former engine read through ``int()``/``float()``.
+    def test_chained_comparison_short_circuits_like_and(self):
+        """A failing pair stops the chain before later operands run (#5071).
 
-        A ``.`` makes a float (exponents need one too, as before); a sign and
-        digit-group underscores are allowed.
+        Mirrors the ``and`` guard: a later operand is evaluated only when
+        every pair before it held, so a chain can guard a filter that would
+        fail on an empty or invalid value. When the operand is reached, its
+        errors still fail the run.
         """
+        from specify_cli.workflows.expressions import evaluate_expression
+        from specify_cli.workflows.base import StepContext
+
+        ctx = StepContext(inputs={"payload": "not json", "n": 0})
+        # 5 <= 0 fails first, so the raising filter operand is never reached.
+        assert evaluate_expression(
+            "{{ 5 <= inputs.n <= (inputs.payload | from_json | length) }}", ctx
+        ) is False
+        # A reached operand still raises.
+        with pytest.raises(ValueError, match="from_json"):
+            evaluate_expression(
+                "{{ 0 <= inputs.n <= (inputs.payload | from_json | length) }}",
+                ctx,
+            )
+
+    def test_chained_comparison_evaluates_the_shared_operand_once(self, monkeypatch):
+        """``a <= b <= c`` resolves ``b`` once, as Python does (#5071).
+
+        The explicit and-form resolves it twice; the chain must not.
+        """
+        import specify_cli.workflows.expressions.engine as engine_mod
+        from specify_cli.workflows.expressions import evaluate_expression
+        from specify_cli.workflows.base import StepContext
+
+        calls: list[str] = []
+        real = engine_mod._resolve_dot_path
+
+        def counting(namespace_, path):
+            calls.append(path)
+            return real(namespace_, path)
+
+        monkeypatch.setattr(engine_mod, "_resolve_dot_path", counting)
+        ctx = StepContext(inputs={"m": 5})
+        assert evaluate_expression("{{ 0 <= inputs.m <= 10 }}", ctx) is True
+        assert calls.count("inputs.m") == 1
+
+    def test_number_literal_forms(self):
+        """A point or exponent makes a float; signs and digit separators are allowed."""
         from specify_cli.workflows.expressions import evaluate_expression
         from specify_cli.workflows.base import StepContext
 
@@ -1822,13 +1951,12 @@ class TestExpressions:
         assert evaluate_expression("{{ [.5, +1] }}", ctx) == [0.5, 1]
 
     def test_malformed_number_literals_are_refused(self):
-        """Forms ``int()``/``float()`` refuse (or, for ``1e3``, the former engine
-        never read as a number) do not lex as one either."""
+        """Malformed numeric literals fail parsing instead of returning data."""
         import pytest
         from specify_cli.workflows.expressions import evaluate_expression
         from specify_cli.workflows.base import StepContext
 
-        for text in ("1__0", "1_", "1e3", "5..", "."):
+        for text in ("1__0", "1_", "1e+", "5..", "."):
             with pytest.raises(ValueError, match="invalid expression"):
                 evaluate_expression("{{ " + text + " }}", StepContext(inputs={}))
 
@@ -7019,6 +7147,115 @@ steps:
 class TestWorkflowEngine:
     """Test WorkflowEngine execution."""
 
+    @pytest.mark.parametrize("run_id", [None, "invalid-start"])
+    @pytest.mark.parametrize(
+        ("input_definition", "provided", "error"),
+        [
+            ({"type": "string", "required": True}, {}, "Required input"),
+            ({"type": "number"}, {"value": "invalid"}, "expected a number"),
+            ({"type": "string", "enum": ["yes"]}, {"value": "no"}, "not in allowed"),
+            ({"type": "number"}, {"value": True}, "expected a number"),
+            ({"type": "string"}, {"value": 5}, "expected a string"),
+            ({"type": "number", "default": True}, {}, "expected a number"),
+            ({"type": "string", "default": 5}, {}, "expected a string"),
+            ({"type": "string", "default": "no", "enum": ["yes"]}, {}, "not in allowed"),
+        ],
+        ids=["missing", "numeric", "enum", "bool-number", "typed", "number-default",
+             "string-default", "enum-default"],
+    )
+    def test_invalid_startup_inputs_create_no_artifacts(
+        self, project_dir, monkeypatch, run_id, input_definition, provided, error
+    ):
+        from copy import deepcopy
+
+        from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
+
+        monkeypatch.delenv("SPECKIT_WORKFLOW_RUN_ID", raising=False)
+        definition = WorkflowDefinition({
+            "workflow": {"id": "invalid-start", "name": "Invalid start", "version": "1.0.0"},
+            "inputs": {"value": input_definition},
+            "steps": [{"id": "unexpected", "type": "shell", "run": "echo ran > unexpected.txt"}],
+        })
+        original_data = deepcopy(definition.data)
+        original_inputs = deepcopy(provided)
+        started = []
+        engine = WorkflowEngine(project_dir)
+        engine.on_step_start = lambda *args: started.append(args)
+
+        with pytest.raises(ValueError, match=error):
+            engine.execute(definition, provided, run_id=run_id)
+
+        assert started == []
+        assert not (project_dir / "unexpected.txt").exists()
+        assert definition.data == original_data
+        assert provided == original_inputs
+        assert not (project_dir / ".specify" / "workflows" / "runs").exists()
+
+    @pytest.mark.parametrize("env_id", [None, "   ", "  trimmed-id  "])
+    def test_startup_run_id_environment_selection(self, project_dir, monkeypatch, env_id):
+        from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
+
+        if env_id is None:
+            monkeypatch.delenv("SPECKIT_WORKFLOW_RUN_ID", raising=False)
+        else:
+            monkeypatch.setenv("SPECKIT_WORKFLOW_RUN_ID", env_id)
+        definition = WorkflowDefinition({"workflow": {"id": "identity"}, "steps": []})
+
+        state = WorkflowEngine(project_dir).execute(definition)
+
+        if env_id and env_id.strip():
+            assert state.run_id == "trimmed-id"
+        else:
+            assert len(state.run_id) == 8
+            assert all(char in "0123456789abcdef" for char in state.run_id)
+        assert state.definition_path.is_file()
+
+    def test_startup_preserves_coercion_defaults_and_caller_mappings(self, project_dir):
+        from copy import deepcopy
+
+        from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
+
+        number = 1792234567890123456
+        definition = WorkflowDefinition({
+            "workflow": {"id": "defaults"},
+            "inputs": {
+                "value": {"type": "number", "enum": [number], "default": str(number)},
+                "enabled": {"type": "boolean", "default": "true"},
+                "scope": {"type": "string", "enum": ["full"], "default": "full"},
+            },
+            "steps": [],
+        })
+        provided = {"value": str(number)}
+        original_data = deepcopy(definition.data)
+        original_inputs = provided.copy()
+
+        state = WorkflowEngine(project_dir).execute(definition)
+        assert state.inputs == {"value": number, "enabled": True, "scope": "full"}
+        state = WorkflowEngine(project_dir).execute(definition, provided)
+
+        assert state.inputs == {"value": number, "enabled": True, "scope": "full"}
+        assert isinstance(state.inputs["value"], int)
+        assert definition.data == original_data
+        assert provided == original_inputs
+
+    @pytest.mark.parametrize("run_id", ["", "../unsafe"])
+    def test_startup_run_id_validation_precedes_input_resolution(
+        self, project_dir, monkeypatch, run_id
+    ):
+        from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
+
+        monkeypatch.setenv("SPECKIT_WORKFLOW_RUN_ID", "valid-env-id")
+        definition = WorkflowDefinition({
+            "workflow": {"id": "identity"},
+            "inputs": {"value": {"type": "string", "required": True}},
+            "steps": [],
+        })
+
+        with pytest.raises(ValueError, match="[Rr]un.*ID|run_id"):
+            WorkflowEngine(project_dir).execute(definition, run_id=run_id)
+
+        assert not (project_dir / ".specify" / "workflows" / "runs").exists()
+
     @pytest.mark.parametrize(
         ("field", "value"),
         [
@@ -7186,6 +7423,48 @@ steps:
 
         assert state.status == RunStatus.COMPLETED
         assert "workflow-output" in state.step_results["echo"]["output"]["stdout"]
+
+    _DEFAULT_RETRIES_WORKFLOW = """
+schema_version: "1.0"
+workflow:
+  id: "default-filter"
+  name: "Default Filter"
+  version: "1.0.0"
+inputs:
+  retries:
+    type: number
+steps:
+  - id: retry
+    type: shell
+    run: "echo --attempts {{ inputs.retries | default(3) }}"
+"""
+
+    def test_default_filter_renders_workflow_fallback_in_shell_command(self, project_dir):
+        """The rendered command carries the fallback, not `True` or an empty word.
+
+        `and`/`or` return booleans, so the default-value idiom is the
+        `default` filter: with `retries` omitted, the command is
+        `--attempts 3` rather than `--attempts True` or `--attempts`.
+        """
+        from specify_cli.workflows.engine import WorkflowEngine, WorkflowDefinition
+        from specify_cli.workflows.base import RunStatus
+
+        definition = WorkflowDefinition.from_string(self._DEFAULT_RETRIES_WORKFLOW)
+        state = WorkflowEngine(project_dir).execute(definition)
+
+        assert state.status == RunStatus.COMPLETED
+        assert state.step_results["retry"]["output"]["stdout"].strip() == "--attempts 3"
+
+    def test_default_filter_keeps_an_explicit_zero_retries(self, project_dir):
+        """An explicit `0` is a value, not a missing one: the command says `0`."""
+        from specify_cli.workflows.engine import WorkflowEngine, WorkflowDefinition
+        from specify_cli.workflows.base import RunStatus
+
+        definition = WorkflowDefinition.from_string(self._DEFAULT_RETRIES_WORKFLOW)
+        state = WorkflowEngine(project_dir).execute(definition, {"retries": 0})
+
+        assert state.status == RunStatus.COMPLETED
+        assert state.step_results["retry"]["output"]["stdout"].strip() == "--attempts 0"
 
     def test_execute_with_if_then(self, project_dir):
         from specify_cli.workflows.engine import WorkflowEngine, WorkflowDefinition

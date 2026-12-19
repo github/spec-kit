@@ -6,6 +6,12 @@
           "*.md",
           "toc.yml",
           "community/*.md",
+          "community/presets/*.md",
+          "community/extensions/*.md",
+          "community/integrations/*.md",
+          "community/bundles/*.md",
+          "community/workflows/*.md",
+          "community/workflow-steps/*.md",
           "bundles/*.md",
           "extensions/*.md",
           "guides/*.md",
@@ -33,7 +39,8 @@
     "resource": [
       {
         "files": [
-          "images/**"
+          "images/**",
+          "assets/**"
         ]
       },
       {

@@ -104,6 +104,11 @@ def preset_catalog_add(
             )
             raise typer.Exit(1)
 
+    # Preserve exact-entry no-ops and conflicts for legacy blank names.
+    if not name.strip():
+        console.print("[red]Error:[/red] Catalog name must not be blank.")
+        raise typer.Exit(1)
+
     catalogs.append(entry)
 
     config["catalogs"] = catalogs
