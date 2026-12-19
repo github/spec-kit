@@ -1096,6 +1096,91 @@ _MDC_ROOT_KEY_CASES = [
         "---\nalwaysApply: true\n---\n",
         id="mapping-value",
     ),
+    pytest.param(
+        "---\ndescription: \"\\U99999999\"\nalwaysApply: false\n---\n\nUser notes\n",
+        "---\ndescription: \"\\U99999999\"\nalwaysApply: true\n---\n",
+        id="invalid-yaml-unicode-escape",
+    ),
+    pytest.param(
+        "---\nalwaysApply: !!str # tag\n  | # keep\n  false\ndescription: Rules\n---\n\nUser notes\n",
+        "---\nalwaysApply: true # tag # keep\ndescription: Rules\n---\n",
+        id="tagged-block-scalar-header-comment",
+    ),
+    pytest.param(
+        "---\ndescription: Rules\nalwaysApply:\n  - false\n# note\n---\n\nUser notes\n",
+        "---\ndescription: Rules\nalwaysApply:\n  true\n# note\n---\n",
+        id="block-sequence-value-last-comment",
+    ),
+    pytest.param(
+        "---\nalwaysApply:\n  - false\ndescription: Rules\n---\n\nUser notes\n",
+        "---\nalwaysApply:\n  true\ndescription: Rules\n---\n",
+        id="block-sequence-value-before-key",
+    ),
+    pytest.param(
+        "---\nalwaysApply:\n  a: 1\ndescription: Rules\n---\n\nUser notes\n",
+        "---\nalwaysApply:\n  true\ndescription: Rules\n---\n",
+        id="block-mapping-value",
+    ),
+    pytest.param(
+        "---\n!!map # {x\n{description: Rules}\n---\n\nUser notes\n",
+        "---\n!!map # {x\n{alwaysApply: true, description: Rules}\n---\n",
+        id="tagged-flow-mapping-comment-missing",
+    ),
+    pytest.param(
+        "---\n{# note\n}\n---\n\nUser notes\n",
+        "---\n{alwaysApply: true # note\n}\n---\n",
+        id="empty-flow-mapping-comment",
+    ),
+    pytest.param(
+        "---\nalwaysApply: false\n!!merge alwaysApply: {x: 1}\n---\n\nUser notes\n",
+        "---\nalwaysApply: true\n!!merge alwaysApply: {x: 1}\n---\n",
+        id="merge-tag-after-flag",
+    ),
+    pytest.param(
+        "---\nalwaysApply: &x\n  - *x\nother: 2\n---\n\nUser notes\n",
+        "---\nalwaysApply: true\nother: 2\n---\n",
+        id="recursive-block-sequence-value",
+    ),
+    pytest.param(
+        "---\nbase: &x 1\nalwaysApply:\n  - *x\n# note\n---\n\nUser notes\n",
+        "---\nbase: &x 1\nalwaysApply:\n  true\n# note\n---\n",
+        id="block-sequence-alias-last-comment",
+    ),
+    pytest.param(
+        "---\nalwaysApply:\n  a: &x 1\n  b: *x\nother: 2\n---\n\nUser notes\n",
+        "---\nalwaysApply:\n  true\nother: 2\n---\n",
+        id="block-mapping-inner-alias-before-key",
+    ),
+    pytest.param(
+        "---\nalwaysApply:\n  ? a\n# note\nother: 2\n---\n\nUser notes\n",
+        "---\nalwaysApply:\n  true\n# note\nother: 2\n---\n",
+        id="block-mapping-key-without-value-comment",
+    ),
+    pytest.param(
+        "---\nalwaysApply:\n  a:\n    - b\n# note\nother: 2\n---\n\nUser notes\n",
+        "---\nalwaysApply:\n  true\n# note\nother: 2\n---\n",
+        id="nested-block-collection-comment",
+    ),
+    pytest.param(
+        "---\nalwaysApply:\n  - |\n    x\n\n# note\nother: 2\n---\n\nUser notes\n",
+        "---\nalwaysApply:\n  true\n\n# note\nother: 2\n---\n",
+        id="block-sequence-scalar-last-comment",
+    ),
+    pytest.param(
+        "---\nalwaysApply: !!seq # tag\n  - false\nother: 1\n---\n\nUser notes\n",
+        "---\nalwaysApply: true # tag\nother: 1\n---\n",
+        id="tagged-block-sequence-comment",
+    ),
+    pytest.param(
+        "---\nalwaysApply: !!map # tag\n  a: 1\nother: 1\n---\n\nUser notes\n",
+        "---\nalwaysApply: true # tag\nother: 1\n---\n",
+        id="tagged-block-mapping-comment",
+    ),
+    pytest.param(
+        "---\nalwaysApply: &s\n  # note\n  - false\nother: 1\n---\n\nUser notes\n",
+        "---\nalwaysApply: true\n  # note\nother: 1\n---\n",
+        id="anchored-block-sequence-comment-line",
+    ),
 ]
 
 _MDC_UNREPAIRABLE_WARNING = "agent-context: unable to set alwaysApply: true"
@@ -1217,10 +1302,6 @@ _MDC_UNREPAIRABLE_CASES = [
     pytest.param(
         '---\nglobs: *.ts\nalwaysApply: false\ndescription: "Example:\nalwaysApply: false\n"\n---\n',
         id="invalid-yaml-root-and-quoted-value-lines",
-    ),
-    pytest.param(
-        "---\nalwaysApply:\n  a: 1\ndescription: Rules\n---\n",
-        id="block-mapping-value",
     ),
 ]
 

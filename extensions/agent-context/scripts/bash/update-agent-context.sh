@@ -397,7 +397,7 @@ def ensure_mdc_frontmatter(content):
     line is indented, or when an empty value comes before a sequence entry. The
     frontmatter also stays unchanged, with the warning, when it is not a
     mapping, or when the check cannot confirm the repair. The check reads a
-    merge key (``<<``) as a plain key and does not expand it.
+    merge key (``<<``) as a separate key and does not expand it.
     """
     import yaml
 
@@ -426,7 +426,7 @@ def ensure_mdc_frontmatter(content):
 
     try:
         root = yaml.compose(fm_text, Loader=yaml.SafeLoader)
-    except (yaml.YAMLError, RecursionError):
+    except (yaml.YAMLError, RecursionError, ValueError, OverflowError):
         first = re.search(r"(?m)^([ \t]*)([^ \t\r\n#])(.?)", fm_text)
         if re.search(r"(?m)^(?:---|\.\.\.)(?:\s|$)", fm_text) or (
             first
@@ -522,22 +522,60 @@ def ensure_mdc_frontmatter(content):
                 edits.append((colon + 1, colon + 1, " true"))
             else:
                 text = "true"
-                if isinstance(value, yaml.ScalarNode) and value.style in ("|", ">"):
-                    span = fm_text[value.start_mark.index : value.end_mark.index]
-                    header = span.split("\n", 1)[0].rstrip("\r")
-                    hash_mark = re.search(r"[ \t]#", header)
-                    if hash_mark:
-                        cut = len(header[: hash_mark.start()].rstrip(" \t"))
-                        text += header[cut:]
+                end = value.end_mark.index
+                scalar = isinstance(value, yaml.ScalarNode)
+                block_scalar = scalar and value.style in ("|", ">")
+                if block_scalar or not (scalar or value.flow_style):
+                    span = fm_text[value.start_mark.index : end]
+                    part = re.compile(r"(\s*)(#[^\r\n]*|[!&]\S*|[|>][0-9+-]*)")
+                    pos = 0
+                    while True:
+                        found = part.match(span, pos)
+                        if not found or (
+                            not block_scalar and found.group(2)[0] in "|>"
+                        ):
+                            break
+                        pos = found.end()
+                        if found.group(2)[0] == "#":
+                            text += found.group(0)
+                        elif found.group(2)[0] in "|>":
+                            break
+                if block_scalar:
+                    if not found:
+                        print(warning, file=sys.stderr)
+                        return content
+                    comment = re.compile(r"[ \t]+#[^\r\n]*").match(span, pos)
+                    if comment:
+                        text += comment.group(0)
                     text += span[len(span.rstrip("\r\n")) :]
-                edits.append((value.start_mark.index, value.end_mark.index, text))
+                elif not scalar and not value.flow_style:
+                    start = value.start_mark.index
+                    last = start
+                    for token in yaml.scan(fm_text, Loader=yaml.SafeLoader):
+                        if token.start_mark.index >= end:
+                            break
+                        if (
+                            not isinstance(token, yaml.BlockEndToken)
+                            and token.start_mark.index >= start
+                            and token.end_mark.index <= end
+                        ):
+                            last = max(last, token.end_mark.index)
+                    if last > start:
+                        end = len(fm_text[:last].rstrip("\r\n"))
+                edits.append((value.start_mark.index, end, text))
         if keys and not edits:
             return content
         if not keys and root.flow_style:
-            brace = fm_text.index("{", root.start_mark.index) + 1
+            brace = next(
+                token
+                for token in yaml.scan(fm_text, Loader=yaml.SafeLoader)
+                if isinstance(token, yaml.FlowMappingStartToken)
+            ).end_mark.index
             text = new_key
             if root.value:
                 text += "," if fm_text[brace : brace + 1].isspace() else ", "
+            elif fm_text[brace : brace + 1] == "#":
+                text += " "
             edits.append((brace, brace, text))
         elif not keys:
             start = next(
@@ -569,7 +607,12 @@ def ensure_mdc_frontmatter(content):
         def flatten_mapping(self, node):
             for key, _ in node.value:
                 if key.tag in ("tag:yaml.org,2002:merge", "tag:yaml.org,2002:value"):
-                    key.tag = "tag:yaml.org,2002:str"
+                    key.tag = "!speckit-merge-key"
+
+    NoMergeLoader.add_constructor(
+        "!speckit-merge-key",
+        lambda loader, node: ("<<", loader.construct_scalar(node)),
+    )
 
     try:
         before = yaml.load(fm_text + newline, Loader=NoMergeLoader) or {}

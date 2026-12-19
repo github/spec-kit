@@ -587,6 +587,74 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             "---\nalwaysApply: {}\n---\n\n# Rules\n",
             "---\nalwaysApply: true\n---\n",
         ),
+        (
+            "---\ndescription: \"\\U99999999\"\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\ndescription: \"\\U99999999\"\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nalwaysApply: !!str # tag\n  | # keep\n  false\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # tag # keep\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\ndescription: Rules\nalwaysApply:\n  - false\n# note\n---\n\n# Rules\n",
+            "---\ndescription: Rules\nalwaysApply:\n  true\n# note\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\n  - false\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply:\n  true\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\n  a: 1\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply:\n  true\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\n!!map # {x\n{description: Rules}\n---\n\n# Rules\n",
+            "---\n!!map # {x\n{alwaysApply: true, description: Rules}\n---\n",
+        ),
+        (
+            "---\n{# note\n}\n---\n\n# Rules\n",
+            "---\n{alwaysApply: true # note\n}\n---\n",
+        ),
+        (
+            "---\nalwaysApply: false\n!!merge alwaysApply: {x: 1}\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\n!!merge alwaysApply: {x: 1}\n---\n",
+        ),
+        (
+            "---\nalwaysApply: &x\n  - *x\nother: 2\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\nother: 2\n---\n",
+        ),
+        (
+            "---\nbase: &x 1\nalwaysApply:\n  - *x\n# note\n---\n\n# Rules\n",
+            "---\nbase: &x 1\nalwaysApply:\n  true\n# note\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\n  a: &x 1\n  b: *x\nother: 2\n---\n\n# Rules\n",
+            "---\nalwaysApply:\n  true\nother: 2\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\n  ? a\n# note\nother: 2\n---\n\n# Rules\n",
+            "---\nalwaysApply:\n  true\n# note\nother: 2\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\n  a:\n    - b\n# note\nother: 2\n---\n\n# Rules\n",
+            "---\nalwaysApply:\n  true\n# note\nother: 2\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\n  - |\n    x\n\n# note\nother: 2\n---\n\n# Rules\n",
+            "---\nalwaysApply:\n  true\n\n# note\nother: 2\n---\n",
+        ),
+        (
+            "---\nalwaysApply: !!seq # tag\n  - false\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # tag\nother: 1\n---\n",
+        ),
+        (
+            "---\nalwaysApply: !!map # tag\n  a: 1\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # tag\nother: 1\n---\n",
+        ),
+        (
+            "---\nalwaysApply: &s\n  # note\n  - false\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\n  # note\nother: 1\n---\n",
+        ),
     ],
     ids=[
         "indented-true-only",
@@ -656,6 +724,23 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "keep-scalar-value-before-key",
         "sequence-value",
         "mapping-value",
+        "invalid-yaml-unicode-escape",
+        "tagged-block-scalar-header-comment",
+        "block-sequence-value-last-comment",
+        "block-sequence-value-before-key",
+        "block-mapping-value",
+        "tagged-flow-mapping-comment-missing",
+        "empty-flow-mapping-comment",
+        "merge-tag-after-flag",
+        "recursive-block-sequence-value",
+        "block-sequence-alias-last-comment",
+        "block-mapping-inner-alias-before-key",
+        "block-mapping-key-without-value-comment",
+        "nested-block-collection-comment",
+        "block-sequence-scalar-last-comment",
+        "tagged-block-sequence-comment",
+        "tagged-block-mapping-comment",
+        "anchored-block-sequence-comment-line",
     ],
 )
 def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
@@ -715,7 +800,6 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "---\nglobs: *.ts\nalwaysApply: false\n   more\n---\n",
         "---\nglobs: *.ts\nalwaysApply: false\nalwaysApply: false\n---\n",
         '---\nglobs: *.ts\nalwaysApply: false\ndescription: "Example:\nalwaysApply: false\n"\n---\n',
-        "---\nalwaysApply:\n  a: 1\ndescription: Rules\n---\n",
     ],
     ids=[
         "scalar-root",
@@ -750,7 +834,6 @@ def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
         "invalid-yaml-unicode-space-line-after-key",
         "invalid-yaml-duplicate-lines",
         "invalid-yaml-root-and-quoted-value-lines",
-        "block-mapping-value",
     ],
 )
 def test_python_mdc_frontmatter_leaves_unrepairable_matching_bash(
