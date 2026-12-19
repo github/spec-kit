@@ -27,20 +27,10 @@ def workflow_status(
         # parseable (mirrors `workflow run`/`workflow resume`); both handlers
         # fire before the json_output branch below.
         err = cli._error_console(json_output)
-        try:
-            from .engine import RunState
 
-            state = RunState.load(run_id, project_root)
-        except FileNotFoundError:
-            err.print(f"[red]Error:[/red] Run not found: {run_id}")
-            raise cli.typer.Exit(1)
+        try:
+            state = cli._load_run_state(run_id, project_root)
         except ValueError as exc:
-            err.print(f"[red]Error:[/red] {cli._escape_markup(str(exc))}")
-            raise cli.typer.Exit(1)
-        except OSError as exc:
-            # An unreadable state.json (bad permissions, a directory in its
-            # place, I/O error) must fail as cleanly as the malformed-JSON
-            # case above -- `workflow resume` already handles OSError here.
             err.print(f"[red]Error:[/red] {cli._escape_markup(str(exc))}")
             raise cli.typer.Exit(1)
 
@@ -76,7 +66,9 @@ def workflow_status(
         cli.console.print(f"  Updated:  {state.updated_at}")
 
         if state.current_step_id:
-            cli.console.print(f"  Current:  {state.current_step_id}")
+            cli.console.print(
+                f"  Current:  {cli._escape_markup(state.current_step_id)}"
+            )
 
         err_msg = cli._failed_step_error(state)
         if err_msg:
@@ -89,7 +81,9 @@ def workflow_status(
                 sc = {"completed": "green", "failed": "red", "paused": "yellow"}.get(
                     s, "white"
                 )
-                cli.console.print(f"    [{sc}]●[/{sc}] {step_id}: {s}")
+                cli.console.print(
+                    f"    [{sc}]●[/{sc}] {cli._escape_markup(step_id)}: {s}"
+                )
         if state.execution:
             from ._execution import scope_summaries
 

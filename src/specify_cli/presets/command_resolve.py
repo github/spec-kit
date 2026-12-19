@@ -9,15 +9,16 @@ from rich.markup import escape as _escape_markup
 
 from .._console import console
 from ._commands import preset_app
+from ._manifest import PresetSectionValidationError
 
 
 @preset_app.command("resolve")
 def preset_resolve(
     template_name: str = typer.Argument(
-        ..., help="Template name to resolve (e.g., spec-template)"
+        ..., help="Artifact name to resolve (command, template, or script)"
     ),
 ):
-    """Show which template will be resolved for a given name."""
+    """Show which command, template or script will be resolved for a given name."""
     from .. import _require_specify_project
     from . import PresetResolver
 
@@ -40,7 +41,18 @@ def preset_resolve(
     resolver = PresetResolver(project_root)
     template_type = "command" if is_command else "template"
 
-    layers = resolver.collect_all_layers(template_name, template_type)
+    try:
+        layers = resolver.collect_all_layers(template_name, template_type)
+        if not layers and not is_command:
+            # A preset may register an executable artifact as a script (e.g. a
+            # .mjs adapter). Commands and templates win first, so a shared name
+            # keeps its current meaning; scripts are the fallback.
+            layers = resolver.collect_all_layers(template_name, "script")
+            if layers:
+                template_type = "script"
+    except PresetSectionValidationError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
     safe_template_name = _escape_markup(str(template_name))
 
     if layers:
@@ -56,6 +68,15 @@ def preset_resolve(
             f"{_escape_markup(str(display_layer['source']))})[/dim]"
         )
 
+        if display_layer["source"] == "project override":
+            hidden_presets = [
+                f"{layer['preset_id']} ({layer['strategy']})"
+                for layer in layers[1:]
+                if "preset_id" in layer
+            ]
+            if hidden_presets:
+                typer.echo(f"Project override hides preset layers: {', '.join(hidden_presets)}.", err=True)
+
         has_composition = layers[0]["strategy"] != "replace" and any(
             layer["strategy"] != "replace" for layer in layers
         )
@@ -63,6 +84,9 @@ def preset_resolve(
             # Verify composition is actually possible
             try:
                 composed = resolver.resolve_content(template_name, template_type)
+            except PresetSectionValidationError as exc:
+                typer.echo(f"Error: {exc}", err=True)
+                raise typer.Exit(1) from exc
             except Exception as exc:  # noqa: BLE001 - render composition failures
                 composed = None
                 console.print(
@@ -117,5 +141,5 @@ def preset_resolve(
         else:
             console.print(f"  [yellow]{safe_template_name}[/yellow]: not found")
             console.print(
-                "    [dim]No template with this name exists in the resolution stack[/dim]"
+                "    [dim]No command, template or script with this name exists in the resolution stack[/dim]"
             )

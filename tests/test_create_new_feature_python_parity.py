@@ -16,13 +16,12 @@ from scripts.python import create_new_feature
 from scripts.python.common import persist_feature_json
 from tests.conftest import requires_bash
 from tests.parity_helpers import (
-    HAS_POWERSHELL,
-    WINDOWS_POWERSHELL,
     _bash_posix_path,
     bash_cmd,
     break_wrap_layer,
     clean_env,
     collation_range_locale,
+    fold_persistence_hints,
     install_composition_stack,
     install_scripts,
     json_stdout,
@@ -32,9 +31,11 @@ from tests.parity_helpers import (
     normalize_repo_paths,
     normalize_script_names,
     ps_cmd,
+    ps_legacy_stdout_cmd,
     py_cmd,
     run,
 )
+from tests.powershell_helpers import HAS_PWSH
 
 SCRIPT = "create-new-feature"
 TEMPLATE_BODY = "# Spec Template\n\nBody.\n"
@@ -73,7 +74,7 @@ def repo_pair(tmp_path: Path) -> tuple[Path, Path]:
         "python",
         pytest.param(
             "powershell",
-            marks=pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available"),
+            marks=pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available"),
         ),
     ],
 )
@@ -146,6 +147,16 @@ def test_python_outputs_unicode_when_default_encoding_is_cp1252(
         assert "BRANCH_NAME: 001-添加用户" in result.stdout
 
 
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
+def test_powershell_json_outputs_unicode_on_legacy_stdout(repo: Path) -> None:
+    result = run(ps_legacy_stdout_cmd(repo, SCRIPT, "-Json", "添加用户"), repo)
+
+    assert result.returncode == 0, result.stderr
+    payload = json_stdout(result)
+    assert payload["BRANCH_NAME"] == "001-添加用户"
+    assert Path(payload["SPEC_FILE"]) == repo / "specs" / "001-添加用户" / "spec.md"
+
+
 @pytest.mark.parametrize(
     "variant",
     [
@@ -153,7 +164,7 @@ def test_python_outputs_unicode_when_default_encoding_is_cp1252(
         "python",
         pytest.param(
             "powershell",
-            marks=pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available"),
+            marks=pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available"),
         ),
     ],
 )
@@ -424,6 +435,10 @@ def test_python_prefix_scan_tolerates_permission_error(
         "a to the of",
         "Fix \u00e9DB\u00e9 sync",
         "Ajouter la réservation hôtelière",
+        "-n",
+        "-e",
+        "-E",
+        "-neE",
     ],
     ids=[
         "plain",
@@ -432,6 +447,10 @@ def test_python_prefix_scan_tolerates_permission_error(
         "all_stop_words_fallback",
         "acronym_next_to_non_ascii",
         "accented_words",
+        "option_like_n",
+        "option_like_e",
+        "option_like_E",
+        "option_like_neE",
     ],
 )
 def test_python_branch_name_generation_matches_bash(
@@ -459,7 +478,7 @@ def test_bash_stop_words_match_only_ascii_words(
     assert bash.returncode == py.returncode == 0
     assert json_stdout(bash) == json_stdout(py)
     assert json_stdout(bash)["BRANCH_NAME"] == expected
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         ps = run(ps_cmd(repo, SCRIPT, "-Json", "-DryRun", description), repo)
         assert ps.returncode == 0, ps.stderr
         assert json_stdout(ps) == json_stdout(py)
@@ -498,7 +517,7 @@ def test_bash_stop_words_ignore_locale_case_folding(repo: Path, tmp_path: Path) 
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 @pytest.mark.parametrize(
     ("description", "expected"),
     [
@@ -556,7 +575,7 @@ def test_all_variants_timestamp_mode_match_shape(repo: Path) -> None:
     bash = run(bash_cmd(repo, SCRIPT, *args), repo)
     py = run(py_cmd(repo, SCRIPT, *args), repo)
     results = [bash, py]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(
             run(
                 ps_cmd(
@@ -582,7 +601,7 @@ def test_all_variants_timestamp_mode_match_shape(repo: Path) -> None:
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_timestamp_number_warning_matches(repo: Path) -> None:
     args = (
         "--json",
@@ -625,7 +644,7 @@ def test_all_variants_timestamp_number_warning_matches(repo: Path) -> None:
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_invalid_number_fails_cleanly(repo: Path) -> None:
     args = ("--json", "--dry-run", "--number", "abc", "add rate limiting")
     bash = run(bash_cmd(repo, SCRIPT, *args), repo)
@@ -651,7 +670,7 @@ def test_all_variants_invalid_number_fails_cleanly(repo: Path) -> None:
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_negative_number_fails_cleanly(repo: Path) -> None:
     args = ("--json", "--dry-run", "--number", "-1", "add rate limiting")
     bash = run(bash_cmd(repo, SCRIPT, *args), repo)
@@ -677,7 +696,7 @@ def test_all_variants_negative_number_fails_cleanly(repo: Path) -> None:
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 @pytest.mark.parametrize("digit_count", [244, 5000])
 def test_all_variants_oversized_number_fails_cleanly(
     repo: Path, digit_count: int
@@ -730,7 +749,7 @@ def test_all_variants_oversized_number_fails_cleanly(
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_branch_truncation_match(repo: Path) -> None:
     args = ("--json", "--dry-run", "--short-name", "a" * 300, "x")
     bash = run(bash_cmd(repo, SCRIPT, *args), repo)
@@ -755,23 +774,40 @@ def test_all_variants_branch_truncation_match(repo: Path) -> None:
 
 
 @requires_bash
-def test_python_full_run_matches_bash(repo_pair: tuple[Path, Path]) -> None:
-    repo_a, repo_b = repo_pair
-    description = "Add user authentication system"
+@pytest.mark.parametrize(
+    "description",
+    ["Add user authentication system", "-n"],
+    ids=["plain", "option_like_n"],
+)
+@pytest.mark.parametrize(
+    "repo_names",
+    [("proj-a", "proj-b"), ("O'Brien-a", "O'Brien-b")],
+    ids=["plain_repo", "apostrophe_repo"],
+)
+def test_python_full_run_matches_bash(
+    tmp_path: Path, repo_names: tuple[str, str], description: str
+) -> None:
+    repo_a = _setup_repo(tmp_path, repo_names[0])
+    repo_b = _setup_repo(tmp_path, repo_names[1])
 
     bash = run(bash_cmd(repo_a, SCRIPT, "--json", description), repo_a)
     py = run(py_cmd(repo_b, SCRIPT, "--json", description), repo_b)
 
     assert py.returncode == bash.returncode == 0
-    assert normalize_repo_paths(py.stdout, repo_b) == normalize_repo_paths(
-        bash.stdout, repo_a
-    )
-    assert normalize_repo_paths(py.stderr, repo_b) == normalize_repo_paths(
-        bash.stderr, repo_a
-    )
+    # fold_persistence_hints first: the Python variant prints PowerShell-style
+    # hints on Windows while the bash variant prints export-style ones, and
+    # folding canonicalizes shlex.quote's apostrophe spelling (the '"'"' seam)
+    # to the literal value so normalize_repo_paths can then replace the repo
+    # path in the folded hint.
+    assert normalize_repo_paths(
+        fold_persistence_hints(py.stdout), repo_b
+    ) == normalize_repo_paths(fold_persistence_hints(bash.stdout), repo_a)
+    assert normalize_repo_paths(
+        fold_persistence_hints(py.stderr), repo_b
+    ) == normalize_repo_paths(fold_persistence_hints(bash.stderr), repo_a)
 
     branch = json_stdout(py)["BRANCH_NAME"]
-    for repo in repo_pair:
+    for repo in (repo_a, repo_b):
         spec = repo / "specs" / branch / "spec.md"
         assert spec.read_bytes() == TEMPLATE_BODY.encode("utf-8")
     assert (repo_b / ".specify" / "feature.json").read_bytes() == (
@@ -820,7 +856,7 @@ def test_all_variants_materialize_composed_spec_template(tmp_path: Path) -> None
     )
     results = [bash, py]
     checked_repos = [repos[0], repos[2]]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.insert(
             1,
             run(
@@ -860,7 +896,7 @@ def test_all_variants_fail_for_broken_spec_composition(tmp_path: Path) -> None:
     bash = run(bash_cmd(repos[0], SCRIPT, "--json", "x"), repos[0])
     py = run(py_cmd(repos[2], SCRIPT, "--json", "x"), repos[2])
     results = [(bash, repos[0]), (py, repos[2])]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(
             (
                 run(ps_cmd(repos[1], SCRIPT, "-Json", "x"), repos[1]),
@@ -1068,7 +1104,7 @@ def test_persist_feature_json_avoids_platform_newline_translation(
     )
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 @pytest.mark.parametrize(
     ("py_args", "ps_args"),
     [
@@ -1097,8 +1133,45 @@ def test_python_json_output_matches_powershell(
     assert json_stdout(py) == json_stdout(ps)
 
 
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
+def test_powershell_handles_bracketed_repo_path(tmp_path: Path) -> None:
+    ps_repo = _setup_repo(tmp_path, "ps [v2]")
+    py_repo = _setup_repo(tmp_path, "py [v2]")
+    existing_spec = b"# My spec\r\n\r\nKeep this.\r\n"
+    for repo in (ps_repo, py_repo):
+        existing = repo / "specs" / "001-login-page"
+        existing.mkdir(parents=True)
+        (existing / "spec.md").write_bytes(existing_spec)
+
+    ps = run(ps_cmd(ps_repo, SCRIPT, "-Json", "Add payment export"), ps_repo)
+    py = run(py_cmd(py_repo, SCRIPT, "--json", "Add payment export"), py_repo)
+
+    assert py.returncode == 0, py.stderr
+    assert ps.returncode == 0, ps.stderr
+    assert json_stdout(ps)["BRANCH_NAME"] == json_stdout(py)["BRANCH_NAME"] == "002-payment-export"
+
+    reuse = run(
+        ps_cmd(
+            ps_repo,
+            SCRIPT,
+            "-Json",
+            "-AllowExistingBranch",
+            "-Number",
+            "1",
+            "-ShortName",
+            "login-page",
+            "x",
+        ),
+        ps_repo,
+    )
+
+    assert reuse.returncode == 0, reuse.stderr
+    assert json_stdout(reuse)["BRANCH_NAME"] == "001-login-page"
+    assert (ps_repo / "specs" / "001-login-page" / "spec.md").read_bytes() == existing_spec
+
+
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 @pytest.mark.parametrize("number", ["-1", "+1"], ids=["negative", "positive_sign"])
 def test_all_variants_reject_signed_number(repo: Path, number: str) -> None:
     bash = run(
@@ -1121,7 +1194,7 @@ def test_all_variants_reject_signed_number(repo: Path, number: str) -> None:
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 @pytest.mark.parametrize("timestamp", [False, True], ids=["numbered", "timestamp"])
 def test_all_variants_treat_empty_number_as_omitted(
     repo: Path, timestamp: bool
@@ -1153,7 +1226,7 @@ def test_all_variants_treat_empty_number_as_omitted(
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 @pytest.mark.parametrize(
     ("number", "returncode"),
     [
@@ -1189,7 +1262,7 @@ def test_all_variants_share_int64_number_range(
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_reject_exhausted_auto_number_range(repo: Path) -> None:
     (repo / "specs" / f"{2**63 - 1}-existing").mkdir(parents=True)
 
@@ -1205,7 +1278,7 @@ def test_all_variants_reject_exhausted_auto_number_range(repo: Path) -> None:
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 @pytest.mark.parametrize("prefix", [2**63, 2**64 + 5])
 def test_all_variants_ignore_out_of_range_existing_prefix(
     repo: Path, prefix: int
@@ -1242,7 +1315,7 @@ def test_python_ignores_unconvertibly_large_existing_prefix() -> None:
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_text_mode_match(repo: Path) -> None:
     bash = run(bash_cmd(repo, SCRIPT, "--dry-run", "--number", "7", "x"), repo)
     ps = run(ps_cmd(repo, SCRIPT, "-DryRun", "-Number", "7", "x"), repo)
@@ -1258,7 +1331,7 @@ def test_all_variants_text_mode_match(repo: Path) -> None:
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_non_dry_text_mode_match(tmp_path: Path) -> None:
     bash_repo = _setup_repo(tmp_path, "bash")
     ps_repo = _setup_repo(tmp_path, "powershell")
@@ -1306,15 +1379,52 @@ def test_python_persist_hints_match_bash_for_spaced_repo_path(
     py = run(py_cmd(py_repo, SCRIPT, "--number", "7", "x"), py_repo)
 
     assert bash.returncode == py.returncode == 0, bash.stderr + py.stderr
-    assert normalize_repo_paths(bash.stdout, bash_repo) == normalize_repo_paths(
-        py.stdout, py_repo
-    )
-    assert normalize_repo_paths(bash.stderr, bash_repo) == normalize_repo_paths(
-        py.stderr, py_repo
-    )
+    assert normalize_repo_paths(
+        fold_persistence_hints(bash.stdout), bash_repo
+    ) == normalize_repo_paths(fold_persistence_hints(py.stdout), py_repo)
+    assert normalize_repo_paths(
+        fold_persistence_hints(bash.stderr), bash_repo
+    ) == normalize_repo_paths(fold_persistence_hints(py.stderr), py_repo)
     assert "export SPECIFY_FEATURE_DIRECTORY='<REPO>/specs/007-x'" in (
-        normalize_repo_paths(py.stderr, py_repo)
+        normalize_repo_paths(bash.stderr, bash_repo)
     )
+
+
+@requires_bash
+def test_python_persist_hints_match_bash_for_apostrophe_repo_path(
+    tmp_path: Path,
+) -> None:
+    """Apostrophe paths take shlex.quote's '"'"' seam, so the fold must parse
+    the complete POSIX-quoted word for the two-repo comparison to hold."""
+    bash_repo = _setup_repo(tmp_path, "O'Brien a")
+    py_repo = _setup_repo(tmp_path, "O'Brien b")
+
+    bash = run(bash_cmd(bash_repo, SCRIPT, "--number", "7", "x"), bash_repo)
+    py = run(py_cmd(py_repo, SCRIPT, "--number", "7", "x"), py_repo)
+
+    assert bash.returncode == py.returncode == 0, bash.stderr + py.stderr
+    assert normalize_repo_paths(
+        fold_persistence_hints(bash.stdout), bash_repo
+    ) == normalize_repo_paths(fold_persistence_hints(py.stdout), py_repo)
+    assert normalize_repo_paths(
+        fold_persistence_hints(bash.stderr), bash_repo
+    ) == normalize_repo_paths(fold_persistence_hints(py.stderr), py_repo)
+    assert "SPECIFY_FEATURE_DIRECTORY=<REPO>/specs/007-x" in normalize_repo_paths(
+        fold_persistence_hints(bash.stderr), bash_repo
+    )
+
+
+def test_fold_persistence_hints_parses_posix_quoted_apostrophe_paths() -> None:
+    """shlex.quote spells apostrophes as a '"'"' seam; the fold must parse the
+    complete POSIX-quoted word instead of stopping at the first apostrophe."""
+    expected = "SPECIFY_FEATURE_DIRECTORY=/tmp/O'Brien/proj/specs/001-x"
+    bash_form = (
+        "export SPECIFY_FEATURE_DIRECTORY='/tmp/O'\"'\"'Brien/proj/specs/001-x'"
+    )
+    assert fold_persistence_hints(bash_form) == expected
+    assert fold_persistence_hints(
+        "$env:SPECIFY_FEATURE_DIRECTORY = '/tmp/O''Brien/proj/specs/001-x'"
+    ) == expected
 
 
 def test_python_powershell_persistence_assignments_escape_quotes() -> None:
@@ -1327,7 +1437,7 @@ def test_python_powershell_persistence_assignments_escape_quotes() -> None:
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_persist_symlinked_specs_path_lexically(
     tmp_path: Path,
 ) -> None:
@@ -1368,7 +1478,7 @@ def test_all_variants_persist_symlinked_specs_path_lexically(
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_allow_existing_branch(repo: Path) -> None:
     feature_dir = repo / "specs" / "001-x"
     feature_dir.mkdir(parents=True)
@@ -1418,7 +1528,7 @@ def test_all_variants_allow_existing_branch(repo: Path) -> None:
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_allow_existing_prefers_exact_dir_over_sibling(
     repo: Path,
 ) -> None:
@@ -1438,7 +1548,7 @@ def test_all_variants_allow_existing_prefers_exact_dir_over_sibling(
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_allow_existing_reuses_truncated_exact_dir(repo: Path) -> None:
     """Allow-existing compares the canonical truncated feature directory name."""
     short_name = "a" * 300
@@ -1457,7 +1567,7 @@ def test_all_variants_allow_existing_reuses_truncated_exact_dir(repo: Path) -> N
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_existing_prefix_auto_correct_diagnostics(repo: Path) -> None:
     (repo / "specs" / "001-x").mkdir(parents=True)
     expected = "conflicts with an existing spec directory; using 002 instead"
@@ -1482,7 +1592,7 @@ def test_all_variants_existing_prefix_auto_correct_diagnostics(repo: Path) -> No
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_corrected_prefix_skips_timestamp_collision(repo: Path) -> None:
     """Auto-correction skips candidates owned by timestamp directories."""
     specs_dir = repo / "specs"
@@ -1612,7 +1722,33 @@ def test_python_dash_prefixed_short_name_matches_bash(
     assert json_stdout(bash)["BRANCH_NAME"] == expected
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@requires_bash
+@pytest.mark.parametrize(
+    "description",
+    ["-n", "-e", "-E", "-neE"],
+    ids=["n", "e", "E", "neE"],
+)
+def test_python_dash_prefixed_positional_description_matches_bash(
+    repo: Path, description: str
+) -> None:
+    """A positional feature description that looks like an ``echo`` option is text.
+
+    Trimming used ``echo "$FEATURE_DESCRIPTION"``, so bash swallowed ``-n`` /
+    ``-e`` / ``-E`` / ``-neE`` as options, emptied the description, and exited
+    with the whitespace error. ``printf`` keeps the literal so the branch name
+    matches the Python port.
+    """
+    args = ("--json", "--dry-run", "--number", "1", description)
+    bash = run(bash_cmd(repo, SCRIPT, *args), repo)
+    py = run(py_cmd(repo, SCRIPT, *args), repo)
+
+    assert py.returncode == bash.returncode == 0, (bash.stderr, py.stderr)
+    assert json_stdout(py) == json_stdout(bash)
+    expected = f"001-{description.lstrip('-').lower()}"
+    assert json_stdout(bash)["BRANCH_NAME"] == expected
+
+
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 @pytest.mark.parametrize(
     ("description", "expected"),
     [
@@ -1637,7 +1773,7 @@ def test_powershell_preserves_unicode_description(
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 @pytest.mark.parametrize(
     ("description", "expected"),
     [
@@ -1678,25 +1814,22 @@ def test_no_ascii_word_description_matches_across_twins(
     assert names == {expected}, names
 
 
-@pytest.mark.skipif(WINDOWS_POWERSHELL is None, reason="Windows PowerShell unavailable")
-def test_windows_powershell_51_preserves_unicode_and_utf8_limit(repo: Path) -> None:
-    assert WINDOWS_POWERSHELL is not None
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+@pytest.mark.skipif(os.name != "nt", reason="Windows Unicode argument handling required")
+def test_pwsh_windows_preserves_unicode_and_utf8_limit(repo: Path) -> None:
     for short_name, expected in (
         ("添加用户", "001-添加用户"),
         ("𠀀" * 240, "001-" + "𠀀" * 60),
     ):
         result = run(
-            [
-                WINDOWS_POWERSHELL,
-                "-NoProfile",
-                "-File",
-                str(repo / ".specify/scripts/powershell/create-new-feature.ps1"),
+            ps_cmd(
+                repo, SCRIPT,
                 "-Json",
                 "-DryRun",
                 "-ShortName",
                 short_name,
                 "x",
-            ],
+            ),
             repo,
         )
         assert result.returncode == 0, result.stderr
@@ -1708,15 +1841,12 @@ def test_windows_powershell_51_preserves_unicode_and_utf8_limit(repo: Path) -> N
         ("Set account", "001-account"),
     ):
         result = run(
-            [
-                WINDOWS_POWERSHELL,
-                "-NoProfile",
-                "-File",
-                str(repo / ".specify/scripts/powershell/create-new-feature.ps1"),
+            ps_cmd(
+                repo, SCRIPT,
                 "-Json",
                 "-DryRun",
                 description,
-            ],
+            ),
             repo,
         )
         assert result.returncode == 0, result.stderr
@@ -1738,7 +1868,7 @@ def test_unicode_branch_name_fits_244_bytes(
     repo: Path, variant: str, short_name: str, expected_suffix: str
 ) -> None:
     """Long UTF-8 names remain valid Git refs within GitHub's byte limit."""
-    if variant == "powershell" and not HAS_POWERSHELL:
+    if variant == "powershell" and not HAS_PWSH:
         pytest.skip("no PowerShell available")
     powershell = variant == "powershell"
     args = (

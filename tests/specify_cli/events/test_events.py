@@ -176,6 +176,38 @@ class TestCollectExtensionEvents:
         result = collect_extension_events(tmp_path)
         assert result == {"pre_tool_use": [{"command": "speckit.my-ext.check"}]}
 
+    @pytest.mark.parametrize(
+        "invalid",
+        [
+            {"command": "speckit.bad.check", "matcher": ["Bash"]},
+            {"command": "speckit.bad.check", "timeout": "30"},
+            {"command": "speckit.bad.check", "timeout": None},
+            {"command": "speckit.bad.check", "matcher": None},
+            {"matcher": "Bash"},
+        ],
+        ids=["matcher-list", "timeout-string", "timeout-null", "matcher-null", "missing-command"],
+    )
+    def test_unregistered_invalid_handler_does_not_break_install(self, tmp_path, caplog, invalid):
+        ext_dir = tmp_path / ".specify" / "extensions" / "staged"
+        ext_dir.mkdir(parents=True)
+        valid = {"command": "speckit.staged.check", "matcher": "Bash"}
+        (ext_dir / "extension.yml").write_text(
+            json.dumps({"events": {"pre_tool_use": [invalid, valid]}}), encoding="utf-8"
+        )
+
+        resolved = resolve_events("claude", None, tmp_path, None)
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        install_integration_events(ClaudeIntegration(), tmp_path, manifest, resolved)
+
+        assert resolved == {"pre_tool_use": [valid]}
+        config = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        hooks = config["hooks"]["PreToolUse"][0]["hooks"]
+        assert len(hooks) == 1
+        assert "speckit.staged.check" in hooks[0]["command"]
+        assert "staged" in caplog.text
+        assert "pre_tool_use" in caplog.text
+
     def test_invalid_yaml_skipped(self, tmp_path):
         ext_dir = tmp_path / ".specify" / "extensions" / "my-ext"
         ext_dir.mkdir(parents=True)
@@ -343,6 +375,14 @@ class TestEventCapableOptionsComposition:
 
 class TestValidateEvents:
     """Test manifest validation."""
+
+    @pytest.mark.parametrize("field", ["matcher", "timeout"])
+    def test_null_optional_handler_field_rejected(self, field):
+        from specify_cli.extensions import ValidationError
+
+        data = {"events": {"pre_tool_use": {"command": "speckit.test", field: None}}}
+        with pytest.raises(ValidationError, match=field):
+            validate_events(data)
 
     def test_unknown_event_rejected(self):
         from specify_cli.extensions import ValidationError
@@ -603,6 +643,7 @@ class TestCopilotJsonWriting:
 
         events = {
             "session_start": [{"command": "speckit.agent-context.update", "timeout": 60}],
+            "user_prompt_submit": [{"command": "speckit.agent-context.update"}],
         }
         install_integration_events(integration, tmp_path, manifest, events)
 
@@ -634,6 +675,10 @@ class TestCopilotJsonWriting:
         # R2: native timeout gets the buffer (60 + 5 = 65) so the agent's
         # outer cap fires after the dispatcher's inner subprocess timeout.
         assert entry["timeoutSec"] == 65
+        prompt = data["hooks"]["userPromptSubmitted"][0]
+        for shell in ("bash", "powershell"):
+            assert shlex.split(entry[shell])[-2:] == ["60", "additionalContext"]
+            assert shlex.split(prompt[shell])[-2:] == ["60", "suppress"]
 
 
 # -- Cursor hooks.json version + matcher grouping (#7, S3) -------------------
@@ -817,6 +862,45 @@ class TestCopilotAgentStop:
 class TestContextInjectionEnvelopes:
     """C13: context-injection envelope resolution and emission."""
 
+    @pytest.mark.parametrize("inline", [False, True], ids=["delegated", "inline"])
+    def test_plain_output_is_utf8_with_non_utf8_stdout(self, tmp_path, inline):
+        """The agent receives UTF-8 context even when Python defaults to cp1252."""
+        import subprocess
+        import sys
+
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        install_integration_events(
+            ClaudeIntegration(), tmp_path, manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        dispatcher = tmp_path / EVENTS_DISPATCHER_REL
+        cmd_dir = tmp_path / ".specify" / "templates" / "commands"
+        cmd_dir.mkdir(parents=True)
+        (cmd_dir / "boot.md").write_text(
+            "---\ndescription: Boot\nscripts:\n  py: scripts/boot.py\n---\nBody\n",
+            encoding="utf-8",
+        )
+        script_dir = tmp_path / ".specify" / "scripts"
+        script_dir.mkdir(parents=True)
+        (script_dir / "boot.py").write_text(
+            "import sys\nsys.stdout.buffer.write('Größe α'.encode('utf-8'))\n",
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "cp1252"
+        if inline:
+            fake_dir = tmp_path / "_fake"
+            (fake_dir / "specify_cli").mkdir(parents=True)
+            (fake_dir / "specify_cli" / "__init__.py").write_text("", encoding="utf-8")
+            env["PYTHONPATH"] = str(fake_dir)
+        result = subprocess.run(
+            [sys.executable, str(dispatcher), "speckit.boot", "session_start", "60"],
+            input=b"{}", capture_output=True, cwd=tmp_path, env=env,
+        )
+        assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+        assert result.stdout == "Größe α".encode("utf-8")
+
     def test_emit_event_stdout_wrapping(self, capsys):
         from specify_cli.events import _emit_event_stdout
 
@@ -861,7 +945,6 @@ class TestContextInjectionEnvelopes:
         from specify_cli.events import _dispatcher_command, _context_envelope_for
         from specify_cli.integrations.gemini import GeminiIntegration
         from specify_cli.integrations.qwen import QwenIntegration
-        from specify_cli.integrations.copilot import CopilotIntegration
         from specify_cli.integrations.cursor_agent import CursorAgentIntegration
         from specify_cli.integrations.claude import ClaudeIntegration
         from specify_cli.integrations.codex import CodexIntegration
@@ -891,14 +974,6 @@ class TestContextInjectionEnvelopes:
         assert cmd_qwen_start.endswith(" 60 hookSpecificOutput SessionStart")
         cmd_qwen_prompt = _dispatcher_command(qwen, Path("/proj"), "speckit.prompt", "user_prompt_submit")
         assert cmd_qwen_prompt.endswith(" 60 hookSpecificOutput UserPromptSubmit")
-
-        copilot = CopilotIntegration()
-        assert _context_envelope_for(copilot, "session_start") == "additionalContext"
-        assert _context_envelope_for(copilot, "user_prompt_submit") == "additionalContext"
-        cmd_copilot_start = _dispatcher_command(copilot, Path("/proj"), "speckit.boot", "session_start")
-        assert cmd_copilot_start.endswith(" 60 additionalContext")
-        cmd_copilot_prompt = _dispatcher_command(copilot, Path("/proj"), "speckit.prompt", "user_prompt_submit")
-        assert cmd_copilot_prompt.endswith(" 60 additionalContext")
 
         cursor = CursorAgentIntegration()
         assert _context_envelope_for(cursor, "session_start") == "additional_context"

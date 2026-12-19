@@ -8,6 +8,7 @@ working. Cohesive private phases use ``_command_<name>_*.py`` modules.
 from __future__ import annotations
 
 import errno
+import io
 import os
 import stat
 from pathlib import Path
@@ -64,9 +65,9 @@ def _command_safe_id(raw_id: object, placeholder: str = "<extension-id>") -> str
     ``foo; rm -rf ~`` could otherwise be interpolated into a command we
     explicitly encourage the user to copy and run. ``rich.markup.escape`` only
     neutralizes Rich markup, not shell metacharacters, so it is not sufficient
-    here. Only emit the real ID when it matches the same
+    here. Only emit the real ID when its entire value matches the same
     lowercase-alphanumeric-and-hyphen rule ``ExtensionManifest`` enforces
-    (``^[a-z0-9-]+$``); otherwise fall back to a literal placeholder so the
+    (a full match of ``[a-z0-9-]+``); otherwise fall back to a literal placeholder so the
     printed command never carries catalog-controlled shell text.
 
     A leading hyphen is additionally rejected: an ID like ``--force`` satisfies
@@ -78,7 +79,7 @@ def _command_safe_id(raw_id: object, placeholder: str = "<extension-id>") -> str
     text = str(raw_id)
     if text.startswith("-"):
         return placeholder
-    if VALID_EXTENSION_ARTIFACT_NAME_PATTERN.match(text):
+    if VALID_EXTENSION_ARTIFACT_NAME_PATTERN.fullmatch(text):
         return text
     return placeholder
 
@@ -235,10 +236,22 @@ def install_extension_from_url(
             download_file.write(archive_data)
             download_file.flush()
             download_file.seek(0)
-        except OSError as exc:
-            raise ExtensionError(
-                f"Could not safely write download file: {exc}"
-            ) from exc
+        except OSError:
+            # Some filesystems (e.g. gocryptfs/FUSE) reject writes to an
+            # already-unlinked inode. The archive is fully buffered in memory
+            # (bounded by ``read_response_limited``), so consume it from there.
+            if download_file is not None:
+                try:
+                    download_file.close()
+                except OSError:
+                    pass
+            elif download_fd >= 0:
+                try:
+                    os.close(download_fd)
+                except OSError:
+                    pass
+                download_fd = -1
+            download_file = io.BytesIO(archive_data)
 
         format_source = (
             final_url
