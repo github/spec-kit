@@ -151,7 +151,9 @@ def _file_identity(path: Path):
 
 
 def _entry_state(path: Path) -> tuple[int, ...]:
-    return _stat_state(path.lstat())
+    entry = path.lstat()
+    return _stat_state(entry)
+
 
 def _stat_state(entry: os.stat_result) -> tuple[int, ...]:
     """The fields ``_entry_state`` compares, from a stat result already taken.
