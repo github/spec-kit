@@ -197,6 +197,8 @@ extensions, plus normalized output-name collisions with core commands.
 **Module**: `specify_cli.extensions`
 
 ```python
+from pathlib import Path
+
 from specify_cli.extensions import ExtensionManifest
 
 manifest = ExtensionManifest(Path("extension.yml"))
