@@ -3425,6 +3425,45 @@ class TestExtensionManager:
         # Refused before the registry entry was mutated.
         assert manager.registry.is_installed(unsafe_id)
 
+    def test_remove_allows_linked_extension_storage(self, project_dir):
+        """The storage root can be linked without allowing links below it."""
+        storage = project_dir.parent / "managed-extensions"
+        installed = storage / "test-ext"
+        installed.mkdir(parents=True)
+        (installed / "test-ext-config.local.yml").write_text("keep: true")
+        link = project_dir / ".specify" / "extensions"
+        link.symlink_to(storage, target_is_directory=True)
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("test-ext", {"version": "1.0.0"})
+
+        assert manager.remove("test-ext") is True
+        assert link.is_symlink()
+        assert not installed.exists()
+        assert not manager.registry.is_installed("test-ext")
+        backup = storage / ".backup" / "test-ext" / "test-ext-config.local.yml"
+        assert backup.read_text() == "keep: true"
+
+    def test_remove_registered_extension_with_missing_dir(self, project_dir):
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("test-ext", {"version": "1.0.0"})
+
+        assert manager.remove("test-ext") is True
+        assert not manager.registry.is_installed("test-ext")
+
+    def test_remove_refuses_linked_config_source(self, project_dir):
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("test-ext", {"version": "1.0.0"})
+        installed = project_dir / ".specify" / "extensions" / "test-ext"
+        installed.mkdir()
+        source = project_dir / "external.yml"
+        source.write_text("unrelated: true")
+        (installed / "test-ext-config.yml").symlink_to(source)
+
+        assert manager.remove("test-ext") is False
+        assert manager.registry.is_installed("test-ext")
+        assert (installed / "test-ext-config.yml").is_symlink()
+        assert not (installed.parent / ".backup").exists()
+
     def test_remove_refuses_symlinked_extension_dir(self, project_dir):
         """A symlinked extension directory must fail explicitly, not be deleted."""
         manager = ExtensionManager(project_dir)

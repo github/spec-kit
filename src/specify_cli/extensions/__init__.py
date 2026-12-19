@@ -49,6 +49,7 @@ from .._invocation_style import is_dollar_skills_agent, is_slash_skills_agent
 from .._utils import dump_frontmatter, relative_extension_path_violation, version_satisfies
 from ..catalogs import CatalogEntry as BaseCatalogEntry
 from ..catalogs import CatalogStackBase
+from ..file_helper import FileHelper, FileHelperError
 from ..integration_state import (
     INTEGRATION_STATE_SCHEMA,
     default_integration_key,
@@ -2670,11 +2671,13 @@ class ExtensionManager:
             # Clear any stale backup from a previous remove so that only the
             # backup produced by the current remove() call is restored later.
             backup_config_dir = self.extensions_dir / ".backup" / manifest.id
-            if backup_config_dir.parent.is_symlink():
+            try:
+                with FileHelper(self.extensions_dir) as files:
+                    files.directory_exists(".backup")
+            except (FileHelperError, OSError) as exc:
                 raise ExtensionError(
-                    f"Refusing to reinstall '{manifest.id}': "
-                    f"'.backup' is a symlink"
-                )
+                    f"Refusing to reinstall '{manifest.id}': unsafe backup directory: {exc}"
+                ) from exc
             # Check is_symlink first: is_dir() follows symlinks so a
             # symlink-to-directory would pass, but rmtree() raises on them.
             try:
@@ -3665,26 +3668,33 @@ class ExtensionManager:
         if not VALID_EXTENSION_ARTIFACT_NAME_PATTERN.fullmatch(extension_id):
             return False
         extension_dir = self.extensions_dir / extension_id
-        if extension_dir.is_symlink() or (
-            extension_dir.exists() and not extension_dir.is_dir()
-        ):
+        backup = Path(".backup") / extension_id
+        backup_dir = self.extensions_dir / backup
+        config_files: tuple[Path, ...] = ()
+        try:
+            # Storage itself may be linked. Never follow a link beneath it
+            # when checking an installation or a destination for its configs.
+            with FileHelper(self.extensions_dir) as files:
+                if files.directory_exists(extension_id) and not keep_config:
+                    files.directory_exists(backup)
+                    config_files = files.iterdir(
+                        extension_id,
+                        select=lambda name: (
+                            Path(name).match("*-config.yml")
+                            or Path(name).match("*-config.local.yml")
+                        ),
+                    )
+                    for config in config_files:
+                        if not stat.S_ISREG(files.stat(config).st_mode):
+                            return False
+                        try:
+                            destination = files.stat(backup / config.name)
+                        except FileNotFoundError:
+                            continue
+                        if not stat.S_ISREG(destination.st_mode):
+                            return False
+        except (FileHelperError, OSError):
             return False
-        backup_root = self.extensions_dir / ".backup"
-        backup_dir = backup_root / extension_id
-        if not keep_config and extension_dir.exists():
-            if (
-                backup_root.is_symlink()
-                or backup_dir.is_symlink()
-                or (backup_root.exists() and not backup_root.is_dir())
-                or (backup_dir.exists() and not backup_dir.is_dir())
-                or any(
-                    (backup_dir / f.name).is_symlink()
-                    or (backup_dir / f.name).is_dir()
-                    for f in list(extension_dir.glob("*-config.yml"))
-                    + list(extension_dir.glob("*-config.local.yml"))
-                )
-            ):
-                return False
 
         # Get registered commands and skills before removal
         metadata = self.registry.get(extension_id)
@@ -3763,10 +3773,7 @@ class ExtensionManager:
                 # (e.g., jira-jira-config.yml on repeated remove/install cycles)
                 backup_dir.mkdir(parents=True, exist_ok=True)
 
-                # Backup both primary and local override config files
-                config_files = list(extension_dir.glob("*-config.yml")) + list(
-                    extension_dir.glob("*-config.local.yml")
-                )
+                # Copy only the primary and local configs checked before removal.
                 for config_file in config_files:
                     backup_path = backup_dir / config_file.name
                     shutil.copy2(config_file, backup_path)

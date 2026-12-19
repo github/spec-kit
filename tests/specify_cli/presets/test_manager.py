@@ -464,6 +464,20 @@ class TestPresetManager:
             manager.install_from_directory(pack_dir, "0.1.5", force=True)
         assert (real_target / "preset.yml").exists()
 
+    def test_remove_allows_linked_preset_storage(self, project_dir):
+        storage = project_dir.parent / "managed-presets"
+        installed = storage / "test-pack"
+        installed.mkdir(parents=True)
+        link = project_dir / ".specify" / "presets"
+        link.symlink_to(storage, target_is_directory=True)
+        manager = PresetManager(project_dir)
+        manager.registry.add("test-pack", {"version": "1.0.0"})
+
+        assert manager.remove("test-pack") is True
+        assert link.is_symlink()
+        assert not installed.exists()
+        assert not manager.registry.is_installed("test-pack")
+
     def test_remove_registered_preset_with_missing_dir(self, project_dir):
         """A valid registered preset whose directory is already gone is removed."""
         manager = PresetManager(project_dir)

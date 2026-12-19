@@ -15,6 +15,7 @@ from .._init_options import is_ai_skills_enabled, resolve_active_agent_for_regis
 from .._install_ignore import load_install_ignore
 from .._utils import version_satisfies
 from ..extensions import REINSTALL_COMMAND, normalize_priority
+from ..file_helper import FileHelper, FileHelperError
 from ..shared_infra import (
     _ensure_safe_shared_destination,
     _ensure_safe_shared_directory,
@@ -692,7 +693,12 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         if not PresetResolver._is_safe_registry_id(pack_id):
             return False
         pack_dir = self.presets_dir / pack_id
-        if pack_dir.is_symlink() or (pack_dir.exists() and not pack_dir.is_dir()):
+        try:
+            # A linked storage root is valid, but the registered entry must
+            # be an ordinary directory or already absent.
+            with FileHelper(self.presets_dir) as files:
+                files.directory_exists(pack_id)
+        except (FileHelperError, OSError):
             return False
 
         metadata = self.registry.get(pack_id)
