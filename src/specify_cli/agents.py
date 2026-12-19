@@ -6,7 +6,6 @@ Used by both the extension system and the preset system to write
 command files into agent-specific directories in the correct format.
 """
 
-import hashlib
 import os
 import re
 from copy import deepcopy
@@ -625,15 +624,85 @@ class CommandRegistrar:
             return False
         return os.path.normpath(name) == name
 
+    def _other_extension_outputs(
+        self, project_root: Path, extension_id: Optional[str]
+    ) -> dict[Path, str]:
+        """Map actual registered outputs, including roots shared by integrations."""
+        if not extension_id:
+            return {}
+        from .extensions import ExtensionManager
+        from .shared_infra import _validate_safe_shared_directory
+
+        manager = ExtensionManager(project_root)
+        project = Path(os.path.abspath(project_root))
+        owners = {}
+        for owner, metadata in manager.registry.list().items():
+            if owner == extension_id or not isinstance(metadata, dict):
+                continue
+            # Supplemental registrations are flat across agents. Only claim
+            # actual copies carrying the extension's ownership marker.
+            skills = manager._valid_name_list(metadata.get("registered_skills"))
+            for _, path in manager._extension_owned_skill_paths(skills, owner):
+                owners[path] = owner
+            # A previous generic integration may have used a native agent's
+            # directory. Verify its recorded paths even when generic is inactive.
+            hashes = metadata.get("generic_artifact_hashes")
+            if isinstance(hashes, dict):
+                for relative in hashes:
+                    if relative_extension_path_violation(relative) or not relative.endswith(".md"):
+                        continue
+                    path = project / relative
+                    try:
+                        _validate_safe_shared_directory(project, path.parent)
+                        if self._generic_owned_output(path, owner, project, hashes=hashes):
+                            owners[path] = owner
+                    except (OSError, ValueError):
+                        continue
+            registrations = metadata.get("registered_commands")
+            if not isinstance(registrations, dict):
+                continue
+            for agent, names in registrations.items():
+                config = self.AGENT_CONFIGS.get(agent)
+                if not config or not isinstance(names, list):
+                    continue
+                roots = {self._resolve_agent_dir(agent, config, project_root)}
+                if config.get("legacy_dir"):
+                    roots.add(project_root / config["legacy_dir"])
+                for name in names:
+                    if isinstance(name, str):
+                        output = self._compute_output_name(agent, name, config)
+                        for root in roots:
+                            owners[Path(os.path.abspath(root / f"{output}{config['extension']}"))] = owner
+                        if agent == "copilot":
+                            owners[project / ".github" / "prompts" / f"{name}.prompt.md"] = owner
+        return owners
+
     @staticmethod
-    def _generic_owned_output(path: Path, source_id: str, project_root: Path) -> bool:
+    def _skip_claimed_output(path: Path, name: str, owners: dict[Path, str]) -> bool:
+        owner = owners.get(Path(os.path.abspath(path)))
+        if not owner:
+            return False
+        import warnings
+
+        warnings.warn(
+            f"Skipping registration of '{name}': output '{path}' belongs to extension "
+            f"'{owner}'. Conflicting output names are deprecated.",
+            stacklevel=2,
+        )
+        return True
+
+    @staticmethod
+    def _generic_owned_output(
+        path: Path, source_id: str, project_root: Path, *, hashes: Optional[dict] = None
+    ) -> bool:
         """Only reuse a generated file if its installed extension still owns its bytes."""
         from .extensions import ExtensionRegistry
 
-        metadata = ExtensionRegistry(
-            project_root / ".specify" / "extensions"
-        ).get(source_id)
-        hashes = metadata.get("generic_artifact_hashes", {}) if metadata else {}
+        if hashes is None:
+            metadata = ExtensionRegistry(
+                project_root / ".specify" / "extensions"
+            ).get(source_id)
+            hashes = metadata.get("generic_artifact_hashes", {}) if metadata else {}
         if not isinstance(hashes, dict) or not path.is_file():
             return False
         if path.stat().st_nlink > 1:
@@ -642,8 +711,15 @@ class CommandRegistrar:
             (project_root / ".specify/extensions" / source_id).resolve()
         ):
             return False
+        from .integrations.manifest import _sha256
+
+        # Recorded paths may use a Windows short project name, while
+        # registration_directory returns its expanded spelling.
+        project = Path(os.path.abspath(project_root))
+        if path.is_relative_to(project):
+            return hashes.get(path.relative_to(project).as_posix()) == _sha256(path)
         relative = path.relative_to(project_root.resolve()).as_posix()
-        return hashes.get(relative) == hashlib.sha256(path.read_bytes()).hexdigest()
+        return hashes.get(relative) == _sha256(path)
 
     @staticmethod
     def _same_lexical_path(left: Path, right: Path) -> bool:
@@ -745,6 +821,7 @@ class CommandRegistrar:
                 )
         commands_dir.mkdir(parents=True, exist_ok=True)
 
+        other_outputs = self._other_extension_outputs(project_root, extension_id)
         registered = []
         source_root = source_dir.resolve()
 
@@ -944,45 +1021,17 @@ class CommandRegistrar:
                 if _integration is not None:
                     output = _integration.post_process_command_content(output)
 
-            dest_file = commands_dir / f"{output_name}{agent_config['extension']}"
-            self._ensure_inside(dest_file, commands_dir)
-            if agent_name == "generic" and (dest_file.exists() or dest_file.is_symlink()):
-                if not self._generic_owned_output(dest_file, source_id, project_root):
-                    continue
-            dest_file.parent.mkdir(parents=True, exist_ok=True)
-            self._write_registered_output(
-                dest_file,
-                output,
-                source_dir,
-                agent_name,
-                output_name,
-                agent_config["extension"],
-                link_outputs,
-                agent_config,
-            )
-
-            if agent_name == "copilot":
-                self.write_copilot_prompt(project_root, cmd_name)
-
-            registered.append(cmd_name)
             if copy_mode:
                 from .extensions._skill_resources import deliver_skill_resources
 
-                assert resource_hashes is not None
-                deliver_skill_resources(
-                    project_root, extension_id, commands_dir, output_name, source_dir,
-                    resolved_resources[cmd_name], previous_resource_hashes or {},
-                    resource_hashes,
-                    overwrite_modified=overwrite_modified,
-                )
-
-            for alias in aliases:
+            # A collision on one rendered path must not suppress siblings.
+            for alias in (cmd_name, *aliases):
                 alias_output_name = self._compute_output_name(
                     agent_name, alias, agent_config
                 )
-
-                # For agents with inject_name, render with alias-specific frontmatter
-                if agent_config.get("inject_name"):
+                if alias == cmd_name:
+                    alias_output = output
+                elif agent_config.get("inject_name"):
                     alias_frontmatter = deepcopy(frontmatter)
                     # Use custom name formatter if provided (e.g., Forge's hyphenated format)
                     format_name = agent_config.get("format_name")
@@ -1045,8 +1094,16 @@ class CommandRegistrar:
                     commands_dir / f"{alias_output_name}{agent_config['extension']}"
                 )
                 self._ensure_inside(alias_file, commands_dir)
+                if self._skip_claimed_output(alias_file, alias, other_outputs):
+                    continue
+                if agent_name == "copilot" and self._skip_claimed_output(
+                    project_root / ".github" / "prompts" / f"{alias}.prompt.md", alias, other_outputs
+                ):
+                    continue
                 if agent_name == "generic" and (alias_file.exists() or alias_file.is_symlink()):
                     if not self._generic_owned_output(alias_file, source_id, project_root):
+                        if alias == cmd_name:
+                            break  # Preserve generic user-owned command handling.
                         continue
                 alias_file.parent.mkdir(parents=True, exist_ok=True)
                 self._write_registered_output(
@@ -1469,6 +1526,7 @@ class CommandRegistrar:
             project_root: Path to project root
         """
         self._ensure_configs()
+        other_outputs = self._other_extension_outputs(project_root, extension_id)
         if extension_id and resource_hashes is not None:
             from .extensions._skill_resources import retire_skill_resources
 
@@ -1517,6 +1575,9 @@ class CommandRegistrar:
                             self._ensure_inside(cmd_file, target_dir)
                         except ValueError:
                             continue
+                        # Older registrations can claim the same file twice.
+                        if Path(os.path.abspath(cmd_file)) in other_outputs:
+                            continue
                         if cmd_file.exists() or cmd_file.is_symlink():
                             from .integrations._file_changes import after_file_change, before_file_change
 
@@ -1538,6 +1599,8 @@ class CommandRegistrar:
                     prompt_file = (
                         project_root / ".github" / "prompts" / f"{cmd_name}.prompt.md"
                     )
+                    if Path(os.path.abspath(prompt_file)) in other_outputs:
+                        continue
                     if prompt_file.exists():
                         from .integrations._file_changes import after_file_change, before_file_change
 

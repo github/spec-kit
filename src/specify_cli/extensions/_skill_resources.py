@@ -528,7 +528,11 @@ def retire_skill_resources(
     ]
     if not names:
         return
+    from ..agents import CommandRegistrar
+
     project, home = _boundaries(project_root)
+    registrar = CommandRegistrar(project_root, include_generic=False)
+    other_outputs = registrar._other_extension_outputs(project_root, ext_id)
     roots = skill_roots(project, skills_dir=skills_dir, extra_roots=extra_roots)
     if skills_dir is None:
         home_dirs = set(_home_skills_dirs(project))
@@ -537,7 +541,12 @@ def retire_skill_resources(
         records = hashes.get(bucket)
         if not isinstance(records, dict):
             continue
-        prefixes = _authorized_prefixes(roots, trusted, names)
+        # Filter by actual path, not just by name: a different root may still
+        # contain an unshared copy that needs to be retired.
+        prefixes = [
+            prefix for prefix in _authorized_prefixes(roots, trusted, names)
+            if trusted.joinpath(*prefix, "SKILL.md") not in other_outputs
+        ]
         selected = {
             key: value for key, value in records.items()
             if isinstance(key, str) and any(

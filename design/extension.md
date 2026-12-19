@@ -104,9 +104,12 @@ for authoring guidance and the working-directory caveat. Symlinks are out of sco
 Primary command names must use the extension's namespace. Installation rejects
 names and aliases that exactly match a name from another installed extension,
 and rejects names whose normalized agent output form conflicts with a core
-command. Installed-extension comparisons are not normalized, so differently
-spelled names can still converge on the same output path for a particular
-renderer. A small set of legacy two-segment command names is normalized to the
+command. Different spellings can still map to the same file. During the
+[compatibility transition](https://github.com/github/spec-kit/issues/5432),
+installation continues with a deprecation warning and skips the conflicting
+registration. The renderer compares actual output paths, including shared
+skill roots. Removing an extension preserves files still registered by
+another extension. A small set of legacy two-segment command names is normalized to the
 canonical form with a warning; hook and event command references are rewritten
 consistently.
 
