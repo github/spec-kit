@@ -1813,6 +1813,7 @@ class ExtensionManager:
         skills_dir: Optional[Path] = None,
         *,
         create_skills_dir: bool = True,
+        protected_outputs: Optional[dict[Path, str]] = None,
     ) -> List[Path]:
         """Return owned skill directories that removal is allowed to delete.
 
@@ -1866,6 +1867,10 @@ class ExtensionManager:
                     continue
 
                 skill_md = skill_subdir / "SKILL.md"
+                # Match the registered path before resolve() expands Windows
+                # short names in the directory returned to the caller.
+                if protected_outputs and skill_md in protected_outputs:
+                    continue
                 if not skill_md.is_file():
                     continue
                 try:
@@ -2234,7 +2239,11 @@ class ExtensionManager:
         hashes = metadata.get("generic_artifact_hashes", {})
         if not isinstance(hashes, dict):
             return
+        if not hashes:
+            return
         root = self.project_root.resolve()
+        registrar = CommandRegistrar(root, include_generic=False)
+        other_outputs = registrar._registrar._other_extension_outputs(root, extension_id)
         source = (self.extensions_dir / extension_id).resolve()
         for relative, expected in hashes.items():
             if not isinstance(relative, str) or not isinstance(expected, str):
@@ -2252,6 +2261,8 @@ class ExtensionManager:
             }:
                 continue
             path = root / name
+            if path in other_outputs:
+                continue
             try:
                 _validate_safe_shared_directory(root, path.parent)
             except (OSError, ValueError):
@@ -2303,13 +2314,17 @@ class ExtensionManager:
         """
         from ..integrations._file_changes import changing_file, unlink
 
+        if not skill_names:
+            return
+        registrar = CommandRegistrar(self.project_root, include_generic=False)
+        other_outputs = registrar._registrar._other_extension_outputs(self.project_root, extension_id)
         generic_roots = {
             Path(path).parent.parent
             for path in (generic_hashes or {})
             if isinstance(path, str) and path.endswith("/SKILL.md")
         }
         for skill_subdir in self._find_extension_skill_dirs(
-            skill_names, extension_id, skills_dir=skills_dir
+            skill_names, extension_id, skills_dir=skills_dir, protected_outputs=other_outputs
         ):
             skill_file = skill_subdir / "SKILL.md"
             if (

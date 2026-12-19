@@ -6,7 +6,6 @@ Used by both the extension system and the preset system to write
 command files into agent-specific directories in the correct format.
 """
 
-import hashlib
 import os
 import re
 from copy import deepcopy
@@ -632,8 +631,10 @@ class CommandRegistrar:
         if not extension_id:
             return {}
         from .extensions import ExtensionManager
+        from .shared_infra import _validate_safe_shared_directory
 
         manager = ExtensionManager(project_root)
+        project = Path(os.path.abspath(project_root))
         owners = {}
         for owner, metadata in manager.registry.list().items():
             if owner == extension_id or not isinstance(metadata, dict):
@@ -643,6 +644,20 @@ class CommandRegistrar:
             skills = manager._valid_name_list(metadata.get("registered_skills"))
             for _, path in manager._extension_owned_skill_paths(skills, owner):
                 owners[path] = owner
+            # A previous generic integration may have used a native agent's
+            # directory. Verify its recorded paths even when generic is inactive.
+            hashes = metadata.get("generic_artifact_hashes")
+            if isinstance(hashes, dict):
+                for relative in hashes:
+                    if relative_extension_path_violation(relative) or not relative.endswith(".md"):
+                        continue
+                    path = project / relative
+                    try:
+                        _validate_safe_shared_directory(project, path.parent)
+                        if self._generic_owned_output(path, owner, project, hashes=hashes):
+                            owners[path] = owner
+                    except (OSError, ValueError):
+                        continue
             registrations = metadata.get("registered_commands")
             if not isinstance(registrations, dict):
                 continue
@@ -658,6 +673,8 @@ class CommandRegistrar:
                         output = self._compute_output_name(agent, name, config)
                         for root in roots:
                             owners[Path(os.path.abspath(root / f"{output}{config['extension']}"))] = owner
+                        if agent == "copilot":
+                            owners[project / ".github" / "prompts" / f"{name}.prompt.md"] = owner
         return owners
 
     @staticmethod
@@ -675,14 +692,17 @@ class CommandRegistrar:
         return True
 
     @staticmethod
-    def _generic_owned_output(path: Path, source_id: str, project_root: Path) -> bool:
+    def _generic_owned_output(
+        path: Path, source_id: str, project_root: Path, *, hashes: Optional[dict] = None
+    ) -> bool:
         """Only reuse a generated file if its installed extension still owns its bytes."""
         from .extensions import ExtensionRegistry
 
-        metadata = ExtensionRegistry(
-            project_root / ".specify" / "extensions"
-        ).get(source_id)
-        hashes = metadata.get("generic_artifact_hashes", {}) if metadata else {}
+        if hashes is None:
+            metadata = ExtensionRegistry(
+                project_root / ".specify" / "extensions"
+            ).get(source_id)
+            hashes = metadata.get("generic_artifact_hashes", {}) if metadata else {}
         if not isinstance(hashes, dict) or not path.is_file():
             return False
         if path.stat().st_nlink > 1:
@@ -691,8 +711,15 @@ class CommandRegistrar:
             (project_root / ".specify/extensions" / source_id).resolve()
         ):
             return False
+        from .integrations.manifest import _sha256
+
+        # Recorded paths may use a Windows short project name, while
+        # registration_directory returns its expanded spelling.
+        project = Path(os.path.abspath(project_root))
+        if path.is_relative_to(project):
+            return hashes.get(path.relative_to(project).as_posix()) == _sha256(path)
         relative = path.relative_to(project_root.resolve()).as_posix()
-        return hashes.get(relative) == hashlib.sha256(path.read_bytes()).hexdigest()
+        return hashes.get(relative) == _sha256(path)
 
     @staticmethod
     def _same_lexical_path(left: Path, right: Path) -> bool:
@@ -1068,6 +1095,10 @@ class CommandRegistrar:
                 )
                 self._ensure_inside(alias_file, commands_dir)
                 if self._skip_claimed_output(alias_file, alias, other_outputs):
+                    continue
+                if agent_name == "copilot" and self._skip_claimed_output(
+                    project_root / ".github" / "prompts" / f"{alias}.prompt.md", alias, other_outputs
+                ):
                     continue
                 if agent_name == "generic" and (alias_file.exists() or alias_file.is_symlink()):
                     if not self._generic_owned_output(alias_file, source_id, project_root):
@@ -1568,6 +1599,8 @@ class CommandRegistrar:
                     prompt_file = (
                         project_root / ".github" / "prompts" / f"{cmd_name}.prompt.md"
                     )
+                    if Path(os.path.abspath(prompt_file)) in other_outputs:
+                        continue
                     if prompt_file.exists():
                         from .integrations._file_changes import after_file_change, before_file_change
 

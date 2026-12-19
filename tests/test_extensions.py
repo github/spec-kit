@@ -9,6 +9,7 @@ Tests cover:
 - Catalog stack (multi-catalog support)
 """
 
+import hashlib
 import io
 import pytest
 import json
@@ -3374,6 +3375,78 @@ class TestExtensionManager:
         manager.unregister_agent_artifacts("codex", commands_only=True)
         assert shared.read_text() == "keep"
         assert not unshared.exists()
+
+    def test_inactive_generic_output_survives_forge_alias(self, project_dir, extension_source):
+        manager = ExtensionManager(project_dir)
+        command = project_dir / ".forge" / "commands" / "speckit-shared-sync.md"
+        command.parent.mkdir(parents=True)
+        command.write_bytes(b"generic")
+        manager.registry.add("alpha", {
+            "registered_commands": {"generic": ["speckit-shared-sync"]},
+            "generic_artifact_hashes": {
+                command.relative_to(project_dir).as_posix(): hashlib.sha256(b"generic").hexdigest(),
+            },
+        })
+        source = extension_source("beta", "shared.sync")
+        registrar = CommandRegistrar(project_dir)
+        with pytest.warns(UserWarning, match="Skipping.*shared.sync.*alpha"):
+            registered = registrar.register_commands_for_agent(
+                "forge", ExtensionManifest(source / "extension.yml"), source, project_dir
+            )
+        assert registered == ["speckit.beta.hello"]
+        assert command.read_bytes() == b"generic"
+        registrar.unregister_commands(
+            {"forge": [*registered, "shared.sync"]}, project_dir, extension_id="beta"
+        )
+        assert command.read_bytes() == b"generic"
+        assert not (command.parent / "speckit-beta-hello.md").exists()
+
+    def test_shared_copilot_companion_survives_cleanup(self, project_dir):
+        manager = ExtensionManager(project_dir)
+        name = "Shared.Sync" if os.name == "nt" else "shared.sync"
+        manager.registry.add("alpha", {"registered_commands": {"copilot": [name]}})
+        outputs = [
+            project_dir / ".github" / "agents" / "shared.sync.agent.md",
+            project_dir / ".github" / "prompts" / "shared.sync.prompt.md",
+        ]
+        for output in outputs:
+            output.parent.mkdir(parents=True)
+            output.write_bytes(b"keep")
+        separate = outputs[1].with_name("beta.prompt.md")
+        separate.write_bytes(b"remove")
+        CommandRegistrar(project_dir).unregister_commands(
+            {"copilot": ["shared.sync", "beta"]}, project_dir, extension_id="beta"
+        )
+        assert all(output.read_bytes() == b"keep" for output in outputs)
+        assert not separate.exists()
+
+    @pytest.mark.parametrize("cleanup", ["remove", "agent", "supplemental"])
+    def test_shared_skill_resources_survive_cleanup(self, project_dir, cleanup):
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("alpha", {"registered_commands": {"zed": ["shared.sync"]}})
+        skills = project_dir / ".agents" / "skills"
+        names = ["speckit-shared-sync", "speckit-beta-only"]
+        hashes = {}
+        for name in names:
+            directory = skills / name
+            directory.mkdir(parents=True)
+            (directory / "SKILL.md").write_text("---\nmetadata:\n  source: extension:beta\n---\nskill")
+            resource = directory / "data.txt"
+            resource.write_bytes(b"data")
+            hashes[resource.relative_to(project_dir).as_posix()] = hashlib.sha256(b"data").hexdigest()
+        metadata = {"skill_resource_hashes": {"project": hashes}}
+        if cleanup == "supplemental":
+            metadata["registered_skills"] = names
+        else:
+            metadata["registered_commands"] = {"codex": ["shared-sync", "beta-only"]}
+        manager.registry.add("beta", metadata)
+        if cleanup == "agent":
+            manager.unregister_agent_artifacts("codex", commands_only=True)
+        else:
+            assert manager.remove("beta")
+        assert (skills / names[0] / "SKILL.md").is_file()
+        assert (skills / names[0] / "data.txt").read_bytes() == b"data"
+        assert not (skills / names[1]).exists()
 
     def test_cleanup_preserves_shared_commands_in_both_opencode_roots(self, project_dir):
         manager = ExtensionManager(project_dir)
