@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -68,51 +69,208 @@ def repo_pair(tmp_path: Path) -> tuple[Path, Path]:
     return _setup_repo(tmp_path, "proj-a"), _setup_repo(tmp_path, "proj-b")
 
 
-@pytest.mark.parametrize(
-    "variant",
-    [
-        pytest.param("bash", marks=requires_bash),
-        "python",
-        pytest.param(
-            "powershell",
-            marks=pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available"),
+_VARIANTS = [
+    pytest.param("bash", marks=requires_bash),
+    "python",
+    pytest.param(
+        "powershell",
+        marks=pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available"),
+    ),
+]
+
+
+def _creator(
+    repo: Path, variant: str, name: str = "feature", *, reuse: bool = False
+) -> list[str]:
+    if variant == "powershell":
+        flags = ["-Number", "1", "-AllowExistingBranch"] if reuse else []
+        return ps_cmd(repo, SCRIPT, "-Json", *flags, "-ShortName", name, "A feature")
+    flags = ["--number", "1", "--allow-existing-branch"] if reuse else []
+    command = bash_cmd if variant == "bash" else py_cmd
+    return command(repo, SCRIPT, "--json", *flags, "--short-name", name, "A feature")
+
+
+def _instrument_copy(repo: Path, variant: str, anchor: str, statement: str) -> None:
+    """Pause or release a competing creator only in the disposable installed script."""
+    filename = {
+        "bash": "create-new-feature.sh",
+        "python": "create_new_feature.py",
+        "powershell": "create-new-feature.ps1",
+    }[variant]
+    script = repo / ".specify" / "scripts" / variant / filename
+    source = script.read_text(encoding="utf-8")
+    line = next(line for line in source.splitlines() if line.strip().startswith(anchor))
+    indent = line[: len(line) - len(line.lstrip())]
+    script.write_text(
+        source.replace(line, indent + statement + "\n" + line, 1), encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize("variant", _VARIANTS)
+@pytest.mark.parametrize("scenario", ["same-name", "different-names", "same-spec"])
+def test_parallel_creators(repo: Path, variant: str, scenario: str) -> None:
+    # Hold one creator after both paths are chosen, or after it has loaded
+    # its template but before opening spec.md. Run the other to completion.
+    reuse = scenario == "same-spec"
+    if reuse:
+        (repo / "specs" / "001-feature").mkdir(parents=True)
+    anchor, pause = {
+        "bash": (
+            'SPEC_FILE="$FEATURE_DIR/spec.md"',
+            'if [ -n "$PAUSE_CREATOR" ]; then touch ready; read -r resume; fi',
         ),
-    ],
-)
-@pytest.mark.parametrize("short_names", [("same-feature", "same-feature"), ("first", "second")])
-def test_parallel_creators_reserve_distinct_feature_directories(
-    repo: Path, variant: str, short_names: tuple[str, str]
-) -> None:
-    command = {"bash": bash_cmd, "python": py_cmd, "powershell": ps_cmd}[variant]
-    env = clean_env()
-    env["SPECIFY_FEATURE_NO_PERSIST"] = "1"
-    for _ in range(6):
-        shutil.rmtree(repo / "specs", ignore_errors=True)
-        processes = [
-            subprocess.Popen(
-                command(
-                    repo, SCRIPT,
-                    *("-Json", "-ShortName", name, "A feature")
-                    if variant == "powershell"
-                    else ("--json", "--short-name", name, "A feature"),
-                ),
-                cwd=repo,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+        "python": (
+            'spec_file = feature_dir / "spec.md"',
+            'if os.getenv("PAUSE_CREATOR"): Path("ready").touch(); input()',
+        ),
+        "powershell": (
+            "$specFile = Join-Path $featureDir",
+            "if ($env:PAUSE_CREATOR) { New-Item ready -ItemType File | Out-Null; $null = [Console]::ReadLine() }",
+        ),
+    }[variant]
+    if reuse:
+        anchor = {
+            "bash": "SPEC_TODAY=$(date",
+            "python": "template_content = template_content.replace(",
+            "powershell": "$today = (Get-Date)",
+        }[variant]
+    _instrument_copy(repo, variant, anchor, pause)
+    env = {**clean_env(), "SPECIFY_FEATURE_NO_PERSIST": "1"}
+    with subprocess.Popen(
+        _creator(repo, variant, reuse=reuse),
+        cwd=repo,
+        env={**env, "PAUSE_CREATOR": "1"},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as paused:
+        try:
+            deadline = time.monotonic() + 30
+            while not (repo / "ready").exists():
+                if paused.poll() is not None or time.monotonic() > deadline:
+                    pytest.fail(
+                        f"{variant} creator did not reach the synchronization point"
+                    )
+                time.sleep(0.02)
+            if reuse:
+                template = repo / ".specify" / "templates" / "spec-template.md"
+                template.write_text("winner\n", encoding="utf-8")
+            name = "other" if scenario == "different-names" else "feature"
+            winner = run(
+                _creator(repo, variant, name, reuse=reuse), repo, env, timeout=30
             )
-            for name in short_names
-        ]
-        results = [process.communicate(timeout=30) for process in processes]
-        assert all(process.returncode == 0 for process in processes), results
-        feature_names = [json.loads(stdout)["BRANCH_NAME"] for stdout, _ in results]
-        assert len(set(feature_names)) == 2, feature_names
-        assert len({name.split("-", 1)[0] for name in feature_names}) == 2
-        for name in feature_names:
-            assert (repo / "specs" / name / "spec.md").read_text(
-                encoding="utf-8"
-            ) == TEMPLATE_BODY
+            assert winner.returncode == 0, winner.stderr
+            assert json.loads(winner.stdout)["BRANCH_NAME"] == f"001-{name}"
+            stdout, stderr = paused.communicate("\n", timeout=30)
+            assert paused.returncode == 0, stderr
+        finally:
+            if paused.poll() is None:
+                paused.kill()
+    expected = "001-feature" if reuse else "002-feature"
+    assert json.loads(stdout)["BRANCH_NAME"] == expected
+    spec = repo / "specs" / expected / "spec.md"
+    assert spec.read_text(encoding="utf-8") == ("winner\n" if reuse else TEMPLATE_BODY)
+    assert not list((repo / "specs").glob(".*-reservation"))
+
+
+@pytest.mark.parametrize("variant", _VARIANTS)
+@pytest.mark.parametrize("case", ["held", "reuse", "invalid", "released", "normal"])
+def test_number_reservation_ownership(repo: Path, variant: str, case: str) -> None:
+    specs = repo / "specs"
+    specs.mkdir()
+    reservation = specs / ".001-reservation"
+    if case == "invalid":
+        reservation.write_text("keep", encoding="utf-8")
+    elif case != "normal":
+        reservation.mkdir()
+    if case == "reuse":
+        (specs / "001-feature").mkdir()
+    if case == "released":
+        # Release exactly after exclusive mkdir fails, before the type probe.
+        anchor, release = {
+            "bash": ('if [ ! -d "$RESERVATION" ]', 'rmdir "$RESERVATION"'),
+            "python": ("if not reservation.is_dir():", "reservation.rmdir()"),
+            "powershell": (
+                "if ($reservationError -eq $existsError)",
+                "if ($reservationError) { [IO.Directory]::Delete($reservation) }",
+            ),
+        }[variant]
+        _instrument_copy(repo, variant, anchor, release)
+    result = run(_creator(repo, variant, reuse=case == "reuse"), repo, timeout=30)
+    if case == "invalid":
+        assert result.returncode != 0
+        assert reservation.read_text(encoding="utf-8") == "keep"
+        assert not (specs / "001-feature").exists()
+        return
+    assert result.returncode == 0, result.stderr
+    expected = "002-feature" if case == "held" else "001-feature"
+    assert json.loads(result.stdout)["BRANCH_NAME"] == expected
+    assert (specs / expected / "spec.md").read_text(encoding="utf-8") == TEMPLATE_BODY
+    assert list(specs.glob(".*-reservation")) == (
+        [reservation] if case in ("held", "reuse") else []
+    )
+
+
+@pytest.mark.parametrize("variant", _VARIANTS)
+def test_spec_directory_is_not_a_winning_writer(repo: Path, variant: str) -> None:
+    spec = repo / "specs" / "001-feature" / "spec.md"
+    spec.mkdir(parents=True)
+    result = run(_creator(repo, variant, reuse=True), repo)
+    assert result.returncode != 0
+    assert spec.is_dir()
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="requires unprivileged symlinks and Unix open semantics"
+)
+def test_python_dangling_spec_is_not_a_winning_writer(repo: Path) -> None:
+    spec = repo / "specs" / "001-feature" / "spec.md"
+    spec.parent.mkdir(parents=True)
+    spec.symlink_to("missing")
+    result = run(_creator(repo, "python", reuse=True), repo)
+    assert result.returncode != 0
+    assert spec.is_symlink() and not spec.exists()
+
+
+@requires_bash
+def test_bash_reservation_retry_is_bounded(repo: Path) -> None:
+    _instrument_copy(
+        repo,
+        "bash",
+        'if ! mkdir "$RESERVATION"',
+        "mkdir() { echo failed >> attempts; return 1; }",
+    )
+    result = run(_creator(repo, "bash"), repo, timeout=15)
+    assert result.returncode != 0
+    assert "Could not reserve feature number" in result.stderr
+    assert (repo / "attempts").read_text().splitlines() == ["failed"] * 4
+
+
+@requires_bash
+@pytest.mark.skipif(os.name == "nt", reason="requires Unix file size limits")
+def test_bash_propagates_spec_write_failure(repo: Path) -> None:
+    template = repo / ".specify" / "templates" / "spec-template.md"
+    template.write_text("A" * 4096, encoding="utf-8")
+    result = run(
+        ["bash", "-c", 'ulimit -f 1; exec "$@"', "limited", *_creator(repo, "bash")],
+        repo,
+    )
+    assert result.returncode != 0
+    assert "Could not write spec file" in result.stderr
+    assert (repo / "specs" / "001-feature" / "spec.md").is_file()
+    assert not (repo / ".specify" / "feature.json").exists()
+
+
+@pytest.mark.skipif(
+    os.name != "nt" or not HAS_PWSH, reason="requires PowerShell on Windows"
+)
+def test_windows_long_feature_path(repo: Path) -> None:
+    result = run(_creator(repo, "powershell", "a" * 240), repo)
+    assert result.returncode == 0, result.stderr
+    spec = json.loads(result.stdout)["SPEC_FILE"]
+    assert len(spec) > 260
+    assert Path(spec).read_text(encoding="utf-8") == TEMPLATE_BODY
 
 
 @pytest.mark.parametrize(

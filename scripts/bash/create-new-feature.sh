@@ -440,18 +440,30 @@ if [ "$DRY_RUN" != true ]; then
         SPEC_FILE="$FEATURE_DIR/spec.md"
     }
     RESERVED_NEW=false
+    reservation_retries=0
     while true; do
+        if [ "$ALLOW_EXISTING" = true ] && [ -d "$FEATURE_DIR" ]; then
+            break
+        fi
         RESERVATION=""
         if [ "$USE_TIMESTAMP" != true ]; then
             RESERVATION="$SPECS_DIR/.$FEATURE_NUM-reservation"
             if ! mkdir "$RESERVATION" 2>/dev/null; then
                 if [ ! -d "$RESERVATION" ]; then
+                    # mkdir does not expose errno. Retry a released reservation,
+                    # but never loop forever on permission or other I/O errors.
+                    if [ ! -e "$RESERVATION" ] && [ ! -L "$RESERVATION" ] && [ "$reservation_retries" -lt 3 ]; then
+                        reservation_retries=$((reservation_retries + 1))
+                        continue
+                    fi
                     echo "Error: Could not reserve feature number $FEATURE_NUM" >&2
                     exit 1
                 fi
+                reservation_retries=0
                 advance_feature_number
                 continue
             fi
+            reservation_retries=0
             if spec_prefix_exists "$SPECS_DIR" "$FEATURE_NUM" &&
                 { [ "$ALLOW_EXISTING" != true ] || [ ! -d "$FEATURE_DIR" ]; }; then
                 rmdir "$RESERVATION"
@@ -504,13 +516,21 @@ if [ "$DRY_RUN" != true ]; then
             # brackets match only the exact token.
             SPEC_TODAY=$(date +%Y-%m-%d)
             SPEC_TEMPLATE_CONTENT=${SPEC_TEMPLATE_CONTENT//\[DATE\]/$SPEC_TODAY}
-            if ! ( set -C; printf '%s' "$SPEC_TEMPLATE_CONTENT" > "$SPEC_FILE" ) 2>/dev/null && [ ! -f "$SPEC_FILE" ]; then
-                echo "Error: Could not create spec file '$SPEC_FILE'" >&2
-                exit 1
-            fi
         else
+            SPEC_TEMPLATE_CONTENT=""
             echo "Warning: Spec template not found; created empty spec file" >&2
-            touch "$SPEC_FILE"
+        fi
+        # Ignore an exclusive-open collision only. A failed write must propagate.
+        if ! (
+            set -C
+            if { exec 3> "$SPEC_FILE"; } 2>/dev/null; then
+                printf '%s' "$SPEC_TEMPLATE_CONTENT" >&3
+            else
+                [ -f "$SPEC_FILE" ]
+            fi
+        ); then
+            echo "Error: Could not write spec file '$SPEC_FILE'" >&2
+            exit 1
         fi
     fi
 

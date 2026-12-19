@@ -390,77 +390,62 @@ def main(argv: list[str] | None = None) -> int:
     if not args.dry_run:
         reserved_new = False
         while True:
+            if args.allow_existing and feature_dir.is_dir():
+                break
             reservation = specs_dir / f".{feature_num}-reservation"
+            acquired = False
+            conflict = False
             if not args.use_timestamp:
                 try:
                     reservation.mkdir()
+                    acquired = True
                 except FileExistsError:
                     if not reservation.is_dir():
+                        if not reservation.exists() and not reservation.is_symlink():
+                            continue  # The other creator has already released it.
                         print(f"Error: Cannot reserve feature number {feature_num}", file=sys.stderr)
                         return 1
-                    number = max(number, _get_highest_from_specs(specs_dir)) + 1
-                    if number > _MAX_FEATURE_NUMBER:
-                        print(
-                            f"Error: feature number must be between 0 and "
-                            f"{_MAX_FEATURE_NUMBER}, got '{number}'",
-                            file=sys.stderr,
-                        )
-                        return 1
-                    feature_num = f"{number:03d}"
-                    branch_name = _fit_branch_name(feature_num, branch_suffix)
-                    feature_dir = specs_dir / branch_name
-                    spec_file = feature_dir / "spec.md"
-                    continue
-                if _has_spec_prefix_conflict(
-                    specs_dir, feature_num, feature_dir, allow_existing=args.allow_existing
-                ):
-                    reservation.rmdir()
-                    number = max(number, _get_highest_from_specs(specs_dir)) + 1
-                    if number > _MAX_FEATURE_NUMBER:
-                        print(
-                            f"Error: feature number must be between 0 and "
-                            f"{_MAX_FEATURE_NUMBER}, got '{number}'",
-                            file=sys.stderr,
-                        )
-                        return 1
-                    feature_num = f"{number:03d}"
-                    branch_name = _fit_branch_name(feature_num, branch_suffix)
-                    feature_dir = specs_dir / branch_name
-                    spec_file = feature_dir / "spec.md"
-                    continue
+                    conflict = True
             try:
-                try:
-                    feature_dir.mkdir()
-                finally:
-                    if not args.use_timestamp:
-                        reservation.rmdir()
-                reserved_new = True
-                break
-            except FileExistsError:
-                if not feature_dir.is_dir():
-                    print(f"Error: Feature path '{feature_dir}' is not a directory", file=sys.stderr)
-                    return 1
-                if args.allow_existing:
-                    break
-                if args.use_timestamp:
-                    print(
-                        f"Error: Feature directory '{feature_dir}' already exists. "
-                        "Rerun to get a new timestamp or use a different --short-name.",
-                        file=sys.stderr,
+                if acquired:
+                    conflict = _has_spec_prefix_conflict(
+                        specs_dir, feature_num, feature_dir, allow_existing=args.allow_existing
                     )
-                    return 1
-                number = _get_highest_from_specs(specs_dir) + 1
-                if number > _MAX_FEATURE_NUMBER:
-                    print(
-                        f"Error: feature number must be between 0 and "
-                        f"{_MAX_FEATURE_NUMBER}, got '{number}'",
-                        file=sys.stderr,
-                    )
-                    return 1
-                feature_num = f"{number:03d}"
-                branch_name = _fit_branch_name(feature_num, branch_suffix)
-                feature_dir = specs_dir / branch_name
-                spec_file = feature_dir / "spec.md"
+                if not conflict:
+                    try:
+                        feature_dir.mkdir()
+                    except FileExistsError:
+                        if not feature_dir.is_dir():
+                            print(f"Error: Feature path '{feature_dir}' is not a directory", file=sys.stderr)
+                            return 1
+                        if args.allow_existing:
+                            break
+                        if args.use_timestamp:
+                            print(
+                                f"Error: Feature directory '{feature_dir}' already exists. "
+                                "Rerun to get a new timestamp or use a different --short-name.",
+                                file=sys.stderr,
+                            )
+                            return 1
+                    else:
+                        reserved_new = True
+                        break
+            finally:
+                if acquired:
+                    reservation.rmdir()
+
+            number = max(number, _get_highest_from_specs(specs_dir)) + 1
+            if number > _MAX_FEATURE_NUMBER:
+                print(
+                    f"Error: feature number must be between 0 and "
+                    f"{_MAX_FEATURE_NUMBER}, got '{number}'",
+                    file=sys.stderr,
+                )
+                return 1
+            feature_num = f"{number:03d}"
+            branch_name = _fit_branch_name(feature_num, branch_suffix)
+            feature_dir = specs_dir / branch_name
+            spec_file = feature_dir / "spec.md"
 
         template_content = None
         needs_spec = not spec_file.is_file()
@@ -484,17 +469,19 @@ def main(argv: list[str] | None = None) -> int:
                 template_content = template_content.replace(
                     "[DATE]", datetime.date.today().isoformat()
                 )
-                try:
-                    with spec_file.open("xb") as stream:
-                        stream.write(template_content.encode("utf-8"))
-                except FileExistsError:
-                    pass
             else:
                 print(
                     "Warning: Spec template not found; created empty spec file",
                     file=sys.stderr,
                 )
-                spec_file.touch()
+                template_content = ""
+            try:
+                with spec_file.open("xb") as stream:
+                    stream.write(template_content.encode("utf-8"))
+            except FileExistsError:
+                if not spec_file.is_file():
+                    print(f"Error: Invalid spec file '{spec_file}'", file=sys.stderr)
+                    return 1
 
         # Persist to .specify/feature.json so downstream commands can find the
         # feature, unless the orchestrator opted out via SPECIFY_FEATURE_NO_PERSIST (#4129).

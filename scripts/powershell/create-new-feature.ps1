@@ -290,7 +290,8 @@ $specFile = Join-Path $featureDir 'spec.md'
 if (-not $DryRun) {
     # Directory.CreateDirectory and New-Item -Force both succeed when a directory
     # already exists. Use the platform's exclusive mkdir operation instead.
-    Add-Type -TypeDefinition @'
+    if (-not ('ExclusiveFeatureDirectory' -as [type])) {
+        Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class ExclusiveFeatureDirectory {
@@ -298,91 +299,87 @@ public static class ExclusiveFeatureDirectory {
     private static extern int UnixMkdir(string path, uint mode);
     [DllImport("kernel32.dll", EntryPoint = "CreateDirectoryW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern bool WindowsMkdir(string path, IntPtr securityAttributes);
+    public static string NativePath(string path) {
+        if (System.IO.Path.DirectorySeparatorChar != '\\' || path.StartsWith(@"\\?\")) {
+            return path;
+        }
+        string full = System.IO.Path.GetFullPath(path);
+        return full.StartsWith(@"\\") ? @"\\?\UNC\" + full.Substring(2) : @"\\?\" + full;
+    }
     public static int Create(string path) {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) {
-            return WindowsMkdir(path, IntPtr.Zero) ? 0 : Marshal.GetLastWin32Error();
+        if (System.IO.Path.DirectorySeparatorChar == '\\') {
+            return WindowsMkdir(NativePath(path), IntPtr.Zero) ? 0 : Marshal.GetLastWin32Error();
         }
         return UnixMkdir(path, 511) == 0 ? 0 : Marshal.GetLastWin32Error();
     }
 }
 '@
+    }
+    $existsError = if ([IO.Path]::DirectorySeparatorChar -eq '\') { 183 } else { 17 }
     $reservedNew = $false
     while ($true) {
-        $reservation = $null
+        if ($AllowExistingBranch -and [IO.Directory]::Exists([ExclusiveFeatureDirectory]::NativePath($featureDir))) {
+            break
+        }
+        $acquired = $false
+        $conflict = $false
         if (-not $Timestamp) {
             $reservation = Join-Path $specsDir ".$featureNum-reservation"
             $reservationError = [ExclusiveFeatureDirectory]::Create($reservation)
-            if ($reservationError -ne 0) {
-                $existsError = if ($IsWindows) { 183 } else { 17 }
-                if ($reservationError -ne $existsError -or -not (Test-Path -LiteralPath $reservation -PathType Container)) {
+            if ($reservationError -eq $existsError) {
+                if (-not (Test-Path -LiteralPath $reservation -PathType Container)) {
+                    if (-not (Test-Path -LiteralPath $reservation)) {
+                        continue # The other creator has already released it.
+                    }
                     Write-Error "Error: Could not reserve feature number $featureNum (OS error $reservationError)"
-                    exit 1
                 }
-                $highestNumber = Get-HighestNumberFromSpecs -SpecsDir $specsDir
-                if ($highestNumber -gt $resolvedNumber) { $resolvedNumber = $highestNumber }
-                if ($resolvedNumber -eq [long]::MaxValue) {
-                    Write-Error "Error: feature number must be between 0 and $([long]::MaxValue), got '9223372036854775808'"
-                    exit 1
-                }
-                $resolvedNumber++
-                $featureNum = ('{0:000}' -f $resolvedNumber)
-                $branchName = Get-FittedBranchName -FeatureNum $featureNum -BranchSuffix $branchSuffix
-                $featureDir = Join-Path $specsDir $branchName
-                $specFile = Join-Path $featureDir 'spec.md'
-                continue
-            }
-            if ((Test-SpecPrefixInUse -SpecsDir $specsDir -FeatureNum $featureNum) -and
-                (-not $AllowExistingBranch -or -not (Test-Path -LiteralPath $featureDir -PathType Container))) {
-                [System.IO.Directory]::Delete($reservation)
-                $highestNumber = Get-HighestNumberFromSpecs -SpecsDir $specsDir
-                if ($highestNumber -gt $resolvedNumber) { $resolvedNumber = $highestNumber }
-                if ($resolvedNumber -eq [long]::MaxValue) {
-                    Write-Error "Error: feature number must be between 0 and $([long]::MaxValue), got '9223372036854775808'"
-                    exit 1
-                }
-                $resolvedNumber++
-                $featureNum = ('{0:000}' -f $resolvedNumber)
-                $branchName = Get-FittedBranchName -FeatureNum $featureNum -BranchSuffix $branchSuffix
-                $featureDir = Join-Path $specsDir $branchName
-                $specFile = Join-Path $featureDir 'spec.md'
-                continue
+                $conflict = $true
+            } elseif ($reservationError -ne 0) {
+                Write-Error "Error: Could not reserve feature number $featureNum (OS error $reservationError)"
+            } else {
+                $acquired = $true
             }
         }
         try {
-            $mkdirError = [ExclusiveFeatureDirectory]::Create($featureDir)
+            if ($acquired) {
+                $conflict = (Test-SpecPrefixInUse -SpecsDir $specsDir -FeatureNum $featureNum) -and
+                    (-not $AllowExistingBranch -or -not (Test-Path -LiteralPath $featureDir -PathType Container))
+            }
+            if (-not $conflict) {
+                $mkdirError = [ExclusiveFeatureDirectory]::Create($featureDir)
+                if ($mkdirError -eq 0) { $reservedNew = $true; break }
+                if ($mkdirError -ne $existsError -or -not [IO.Directory]::Exists([ExclusiveFeatureDirectory]::NativePath($featureDir))) {
+                    Write-Error "Error: Could not create feature directory '$featureDir' (OS error $mkdirError)"
+                }
+                if ($AllowExistingBranch) { break }
+                if ($Timestamp) {
+                    Write-Error "Error: Feature directory '$featureDir' already exists. Rerun to get a new timestamp or use a different -ShortName."
+                }
+            }
         } finally {
-            if ($reservation) { [System.IO.Directory]::Delete($reservation) }
-        }
-        if ($mkdirError -eq 0) { $reservedNew = $true; break }
-        $existsError = if ($IsWindows) { 183 } else { 17 }
-        if ($mkdirError -ne $existsError -or -not (Test-Path -LiteralPath $featureDir -PathType Container)) {
-            Write-Error "Error: Could not create feature directory '$featureDir' (OS error $mkdirError)"
-            exit 1
-        }
-        if ($AllowExistingBranch) { break }
-        if ($Timestamp) {
-            Write-Error "Error: Feature directory '$featureDir' already exists. Rerun to get a new timestamp or use a different -ShortName."
-            exit 1
+            if ($acquired) { [IO.Directory]::Delete([ExclusiveFeatureDirectory]::NativePath($reservation)) }
         }
         $highestNumber = Get-HighestNumberFromSpecs -SpecsDir $specsDir
-        if ($highestNumber -eq [long]::MaxValue) {
+        if ($highestNumber -gt $resolvedNumber) { $resolvedNumber = $highestNumber }
+        if ($resolvedNumber -eq [long]::MaxValue) {
             Write-Error "Error: feature number must be between 0 and $([long]::MaxValue), got '9223372036854775808'"
-            exit 1
         }
-        $featureNum = ('{0:000}' -f ($highestNumber + 1))
+        $resolvedNumber++
+        $featureNum = ('{0:000}' -f $resolvedNumber)
         $branchName = Get-FittedBranchName -FeatureNum $featureNum -BranchSuffix $branchSuffix
         $featureDir = Join-Path $specsDir $branchName
         $specFile = Join-Path $featureDir 'spec.md'
     }
 
-    $needsSpec = -not (Test-Path -LiteralPath $specFile -PathType Leaf)
+    $nativeSpecFile = [ExclusiveFeatureDirectory]::NativePath($specFile)
+    $needsSpec = -not [IO.File]::Exists($nativeSpecFile)
     $content = $null
     if ($needsSpec) {
         try {
             $content = Resolve-TemplateContent -TemplateName 'spec-template' -RepoRoot $repoRoot
         } catch {
             if ($reservedNew) {
-                try { [System.IO.Directory]::Delete($featureDir) } catch [System.IO.IOException] { }
+                try { [IO.Directory]::Delete([ExclusiveFeatureDirectory]::NativePath($featureDir)) } catch [System.IO.IOException] { }
             }
             throw
         }
@@ -394,29 +391,20 @@ public static class ExclusiveFeatureDirectory {
             # String.Replace is ordinal and literal (no regex, no expansion).
             $today = (Get-Date).ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
             $content = $content.Replace('[DATE]', $today)
-            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-            $stream = $null
-            try { $stream = [System.IO.File]::Open($specFile, [System.IO.FileMode]::CreateNew) }
-            catch [System.IO.IOException] {
-                if (-not (Test-Path -LiteralPath $specFile -PathType Leaf)) { throw }
-            }
-            if ($stream) {
-                try {
-                    $writer = [System.IO.StreamWriter]::new($stream, $utf8NoBom)
-                    try { $writer.Write($content) } finally { $writer.Dispose() }
-                } finally { $stream.Dispose() }
-            }
         } else {
-            # Match the bash twin (create-new-feature.sh): warn on stderr that no
-            # spec template was found before creating an empty spec file, so the
-            # missing-template signal is not silently swallowed on Windows.
             [Console]::Error.WriteLine("Warning: Spec template not found; created empty spec file")
+            $content = ''
+        }
+        $stream = $null
+        try { $stream = [IO.File]::Open($nativeSpecFile, [IO.FileMode]::CreateNew) }
+        catch [IO.IOException] {
+            if (-not [IO.File]::Exists($nativeSpecFile)) { throw }
+        }
+        if ($stream) {
             try {
-                $stream = [System.IO.File]::Open($specFile, [System.IO.FileMode]::CreateNew)
-                $stream.Dispose()
-            } catch [System.IO.IOException] {
-                if (-not (Test-Path -LiteralPath $specFile -PathType Leaf)) { throw }
-            }
+                $writer = [IO.StreamWriter]::new($stream, [Text.UTF8Encoding]::new($false))
+                try { $writer.Write($content) } finally { $writer.Dispose() }
+            } finally { $stream.Dispose() }
         }
     }
 
