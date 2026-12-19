@@ -28,6 +28,7 @@ from ..integration_state import (
     try_read_integration_json,
 )
 from ..integrations.base import DISPATCH_SETTINGS, dispatch_setting_value_error
+from ._json import safe_json_load
 from .base import RunStatus, StepContext
 
 
@@ -46,17 +47,6 @@ def _safe_yaml_load(source: Any, label: str) -> Any:
         raise ValueError(f"Invalid YAML in {label}: {exc}") from exc
     except RecursionError:
         raise ValueError(f"Invalid YAML in {label}: nested too deeply") from None
-
-
-def _safe_json_load(stream: Any, label: str) -> Any:
-    """``json.load`` that reports excessive nesting as ``ValueError``.
-
-    ``json.JSONDecodeError`` is already a ``ValueError`` and is left as is.
-    """
-    try:
-        return json.load(stream)
-    except RecursionError:
-        raise ValueError(f"Invalid {label}: nested too deeply") from None
 
 
 # -- Workflow Definition --------------------------------------------------
@@ -912,7 +902,10 @@ class RunState:
 
         try:
             with open(state_path, encoding="utf-8") as f:
-                state_data = _safe_json_load(f, f"run state for {run_id}")
+                # Persisted YAML workflow snapshots may legitimately contain NaN.
+                state_data = safe_json_load(
+                    f, label=f"run state for {run_id}", strict_constants=False
+                )
         except FileNotFoundError:
             msg = f"Run state not found: {state_path}"
             raise FileNotFoundError(msg)
@@ -1006,7 +999,9 @@ class RunState:
         inputs_path = runs_dir / "inputs.json"
         if "inputs" not in state_data and inputs_path.exists():
             with open(inputs_path, encoding="utf-8") as f:
-                inputs_data = _safe_json_load(f, f"run inputs for {run_id}")
+                inputs_data = safe_json_load(
+                    f, label=f"run inputs for {run_id}", strict_constants=False
+                )
             if not isinstance(inputs_data, dict):
                 raise ValueError(
                     "Invalid run inputs: expected a JSON object"
@@ -1586,8 +1581,12 @@ class WorkflowEngine:
             if state_path.exists():
                 try:
                     with open(state_path, encoding="utf-8") as f:
-                        state_data = json.load(f)
-                except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+                        state_data = safe_json_load(
+                            f,
+                            label=f"run state at {state_path}",
+                            strict_constants=False,
+                        )
+                except (ValueError, OSError, UnicodeDecodeError):
                     continue
                 if not isinstance(state_data, dict) or "run_id" not in state_data:
                     continue
