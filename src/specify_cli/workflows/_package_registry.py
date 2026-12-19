@@ -74,7 +74,7 @@ class PackageRegistry:
                 if not isinstance(data.get(self.RECORDS_KEY), dict):
                     data[self.RECORDS_KEY] = {}
                 return data
-            except (json.JSONDecodeError, OSError, UnicodeError):
+            except (json.JSONDecodeError, ValueError, OSError, UnicodeError):
                 return default_registry
         return default_registry
 

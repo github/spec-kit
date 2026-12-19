@@ -607,7 +607,8 @@ class WorkflowCatalog:
                         max_bytes=_max_json_catalog_bytes(),
                         error_type=WorkflowCatalogError,
                         label="workflow catalog",
-                    ).decode("utf-8")
+                    ).decode("utf-8"),
+                    strict_constants=False,
                 )
         except URLPolicyError as exc:
             raise WorkflowCatalogError(

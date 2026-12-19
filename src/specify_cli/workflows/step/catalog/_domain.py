@@ -399,6 +399,7 @@ class StepCatalog:
                         error_type=StepCatalogError,
                         label="step catalog",
                     ).decode("utf-8"),
+                    strict_constants=False,
                     object_pairs_hook=_unique_json_fields,
                 )
         except _DuplicateCatalogField:

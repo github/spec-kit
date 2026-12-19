@@ -5,7 +5,9 @@ from __future__ import annotations
 import io
 import json
 import math
+import os
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -74,7 +76,11 @@ def test_from_json_filter_normalizes_recursion_error_to_value_error() -> None:
 
 def test_shell_step_output_format_json_handles_recursion_error() -> None:
     step = ShellStep()
-    cmd = f"{shlex.quote(sys.executable)} -c \"print('[]')\""
+    cmd = (
+        subprocess.list2cmdline([sys.executable, "-c", "print([])"])
+        if os.name == "nt"
+        else shlex.join([sys.executable, "-c", "print([])"])
+    )
     with patch(
         "specify_cli.workflows._json.json.loads",
         side_effect=RecursionError("too deep"),
@@ -193,7 +199,7 @@ def test_safe_json_helpers_allow_constants_when_strict_constants_false() -> None
         safe_json_loads("[]", strict_constants=False)
 
 
-def test_package_registry_round_trips_persisted_nan_and_propagates_nesting_error(
+def test_package_registry_round_trips_persisted_nan_and_recovers_value_errors(
     tmp_path: Path,
 ) -> None:
     registry = StepRegistry(tmp_path)
@@ -204,14 +210,21 @@ def test_package_registry_round_trips_persisted_nan_and_propagates_nesting_error
     assert record is not None
     assert math.isnan(record["score"])
 
-    with (
-        patch(
-            "specify_cli.workflows._json.json.load",
-            side_effect=RecursionError("too deep"),
-        ),
-        pytest.raises(ValueError, match="nested too deeply"),
+    with patch(
+        "specify_cli.workflows._json.json.load",
+        side_effect=RecursionError("too deep"),
     ):
-        StepRegistry(tmp_path)
+        recovered = StepRegistry(tmp_path)
+    assert recovered.list() == {}
+
+    # Oversized JSON integers raise plain ValueError (not JSONDecodeError);
+    # registry construction must still fall back to the default registry.
+    registry.registry_path.write_text(
+        f'{{"schema_version": "1.0", "steps": {{"big": {"9" * 5000}}}}}',
+        encoding="utf-8",
+    )
+    recovered_int = StepRegistry(tmp_path)
+    assert recovered_int.list() == {}
 
 
 def test_workflow_registry_round_trips_persisted_nan_and_rejects_nesting_error(
@@ -251,14 +264,12 @@ def test_catalog_cache_round_trips_persisted_infinity(tmp_path: Path) -> None:
     assert math.isinf(loaded["metric"])
 
 
-def test_workflow_catalog_cache_recovery_and_strict_remote_decode(
+def test_workflow_catalog_cache_recovery_and_remote_decode(
     tmp_path: Path,
 ) -> None:
     catalog = WorkflowCatalog(tmp_path)
     url = "https://example.com/workflow-catalog.json"
-    entry = WorkflowCatalogEntry(
-        url=url, name="test", priority=1, install_allowed=True
-    )
+    entry = WorkflowCatalogEntry(url=url, name="test", priority=1, install_allowed=True)
     cache_file, meta_file = catalog._get_cache_paths(url)
     write_cache_json(tmp_path, meta_file, {"fetched_at": time.time()})
     write_cache_json(tmp_path, cache_file, {"workflows": {"cached": {}}})
@@ -300,19 +311,31 @@ def test_workflow_catalog_cache_recovery_and_strict_remote_decode(
     ):
         catalog._fetch_single_catalog(entry, force_refresh=True)
 
-    # 3. Remote non-standard JSON constants are rejected strictly.
+    # 3. Remote catalog preserves permissive constant decoding while normalizing RecursionError.
     cache_file.unlink()
+    with patch(
+        "specify_cli.authentication.http.open_url",
+        return_value=_FakeHTTPResponse(b'{"workflows": {"meta": {"score": NaN}}}', url),
+    ):
+        permissive = catalog._fetch_single_catalog(entry, force_refresh=True)
+    assert math.isnan(permissive["workflows"]["meta"]["score"])
+
+    cache_file.unlink(missing_ok=True)
     with (
         patch(
             "specify_cli.authentication.http.open_url",
-            return_value=_FakeHTTPResponse(b'{"workflows": {"bad": NaN}}', url),
+            return_value=_FakeHTTPResponse(b'{"workflows": {}}', url),
         ),
-        pytest.raises(WorkflowCatalogError, match="Invalid JSON constant: NaN"),
+        patch(
+            "specify_cli.workflows._json.json.loads",
+            side_effect=RecursionError("too deep"),
+        ),
+        pytest.raises(WorkflowCatalogError, match="nested too deeply"),
     ):
         catalog._fetch_single_catalog(entry, force_refresh=True)
 
 
-def test_step_catalog_cache_recovery_and_strict_remote_decode(tmp_path: Path) -> None:
+def test_step_catalog_cache_recovery_and_remote_decode(tmp_path: Path) -> None:
     catalog = StepCatalog(tmp_path)
     url = "https://example.com/step-catalog.json"
     entry = StepCatalogEntry(url=url, name="test", priority=1, install_allowed=True)
@@ -357,13 +380,27 @@ def test_step_catalog_cache_recovery_and_strict_remote_decode(tmp_path: Path) ->
     ):
         catalog._fetch_single_catalog(entry, force_refresh=True)
 
-    # 3. Remote non-standard JSON constants are rejected strictly.
+    # 3. Remote catalog preserves permissive constant decoding while normalizing RecursionError.
     cache_file.unlink()
+    with patch(
+        "specify_cli.authentication.http.open_url",
+        return_value=_FakeHTTPResponse(
+            b'{"steps": {"meta": {"score": Infinity}}}', url
+        ),
+    ):
+        permissive = catalog._fetch_single_catalog(entry, force_refresh=True)
+    assert math.isinf(permissive["steps"]["meta"]["score"])
+
+    cache_file.unlink(missing_ok=True)
     with (
         patch(
             "specify_cli.authentication.http.open_url",
-            return_value=_FakeHTTPResponse(b'{"steps": {"bad": Infinity}}', url),
+            return_value=_FakeHTTPResponse(b'{"steps": {}}', url),
         ),
-        pytest.raises(StepCatalogError, match="Invalid JSON constant: Infinity"),
+        patch(
+            "specify_cli.workflows._json.json.loads",
+            side_effect=RecursionError("too deep"),
+        ),
+        pytest.raises(StepCatalogError, match="nested too deeply"),
     ):
         catalog._fetch_single_catalog(entry, force_refresh=True)
