@@ -443,100 +443,6 @@ class TestExtensionUpdateCLI:
             assert not codex_skill.exists()
             assert "codex" not in registered
 
-    @pytest.mark.parametrize("case", ["shared", "missing-output", "missing-marker", "rollback"])
-    def test_update_secondary_registration_safeguards(self, tmp_path, monkeypatch, case):
-        project_dir = tmp_path / "project"
-        (project_dir / ".specify").mkdir(parents=True)
-        home = tmp_path / "home"
-        home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-        active = "codex" if case == "shared" else "claude"
-        secondary = {"shared": "zed", "missing-marker": "hermes"}.get(case, "codex")
-        (project_dir / ".claude" / "skills").mkdir(parents=True)
-        (project_dir / ".agents" / "skills").mkdir(parents=True)
-        (project_dir / ".specify" / "init-options.json").write_text(
-            json.dumps({"ai": active, "script": "sh"}), encoding="utf-8"
-        )
-        if secondary == "hermes":
-            (project_dir / ".hermes" / "skills").mkdir(parents=True)
-            (home / ".hermes" / "skills").mkdir(parents=True)
-        output_dir = home / ".hermes" / "skills" if secondary == "hermes" else project_dir / ".agents" / "skills"
-        manager = ExtensionManager(project_dir)
-        v1_dir = self._create_extension_source(tmp_path, "1.0.0")
-        manager.install_from_directory(v1_dir, "0.1.0")
-        commands = CommandRegistrar(project_dir).register_commands_for_agent(
-            secondary, manager.get_extension("test-ext"), manager.extensions_dir / "test-ext", project_dir,
-        )
-        manager.registry.update("test-ext", {"registered_commands": {
-            **manager.registry.get("test-ext")["registered_commands"], secondary: commands,
-        }})
-        before_registry = manager.registry.get("test-ext")
-        if case == "missing-output":
-            shutil.rmtree(output_dir)
-        elif case == "missing-marker":
-            shutil.rmtree(project_dir / ".hermes")
-
-        v2_dir = self._create_extension_source(tmp_path, "2.0.0")
-        (v2_dir / "commands" / "hello.md").write_text(
-            "---\ndescription: Updated\n---\n\nUpdated content __SPECKIT_COMMAND_PLAN__\n", encoding="utf-8"
-        )
-        manifest = yaml.safe_load((v2_dir / "extension.yml").read_text())
-        manifest["provides"]["commands"][0]["aliases"] = ["speckit.test-ext.new", "speckit.test-ext.existing"]
-        (v2_dir / "extension.yml").write_text(yaml.safe_dump(manifest))
-        zip_path = tmp_path / "test-ext-update.zip"
-        import zipfile
-        with zipfile.ZipFile(zip_path, "w") as archive:
-            archive.writestr("extension.yml", yaml.safe_dump(manifest))
-        existing = output_dir / "speckit-test-ext-existing" / "SKILL.md"
-        original_bytes = b"Existing user content\r\n\x00preserve bytes\n"
-        if case == "rollback":
-            existing.parent.mkdir()
-            existing.write_bytes(original_bytes)
-        previous_files = {str(p.relative_to(output_dir)): p.read_bytes() for p in output_dir.rglob("*") if p.is_file()}
-        real_register = CommandRegistrar.register_commands_for_all_agents
-        active_content = []
-
-        def register_then_check(self_obj, manifest, extension_dir, project_root, **kwargs):
-            result = real_register(self_obj, manifest, extension_dir, project_root, **kwargs)
-            if active == "codex" and "codex" in result:
-                active_content.append((output_dir / "speckit-test-ext-hello" / "SKILL.md").read_bytes())
-            if case == "rollback" and kwargs.get("only_agent") == secondary:
-                assert existing.read_bytes() != original_bytes
-                assert (output_dir / "speckit-test-ext-new" / "SKILL.md").is_file()
-                raise RuntimeError("Secondary registration failed after writing outputs")
-            return result
-
-        monkeypatch.chdir(project_dir)
-        monkeypatch.setattr(CommandRegistrar, "register_commands_for_all_agents", register_then_check)
-        monkeypatch.setattr(ExtensionCatalog, "get_extension_info", lambda *args: {
-            "id": "test-ext", "name": "Test Extension", "version": "2.0.0", "_install_allowed": True,
-        })
-        monkeypatch.setattr(ExtensionCatalog, "download_extension", lambda *args: zip_path)
-        monkeypatch.setattr(ExtensionManager, "install_from_zip", lambda self_obj, path, version, **kwargs:
-            self_obj.install_from_directory(v2_dir, version, **kwargs))
-        result = CliRunner().invoke(app, ["extension", "update", "test-ext"], input="y\n")
-        after_registry = ExtensionManager(project_dir).registry.get("test-ext")
-        if case == "rollback":
-            assert result.exit_code == 1, result.output
-            assert "Secondary registration failed after writing outputs" in result.output
-            assert "Rollback successful" in result.output
-            assert after_registry == before_registry
-            assert not (output_dir / "speckit-test-ext-new").exists()
-            assert {str(p.relative_to(output_dir)): p.read_bytes() for p in output_dir.rglob("*") if p.is_file()} == previous_files
-        else:
-            assert result.exit_code == 0, result.output
-            registered = after_registry["registered_commands"]
-            if case == "shared":
-                assert active_content
-                assert (output_dir / "speckit-test-ext-hello" / "SKILL.md").read_bytes() == active_content[-1]
-                assert registered["zed"] == registered["codex"]
-            else:
-                assert secondary not in registered
-                assert not (output_dir / "speckit-test-ext-new").exists()
-                if case == "missing-output":
-                    assert not output_dir.exists()
-
     def test_update_installs_bundled_extension_from_local_copy(self, tmp_path):
         """A bundled extension (no download URL) updates from the copy shipped
         with the running spec-kit release instead of failing at download (#4345)."""
@@ -577,6 +483,96 @@ class TestExtensionUpdateCLI:
         assert result.exit_code == 0, result.output
         assert "Updated to v2.0.0" in flat
         assert ExtensionManager(project_dir).registry.get("test-ext")["version"] == "2.0.0"
+
+    @staticmethod
+    def _declare_config(ext_dir: Path, template_text: str) -> None:
+        """Make *ext_dir* declare ``test-ext-config.yml`` in ``provides.config``."""
+        manifest_path = ext_dir / "extension.yml"
+        manifest = yaml.safe_load(manifest_path.read_text())
+        manifest["provides"]["config"] = [
+            {"name": "test-ext-config.yml", "template": "config-template.yml"}
+        ]
+        manifest_path.write_text(yaml.dump(manifest, sort_keys=False))
+        (ext_dir / "config-template.yml").write_text(template_text)
+
+    def _update_from_archive(self, project_dir: Path, source_dir: Path, version: str):
+        """Run ``extension update`` with *source_dir* packaged as the catalog archive."""
+        archive = Path(shutil.make_archive(str(source_dir), "zip", source_dir))
+        with patch.object(Path, "cwd", return_value=project_dir), \
+             patch.object(ExtensionCatalog, "get_extension_info", return_value={
+                 "id": "test-ext",
+                 "name": "Test Extension",
+                 "version": version,
+                 "_install_allowed": True,
+             }), \
+             patch.object(ExtensionCatalog, "download_extension", return_value=archive):
+            return CliRunner().invoke(
+                app, ["extension", "update", "test-ext"], input="y\n", catch_exceptions=True
+            )
+
+    def test_update_scaffolds_config_declared_by_new_version(self, tmp_path):
+        """A config template introduced by the new version is scaffolded, as
+        ``extension add`` would scaffold it for a fresh install."""
+        project_dir = tmp_path / "project"
+        (project_dir / ".specify").mkdir(parents=True)
+        ExtensionManager(project_dir).install_from_directory(
+            self._create_extension_source(tmp_path, "1.0.0"), "0.1.0"
+        )
+        v2_dir = self._create_extension_source(tmp_path, "2.0.0")
+        self._declare_config(v2_dir, "setting: default\n")
+
+        result = self._update_from_archive(project_dir, v2_dir, "2.0.0")
+
+        flat = " ".join(result.output.split())
+        assert result.exit_code == 0, result.output
+        assert "Updated to v2.0.0" in flat
+        config = project_dir / ".specify" / "extensions" / "test-ext" / "test-ext-config.yml"
+        assert config.is_file()
+        assert config.read_text() == "setting: default\n"
+        assert "Config scaffolded: .specify/extensions/test-ext/test-ext-config.yml" in flat
+
+    def test_update_keeps_existing_config_over_new_template(self, tmp_path):
+        """Scaffolding during update never replaces a config the project has."""
+        project_dir = tmp_path / "project"
+        (project_dir / ".specify").mkdir(parents=True)
+        v1_dir = self._create_extension_source(tmp_path, "1.0.0")
+        self._declare_config(v1_dir, "setting: default\n")
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(v1_dir, "0.1.0")
+        assert manager.scaffold_config("test-ext")[0] == ["test-ext-config.yml"]
+        config = project_dir / ".specify" / "extensions" / "test-ext" / "test-ext-config.yml"
+        config.write_text("setting: customized\n")
+        v2_dir = self._create_extension_source(tmp_path, "2.0.0")
+        self._declare_config(v2_dir, "setting: new-default\n")
+
+        result = self._update_from_archive(project_dir, v2_dir, "2.0.0")
+
+        flat = " ".join(result.output.split())
+        assert result.exit_code == 0, result.output
+        assert "Updated to v2.0.0" in flat
+        assert config.read_text() == "setting: customized\n"
+        assert "Config scaffolded" not in flat
+
+    def test_update_warns_when_declared_config_cannot_be_scaffolded(self, tmp_path):
+        """A declared template missing from the package is reported, not fatal."""
+        project_dir = tmp_path / "project"
+        (project_dir / ".specify").mkdir(parents=True)
+        ExtensionManager(project_dir).install_from_directory(
+            self._create_extension_source(tmp_path, "1.0.0"), "0.1.0"
+        )
+        v2_dir = self._create_extension_source(tmp_path, "2.0.0")
+        self._declare_config(v2_dir, "setting: default\n")
+        (v2_dir / "config-template.yml").unlink()
+
+        result = self._update_from_archive(project_dir, v2_dir, "2.0.0")
+
+        flat = " ".join(result.output.split())
+        assert result.exit_code == 0, result.output
+        assert "Updated to v2.0.0" in flat
+        assert "Config templates not scaffolded: test-ext-config.yml" in flat
+        assert not (
+            project_dir / ".specify" / "extensions" / "test-ext" / "test-ext-config.yml"
+        ).exists()
 
     def test_update_bundled_blocked_when_local_copy_lags_catalog(self, tmp_path):
         """When the catalog advertises a newer version than the running release
@@ -731,6 +727,35 @@ class TestExtensionUpdateCLI:
         assert result.exit_code == 0, result.output
         assert "does not ship a local copy" in flat
         assert "upgrade spec-kit" in flat
+        assert ExtensionManager(project_dir).registry.get("test-ext")["version"] == "1.0.0"
+
+    def test_update_skips_catalog_entry_without_version(self, tmp_path):
+        """A catalog entry with no version is skipped with a warning instead of
+        aborting the command with a KeyError."""
+        from specify_cli import app
+
+        runner = CliRunner()
+        project_dir = tmp_path / "project"
+        project_dir.mkdir()
+        (project_dir / ".specify").mkdir()
+        (project_dir / ".claude" / "skills").mkdir(parents=True)
+
+        manager = ExtensionManager(project_dir)
+        v1_dir = self._create_extension_source(tmp_path, "1.0.0")
+        manager.install_from_directory(v1_dir, "0.1.0")
+
+        with patch.object(Path, "cwd", return_value=project_dir), \
+             patch.object(ExtensionCatalog, "get_extension_info", return_value={
+                 "id": "test-ext",
+                 "name": "Test Extension",
+                 "download_url": "https://example.com/test-ext.zip",
+                 "_install_allowed": True,
+             }):
+            result = runner.invoke(app, ["extension", "update"], catch_exceptions=True)
+
+        flat = " ".join(result.output.split())
+        assert result.exit_code == 0, result.output
+        assert "test-ext: Missing catalog version (skipping)" in flat
         assert ExtensionManager(project_dir).registry.get("test-ext")["version"] == "1.0.0"
 
     def test_update_failure_rolls_back_registry_hooks_and_commands(self, tmp_path, monkeypatch):

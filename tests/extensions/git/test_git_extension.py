@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import requires_bash
-
+from tests.powershell_helpers import HAS_PWSH, PWSH, script_invocation
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 EXT_DIR = PROJECT_ROOT / "extensions" / "git"
 EXT_BASH = EXT_DIR / "scripts" / "bash"
@@ -28,10 +28,17 @@ EXT_PS = EXT_DIR / "scripts" / "powershell"
 CORE_COMMON_SH = PROJECT_ROOT / "scripts" / "bash" / "common.sh"
 CORE_COMMON_PS = PROJECT_ROOT / "scripts" / "powershell" / "common.ps1"
 
-HAS_PWSH = shutil.which("pwsh") is not None
-
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(params=["direct", "nested path with spaces"])
+def pwsh_git_root(tmp_path: Path, request) -> Path:
+    if request.param == "direct":
+        return tmp_path
+    root = tmp_path / request.param
+    root.mkdir()
+    return root
 
 
 def _init_git(path: Path) -> None:
@@ -82,10 +89,10 @@ def _setup_project(tmp_path: Path, *, git: bool = True) -> Path:
     return tmp_path
 
 
-def _write_config(project: Path, content: str) -> Path:
+def _write_config(project: Path, content: str, *, newline: str | None = None) -> Path:
     """Write git-config.yml into the extension config directory."""
     config_path = project / ".specify" / "extensions" / "git" / "git-config.yml"
-    config_path.write_text(content, encoding="utf-8")
+    config_path.write_text(content, encoding="utf-8", newline=newline)
     return config_path
 
 
@@ -98,6 +105,40 @@ def _add_sibling_worktree(project: Path, path: Path, branch: str) -> None:
         capture_output=True,
         text=True,
     )
+
+
+def _add_prompt_probe_remote(project: Path) -> Path:
+    """Add an ssh remote whose transport logs GIT_TERMINAL_PROMPT and fails.
+
+    Git runs core.sshCommand with the environment of the fetch or ls-remote
+    that contacts the remote, so the log shows whether git was allowed to
+    prompt for credentials. No network is used. Returns the log path.
+    """
+    git_dir = project / ".git"
+    probe = git_dir / "prompt-probe.sh"
+    probe.write_text(
+        "#!/bin/sh\n"
+        'echo "${GIT_TERMINAL_PROMPT-unset}" >> "$(dirname "$0")/prompt-probe.log"\n'
+        "exit 1\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    subprocess.run(
+        ["git", "remote", "add", "origin", "ssh://git@example.invalid/repo.git"],
+        cwd=project,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "core.sshCommand", f'sh "{probe.as_posix()}"'],
+        cwd=project,
+        check=True,
+    )
+    return git_dir / "prompt-probe.log"
+
+
+def _probe_log(log: Path) -> list[str]:
+    """GIT_TERMINAL_PROMPT values seen by the probe remote, one per contact."""
+    return log.read_text(encoding="utf-8").split() if log.exists() else []
 
 
 # Git identity env vars for CI runners without global git config
@@ -122,12 +163,26 @@ def _run_bash(script_name: str, cwd: Path, *args: str, env_extra: dict | None = 
     )
 
 
-def _run_pwsh(script_name: str, cwd: Path, *args: str, env_extra: dict | None = None) -> subprocess.CompletedProcess:
-    """Run an extension PowerShell script."""
+def _run_pwsh(
+    script_name: str,
+    cwd: Path,
+    *args: str,
+    env_extra: dict | None = None,
+    legacy_args: bool = False,
+) -> subprocess.CompletedProcess:
+    """Run an extension script with pwsh."""
     script = cwd / ".specify" / "extensions" / "git" / "scripts" / "powershell" / script_name
     env = {**os.environ, **_GIT_ENV, **(env_extra or {})}
+    if legacy_args:
+        argv = [
+            "-Command",
+            "$PSNativeCommandArgumentPassing = 'Legacy'; "
+            f"{script_invocation(script, *args)}; exit $LASTEXITCODE",
+        ]
+    else:
+        argv = ["-File", str(script), *args]
     return subprocess.run(
-        ["pwsh", "-NoProfile", "-File", str(script), *args],
+        [PWSH, "-NoProfile", *argv],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -145,7 +200,7 @@ class TestGitExtensionManifest:
 
         m = ExtensionManifest(EXT_DIR / "extension.yml")
         assert m.id == "git"
-        assert m.version == "1.0.1"
+        assert m.version == "1.0.11"
 
     def test_manifest_commands(self):
         """Manifest declares expected commands."""
@@ -283,6 +338,297 @@ class TestInitializeRepoPowerShell:
         project = _setup_project(tmp_path, git=True)
         result = _run_pwsh("initialize-repo.ps1", project)
         assert result.returncode == 0
+
+
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+class TestInitializeRepoPowerShellStderr:
+    """Git warnings on stderr must not fail initialization; a rejected commit must."""
+
+    def test_crlf_warnings_do_not_abort_initial_commit(self, pwsh_git_root: Path):
+        """LF files with core.autocrlf=true still get the initial commit."""
+        project = _setup_project(pwsh_git_root / "proj", git=False)
+        (project / "notes.txt").write_bytes(b"line one\nline two\n")
+        env = {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.autocrlf",
+            "GIT_CONFIG_VALUE_0": "true",
+        }
+
+        result = _run_pwsh("initialize-repo.ps1", project, env_extra=env)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "[OK] Git repository initialized" in result.stdout
+        log = subprocess.run(
+            ["git", "log", "--format=%s"],
+            cwd=project, capture_output=True, text=True,
+        )
+        assert log.stdout.strip() == "[Spec Kit] Initial commit"
+
+    def test_commit_failure_is_still_reported(self, pwsh_git_root: Path):
+        """A failing git commit still exits 1 and leaves no commit behind."""
+        project = _setup_project(pwsh_git_root / "proj", git=False)
+        hooks = pwsh_git_root / "hooks"
+        hooks.mkdir()
+        hook = hooks / "pre-commit"
+        hook.write_bytes(b'#!/bin/sh\necho "pre-commit: rejected" >&2\nexit 1\n')
+        hook.chmod(0o755)
+        # autocrlf=false keeps the hook's message the only stderr output.
+        env = {
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "core.autocrlf",
+            "GIT_CONFIG_VALUE_0": "false",
+            "GIT_CONFIG_KEY_1": "core.hooksPath",
+            "GIT_CONFIG_VALUE_1": str(hooks),
+        }
+
+        result = _run_pwsh("initialize-repo.ps1", project, env_extra=env)
+
+        assert result.returncode == 1
+        assert "pre-commit: rejected" in result.stdout + result.stderr
+        commits = subprocess.run(
+            ["git", "rev-list", "--all", "--count"],
+            cwd=project, capture_output=True, text=True,
+        )
+        assert commits.stdout.strip() == "0"
+
+
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+class TestPowerShellBracketedProjectPath:
+    def test_initialize_repo(self, pwsh_git_root: Path):
+        """initialize-repo.ps1 reads its config and commits in a path containing [ and ]."""
+        project = _setup_project(pwsh_git_root / "proj [v2]", git=False)
+        _write_config(project, 'init_commit_message: "bracketed init"\n')
+
+        result = _run_pwsh("initialize-repo.ps1", project)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        log = subprocess.run(
+            ["git", "log", "--format=%s", "-1"],
+            cwd=project, capture_output=True, text=True,
+        )
+        assert log.stdout.strip() == "bracketed init"
+
+    def test_create_feature_branch(self, pwsh_git_root: Path):
+        """create-new-feature-branch.ps1 numbers past existing specs in a bracketed path.
+
+        Install core common.ps1 under .specify/scripts/powershell, as `specify init` does.
+        """
+        project = _setup_project(pwsh_git_root / "proj [v2]")
+        core_ps = project / ".specify" / "scripts" / "powershell"
+        core_ps.mkdir(parents=True)
+        shutil.copy(CORE_COMMON_PS, core_ps / "common.ps1")
+        (project / "specs" / "001-login-page").mkdir(parents=True)
+
+        result = _run_pwsh(
+            "create-new-feature-branch.ps1", project,
+            "-Json", "-ShortName", "payment-export", "Add payment export",
+        )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(result.stdout)["BRANCH_NAME"] == "002-payment-export"
+        branch = subprocess.run(
+            ["git", "branch", "--show-current"],
+            cwd=project, capture_output=True, text=True,
+        )
+        assert branch.stdout.strip() == "002-payment-export"
+
+    def test_create_feature_branch_with_git_common_only(self, pwsh_git_root: Path):
+        """Without core scripts, create-new-feature-branch.ps1 loads git-common.ps1 in a bracketed path."""
+        project = _setup_project(pwsh_git_root / "proj [v2]")
+        (project / "scripts" / "powershell" / "common.ps1").unlink()
+
+        result = _run_pwsh(
+            "create-new-feature-branch.ps1", project,
+            "-Json", "-ShortName", "payment-export", "Add payment export",
+        )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(result.stdout)["BRANCH_NAME"] == "001-payment-export"
+
+    def test_git_common_detects_git(self, pwsh_git_root: Path):
+        """git-common.ps1 Test-HasGit finds the repository at a bracketed path."""
+        project = _setup_project(pwsh_git_root / "proj [v2]")
+        script = EXT_PS / "git-common.ps1"
+
+        result = subprocess.run(
+            [
+                PWSH, "-NoProfile", "-Command",
+                f". '{script}'; if (Test-HasGit -RepoRoot '{project}') {{ exit 0 }} else {{ exit 1 }}",
+            ],
+            capture_output=True, text=True,
+        )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    def test_auto_commit_message_file(self, pwsh_git_root: Path):
+        """auto-commit.ps1 reads its config and -MessageFile in a bracketed path."""
+        project = _setup_project(pwsh_git_root / "proj [v2]")
+        _write_config(project, (
+            "commit_style: conventional\n"
+            "auto_commit:\n"
+            "  default: false\n"
+            "  after_specify:\n"
+            "    enabled: true\n"
+        ))
+        (project / "new-file.txt").write_text("content")
+        msg_file = project / "commit-msg.txt"
+        msg_file.write_text("feat: add payment export\n")
+
+        result = _run_pwsh(
+            "auto-commit.ps1", project, "after_specify", "-MessageFile", str(msg_file),
+        )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not msg_file.exists()
+        log = subprocess.run(
+            ["git", "log", "--format=%s", "-1"],
+            cwd=project, capture_output=True, text=True,
+        )
+        assert log.stdout.strip() == "feat: add payment export"
+
+    def test_auto_commit_keeps_disabled_event(self, pwsh_git_root: Path):
+        """An event disabled in git-config.yml stays off under default: true in a bracketed path."""
+        project = _setup_project(pwsh_git_root / "proj [v2]")
+        _write_config(project, (
+            "auto_commit:\n"
+            "  default: true\n"
+            "  after_specify:\n"
+            "    enabled: false\n"
+        ))
+        (project / "new-file.txt").write_text("content")
+
+        result = _run_pwsh("auto-commit.ps1", project, "after_specify")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        count = subprocess.run(
+            ["git", "rev-list", "--count", "HEAD"],
+            cwd=project, capture_output=True, text=True,
+        )
+        assert count.stdout.strip() == "1"
+
+
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+@pytest.mark.parametrize("stdout_encoding", ["iso-8859-1", "us-ascii"])
+class TestCreateFeaturePowerShellLegacyStdout:
+    @staticmethod
+    def _run_legacy_stdout(
+        project: Path,
+        stdout_encoding: str,
+        *args: str,
+        env_extra: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[bytes]:
+        script = (
+            project
+            / ".specify"
+            / "extensions"
+            / "git"
+            / "scripts"
+            / "powershell"
+            / "create-new-feature-branch.ps1"
+        )
+        env = {**os.environ, **_GIT_ENV, **(env_extra or {})}
+        return subprocess.run(
+            [
+                PWSH,
+                "-NoProfile",
+                "-Command",
+                "$previous = [Console]::OutputEncoding; "
+                f"[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding('{stdout_encoding}'); "
+                f"try {{ {script_invocation(script, *args)} }} finally {{ [Console]::OutputEncoding = $previous }}; "
+                "exit $LASTEXITCODE",
+            ],
+            cwd=project,
+            capture_output=True,
+            env=env,
+        )
+
+    @pytest.mark.parametrize(
+        "layout",
+        ["core_common", "git_common_only", "stale_core_common"],
+    )
+    @pytest.mark.parametrize(
+        ("branch_override", "expected_num"),
+        [
+            ("équipe/042-后台-🚀", "042"),
+            ("équipe-后台", "équipe-后台"),
+        ],
+    )
+    def test_json_mode_escapes_non_ascii_branch_on_legacy_stdout(
+        self,
+        tmp_path: Path,
+        stdout_encoding: str,
+        layout: str,
+        branch_override: str,
+        expected_num: str,
+    ):
+        project = _setup_project(tmp_path / "proj", git=False)
+        common_ps = project / "scripts" / "powershell" / "common.ps1"
+        if layout == "git_common_only":
+            common_ps.unlink()
+        elif layout == "stale_core_common":
+            common_ps.write_text(
+                "function Get-RepoRoot { return (Get-Location).Path }\n",
+                encoding="utf-8",
+            )
+
+        result = self._run_legacy_stdout(
+            project,
+            stdout_encoding,
+            "-Json",
+            "-DryRun",
+            "Add feature",
+            env_extra={"GIT_BRANCH_NAME": branch_override},
+        )
+
+        assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+        assert result.stdout.isascii(), result.stdout
+        payload = json.loads(result.stdout.decode("utf-8"))
+        assert payload == {
+            "BRANCH_NAME": branch_override,
+            "FEATURE_NUM": expected_num,
+            "DRY_RUN": True,
+        }
+
+    def test_creates_non_ascii_branch_and_emits_ascii_json(
+        self, tmp_path: Path, stdout_encoding: str
+    ):
+        project = _setup_project(tmp_path / "proj")
+        result = self._run_legacy_stdout(
+            project,
+            stdout_encoding,
+            "-Json",
+            "Add feature",
+            env_extra={"GIT_BRANCH_NAME": "équipe/042-后台"},
+        )
+
+        assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+        assert result.stdout.isascii(), result.stdout
+        payload = json.loads(result.stdout.decode("utf-8"))
+        assert payload == {"BRANCH_NAME": "équipe/042-后台", "FEATURE_NUM": "042"}
+        head = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=project,
+            capture_output=True,
+            check=True,
+        )
+        assert head.stdout.decode("utf-8").strip() == "équipe/042-后台"
+
+    def test_overlong_non_ascii_override_fails_without_json_stdout(
+        self, tmp_path: Path, stdout_encoding: str
+    ):
+        project = _setup_project(tmp_path / "proj", git=False)
+        overlong = "001-" + ("功" * 81)
+        result = self._run_legacy_stdout(
+            project,
+            stdout_encoding,
+            "-Json",
+            "-DryRun",
+            "Add feature",
+            env_extra={"GIT_BRANCH_NAME": overlong},
+        )
+
+        assert result.returncode != 0
+        assert result.stdout.strip() == b""
 
 
 # ── create-new-feature-branch.sh Tests ──────────────────────────────────────────────
@@ -582,6 +928,31 @@ class TestCreateFeatureBash:
         data = json.loads(result.stdout)
         assert data["BRANCH_NAME"] == "001-next"
         assert data["FEATURE_NUM"] == "001"
+
+    @pytest.mark.parametrize("extra_args", [(), ("--dry-run",)], ids=["fetch", "dry-run"])
+    def test_remote_lookup_disables_terminal_prompt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_args: tuple[str, ...]
+    ):
+        """Branch numbering must not wait on a git credential prompt (#5199).
+
+        The redirects hide git's output but not a prompt written to the
+        terminal, so the fetch and the dry-run ls-remote both need
+        GIT_TERMINAL_PROMPT=0. A failing remote must not stop the script.
+        """
+        monkeypatch.delenv("GIT_TERMINAL_PROMPT", raising=False)
+        project = _setup_project(tmp_path)
+        log = _add_prompt_probe_remote(project)
+
+        result = _run_bash(
+            "create-new-feature-branch.sh", project,
+            "--json", *extra_args, "--short-name", "probe", "Probe feature",
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["BRANCH_NAME"] == "001-probe"
+        calls = _probe_log(log)
+        assert calls, "the probe remote was never contacted"
+        assert set(calls) == {"0"}
 
     def test_no_git_graceful_degradation(self, tmp_path: Path):
         """create-new-feature-branch.sh works without git (outputs branch name, skips branch creation)."""
@@ -934,6 +1305,57 @@ class TestCreateFeaturePowerShell:
         assert data["BRANCH_NAME"] == "jdoe/app-a/custom-branch"
         assert data["FEATURE_NUM"] == "jdoe/app-a/custom-branch"
 
+    @pytest.mark.parametrize("extra_args", [(), ("-DryRun",)], ids=["fetch", "dry-run"])
+    def test_remote_lookup_disables_terminal_prompt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_args: tuple[str, ...]
+    ):
+        """Branch numbering must not wait on a git credential prompt (#5199)."""
+        monkeypatch.delenv("GIT_TERMINAL_PROMPT", raising=False)
+        project = _setup_project(tmp_path)
+        log = _add_prompt_probe_remote(project)
+
+        result = _run_pwsh(
+            "create-new-feature-branch.ps1", project,
+            "-Json", *extra_args, "-ShortName", "probe", "Probe feature",
+        )
+
+        assert result.returncode == 0, result.stderr
+        json_line = [ln for ln in result.stdout.splitlines() if ln.strip().startswith("{")]
+        assert json_line, f"No JSON in output: {result.stdout}"
+        assert json.loads(json_line[-1])["BRANCH_NAME"] == "001-probe"
+        calls = _probe_log(log)
+        assert calls, "the probe remote was never contacted"
+        assert set(calls) == {"0"}
+
+    @pytest.mark.parametrize("caller_value", ["1", None], ids=["set", "unset"])
+    def test_fetch_restores_caller_terminal_prompt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller_value: str | None
+    ):
+        """The fetch guard must not leak into, or clear, the caller's GIT_TERMINAL_PROMPT."""
+        if caller_value is None:
+            monkeypatch.delenv("GIT_TERMINAL_PROMPT", raising=False)
+        else:
+            monkeypatch.setenv("GIT_TERMINAL_PROMPT", caller_value)
+        project = _setup_project(tmp_path)
+        log = _add_prompt_probe_remote(project)
+        script = project / ".specify" / "extensions" / "git" / "scripts" / "powershell" / "create-new-feature-branch.ps1"
+        command = (
+            f"& '{script}' -Json -ShortName probe 'Probe feature' | Out-Null; "
+            "'after=' + [Environment]::GetEnvironmentVariable('GIT_TERMINAL_PROMPT')"
+        )
+        env = {**os.environ, **_GIT_ENV}
+        result = subprocess.run(
+            [PWSH, "-NoProfile", "-Command", command],
+            cwd=project,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert set(_probe_log(log)) == {"0"}
+        assert result.stdout.splitlines()[-1] == f"after={caller_value or ''}"
+
     def test_no_git_graceful_degradation(self, tmp_path: Path):
         """create-new-feature-branch.ps1 works without git."""
         project = _setup_project(tmp_path, git=False)
@@ -957,7 +1379,7 @@ class TestCreateFeaturePowerShell:
         script = project / ".specify" / "extensions" / "git" / "scripts" / "powershell" / "create-new-feature-branch.ps1"
         env = {**os.environ, **_GIT_ENV, "SPECIFY_INIT_DIR": str(project)}
         result = subprocess.run(
-            ["pwsh", "-NoProfile", "-File", str(script), "-Json", "-ShortName", "x", "X feature"],
+            [PWSH, "-NoProfile", "-File", str(script), "-Json", "-ShortName", "x", "X feature"],
             cwd=project,
             capture_output=True,
             text=True,
@@ -977,7 +1399,7 @@ class TestCreateFeaturePowerShell:
         script = project / ".specify" / "extensions" / "git" / "scripts" / "powershell" / "create-new-feature-branch.ps1"
         env = {**os.environ, **_GIT_ENV, "SPECIFY_INIT_DIR": str(tmp_path / "missing")}
         result = subprocess.run(
-            ["pwsh", "-NoProfile", "-File", str(script), "-Json", "-ShortName", "x", "X feature"],
+            [PWSH, "-NoProfile", "-File", str(script), "-Json", "-ShortName", "x", "X feature"],
             cwd=project,
             capture_output=True,
             text=True,
@@ -1779,6 +2201,188 @@ class TestAutoCommitPowerShellCommitStyle:
             cwd=project, capture_output=True, text=True,
         )
         assert "[Spec Kit] Add specification" in log.stdout
+
+
+# ── PowerShell UTF-8 input tests ─────────────────────────────────────────────
+
+
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+class TestPowerShellUtf8Inputs:
+    """BOM-less UTF-8 in git-config.yml and -MessageFile must reach Git unchanged."""
+
+    TEXT = "café — naïve résumé"
+
+    @staticmethod
+    def _git_lines(project: Path, *args: str) -> list[str]:
+        out = subprocess.run(
+            ["git", *args], cwd=project, capture_output=True, check=True
+        )
+        return out.stdout.decode("utf-8").splitlines()
+
+    def test_auto_commit_reads_message_file_as_utf8(self, pwsh_git_root: Path):
+        project = _setup_project(pwsh_git_root)
+        _write_config(project, (
+            "commit_style: conventional\n"
+            "auto_commit:\n"
+            "  default: false\n"
+            "  after_specify:\n"
+            "    enabled: true\n"
+        ))
+        (project / "new-file.txt").write_text("content")
+        msg_file = project / "commit-msg.txt"
+        msg_file.write_text(f"feat: {self.TEXT}\n", encoding="utf-8")
+
+        result = _run_pwsh(
+            "auto-commit.ps1", project, "after_specify", "-MessageFile", str(msg_file),
+        )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._git_lines(project, "log", "-1", "--format=%s") == [f"feat: {self.TEXT}"]
+
+    def test_auto_commit_reads_configured_message_as_utf8(self, pwsh_git_root: Path):
+        project = _setup_project(pwsh_git_root)
+        _write_config(project, (
+            "auto_commit:\n"
+            "  default: false\n"
+            "  after_specify:\n"
+            "    enabled: true\n"
+            f'    message: "{self.TEXT}"\n'
+        ))
+        (project / "new-file.txt").write_text("content")
+
+        result = _run_pwsh("auto-commit.ps1", project, "after_specify")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._git_lines(project, "log", "-1", "--format=%s") == [self.TEXT]
+
+    def test_initialize_repo_reads_init_commit_message_as_utf8(self, pwsh_git_root: Path):
+        project = _setup_project(pwsh_git_root, git=False)
+        _write_config(project, f'init_commit_message: "{self.TEXT}"\n')
+
+        result = _run_pwsh("initialize-repo.ps1", project)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._git_lines(project, "log", "-1", "--format=%s") == [self.TEXT]
+
+    def test_create_branch_reads_branch_prefix_as_utf8(self, pwsh_git_root: Path):
+        project = _setup_project(pwsh_git_root)
+        _write_config(project, 'branch_prefix: "équipe"\n')
+
+        result = _run_pwsh(
+            "create-new-feature-branch.ps1", project,
+            "-ShortName", "guided-tour", "Add guided tour",
+        )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._git_lines(project, "branch", "--show-current") == [
+            "équipe/001-guided-tour"
+        ]
+
+
+# ── PowerShell commit messages with double quotes ────────────────────────────
+
+
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+@pytest.mark.parametrize("legacy_args", [False, True], ids=["default-args", "legacy-args"])
+class TestPowerShellQuotedCommitMessages:
+    """Commit messages with embedded quotes must reach Git unchanged."""
+
+    @staticmethod
+    def _subject(project: Path) -> str:
+        out = subprocess.run(
+            ["git", "log", "-1", "--format=%s"], cwd=project, capture_output=True, check=True
+        )
+        return out.stdout.decode("utf-8").strip()
+
+    @staticmethod
+    def _temp_env(tmp_path: Path) -> tuple[Path, dict]:
+        """Point the script's temp directory at an empty folder we can inspect."""
+        temp_dir = tmp_path / "temp"
+        temp_dir.mkdir()
+        return temp_dir, {"TEMP": str(temp_dir), "TMP": str(temp_dir), "TMPDIR": str(temp_dir)}
+
+    @pytest.mark.parametrize(
+        "message",
+        ['feat: add "remember me" option', 'feat:"x"'],
+        ids=["quoted-words", "quotes-without-spaces"],
+    )
+    def test_auto_commit_message_file_keeps_double_quotes(
+        self, tmp_path: Path, message: str, legacy_args: bool
+    ):
+        project = _setup_project(tmp_path / "project")
+        _write_config(project, (
+            "commit_style: conventional\n"
+            "auto_commit:\n"
+            "  default: false\n"
+            "  after_specify:\n"
+            "    enabled: true\n"
+        ))
+        (project / "new-file.txt").write_text("content")
+        msg_file = project / "commit-msg.txt"
+        msg_file.write_text(f"{message}\n", encoding="utf-8")
+        temp_dir, temp_env = self._temp_env(tmp_path)
+
+        result = _run_pwsh(
+            "auto-commit.ps1", project, "after_specify", "-MessageFile", str(msg_file),
+            env_extra=temp_env, legacy_args=legacy_args,
+        )
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._subject(project) == message
+        assert list(temp_dir.iterdir()) == []
+
+    def test_auto_commit_configured_message_keeps_double_quotes(self, tmp_path: Path, legacy_args: bool):
+        project = _setup_project(tmp_path)
+        _write_config(project, (
+            "auto_commit:\n"
+            "  default: false\n"
+            "  after_specify:\n"
+            "    enabled: true\n"
+            """    message: 'Add "remember me" spec'\n"""
+        ))
+        (project / "new-file.txt").write_text("content")
+
+        result = _run_pwsh("auto-commit.ps1", project, "after_specify", legacy_args=legacy_args)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._subject(project) == 'Add "remember me" spec'
+
+    def test_initialize_repo_init_commit_message_keeps_double_quotes(
+        self, tmp_path: Path, legacy_args: bool
+    ):
+        project = _setup_project(tmp_path, git=False)
+        _write_config(project, """init_commit_message: 'Initial "Spec Kit" setup'\n""")
+
+        result = _run_pwsh("initialize-repo.ps1", project, legacy_args=legacy_args)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._subject(project) == 'Initial "Spec Kit" setup'
+
+    def test_auto_commit_rejected_commit_fails_without_leaving_temp_files(
+        self, tmp_path: Path, legacy_args: bool
+    ):
+        """A commit that git refuses still fails the script and cleans up."""
+        project = _setup_project(tmp_path / "project")
+        _write_config(project, (
+            "auto_commit:\n"
+            "  default: false\n"
+            "  after_specify:\n"
+            "    enabled: true\n"
+        ))
+        hook = project / ".git" / "hooks" / "commit-msg"
+        hook.write_text("#!/bin/sh\necho 'rejected by hook' >&2\nexit 1\n", encoding="utf-8", newline="\n")
+        hook.chmod(0o755)
+        (project / "new-file.txt").write_text("content")
+        temp_dir, temp_env = self._temp_env(tmp_path)
+
+        result = _run_pwsh(
+            "auto-commit.ps1", project, "after_specify", env_extra=temp_env, legacy_args=legacy_args
+        )
+
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "git commit failed" in result.stdout + result.stderr
+        assert self._subject(project) == "seed"
+        assert list(temp_dir.iterdir()) == []
 
 
 # ── auto-commit.ps1 CRLF warning tests (issue #2253) ────────────────────────

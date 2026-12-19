@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
 
 import pytest
+
 import typer
 
 from specify_cli.presets._commands import (
@@ -18,6 +18,7 @@ from specify_cli.presets._commands import (
     preset_update,
 )
 from tests.conftest import strip_ansi
+from tests.powershell_helpers import PWSH
 
 
 class TestPresetUpdateCommand:
@@ -232,12 +233,9 @@ class TestPresetUpdateCommand:
         assert "Retry in PowerShell: " in output
         assert expected in output
 
+    @pytest.mark.skipif(PWSH is None, reason="pwsh not available")
     def test_powershell_retry_renderer_preserves_literal_arguments(self):
         """The rendered command survives parsing by a real PowerShell."""
-        powershell = shutil.which("pwsh") or shutil.which("powershell")
-        if powershell is None:
-            pytest.skip("PowerShell is not available")
-
         arguments = [
             "https://example.com/archive.zip?one=1&two=$value",
             r"C:\owner's presets",
@@ -251,7 +249,7 @@ class TestPresetUpdateCommand:
             ]
         )
         result = subprocess.run(
-            [powershell, "-NoProfile", "-Command", rendered],
+            [PWSH, "-NoProfile", "-Command", rendered],
             check=True,
             capture_output=True,
             text=True,

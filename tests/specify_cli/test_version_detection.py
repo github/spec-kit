@@ -4,6 +4,7 @@ import importlib.metadata
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,6 +23,179 @@ from tests.specify_cli.self_upgrade_helpers import (
     runner,
     strip_ansi,
 )
+
+
+class TestRelocatedToolDetection:
+    @pytest.mark.parametrize("value", ["./tools", "../tools", "~/tools"])
+    @pytest.mark.parametrize("environment,expected", [
+        ("specify-cli", _InstallMethod.UV_TOOL),
+        ("specify-cli2", _InstallMethod.UNSUPPORTED),
+    ])
+    def test_relative_uv_tool_dir(self, monkeypatch, tmp_path, value, environment, expected):
+        working_dir = tmp_path / "working"
+        working_dir.mkdir()
+        monkeypatch.chdir(working_dir)
+        monkeypatch.setenv("UV_TOOL_DIR", value)
+        entrypoint = (working_dir / value / environment / "bin" / "specify").resolve()
+        entrypoint.parent.mkdir(parents=True)
+        entrypoint.write_text("#!/usr/bin/env python\n")
+        with patch("specify_cli._version._editable_marker_seen", return_value=False), patch(
+            "specify_cli._version.subprocess.run"
+        ) as registry_lookup:
+            assert _detect_install_method(str(entrypoint)) == expected
+        registry_lookup.assert_not_called()
+
+    def test_relative_uv_cache_dir(self, monkeypatch, tmp_path):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("UV_CACHE_DIR", "./cache")
+        entrypoint = tmp_path / "cache/archive-v0/env/bin/specify"
+        entrypoint.parent.mkdir(parents=True)
+        entrypoint.touch()
+        assert _detect_install_method(str(entrypoint)) == _InstallMethod.UVX_EPHEMERAL
+
+    @pytest.mark.parametrize("platform", ["win32", "linux"])
+    @pytest.mark.parametrize("use_override", [False, True])
+    def test_uvx_xdg_cache_precedence(self, monkeypatch, tmp_path, platform, use_override):
+        monkeypatch.setattr(sys, "platform", platform)
+        xdg = tmp_path / "xdg"
+        override = tmp_path / "override"
+        monkeypatch.setenv("XDG_CACHE_HOME", str(xdg))
+        if use_override:
+            monkeypatch.setenv("UV_CACHE_DIR", str(override))
+        else:
+            monkeypatch.delenv("UV_CACHE_DIR", raising=False)
+        for root, active in ((override, use_override), (xdg / "uv", platform != "win32" and not use_override)):
+            entrypoint = root / "archive-v0/env/bin/specify"
+            entrypoint.parent.mkdir(parents=True)
+            entrypoint.touch()
+            with patch("specify_cli._version._editable_marker_seen", return_value=False):
+                expected = _InstallMethod.UVX_EPHEMERAL if active else _InstallMethod.UNSUPPORTED
+                assert _detect_install_method(str(entrypoint)) == expected
+
+    @pytest.mark.parametrize("value", ["./data", "~/custom-data"])
+    @pytest.mark.parametrize("suffix", ["uv/tools/specify-cli/", "pipx/venvs/specify-cli/"])
+    def test_relative_xdg_data_home_is_not_accepted(self, monkeypatch, tmp_path, suffix, value):
+        from specify_cli._version import _expand_prefix, _path_is_within_prefix
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+        monkeypatch.setenv("XDG_DATA_HOME", value)
+        prefix = _expand_prefix("${XDG_DATA_HOME}/" + suffix)
+        entrypoint = Path(os.path.expanduser(value)).resolve() / suffix / "bin/specify"
+        assert not _path_is_within_prefix(entrypoint, prefix)
+
+    def test_uv_tool_dir_tilde_does_not_select_home_directory(self, monkeypatch, tmp_path):
+        home = tmp_path / "home"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.setenv("UV_TOOL_DIR", "~/tools")
+        entrypoint = home / "tools" / "specify-cli" / "bin" / "specify"
+        entrypoint.parent.mkdir(parents=True)
+        entrypoint.write_text("#!/usr/bin/env python\n")
+        with patch("specify_cli._version._editable_marker_seen", return_value=False), patch(
+            "specify_cli._version.subprocess.run"
+        ) as registry_lookup:
+            assert _detect_install_method(str(entrypoint)) == _InstallMethod.UNSUPPORTED
+        registry_lookup.assert_not_called()
+
+    @pytest.mark.parametrize("environment,expected", [
+        ("specify-cli", _InstallMethod.PIPX),
+        ("specify-cli2", _InstallMethod.UNSUPPORTED),
+    ])
+    def test_pipx_home_with_tilde(self, monkeypatch, tmp_path, environment, expected):
+        home = tmp_path / "home"
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.setenv("PIPX_HOME", "~/pipx-home")
+        entrypoint = home / "pipx-home" / "venvs" / environment / "bin" / "specify"
+        entrypoint.parent.mkdir(parents=True)
+        entrypoint.write_text("#!/usr/bin/env python\n")
+        with patch("specify_cli._version._editable_marker_seen", return_value=False), patch(
+            "specify_cli._version.subprocess.run"
+        ) as registry_lookup:
+            assert _detect_install_method(str(entrypoint)) == expected
+        registry_lookup.assert_not_called()
+
+    @pytest.mark.parametrize("value", ["./pipx-home", "../pipx-home"])
+    @pytest.mark.parametrize("environment,expected", [
+        ("specify-cli", _InstallMethod.PIPX),
+        ("specify-cli2", _InstallMethod.UNSUPPORTED),
+    ])
+    def test_relative_pipx_home(self, monkeypatch, tmp_path, value, environment, expected):
+        working_dir = tmp_path / "working"
+        working_dir.mkdir()
+        monkeypatch.chdir(working_dir)
+        monkeypatch.setenv("PIPX_HOME", value)
+        entrypoint = (working_dir / value / "venvs" / environment / "bin" / "specify").resolve()
+        entrypoint.parent.mkdir(parents=True)
+        entrypoint.write_text("#!/usr/bin/env python\n")
+        with patch("specify_cli._version._editable_marker_seen", return_value=False), patch(
+            "specify_cli._version.subprocess.run"
+        ) as registry_lookup:
+            assert _detect_install_method(str(entrypoint)) == expected
+        registry_lookup.assert_not_called()
+
+    @pytest.mark.parametrize("env_name,suffix,method", [
+        ("UV_CACHE_DIR", "archive-v0/env/bin/specify", _InstallMethod.UVX_EPHEMERAL),
+        ("UV_TOOL_DIR", "specify-cli/bin/specify", _InstallMethod.UV_TOOL),
+        ("XDG_DATA_HOME", "uv/tools/specify-cli/bin/specify", _InstallMethod.UV_TOOL),
+        ("APPDATA", "uv/data/tools/specify-cli/bin/specify", _InstallMethod.UV_TOOL),
+        ("APPDATA", "uv/tools/specify-cli/bin/specify", _InstallMethod.UV_TOOL),
+        ("HOME", "Library/Application Support/uv/tools/specify-cli/bin/specify", _InstallMethod.UV_TOOL),
+        ("PIPX_HOME", "venvs/specify-cli/bin/specify", _InstallMethod.PIPX),
+        ("XDG_DATA_HOME", "pipx/venvs/specify-cli/bin/specify", _InstallMethod.PIPX),
+        ("LOCALAPPDATA", "pipx/pipx/venvs/specify-cli/bin/specify", _InstallMethod.PIPX),
+        ("HOME", ".local/share/pipx/venvs/specify-cli/bin/specify", _InstallMethod.PIPX),
+        ("HOME", "Library/Application Support/pipx/venvs/specify-cli/bin/specify", _InstallMethod.PIPX),
+        ("HOME", "pipx/venvs/specify-cli/bin/specify", _InstallMethod.PIPX),
+    ])
+    def test_tool_directory_matches(self, monkeypatch, tmp_path, env_name, suffix, method):
+        root = tmp_path / "tool data"
+        monkeypatch.setenv(env_name, str(root))
+        if env_name == "HOME":
+            monkeypatch.setenv("USERPROFILE", str(root))
+        entrypoint = root / suffix
+        entrypoint.parent.mkdir(parents=True)
+        entrypoint.write_text("#!/usr/bin/env python\n")
+        with patch("specify_cli._version._editable_marker_seen", return_value=False), patch(
+            "specify_cli._version.subprocess.run"
+        ) as registry_lookup:
+            actual, signals = _detect_install_method(str(entrypoint), include_signals=True)
+        assert actual == method
+        assert signals.matched_tier == 1
+        registry_lookup.assert_not_called()
+
+    @pytest.mark.parametrize("env_name,suffix", [
+        ("UV_CACHE_DIR", "archive-v01/env/bin/specify"),
+        ("XDG_CACHE_HOME", "uv/archive-v01/env/bin/specify"),
+        ("UV_TOOL_DIR", "specify-cli2/bin/specify"),
+        ("APPDATA", "uv/tools/specify-cli2/bin/specify"),
+        ("HOME", "Library/Application Support/uv/tools/specify-cli2/bin/specify"),
+        ("XDG_DATA_HOME", "uv/tools/specify-cli2/bin/specify"),
+        ("PIPX_HOME", "venvs/specify-cli2/bin/specify"),
+    ])
+    def test_sibling_environment_is_not_accepted(self, monkeypatch, tmp_path, env_name, suffix):
+        monkeypatch.setenv(env_name, str(tmp_path))
+        if env_name == "HOME":
+            monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        entrypoint = tmp_path / suffix
+        entrypoint.parent.mkdir(parents=True)
+        entrypoint.write_text("#!/usr/bin/env python\n")
+        with patch("specify_cli._version._editable_marker_seen", return_value=False):
+            assert _detect_install_method(str(entrypoint)) == _InstallMethod.UNSUPPORTED
+
+    @pytest.mark.parametrize("value", [None, ""])
+    @pytest.mark.parametrize("variable", ["UV_TOOL_DIR", "PIPX_HOME", "XDG_DATA_HOME"])
+    def test_unconfigured_prefix_is_ignored(self, monkeypatch, variable, value):
+        from specify_cli._version import _expand_prefix
+
+        if value is None:
+            monkeypatch.delenv(variable, raising=False)
+        else:
+            monkeypatch.setenv(variable, value)
+        assert _expand_prefix("${" + variable + "}/specify-cli/") is None
 
 
 class TestDetectionUvTool:
@@ -90,10 +264,10 @@ class TestDetectionUvTool:
         monkeypatch.setattr("sys.argv", [str(tmp_path / "missing" / "specify")])
 
         def fake_which(name):
-            return "uv" if name == "uv" else None
+            return sys.executable if name == "uv" else None
 
         def fake_run(argv, *args, **kwargs):
-            if argv[:3] == ["uv", "tool", "list"]:
+            if argv[:3] == [sys.executable, "tool", "list"]:
                 return subprocess.CompletedProcess(
                     args=argv,
                     returncode=0,
@@ -116,7 +290,7 @@ class TestDetectionUvTool:
         monkeypatch.setattr("sys.argv", ["specify"])
 
         def fake_which(name):
-            return "uv" if name == "uv" else None
+            return sys.executable if name == "uv" else None
 
         def fake_run(argv, *args, **kwargs):
             return subprocess.CompletedProcess(
@@ -143,11 +317,11 @@ class TestDetectionUvTool:
             if name == "specify":
                 return str(missing_specify)
             if name == "uv":
-                return "uv"
+                return sys.executable
             return None
 
         def fake_run(argv, *args, **kwargs):
-            if argv[:3] == ["uv", "tool", "list"]:
+            if argv[:3] == [sys.executable, "tool", "list"]:
                 return subprocess.CompletedProcess(
                     args=argv,
                     returncode=0,
@@ -196,10 +370,10 @@ class TestDetectionUvTool:
         unsupported_argv0,
     ):
         def fake_which(name):
-            return "uv" if name == "uv" else None
+            return sys.executable if name == "uv" else None
 
         def fake_run(argv, *args, **kwargs):
-            if argv[:3] == ["uv", "tool", "list"]:
+            if argv[:3] == [sys.executable, "tool", "list"]:
                 return subprocess.CompletedProcess(
                     args=argv,
                     returncode=0,
@@ -221,10 +395,10 @@ class TestDetectionUvTool:
         unsupported_argv0,
     ):
         def fake_which(name):
-            return "uv" if name == "uv" else None
+            return sys.executable if name == "uv" else None
 
         def fake_run(argv, *args, **kwargs):
-            if argv[:3] == ["uv", "tool", "list"]:
+            if argv[:3] == [sys.executable, "tool", "list"]:
                 return subprocess.CompletedProcess(
                     args=argv,
                     returncode=0,
@@ -257,11 +431,11 @@ class TestDetectionUvTool:
             if name == "specify":
                 return str(fake_specify)
             if name == "uv":
-                return "uv"
+                return sys.executable
             return None
 
         def fake_run(argv, *args, **kwargs):
-            if argv[:3] == ["uv", "tool", "list"]:
+            if argv[:3] == [sys.executable, "tool", "list"]:
                 return subprocess.CompletedProcess(
                     args=argv,
                     returncode=0,
@@ -323,14 +497,291 @@ class TestArgv0Resolution:
         assert result == Path("/broken/specify")
 
 
+class TestInstallerResolution:
+    @pytest.mark.skipif(os.name == "nt", reason="requires unprivileged symlinks")
+    @pytest.mark.parametrize(
+        ("method", "name"),
+        [(_InstallMethod.UV_TOOL, "uv"), (_InstallMethod.PIPX, "pipx")],
+    )
+    def test_working_directory_symlink_to_nested_target_is_rejected(
+        self, monkeypatch, tmp_path, method, name
+    ):
+        project = tmp_path / "project"
+        target = project / "scripts" / name
+        target.parent.mkdir(parents=True)
+        target.write_text("decoy; must never be executed\n", encoding="utf-8")
+        target.chmod(0o755)
+        installer = project / name
+        installer.symlink_to(target)
+        monkeypatch.chdir(project)
+
+        with patch(
+            "specify_cli._version.shutil.which", return_value=str(installer)
+        ), pytest.raises(ValueError, match=f"Installer {name} rejected"):
+            _assemble_installer_argv(method, "v0.7.6")
+
+    @pytest.mark.parametrize(
+        ("method", "name"),
+        [(_InstallMethod.UV_TOOL, "uv"), (_InstallMethod.PIPX, "pipx")],
+    )
+    def test_case_alias_of_working_directory_is_rejected(
+        self, monkeypatch, tmp_path, method, name
+    ):
+        project = tmp_path / "Project"
+        project.mkdir()
+        alias = tmp_path / "pROJECT"
+        if not alias.exists():
+            pytest.skip("requires a case-insensitive filesystem")
+        installer = project / name
+        installer.write_text("decoy; must never be executed\n", encoding="utf-8")
+        installer.chmod(0o755)
+        monkeypatch.chdir(project)
+
+        with patch(
+            "specify_cli._version.shutil.which", return_value=str(alias / name)
+        ), pytest.raises(ValueError, match=f"Installer {name} rejected"):
+            _assemble_installer_argv(method, "v0.7.6")
+
+    @pytest.mark.parametrize(
+        ("method", "name"),
+        [(_InstallMethod.UV_TOOL, "uv"), (_InstallMethod.PIPX, "pipx")],
+    )
+    @pytest.mark.parametrize(
+        ("operation", "error"),
+        [
+            ("cwd", FileNotFoundError("working directory was deleted")),
+            ("samefile", PermissionError("cannot stat installer directory")),
+            ("resolve", RuntimeError("symlink loop")),
+        ],
+    )
+    def test_path_comparison_errors_are_rejected(
+        self, tmp_path, method, name, operation, error
+    ):
+        with patch(
+            "specify_cli._version.shutil.which",
+            side_effect=lambda command: sys.executable if command == name else None,
+        ), patch(
+            "specify_cli._version._resolved_argv0_path",
+            return_value=tmp_path / "missing" / "specify",
+        ), patch(
+            "specify_cli._version._expand_prefix", return_value=None
+        ), patch(
+            "specify_cli._version._editable_marker_seen", return_value=False
+        ), patch(
+            "specify_cli._version.subprocess.run"
+        ) as mock_run, patch.object(
+            Path, operation, side_effect=error
+        ):
+            with pytest.raises(ValueError, match=f"Installer {name} rejected"):
+                _assemble_installer_argv(method, "v0.7.6")
+            detected, signals = _detect_install_method(include_signals=True)
+
+        assert detected == _InstallMethod.UNSUPPORTED
+        assert signals.installer_registries_consulted == ()
+        assert len(signals.installer_rejections) == 1
+        assert str(error) in signals.installer_rejections[0]
+        mock_run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("method", "name"),
+        [(_InstallMethod.UV_TOOL, "uv"), (_InstallMethod.PIPX, "pipx")],
+    )
+    @pytest.mark.parametrize("target_missing", [False, True])
+    def test_missing_installer_paths_are_rejected(
+        self, monkeypatch, tmp_path, method, name, target_missing
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        monkeypatch.chdir(project)
+        directory = tmp_path / "installer-bin"
+        if target_missing:
+            directory.mkdir()
+
+        with patch(
+            "specify_cli._version.shutil.which", return_value=str(directory / name)
+        ), pytest.raises(ValueError, match=f"Installer {name} rejected"):
+            _assemble_installer_argv(method, "v0.7.6")
+
+    @pytest.mark.parametrize(
+        ("method", "name"),
+        [(_InstallMethod.UV_TOOL, "uv"), (_InstallMethod.PIPX, "pipx")],
+    )
+    @pytest.mark.parametrize(
+        "location",
+        ["bare", "current-relative", "relative-directory", "windows-relative", "current-absolute"],
+    )
+    def test_unsafe_lookup_result_is_not_used_for_upgrade_or_registry_probe(
+        self, monkeypatch, tmp_path, method, name, location
+    ):
+        monkeypatch.chdir(tmp_path)
+        paths = {
+            "bare": name,
+            "current-relative": f"./{name}",
+            "relative-directory": f"bin/{name}",
+            "windows-relative": f".\\{name}.exe",
+            "current-absolute": str(tmp_path / name),
+        }
+        decoy = tmp_path / name
+        decoy.write_text("#!/bin/sh\n", encoding="utf-8")
+        decoy.chmod(0o755)
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "missing" / "specify")])
+
+        with patch(
+            "specify_cli._version.shutil.which",
+            side_effect=lambda command: paths[location] if command == name else None,
+        ), patch(
+            "specify_cli._version._editable_marker_seen", return_value=False
+        ), patch("specify_cli._version.subprocess.run") as mock_run:
+            with pytest.raises(ValueError, match=f"Installer {name} rejected") as rejection:
+                _assemble_installer_argv(method, "v0.7.6")
+            detected, signals = _detect_install_method(include_signals=True)
+
+        assert detected == _InstallMethod.UNSUPPORTED
+        assert signals.installer_registries_consulted == ()
+        assert len(signals.installer_rejections) == 1
+        assert f"Installer {name} rejected" in signals.installer_rejections[0]
+        if location == "windows-relative":
+            guidance = "Run from a directory without a matching installer executable"
+            assert guidance in str(rejection.value)
+            assert guidance in signals.installer_rejections[0]
+        mock_run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("method", "name"),
+        [(_InstallMethod.UV_TOOL, "uv"), (_InstallMethod.PIPX, "pipx")],
+    )
+    def test_absolute_installer_outside_working_directory_is_preserved(
+        self, monkeypatch, tmp_path, method, name
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        monkeypatch.chdir(project)
+        installer = tmp_path / "installed tools" / name
+        installer.parent.mkdir()
+        installer.write_text("#!/bin/sh\n", encoding="utf-8")
+        installer.chmod(0o755)
+
+        with patch(
+            "specify_cli._version.shutil.which", return_value=str(installer)
+        ):
+            argv = _assemble_installer_argv(method, "v0.7.6")
+
+        assert argv is not None
+        assert argv[0] == str(installer)
+
+    @pytest.mark.parametrize(
+        ("method", "name"),
+        [(_InstallMethod.UV_TOOL, "uv"), (_InstallMethod.PIPX, "pipx")],
+    )
+    @pytest.mark.parametrize("path_entry", ["empty", "dot", "relative", "current-absolute"])
+    def test_real_lookup_rejects_working_directory_and_relative_path_entries(
+        self, monkeypatch, tmp_path, method, name, path_entry
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+        monkeypatch.setenv("PATHEXT", ".EXE")
+        filename = f"{name}.exe" if os.name == "nt" else name
+        (tmp_path / "bin").mkdir()
+        for directory in (tmp_path, tmp_path / "bin"):
+            executable = directory / filename
+            executable.write_text("decoy; must never be executed\n", encoding="utf-8")
+            executable.chmod(0o755)
+        entries = {
+            "empty": "",
+            "dot": ".",
+            "relative": "bin",
+            "current-absolute": str(tmp_path),
+        }
+        monkeypatch.setenv("PATH", entries[path_entry])
+
+        if path_entry == "empty":
+            assert _assemble_installer_argv(method, "v0.7.6") is None
+        else:
+            with pytest.raises(ValueError, match=f"Installer {name} rejected"):
+                _assemble_installer_argv(method, "v0.7.6")
+
+    @pytest.mark.parametrize(
+        ("method", "name"),
+        [(_InstallMethod.UV_TOOL, "uv"), (_InstallMethod.PIPX, "pipx")],
+    )
+    def test_real_lookup_preserves_installed_tool_on_absolute_path(
+        self, monkeypatch, tmp_path, method, name
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        monkeypatch.chdir(project)
+        directory = tmp_path / "installed tools"
+        directory.mkdir()
+        filename = f"{name}.exe" if os.name == "nt" else name
+        installer = directory / filename
+        installer.write_text("installer fixture; never executed\n", encoding="utf-8")
+        installer.chmod(0o755)
+        monkeypatch.setenv("PATH", str(directory))
+        monkeypatch.setenv("PATHEXT", ".EXE")
+
+        argv = _assemble_installer_argv(method, "v0.7.6")
+
+        assert argv is not None
+        assert Path(argv[0]) == installer
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows implicit cwd search")
+    @pytest.mark.parametrize(
+        ("method", "name"),
+        [(_InstallMethod.UV_TOOL, "uv"), (_InstallMethod.PIPX, "pipx")],
+    )
+    def test_windows_implicit_cwd_lookup_cannot_shadow_installed_tool(
+        self, monkeypatch, tmp_path, method, name
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        directory = tmp_path / "installed tools"
+        directory.mkdir()
+        for parent in (project, directory):
+            executable = parent / f"{name}.exe"
+            executable.write_text("fixture; must never be executed\n", encoding="utf-8")
+        monkeypatch.chdir(project)
+        monkeypatch.setenv("PATH", str(directory))
+        monkeypatch.setenv("PATHEXT", ".EXE")
+        monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+
+        try:
+            argv = _assemble_installer_argv(method, "v0.7.6")
+        except specify_cli._version._InstallerRejected:
+            return
+        assert argv is not None
+        assert Path(argv[0]) == directory / f"{name}.exe"
+
+    @pytest.mark.skipif(os.name == "nt", reason="requires unprivileged symlinks")
+    @pytest.mark.parametrize(
+        ("method", "name"),
+        [(_InstallMethod.UV_TOOL, "uv"), (_InstallMethod.PIPX, "pipx")],
+    )
+    def test_absolute_symlink_to_working_directory_installer_is_rejected(
+        self, monkeypatch, tmp_path, method, name
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        monkeypatch.chdir(project)
+        decoy = project / name
+        decoy.write_text("#!/bin/sh\n", encoding="utf-8")
+        decoy.chmod(0o755)
+        installer = tmp_path / name
+        installer.symlink_to(decoy)
+
+        with patch(
+            "specify_cli._version.shutil.which", return_value=str(installer)
+        ), pytest.raises(ValueError, match=f"Installer {name} rejected"):
+            _assemble_installer_argv(method, "v0.7.6")
+
+
 class TestArgvAssemblyUvTool:
     """uv-tool installer argv shape."""
 
     def test_stable_tag_produces_expected_argv(self):
-        with patch("specify_cli._version.shutil.which", return_value="uv"):
+        with patch("specify_cli._version.shutil.which", return_value=sys.executable):
             argv = _assemble_installer_argv(_InstallMethod.UV_TOOL, "v0.7.6")
         assert argv == [
-            "uv",
+            sys.executable,
             "tool",
             "install",
             "specify-cli",
@@ -340,7 +791,7 @@ class TestArgvAssemblyUvTool:
         ]
 
     def test_dev_suffix_tag_embedded_literally(self):
-        with patch("specify_cli._version.shutil.which", return_value="uv"):
+        with patch("specify_cli._version.shutil.which", return_value=sys.executable):
             argv = _assemble_installer_argv(_InstallMethod.UV_TOOL, "v0.8.0.dev0")
         assert "git+https://github.com/github/spec-kit.git@v0.8.0.dev0" in argv
         assert (
@@ -357,7 +808,7 @@ class TestBareUpgradeUvTool:
 
     def test_happy_path_end_to_end(self, uv_tool_argv0, clean_environ):
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
-            "specify_cli._version.shutil.which", return_value="uv"
+            "specify_cli._version.shutil.which", return_value=sys.executable
         ), patch("specify_cli._version.subprocess.run") as mock_run, patch(
             "specify_cli._version._get_installed_version", return_value="0.7.5"
         ):
@@ -380,7 +831,7 @@ class TestBareUpgradeUvTool:
         # The single `invoke` represents the single user action — no prompt.
         # If a prompt existed, runner.invoke would hang waiting for input.
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
-            "specify_cli._version.shutil.which", return_value="uv"
+            "specify_cli._version.shutil.which", return_value=sys.executable
         ), patch("specify_cli._version.subprocess.run") as mock_run, patch(
             "specify_cli._version._get_installed_version", return_value="0.7.5"
         ):
@@ -402,7 +853,7 @@ class TestAlreadyLatestUvTool:
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
             "specify_cli._version.subprocess.run"
         ) as mock_run, patch(
-            "specify_cli._version.shutil.which", return_value="uv"
+            "specify_cli._version.shutil.which", return_value=sys.executable
         ), patch("specify_cli._version._get_installed_version", return_value="0.7.6"):
             mock_urlopen.return_value = mock_urlopen_response({"tag_name": "v0.7.6"})
             result = runner.invoke(app, ["self", "upgrade"])
@@ -420,7 +871,7 @@ class TestAlreadyLatestUvTool:
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
             "specify_cli._version.subprocess.run"
         ) as mock_run, patch(
-            "specify_cli._version.shutil.which", return_value="uv"
+            "specify_cli._version.shutil.which", return_value=sys.executable
         ), patch("specify_cli._version._get_installed_version", return_value="1.0"):
             mock_urlopen.return_value = mock_urlopen_response({"tag_name": "v1.0.0"})
             result = runner.invoke(app, ["self", "upgrade"])
@@ -437,7 +888,7 @@ class TestAlreadyLatestUvTool:
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
             "specify_cli._version.subprocess.run"
         ) as mock_run, patch(
-            "specify_cli._version.shutil.which", return_value="uv"
+            "specify_cli._version.shutil.which", return_value=sys.executable
         ), patch("specify_cli._version._get_installed_version", return_value="0.7.7.dev0"):
             mock_urlopen.return_value = mock_urlopen_response({"tag_name": "v0.7.6"})
             result = runner.invoke(app, ["self", "upgrade"])
@@ -452,7 +903,7 @@ class TestAlreadyLatestUvTool:
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
             "specify_cli._version.subprocess.run"
         ) as mock_run, patch(
-            "specify_cli._version.shutil.which", return_value="uv"
+            "specify_cli._version.shutil.which", return_value=sys.executable
         ), patch("specify_cli._version._get_installed_version", return_value="release-main"):
             mock_urlopen.return_value = mock_urlopen_response({"tag_name": "v0.7.6"})
             mock_run.side_effect = [
@@ -473,7 +924,7 @@ class TestAlreadyLatestUvTool:
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
             "specify_cli._version.subprocess.run"
         ) as mock_run, patch(
-            "specify_cli._version.shutil.which", return_value="uv"
+            "specify_cli._version.shutil.which", return_value=sys.executable
         ), patch("specify_cli._version._get_installed_version", return_value="release-main"):
             mock_urlopen.return_value = mock_urlopen_response({"tag_name": "release-main"})
             result = runner.invoke(app, ["self", "upgrade"])
@@ -488,7 +939,7 @@ class TestAlreadyLatestUvTool:
     def test_pinned_older_tag_still_runs_installer(
         self, uv_tool_argv0, clean_environ
     ):
-        with patch("specify_cli._version.shutil.which", return_value="uv"), patch(
+        with patch("specify_cli._version.shutil.which", return_value=sys.executable), patch(
             "specify_cli._version.subprocess.run"
         ) as mock_run, patch(
             "specify_cli._version._get_installed_version", return_value="0.7.6"
@@ -510,7 +961,7 @@ class TestAlreadyLatestUvTool:
     def test_pinned_rc_tag_uses_canonical_version_equality_for_noop(
         self, uv_tool_argv0, clean_environ
     ):
-        with patch("specify_cli._version.shutil.which", return_value="uv"), patch(
+        with patch("specify_cli._version.shutil.which", return_value=sys.executable), patch(
             "specify_cli._version._get_installed_version", return_value="1.0.0rc1"
         ):
             result = runner.invoke(app, ["self", "upgrade", "--tag", "v1.0.0-rc1"])
@@ -530,7 +981,7 @@ class TestDryRunUvTool:
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
             "specify_cli._version.subprocess.run"
         ) as mock_run, patch(
-            "specify_cli._version.shutil.which", return_value="uv"
+            "specify_cli._version.shutil.which", return_value=sys.executable
         ), patch("specify_cli._version._get_installed_version", return_value="0.7.5"):
             mock_urlopen.return_value = mock_urlopen_response({"tag_name": "v0.7.6"})
             result = runner.invoke(app, ["self", "upgrade", "--dry-run"])
@@ -548,7 +999,7 @@ class TestDryRunUvTool:
         # --dry-run with --tag must NOT hit the network.
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
             "specify_cli._version.subprocess.run"
-        ), patch("specify_cli._version.shutil.which", return_value="uv"), patch(
+        ), patch("specify_cli._version.shutil.which", return_value=sys.executable), patch(
             "specify_cli._version._get_installed_version", return_value="0.7.5"
         ):
             result = runner.invoke(
@@ -565,7 +1016,7 @@ class TestDryRunUvTool:
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
             "specify_cli._version.subprocess.run"
         ) as mock_run, patch(
-            "specify_cli._version.shutil.which", return_value="uv"
+            "specify_cli._version.shutil.which", return_value=sys.executable
         ), patch("specify_cli._version._get_installed_version", return_value="0.7.5"):
             mock_urlopen.return_value = mock_urlopen_response(
                 {"tag_name": "v0.9.0;echo unsafe"}
@@ -618,10 +1069,10 @@ class TestDetectionPipx:
         monkeypatch.setattr("sys.argv", [str(tmp_path / "missing" / "specify")])
 
         def fake_which(name):
-            return "pipx" if name == "pipx" else None
+            return sys.executable if name == "pipx" else None
 
         def fake_run(argv, *args, **kwargs):
-            if argv[:3] == ["pipx", "list", "--json"]:
+            if argv[:3] == [sys.executable, "list", "--json"]:
                 return subprocess.CompletedProcess(
                     args=argv,
                     returncode=0,
@@ -645,10 +1096,10 @@ class TestDetectionPipx:
         unsupported_argv0,
     ):
         def fake_which(name):
-            return "pipx" if name == "pipx" else None
+            return sys.executable if name == "pipx" else None
 
         def fake_run(argv, *args, **kwargs):
-            if argv[:3] == ["pipx", "list", "--json"]:
+            if argv[:3] == [sys.executable, "list", "--json"]:
                 return subprocess.CompletedProcess(
                     args=argv,
                     returncode=0,
@@ -670,10 +1121,10 @@ class TestDetectionPipx:
         unsupported_argv0,
     ):
         def fake_which(name):
-            return "pipx" if name == "pipx" else None
+            return sys.executable if name == "pipx" else None
 
         def fake_run(argv, *args, **kwargs):
-            if argv[:3] == ["pipx", "list", "--json"]:
+            if argv[:3] == [sys.executable, "list", "--json"]:
                 return subprocess.CompletedProcess(
                     args=argv,
                     returncode=0,
@@ -699,20 +1150,20 @@ class TestDetectionPipx:
 
         def fake_which(name):
             if name == "uv":
-                return "uv"
+                return sys.executable
             if name == "pipx":
-                return "pipx"
+                return sys.executable
             return None
 
         def fake_run(argv, *args, **kwargs):
-            if argv[:3] == ["uv", "tool", "list"]:
+            if argv[:3] == [sys.executable, "tool", "list"]:
                 return subprocess.CompletedProcess(
                     args=argv,
                     returncode=0,
                     stdout="specify-cli v0.7.6\n",
                     stderr="",
                 )
-            if argv[:3] == ["pipx", "list", "--json"]:
+            if argv[:3] == [sys.executable, "list", "--json"]:
                 return subprocess.CompletedProcess(
                     args=argv,
                     returncode=0,
@@ -731,6 +1182,46 @@ class TestDetectionPipx:
         assert signals.matched_tier is None
         assert "uv tool list" in signals.installer_registries_consulted
         assert "pipx list --json" in signals.installer_registries_consulted
+
+
+    @pytest.mark.parametrize("rejected_name", ["uv", "pipx"])
+    def test_tier3_rejected_probe_leaves_ownership_ambiguous(
+        self, monkeypatch, tmp_path, rejected_name
+    ):
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "missing" / "specify")])
+        other_name = "pipx" if rejected_name == "uv" else "uv"
+        probe_args = ["list", "--json"] if other_name == "pipx" else ["tool", "list"]
+        probe_output = (
+            '{"venvs":{"specify-cli":{}}}' if other_name == "pipx" else "specify-cli v0.7.6\n"
+        )
+
+        def fake_which(name):
+            if name == rejected_name:
+                return f"./{name}"
+            if name == other_name:
+                return sys.executable
+            return None
+
+        with patch(
+            "specify_cli._version.shutil.which", side_effect=fake_which
+        ), patch(
+            "specify_cli._version._editable_marker_seen", return_value=False
+        ), patch("specify_cli._version.subprocess.run") as mock_run:
+            mock_run.return_value = subprocess.CompletedProcess(
+                args=[sys.executable, *probe_args],
+                returncode=0,
+                stdout=probe_output,
+                stderr="",
+            )
+            method, signals = _detect_install_method(include_signals=True)
+
+        assert method == _InstallMethod.UNSUPPORTED
+        assert signals.matched_tier is None
+        assert signals.installer_registries_consulted == (" ".join([other_name, *probe_args]),)
+        assert len(signals.installer_rejections) == 1
+        assert f"Installer {rejected_name} rejected" in signals.installer_rejections[0]
+        mock_run.assert_called_once()
+        assert mock_run.call_args.args[0] == [sys.executable, *probe_args]
 
 
 class TestEditableInstallMetadata:
@@ -801,7 +1292,7 @@ class TestEditableInstallMetadata:
 class TestTagValidationWhitespace:
     def test_tag_whitespace_is_trimmed_before_validation(self, uv_tool_argv0, clean_environ):
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
-            "specify_cli._version.shutil.which", return_value="uv"
+            "specify_cli._version.shutil.which", return_value=sys.executable
         ), patch("specify_cli._version.subprocess.run") as mock_run, patch(
             "specify_cli._version._get_installed_version", return_value="0.7.5"
         ):
@@ -820,10 +1311,10 @@ class TestArgvAssemblyPipx:
     """pipx installer argv shape — pipx 1.5+ uses positional PACKAGE_SPEC, never `--spec` or `upgrade`."""
 
     def test_pipx_argv_uses_install_force_positional_not_upgrade(self):
-        with patch("specify_cli._version.shutil.which", return_value="pipx"):
+        with patch("specify_cli._version.shutil.which", return_value=sys.executable):
             argv = _assemble_installer_argv(_InstallMethod.PIPX, "v0.7.6")
         assert argv == [
-            "pipx",
+            sys.executable,
             "install",
             "--force",
             "git+https://github.com/github/spec-kit.git@v0.7.6",
@@ -841,7 +1332,7 @@ class TestBareUpgradePipx:
 
     def test_happy_path(self, pipx_argv0, clean_environ):
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
-            "specify_cli._version.shutil.which", return_value="pipx"
+            "specify_cli._version.shutil.which", return_value=sys.executable
         ), patch("specify_cli._version.subprocess.run") as mock_run, patch(
             "specify_cli._version._get_installed_version", return_value="0.7.5"
         ):
@@ -877,7 +1368,7 @@ class TestDetectionShortCircuit:
 class TestDryRunPipx:
     def test_dry_run_preview_names_pipx(self, pipx_argv0, clean_environ):
         with patch("specify_cli.authentication.http.urllib.request.urlopen") as mock_urlopen, patch(
-            "specify_cli._version.shutil.which", return_value="pipx"
+            "specify_cli._version.shutil.which", return_value=sys.executable
         ), patch("specify_cli._version.subprocess.run") as mock_run, patch(
             "specify_cli._version._get_installed_version", return_value="0.7.5"
         ):
@@ -886,3 +1377,142 @@ class TestDryRunPipx:
         assert result.exit_code == 0
         assert "Detected install method: pipx" in strip_ansi(result.output)
         assert mock_run.call_count == 0
+
+
+class TestTier3SubprocessEncoding:
+    @staticmethod
+    def _install_cp1252_runner(monkeypatch, script_by_tool: dict[str, Path]) -> list[BaseException]:
+        import threading
+
+        real_run = subprocess.run
+        thread_errors: list[BaseException] = []
+        old_hook = threading.excepthook
+
+        def capture_hook(args):
+            thread_errors.append(args.exc_value)
+
+        monkeypatch.setattr(threading, "excepthook", capture_hook)
+
+        def run_with_cp1252(argv, *args, **kwargs):
+            tool = Path(argv[0]).stem.lower()
+            helper = script_by_tool[tool]
+            if (
+                kwargs.get("text") or kwargs.get("universal_newlines")
+            ) and kwargs.get("encoding") is None:
+                kwargs = {**kwargs, "encoding": "cp1252"}
+            return real_run([sys.executable, str(helper), *argv[1:]], *args, **kwargs)
+
+        assert old_hook is not None
+        monkeypatch.setattr("specify_cli._version.subprocess.run", run_with_cp1252)
+        return thread_errors
+
+    def test_tier3_uv_tool_list_decodes_utf8_paths_under_cp1252(
+        self, monkeypatch, tmp_path
+    ):
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "missing" / "specify")])
+
+        tools_dir = tmp_path / "tools"
+        tools_dir.mkdir()
+        fake_uv_bin = tools_dir / ("uv.exe" if os.name == "nt" else "uv")
+        fake_uv_bin.write_bytes(b"stub")
+        fake_uv_bin.chmod(0o755)
+
+        fake_uv_py = tmp_path / "fake_uv.py"
+        fake_uv_py.write_text(
+            "import sys\n"
+            "out = 'other-tool v1.0.0 (C:\\\\Users\\\\\\u540e\\u53f0\\\\tool)\\nspecify-cli v0.7.6\\n'\n"
+            "sys.stdout.buffer.write(out.encode('utf-8'))\n",
+            encoding="utf-8",
+        )
+        thread_errors = self._install_cp1252_runner(monkeypatch, {"uv": fake_uv_py})
+
+        with patch(
+            "specify_cli._version.shutil.which",
+            side_effect=lambda name: str(fake_uv_bin) if name == "uv" else None,
+        ), patch("specify_cli._version._editable_marker_seen", return_value=False):
+            method, signals = _detect_install_method(include_signals=True)
+
+        assert method == _InstallMethod.UV_TOOL
+        assert signals.matched_tier == 3
+        assert thread_errors == []
+
+    def test_tier3_pipx_list_json_decodes_utf8_paths_under_cp1252(
+        self, monkeypatch, tmp_path
+    ):
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "missing" / "specify")])
+
+        tools_dir = tmp_path / "tools"
+        tools_dir.mkdir()
+        fake_pipx_bin = tools_dir / ("pipx.exe" if os.name == "nt" else "pipx")
+        fake_pipx_bin.write_bytes(b"stub")
+        fake_pipx_bin.chmod(0o755)
+
+        fake_pipx_py = tmp_path / "fake_pipx.py"
+        fake_pipx_py.write_text(
+            "import json, sys\n"
+            "payload = {\n"
+            "    'venvs': {\n"
+            "        'specify-cli': {\n"
+            "            'metadata': {\n"
+            "                'app_paths': ['C:\\\\Users\\\\\\u540e\\u53f0\\\\.local\\\\bin\\\\specify.exe'],\n"
+            "                'note': '\\u201cquoted\\u201d',\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+            "sys.stdout.buffer.write(json.dumps(payload, ensure_ascii=False).encode('utf-8'))\n",
+            encoding="utf-8",
+        )
+        thread_errors = self._install_cp1252_runner(monkeypatch, {"pipx": fake_pipx_py})
+
+        with patch(
+            "specify_cli._version.shutil.which",
+            side_effect=lambda name: str(fake_pipx_bin) if name == "pipx" else None,
+        ), patch("specify_cli._version._editable_marker_seen", return_value=False):
+            method, signals = _detect_install_method(include_signals=True)
+
+        assert method == _InstallMethod.PIPX
+        assert signals.matched_tier == 3
+        assert thread_errors == []
+
+    def test_tier3_malformed_non_utf8_registry_output_falls_back_cleanly(
+        self, monkeypatch, tmp_path
+    ):
+        cwd = tmp_path / "cwd"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        monkeypatch.setattr("sys.argv", [str(tmp_path / "missing" / "specify")])
+
+        tools_dir = tmp_path / "tools"
+        tools_dir.mkdir()
+        bins: dict[str, Path] = {}
+        scripts: dict[str, Path] = {}
+        for name in ("uv", "pipx"):
+            b = tools_dir / (f"{name}.exe" if os.name == "nt" else name)
+            b.write_bytes(b"stub")
+            b.chmod(0o755)
+            bins[name] = b
+            s = tmp_path / f"bad_{name}.py"
+            s.write_text(
+                "import sys\nsys.stdout.buffer.write(b'\\x81\\xff\\x90')\n",
+                encoding="utf-8",
+            )
+            scripts[name] = s
+
+        thread_errors = self._install_cp1252_runner(monkeypatch, scripts)
+
+        with patch(
+            "specify_cli._version.shutil.which",
+            side_effect=lambda name: str(bins[name]) if name in bins else None,
+        ), patch("specify_cli._version._editable_marker_seen", return_value=False):
+            method, signals = _detect_install_method(include_signals=True)
+
+        assert thread_errors == []
+        assert method == _InstallMethod.UNSUPPORTED
+        assert signals.matched_tier is None

@@ -19,6 +19,80 @@ from .._init_options import is_ai_skills_enabled
 from . import _commands
 from ._command_update_artifacts import preflight_update_archive
 from ._command_update_discovery import discover_updates
+from ._skill_resources import recorded_resource_hashes, skill_name_parts
+
+
+def _secondary_targets(registrar, root, previous, active):
+    """Only refresh existing registrations whose integration is still present."""
+    from ..agents import CommandRegistrar
+
+    targets = {}
+    for agent, commands in previous.items():
+        config = registrar.AGENT_CONFIGS.get(agent)
+        if not commands or not config or agent in active:
+            continue
+        directory = CommandRegistrar._resolve_agent_dir(agent, config, root)
+        marker = config.get("detect_dir")
+        if directory.is_dir() and (not marker or (root / marker).is_dir()):
+            targets[agent] = directory
+    return targets
+
+
+def _restore_secondary_commands(manager, registrar, extension_id, targets, names):
+    """Refresh inactive integrations without overriding the active renderer."""
+    import copy
+
+    from ..agents import CommandRegistrar
+
+    root = manager.project_root
+    entry = manager.registry.get(extension_id)
+    manifest = manager.get_extension(extension_id)
+    if not entry or manifest is None:
+        raise RuntimeError(f"Extension '{extension_id}' missing after install")
+    refreshed = dict(entry.get("registered_commands", {}))
+    skills = set(entry.get("registered_skills", []))
+    active = CommandRegistrar._active_skills_agent(root)
+    skills_dir = manager._get_skills_dir(create=False) if active else None
+    shared = {}
+    for agent, commands in refreshed.items():
+        config = registrar.AGENT_CONFIGS.get(agent)
+        if config and config["extension"] == "/SKILL.md":
+            shared[CommandRegistrar._resolve_agent_dir(agent, config, root)] = commands
+
+    for agent, directory in targets.items():
+        if agent in refreshed:
+            continue
+        skill_layout = registrar.AGENT_CONFIGS[agent]["extension"] == "/SKILL.md"
+        if skill_layout and directory in shared:
+            refreshed[agent] = list(shared[directory])
+            continue
+        if skill_layout and skills_dir and CommandRegistrar._same_lexical_path(directory, skills_dir):
+            # Active skills-only installations (including generic) own this root.
+            continue
+
+        candidate = manifest
+        expected = set(names)
+        if agent == active and not skill_layout:
+            # A replacement skill covers the primary and all of its aliases.
+            candidate = copy.deepcopy(manifest)
+            candidate.data["provides"]["commands"] = [
+                command for command in manifest.commands
+                if manager._skill_name_for_command(command["name"]) not in skills
+            ]
+            expected = set(manager._collect_manifest_command_names(candidate))
+        if not expected:
+            continue
+        registered = registrar.register_commands_for_all_agents(
+            candidate, manager.extensions_dir / extension_id, root, only_agent=agent,
+        ).get(agent, [])
+        if set(registered) != expected:
+            raise RuntimeError(f"Incomplete extension registration for '{agent}'")
+        refreshed[agent] = registered
+        if skill_layout:
+            shared[directory] = registered
+
+    if refreshed != entry.get("registered_commands", {}):
+        manager.registry.update(extension_id, {"registered_commands": refreshed})
 
 
 def run_update_command(extension: str | None) -> None:
@@ -193,15 +267,34 @@ def run_update_command(extension: str | None) -> None:
                     new_command_dirs_absent_before_update.append(parent)
                     parent = parent.parent
 
-            def backup_extension_skills(skill_names, *, skills_dir=None):
+            def backup_extension_skills(skill_names, *, skills_dir=None, native=False):
                 """Back up every owned skill directory that remove() may delete."""
                 nonlocal backup_created_by_attempt
-                for skill_dir in manager._find_extension_skill_dirs(
-                    skill_names,
-                    extension_id,
-                    skills_dir=skills_dir,
-                    create_skills_dir=False,
-                ):
+                if native:
+                    from ..shared_infra import _validate_safe_shared_directory
+
+                    root = manager._extension_skill_trusted_root(skills_dir)
+                    skill_dirs = []
+                    if root is not None:
+                        for name in skill_names:
+                            name_parts = skill_name_parts(name)
+                            if name_parts is None:
+                                continue
+                            skill_dir = skills_dir.joinpath(*name_parts)
+                            try:
+                                _validate_safe_shared_directory(root, skill_dir)
+                            except (OSError, ValueError):
+                                continue
+                            if skill_dir.is_dir():
+                                skill_dirs.append(skill_dir)
+                else:
+                    skill_dirs = manager._find_extension_skill_dirs(
+                        skill_names,
+                        extension_id,
+                        skills_dir=skills_dir,
+                        create_skills_dir=False,
+                    )
+                for skill_dir in skill_dirs:
                     original_key = str(skill_dir)
                     if original_key in backed_up_skill_dirs:
                         continue
@@ -232,6 +325,7 @@ def run_update_command(extension: str | None) -> None:
                     and (
                         "generic" in registrar.AGENT_CONFIGS
                         or backup_registry_entry.get("generic_artifact_hashes")
+                        or recorded_resource_hashes(backup_registry_entry)
                     )
                 ):
                     generic_active = "generic" in registrar.AGENT_CONFIGS
@@ -301,6 +395,10 @@ def run_update_command(extension: str | None) -> None:
                         for dir_index, target_dir in enumerate(
                             dirs_to_backup
                         ):
+                            if agent_config.get("extension") == "/SKILL.md":
+                                backup_extension_skills(
+                                    names_to_backup, skills_dir=target_dir, native=True,
+                                )
                             for name in names_to_backup:
                                 cmd_file = (
                                     target_dir
@@ -408,15 +506,11 @@ def run_update_command(extension: str | None) -> None:
                     # rollback can remove files created before registry state is
                     # available. Include aliases and Copilot companion prompts.
                     command_targets = manager._command_registration_targets()
-                    for agent_name, cmd_names in registered_commands.items():
-                        if cmd_names and agent_name in registrar.AGENT_CONFIGS:
-                            command_targets.setdefault(
-                                agent_name,
-                                _AgentReg._resolve_agent_dir(
-                                    agent_name, registrar.AGENT_CONFIGS[agent_name],
-                                    project_root,
-                                ),
-                            )
+                    secondary_targets = _secondary_targets(
+                        registrar, project_root, registered_commands, command_targets
+                    )
+                    command_targets.update(secondary_targets)
+                    owned_paths = set(backed_up_command_files)
                     for agent_name, commands_dir in command_targets.items():
                         agent_config = registrar.AGENT_CONFIGS[agent_name]
                         for command_name in new_command_names:
@@ -428,12 +522,18 @@ def run_update_command(extension: str | None) -> None:
                                 / f"{output_name}{agent_config['extension']}"
                             )
                             _AgentReg._ensure_inside(command_file, commands_dir)
+                            if agent_config.get("extension") == "/SKILL.md":
+                                skill_dir = command_file.parent
+                                if not (skill_dir.exists() or skill_dir.is_symlink()):
+                                    new_skill_paths_absent_before_update.append(skill_dir)
                             backup_command_path = (
                                 backup_commands_dir
                                 / agent_name
                                 / command_file.relative_to(commands_dir)
                             )
                             if command_file.exists() or command_file.is_symlink():
+                                if agent_name in secondary_targets and str(command_file) not in owned_paths:
+                                    raise RuntimeError(f"Cannot overwrite unregistered command '{command_file}'")
                                 backup_command_artifact(
                                     command_file, backup_command_path
                                 )
@@ -469,6 +569,8 @@ def run_update_command(extension: str | None) -> None:
                                     prompt_file.exists()
                                     or prompt_file.is_symlink()
                                 ):
+                                    if agent_name in secondary_targets and str(prompt_file) not in owned_paths:
+                                        raise RuntimeError(f"Cannot overwrite unregistered prompt '{prompt_file}'")
                                     backup_command_artifact(
                                         prompt_file, backup_prompt_path
                                     )
@@ -564,65 +666,10 @@ def run_update_command(extension: str | None) -> None:
                         catalog_name=update.catalog_name,
                     )
 
-                    # An update replaces an existing installation. Keep the
-                    # integrations that held commands before removal, even
-                    # when they are not the current default integration.
-                    if registered_commands:
-                        new_metadata = manager.registry.get(extension_id)
-                        if not isinstance(new_metadata, dict):
-                            raise RuntimeError(
-                                f"Registry entry for '{extension_id}' missing after install"
-                            )
-                        refreshed_commands = dict(new_metadata.get("registered_commands", {}))
-                        missing_agents = [
-                            agent_name for agent_name, cmd_names in registered_commands.items()
-                            if cmd_names and agent_name not in refreshed_commands
-                            and agent_name in registrar.AGENT_CONFIGS
-                        ]
-                        if missing_agents:
-                            manifest = manager.get_extension(extension_id)
-                            if manifest is None:
-                                raise RuntimeError(f"Extension '{extension_id}' missing after install")
-                            for agent_name in missing_agents:
-                                config = registrar.AGENT_CONFIGS[agent_name]
-                                output_dir = _AgentReg._resolve_agent_dir(
-                                    agent_name, config, project_root,
-                                )
-                                detect_dir = config.get("detect_dir")
-                                if not output_dir.is_dir() or (
-                                    detect_dir and not (project_root / detect_dir).is_dir()
-                                ):
-                                    continue
-                                # Shared skills must retain the active integration's
-                                # rendering, including its command reference syntax.
-                                shared_commands = None
-                                if config.get("extension") == "/SKILL.md":
-                                    for refreshed_agent, commands in refreshed_commands.items():
-                                        refreshed_config = registrar.AGENT_CONFIGS[refreshed_agent]
-                                        if (
-                                            refreshed_config.get("extension") == "/SKILL.md"
-                                            and _AgentReg._same_lexical_path(
-                                                output_dir,
-                                                _AgentReg._resolve_agent_dir(
-                                                    refreshed_agent, refreshed_config, project_root,
-                                                ),
-                                            )
-                                        ):
-                                            shared_commands = commands
-                                            break
-                                if shared_commands is not None:
-                                    refreshed_commands[agent_name] = list(shared_commands)
-                                else:
-                                    refreshed_commands.update(
-                                        registrar.register_commands_for_all_agents(
-                                            manifest, manager.extensions_dir / extension_id,
-                                            project_root, only_agent=agent_name,
-                                        )
-                                    )
-                            if refreshed_commands != new_metadata.get("registered_commands", {}):
-                                manager.registry.update(
-                                    extension_id, {"registered_commands": refreshed_commands}
-                                )
+                    if secondary_targets:
+                        _restore_secondary_commands(
+                            manager, registrar, extension_id, secondary_targets, new_command_names
+                        )
 
                     # Restore user config files from backup after successful install.
                     new_extension_dir = manager.extensions_dir / extension_id
@@ -630,6 +677,10 @@ def run_update_command(extension: str | None) -> None:
                         for cfg_file in backup_config_dir.iterdir():
                             if cfg_file.is_file():
                                 shutil.copy2(cfg_file, new_extension_dir / cfg_file.name)
+
+                    # Scaffold config templates the new version declares, as
+                    # `extension add` does; the configs restored above are kept.
+                    scaffolded, _, unscaffolded = manager.scaffold_config(extension_id)
 
                     # 9. Restore metadata from backup (installed_at, enabled state)
                     if backup_registry_entry and isinstance(backup_registry_entry, dict):
@@ -697,6 +748,17 @@ def run_update_command(extension: str | None) -> None:
                 console.print(
                     f"   [green]✓[/green] Updated to v{update.available}"
                 )
+                config_home = f".specify/extensions/{_escape_markup(extension_id)}"
+                for cfg in scaffolded:
+                    console.print(
+                        f"   Config scaffolded: {config_home}/{_escape_markup(cfg)}"
+                    )
+                if unscaffolded:
+                    console.print(
+                        "   [yellow]Warning:[/yellow] Config templates not scaffolded: "
+                        f"{_escape_markup(', '.join(unscaffolded))}. "
+                        "Verify the extension manifest and template files."
+                    )
                 if cleanup_error is not None:
                     console.print(
                         "   [yellow]Warning:[/yellow] Could not fully remove "

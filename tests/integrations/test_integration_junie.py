@@ -109,6 +109,96 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         # Instruction stays on its own line rather than being mashed onto the note.
         assert "\n- For each executable hook, output the following:" in injected
 
+    def test_junie_hook_note_not_suppressed_by_unrelated_prose(self):
+        """Unrelated prose must not suppress the note for a real instruction."""
+        junie = get_integration("junie")
+        content = (
+            "# DB extension command\n\n"
+            "When normalizing table names, replace dots with underscores.\n\n"
+            "## Pre-Execution Hooks\n"
+            "- For each executable hook, output the following:\n"
+        )
+        injected = junie._inject_hook_command_note(content)
+        assert "`/speckit-git-commit`" in injected, injected
+        assert "replace dots with underscores" in injected
+
+    def test_junie_hook_note_added_to_every_un_noted_instruction(self):
+        """A second, un-noted hook section must still get its own note."""
+        junie = get_integration("junie")
+        instruction = "- For each executable hook, output the following:\n"
+        first = junie._inject_hook_command_note("## Hooks A\n" + instruction)
+        content = first + "\n## Hooks B\n" + instruction
+
+        injected = junie._inject_hook_command_note(content)
+        assert injected.count("replace dots (`.`) with hyphens (`-`)") == 2, injected
+        assert junie._inject_hook_command_note(injected) == injected
+
+    def test_junie_hook_note_sits_directly_above_indented_instruction(self):
+        """No blank line may be inserted between the note and the instruction."""
+        junie = get_integration("junie")
+        content = "## Hooks\n\n  - For each executable hook, output the following:\n"
+        injected = junie._inject_hook_command_note(content)
+        lines = injected.splitlines()
+        instruction_idx = next(
+            i for i, line in enumerate(lines) if "For each executable hook" in line
+        )
+        assert "replace dots" in lines[instruction_idx - 1], injected
+        assert lines[instruction_idx].startswith("  - For each")
+        assert lines[instruction_idx - 1].startswith("  - When constructing")
+
+    def test_registered_extension_command_keeps_hook_note_with_unrelated_prose(self, tmp_path):
+        """Extension command registration must inject the hook note even when prose mentions 'replace dots'."""
+        from specify_cli.agents import CommandRegistrar
+
+        ext = tmp_path / "ext"
+        (ext / "commands").mkdir(parents=True)
+        (ext / "commands" / "check.md").write_text(
+            "---\ndescription: Check\n---\n\n"
+            "When normalizing table names, replace dots with underscores.\n\n"
+            "## Pre-Execution Hooks\n"
+            "- For each executable hook, output the following:\n",
+            encoding="utf-8",
+        )
+        project = tmp_path / "project"
+        project.mkdir()
+        CommandRegistrar().register_commands(
+            "junie",
+            [{"name": "speckit.db.check", "file": "commands/check.md"}],
+            "db",
+            ext,
+            project,
+        )
+        out = (project / ".junie" / "commands" / "speckit-db-check.md").read_text(
+            encoding="utf-8"
+        )
+        assert "`/speckit-git-commit`" in out
+        assert "replace dots with underscores" in out
+
+    def test_junie_hook_note_bounded_lookback_crlf_and_many_sections(self):
+        """Bounded lookback handles CRLF, non-exact suffixes, and many hook sections."""
+        junie = get_integration("junie")
+        instruction = "- For each executable hook, output the following:"
+        crlf_doc = f"## Hooks\r\n  {instruction}\r\n"
+        injected_crlf = junie._inject_hook_command_note(crlf_doc)
+        assert injected_crlf.count("replace dots (`.`) with hyphens (`-`)") == 1
+        assert junie._inject_hook_command_note(injected_crlf) == injected_crlf
+
+        suffix_only_doc = (
+            "prefix - When constructing slash commands from hook command names, "
+            "replace dots (`.`) with hyphens (`-`). "
+            "For example, `speckit.git.commit` \u2192 `/speckit-git-commit`.\n"
+            f"{instruction}\n"
+        )
+        injected_suffix = junie._inject_hook_command_note(suffix_only_doc)
+        assert injected_suffix.count("replace dots (`.`) with hyphens (`-`)") == 2
+
+        many_sections = "\n".join(
+            f"## Section {idx}\n{instruction}\n" for idx in range(500)
+        )
+        injected_many = junie._inject_hook_command_note(many_sections)
+        assert injected_many.count("replace dots (`.`) with hyphens (`-`)") == 500
+        assert junie._inject_hook_command_note(injected_many) == injected_many
+
     def test_init_next_steps_show_hyphenated_commands(self, tmp_path):
         """Next Steps must list the `/speckit-<name>` commands Junie installs."""
         from typer.testing import CliRunner
@@ -132,6 +222,67 @@ class TestJunieIntegration(MarkdownIntegrationTests):
         assert result.exit_code == 0, result.output
         assert "/speckit-plan" in result.output
         assert "/speckit.plan" not in result.output
+
+    def test_build_exec_args_passes_prompt_as_task(self):
+        """Junie's `-p` is `--project <path>`; the prompt goes to `--task`."""
+        integration = get_integration(self.KEY)
+
+        args = integration.build_exec_args(
+            "/speckit-specify build a login page",
+            output_json=False,
+        )
+
+        assert args == ["junie", "--task", "/speckit-specify build a login page"]
+        assert "-p" not in args
+
+    def test_build_exec_args_requests_json_output(self):
+        integration = get_integration(self.KEY)
+
+        args = integration.build_exec_args("/speckit-plan add OAuth", output_json=True)
+
+        assert args == [
+            "junie",
+            "--task",
+            "/speckit-plan add OAuth",
+            "--output-format",
+            "json",
+        ]
+
+    def test_build_exec_args_forwards_model(self):
+        integration = get_integration(self.KEY)
+
+        args = integration.build_exec_args(
+            "/speckit-specify build a login page",
+            model="sonnet",
+            output_json=False,
+        )
+
+        assert args == [
+            "junie",
+            "--task",
+            "/speckit-specify build a login page",
+            "--model",
+            "sonnet",
+        ]
+
+    def test_build_exec_args_applies_extra_args(self, monkeypatch):
+        monkeypatch.setenv("SPECKIT_INTEGRATION_JUNIE_EXTRA_ARGS", "--skip-update-check")
+        integration = get_integration(self.KEY)
+
+        args = integration.build_exec_args(
+            "check the build", model="sonnet", output_json=True
+        )
+
+        assert args == [
+            "junie",
+            "--task",
+            "check the build",
+            "--skip-update-check",
+            "--model",
+            "sonnet",
+            "--output-format",
+            "json",
+        ]
 
     # -- Overrides for MarkdownIntegrationTests ---------------------------
 
@@ -219,6 +370,7 @@ class TestJunieIntegration(MarkdownIntegrationTests):
                 "check-prerequisites.sh",
                 "common.sh",
                 "create-new-feature.sh",
+                "markdown_sections.py",
                 "resolve-template.sh",
                 "setup-plan.sh",
                 "setup-tasks.sh",
@@ -229,6 +381,7 @@ class TestJunieIntegration(MarkdownIntegrationTests):
                 "check-prerequisites.ps1",
                 "common.ps1",
                 "create-new-feature.ps1",
+                "markdown_sections.py",
                 "resolve-template.ps1",
                 "setup-plan.ps1",
                 "setup-tasks.ps1",

@@ -39,7 +39,18 @@ specify init my-project --integration copilot
 
 > **Note:** Python 3.11+ is required.
 >
-> **Windows note:** Offline scaffolding requires PowerShell 7+ (`pwsh`), not Windows PowerShell 5.x (`powershell.exe`). Install from <https://aka.ms/powershell>.
+> **PowerShell scripts:** Running these scripts requires PowerShell 7 or later
+> (`pwsh`). Pass `--script ps` to select the
+> PowerShell scripts explicitly; non-interactive initialization on Windows
+> selects them by default. Select `--script py` instead if you cannot install
+> PowerShell on the target.
+>
+> For an offline Windows installation, download a PowerShell 7 installer or ZIP on a connected
+> machine using [Microsoft's installation guide](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows),
+> then transfer it to the target. Run the installer, or extract the ZIP and
+> add the extracted directory to `PATH`. Run `pwsh --version` on the target to
+> check the version. See also
+> [Installing PowerShell 7 or later](../installation.md#installing-powershell-7-or-later).
 
 ## Component catalogs and sources
 
@@ -69,10 +80,10 @@ bundle manifest, not the component payloads it names. Before disconnecting,
 install matching non-bundled components separately. Components with an explicit
 catalog `source` still require network verification even when already installed,
 and workflow step payloads currently resolve only through step catalogs. Review
-the [bundle offline limits](../reference/bundles.md#install-a-bundle) before
+the [bundle offline limits](../bundles/cli.md#offline-limits) before
 depending on `specify bundle install --offline`.
 
-See the [Catalogs reference](../reference/catalogs.md) for catalog types, trust
+See the [Catalogs reference](../overview/catalogs.md) for catalog types, trust
 policies, and source precedence. If internal endpoints require credentials,
 also configure [Authentication](../reference/authentication.md).
 
