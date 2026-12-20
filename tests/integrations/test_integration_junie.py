@@ -1380,14 +1380,20 @@ class TestJunieIntegration(MarkdownIntegrationTests):
             tmp_path,
             source_id,
             (
-                "Read [Guide](<my speckit.git.commit.md>).\n"
+                "Read [Guide](<my speckit.git.commit.md>) and [Spaced]( <my speckit.git.commit.md> ).\n"
+                "Open [Bare](speckit.git.commit.md) or [Slash](/speckit.git.commit).\n"
                 "[Ref]: <my speckit.git.commit.md>\n"
+                "[guide]: speckit.git.commit.md\n"
                 "Run \\/speckit.git.commit (or \\/speckit.plan) after reading.\n"
             ),
             extension_id=extension_id,
         )
         assert "[Guide](<my speckit.git.commit.md>)" in text
+        assert "[Spaced]( <my speckit.git.commit.md> )" in text
+        assert "[Bare](speckit.git.commit.md)" in text
+        assert "[Slash](/speckit-git-commit)" in text
         assert "[Ref]: <my speckit.git.commit.md>" in text
+        assert "[guide]: speckit.git.commit.md" in text
         assert "speckit-git-commit-md" not in text
         assert "Run \\/speckit-git-commit (or \\/speckit-plan) after reading." in text
 

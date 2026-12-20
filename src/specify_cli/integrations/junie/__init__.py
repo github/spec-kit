@@ -136,8 +136,7 @@ def _find_inline_bracket_end(line: str, open_idx: int) -> int:
         open_ch == "("
         and open_idx >= 1
         and line[open_idx - 1] == "]"
-        and open_idx + 1 < n
-        and line[open_idx + 1] == "<"
+        and not _is_escaped(line, open_idx - 1)
     ):
         return -1
     idx = open_idx + 1
@@ -400,6 +399,48 @@ def _find_markdown_angle_link_dest_end(
     return -1
 
 
+def _is_bare_markdown_link_dest(
+    line: str,
+    seg_start: int,
+    seg_end: int,
+    has_ref_prefix: bool,
+    *,
+    continuation: str = "",
+    following: _MarkdownLinkContinuation = _MarkdownLinkContinuation(),
+) -> bool:
+    """Whether ``line[seg_start:seg_end]`` is a bare Markdown link destination."""
+    n = len(line)
+    if continuation:
+        is_inline = continuation == "("
+    else:
+        k = seg_start - 1
+        while k >= 0 and line[k] in " \t":
+            k -= 1
+        if k >= 1 and line[k] == "(" and line[k - 1] == "]" and not _is_escaped(line, k - 1):
+            is_inline = True
+        elif (
+            k >= 2
+            and line[k] == ":"
+            and line[k - 1] == "]"
+            and not _is_escaped(line, k - 1)
+            and has_ref_prefix
+        ):
+            is_inline = False
+        else:
+            return False
+
+    tail = seg_end
+    while tail < n and line[tail] in " \t":
+        tail += 1
+    if is_inline:
+        if tail == n or line[tail] in "\r\n":
+            return following.closes_destination
+        return line[tail] == ")" or (
+            line[tail] in "\"'(" and _markdown_title_closes(line, tail + 1, line[tail], following)
+        )
+    return tail == n or line[tail] in "\r\n\"'("
+
+
 def _hyphenate_line(
     line: str,
     previous_line: str = "",
@@ -431,20 +472,18 @@ def _hyphenate_line(
     no_double_before = -1
     no_single_before = -1
     ref_link_prefix: bool | None = None
-    continued_angle = -1
+    continued_dest = -1
     continuation = ""
-    if "<" in line:
-        # List continuations use indentation, while blockquotes may repeat `>`.
-        start = _MARKDOWN_CONTINUATION_PREFIX.match(line).end()
-        if line.startswith("<", start):
-            previous = previous_line.rstrip(" \t\r\n")
-            if (
-                previous.endswith(("](", "]:"))
-                and not _is_escaped(previous, len(previous) - 2)
-                and (previous.endswith("](") or _has_ref_link_prefix(previous))
-            ):
-                continued_angle = start
-                continuation = previous[-1]
+    start = _MARKDOWN_CONTINUATION_PREFIX.match(line).end()
+    if start < n:
+        previous = previous_line.rstrip(" \t\r\n")
+        if (
+            previous.endswith(("](", "]:"))
+            and not _is_escaped(previous, len(previous) - 2)
+            and (previous.endswith("](") or _has_ref_link_prefix(previous))
+        ):
+            continued_dest = start
+            continuation = previous[-1]
 
     def emit_replacement(start: int, end: int, replacement: str) -> None:
         nonlocal out, last_emitted
@@ -465,7 +504,7 @@ def _hyphenate_line(
                 line,
                 i,
                 ref_link_prefix,
-                continuation=continuation if i == continued_angle else "",
+                continuation=continuation if i == continued_dest else "",
                 following=following,
             )
             if angle_end >= 0:
@@ -717,9 +756,18 @@ def _hyphenate_line(
             if not (preceded_by_dir or followed_by_dir):
                 seg = line[seg_start:seg_end]
                 if "speckit." in seg:
-                    rewritten = _rewrite_segment(seg, line, seg_start)
-                    if rewritten != seg:
-                        emit_replacement(seg_start, seg_end, rewritten)
+                    if ref_link_prefix is None:
+                        ref_link_prefix = _has_ref_link_prefix(line)
+                    if not _is_bare_markdown_link_dest(
+                        line,
+                        seg_start,
+                        seg_end,
+                        ref_link_prefix,
+                        following=following,
+                    ):
+                        rewritten = _rewrite_segment(seg, line, seg_start)
+                        if rewritten != seg:
+                            emit_replacement(seg_start, seg_end, rewritten)
             continue
 
         if ch == " ":
