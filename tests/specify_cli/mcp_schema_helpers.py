@@ -27,6 +27,10 @@ def _sdk_adds_generated_titles() -> bool:
 MCP_SDK_ADDS_GENERATED_TITLES = _sdk_adds_generated_titles()
 
 
+# Keywords whose values are literal data, not subschemas, so their titles are kept.
+_LITERAL_KEYWORDS = frozenset({"const", "default", "enum", "examples"})
+
+
 def _generated_title(name: str) -> str:
     """Return the title pydantic derives from a property name."""
     return name.title().replace("_", " ").strip()
@@ -51,6 +55,8 @@ def without_generated_titles(schema: Any) -> Any:
                 name: _without_generated_title(name, without_generated_titles(sub))
                 for name, sub in value.items()
             }
+        elif key in _LITERAL_KEYWORDS:
+            result[key] = value
         else:
             result[key] = without_generated_titles(value)
     return result

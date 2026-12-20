@@ -47,7 +47,9 @@ def test_expected_form_keeps_model_titles_and_explicit_titles_only():
 def test_current_sdk_schemas_are_compared_exactly():
     titled = _Outer.model_json_schema()
 
-    assert as_published_by_current_sdk(titled, sdk_adds_generated_titles=False) is titled
+    assert (
+        as_published_by_current_sdk(titled, sdk_adds_generated_titles=False) is titled
+    )
     assert (
         as_published_by_current_sdk(titled, sdk_adds_generated_titles=False)
         != _expected()
@@ -98,3 +100,36 @@ def test_old_sdk_keeps_properties_named_like_schema_keywords():
         },
         "type": "object",
     }
+
+
+def test_old_sdk_keeps_titles_inside_literal_values():
+    literal = {"properties": {"id": {"title": "Id"}}}
+    schema = {
+        "properties": {
+            "config": {
+                "title": "Config",
+                "type": "object",
+                "default": literal,
+                "const": literal,
+                "enum": [literal],
+                "examples": [literal],
+            }
+        },
+        "type": "object",
+    }
+    published = as_published_by_current_sdk(schema, sdk_adds_generated_titles=True)
+
+    assert published == {
+        "properties": {
+            "config": {
+                "type": "object",
+                "default": literal,
+                "const": literal,
+                "enum": [literal],
+                "examples": [literal],
+            }
+        },
+        "type": "object",
+    }
+    other_default = {"properties": {"id": {}}}
+    assert published["properties"]["config"]["default"] != other_default
