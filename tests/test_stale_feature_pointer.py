@@ -52,6 +52,7 @@ def project(tmp_path: Path) -> Path:
     )
     install_scripts(repo, "check-prerequisites")
     install_scripts(repo, "setup-plan")
+    install_scripts(repo, "setup-tasks")
     return repo
 
 
@@ -224,3 +225,28 @@ def test_powershell_setup_plan_does_not_recreate_deleted_feature_dir(project: Pa
 
     _assert_stale_pointer_rejected(_run(_powershell_setup_plan_cmd(project), project), project)
     assert not (project / STALE_POINTER).exists()
+
+
+@pytest.mark.parametrize("kind", STALE_KINDS)
+@pytest.mark.parametrize(
+    "exe, script, flag",
+    [
+        (sys.executable, "python/setup_tasks.py", "--json"),
+        (BASH_EXE, "bash/setup-tasks.sh", "--json"),
+        (shutil.which("pwsh"), "powershell/setup-tasks.ps1", "-Json"),
+        (_WINDOWS_POWERSHELL, "powershell/setup-tasks.ps1", "-Json"),
+    ],
+)
+def test_setup_tasks_rejects_stale_pointer(
+    project: Path, kind: str, exe: str | None, script: str, flag: str
+) -> None:
+    if not exe:
+        pytest.skip("shell unavailable")
+    _prepare_stale_target(project, kind)
+    _write_pointer(project, STALE_POINTER)
+    cmd = [exe]
+    if script.endswith(".ps1"):
+        cmd.extend(["-NoProfile", "-File"])
+    cmd.extend([str(project / ".specify" / "scripts" / script), flag])
+    _assert_stale_pointer_rejected(_run(cmd, project), project)
+    assert not (project / STALE_POINTER / "tasks.md").exists()
