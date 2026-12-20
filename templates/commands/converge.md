@@ -57,8 +57,9 @@ You **MUST** consider the user input before proceeding (if not empty).
 ## Goal
 
 Close the gap between what a feature's specification, plan, and tasks call for and what the
-codebase currently implements. Read `spec.md`, `plan.md`, and `tasks.md` as the **sole
-source of intent** (with the constitution as governing constraints), assess the current
+codebase currently implements. Read `spec.md`, `plan.md`, and the task list (`tasks.md`
+plus optional completed tasks in `tasks-done.md`) as the **sole source of intent**
+(with the constitution as governing constraints), assess the current
 state of the code, determine which requirements, acceptance criteria, plan decisions, and
 existing tasks are unmet, incomplete, or only partially satisfied, and **append each piece
 of remaining work as a new, traceable task** at the bottom of `tasks.md` so that
@@ -96,6 +97,7 @@ Run `{SCRIPT}` once from repo root and parse JSON for FEATURE_DIR and AVAILABLE_
 - SPEC = FEATURE_DIR/spec.md
 - PLAN = FEATURE_DIR/plan.md
 - TASKS = FEATURE_DIR/tasks.md
+- DONE = FEATURE_DIR/tasks-done.md (optional, read-only)
 - CONSTITUTION = `/memory/constitution.md` (if present)
 If `spec.md`, `plan.md`, or `tasks.md` is missing, STOP with a clear, actionable message naming the
 prerequisite command to run (`__SPECKIT_COMMAND_SPECIFY__` for a missing spec, `__SPECKIT_COMMAND_PLAN__` for a missing plan,
@@ -126,6 +128,16 @@ Load only the minimal necessary context from each artifact:
 - Task IDs (to compute the next ID and next phase number)
 - Descriptions, phase grouping, and referenced file paths
 
+**From tasks-done.md (if present):**
+
+- Check for this exact regular file beside `tasks.md` even if it is not in AVAILABLE_DOCS.
+  Do not follow links or glob for other `tasks-*.md` files.
+- Read completed (`[X]` or `[x]`) task lines and their phase headings as part of the
+  task list. Skip archive commentary and fenced examples. Never write to the archive.
+- If the archive is unreadable, contains unchecked tasks, or repeats an ID within
+  the archive or across files, report the conflict and stop without writing. Identify
+  the affected files and task IDs so the user can correct them.
+
 **From constitution (if not an unfilled template):**
 
 - Principle names and MUST/SHOULD normative statements
@@ -137,7 +149,8 @@ Create an internal model (do not echo raw artifacts):
 - **Requirements inventory**: one stable key per FR-### / SC-### / user-story acceptance
   scenario (e.g. `US1/AC2`), plus the plan decisions and constitution principles that
   impose buildable obligations.
-- **Code-scope map**: from the file paths named in `plan.md` and `tasks.md`, plus a keyword
+- **Code-scope map**: from the file paths named in `plan.md` and the full task list
+  (including archived tasks), plus a keyword
   search for the concepts each requirement describes, derive the set of source files and
   components in scope for assessment. Bound the assessment to these — do **not** infer
   scope beyond what the artifacts define.
@@ -205,8 +218,8 @@ Before appending anything, output a compact, severity-graded summary (no file wr
 
 Append to the **end** of `tasks.md`, per the append contract:
 
-1. Scan all existing task IDs; let `M` be the maximum. Determine the next phase number `N`
-   (highest existing phase + 1).
+1. Scan task IDs and phase numbers across `tasks.md` and `tasks-done.md` (if present).
+   Let `M` be the maximum task ID number and `N` the highest phase number + 1.
 2. Write a single new section header `## Phase N: Convergence`.
 3. Emit one checklist item per actionable finding, ordered CRITICAL/HIGH first, assigning
    zero-padded IDs `T{M+1:03d}, T{M+2:03d}, …`:
