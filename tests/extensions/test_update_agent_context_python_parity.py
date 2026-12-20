@@ -1019,6 +1019,51 @@ def test_powershell_candidate_write_time_helper_skips_missing_and_propagates_oth
 
 
 @pytest.mark.skipif(
+    PWSH is None or not hasattr(os, "mkfifo"),
+    reason="requires PowerShell and POSIX FIFOs",
+)
+def test_powershell_regular_file_probe_skips_fifo_with_native_error_preference(
+    tmp_path: Path,
+) -> None:
+    """A FIFO candidate is skipped, not fatal, when the native error preference is on.
+
+    ``test -f`` exits 1 for a FIFO; with ``$PSNativeCommandUseErrorActionPreference``
+    and ``$ErrorActionPreference = 'Stop'`` that must not abort the update.
+    """
+    fifo = tmp_path / "plan.md"
+    os.mkfifo(fifo)
+    anchor = tmp_path / "anchor.txt"
+    anchor.write_text("x", encoding="utf-8")
+    probe = tmp_path / "probe.ps1"
+    probe.write_text(
+        "\n".join(
+            [
+                "$ErrorActionPreference = 'Stop'",
+                "$PSNativeCommandUseErrorActionPreference = $true",
+                f"$text = [System.IO.File]::ReadAllText({_ps_literal(PS_SCRIPT.as_posix())})",
+                "$start = $text.IndexOf('function Test-IsSubPath')",
+                "$end = $text.IndexOf('$ErrorActionPreference = ')",
+                "if ($start -lt 0 -or $end -le $start) { exit 3 }",
+                "Invoke-Expression $text.Substring($start, $end - $start)",
+                f"if (-not (Test-IsRegularFile -Path {_ps_literal(anchor.as_posix())})) {{ exit 4 }}",
+                f"if (Test-IsRegularFile -Path {_ps_literal(fifo.as_posix())}) {{ exit 5 }}",
+                "exit 0",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [PWSH, "-NoProfile", "-File", str(probe)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(
     PWSH is None or os.name != "nt",
     reason="Windows directory symlink test requires Windows and PowerShell",
 )

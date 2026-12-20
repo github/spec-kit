@@ -409,9 +409,23 @@ function Test-IsRegularFile {
     }
     # The attribute read above already surfaces missing files and access
     # errors; a non-zero exit here means the entry is not a regular file
-    # (FIFO, socket, device).
-    & /bin/sh -c 'test -f "$1"' sh $Path
-    return ($LASTEXITCODE -eq 0)
+    # (FIFO, socket, device). `test -f` exits 1 for those, which PowerShell
+    # would turn into a terminating error when
+    # $PSNativeCommandUseErrorActionPreference is on and
+    # $ErrorActionPreference is Stop, so opt out for this probe only.
+    $nativeErrorPreference = $null
+    if (Test-Path variable:PSNativeCommandUseErrorActionPreference) {
+        $nativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+    }
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        & /bin/sh -c 'test -f "$1"' sh $Path
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        if ($null -ne $nativeErrorPreference) {
+            $PSNativeCommandUseErrorActionPreference = $nativeErrorPreference
+        }
+    }
 }
 
 function Get-CandidateWriteTimeUtc {
