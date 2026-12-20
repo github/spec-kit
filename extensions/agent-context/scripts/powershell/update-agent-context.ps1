@@ -407,12 +407,11 @@ function Test-IsRegularFile {
     if (($attributes -band [System.IO.FileAttributes]::Directory) -ne 0) {
         return $false
     }
-    try {
-        & /bin/sh -c 'test -f "$1"' sh $Path
-        return ($LASTEXITCODE -eq 0)
-    } catch {
-        return $false
-    }
+    # The attribute read above already surfaces missing files and access
+    # errors; a non-zero exit here means the entry is not a regular file
+    # (FIFO, socket, device).
+    & /bin/sh -c 'test -f "$1"' sh $Path
+    return ($LASTEXITCODE -eq 0)
 }
 
 function Get-CandidateWriteTimeUtc {
