@@ -1,4 +1,4 @@
-"""RovoDev integration — Atlassian Rovo Dev via ``acli rovodev``.
+"""RovoDev integration — Atlassian Rovo CLI (``rovo``) or ``acli rovodev``.
 
 Extends ``SkillsIntegration`` to generate skill files under
 ``.rovodev/skills/`` and additionally generates prompt wrappers
@@ -8,6 +8,7 @@ under ``.rovodev/prompts/`` and a ``prompts.yml`` manifest.
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,8 @@ class RovodevIntegration(SkillsIntegration):
 
     Uses the skills layout (``speckit-<name>/SKILL.md``) and adds
     prompt wrappers plus a ``prompts.yml`` manifest on top.
-    Runtime execution dispatches through ``acli rovodev``.
+    Runtime execution dispatches through Rovo CLI (``rovo run``), or
+    through Rovo Dev CLI (``acli rovodev run``) when only that is installed.
     """
 
     key = "rovodev"
@@ -44,19 +46,37 @@ class RovodevIntegration(SkillsIntegration):
     # -- CLI dispatch ------------------------------------------------------
 
     def _resolve_executable(self) -> str:
-        """Return the binary to invoke (``acli``).
+        """Return the binary to invoke (``rovo`` or ``acli``).
 
-        RovoDev is invoked as ``acli rovodev …`` — ``acli`` is the executable
-        and ``rovodev`` is a subcommand. The base implementation falls back
-        to ``self.key`` (``"rovodev"``), which is the wrong binary, so we
-        override the fallback to ``"acli"`` while still honouring the
-        standard ``SPECKIT_INTEGRATION_ROVODEV_EXECUTABLE`` env-var override.
+        Rovo CLI (``rovo``) replaces Rovo Dev CLI, which is invoked as
+        ``acli rovodev …``. Neither binary is named after the key, so the
+        base fallback to ``self.key`` (``"rovodev"``) would be wrong. Prefer
+        ``rovo``, fall back to ``acli`` when only Rovo Dev CLI is on PATH,
+        and default to ``rovo`` when neither is, so a missing-tool report
+        names the current CLI. The standard
+        ``SPECKIT_INTEGRATION_ROVODEV_EXECUTABLE`` override still wins.
         """
         env_name = (
             f"SPECKIT_INTEGRATION_{self.key.upper().replace('-', '_')}_EXECUTABLE"
         )
         override = os.environ.get(env_name, "").strip()
-        return override if override else "acli"
+        if override:
+            return override
+        if shutil.which("rovo") is None and shutil.which("acli") is not None:
+            return "acli"
+        return "rovo"
+
+    @staticmethod
+    def _run_subcommand(executable: str) -> list[str]:
+        """Return the subcommand that starts a run for *executable*.
+
+        Rovo CLI takes ``run`` directly. Anything else is treated as
+        ``acli``, which needs ``rovodev run``; this keeps the historical
+        meaning of an executable override that does not name ``rovo``.
+        """
+        if Path(executable).stem.lower() == "rovo":
+            return ["run"]
+        return ["rovodev", "run"]
 
     def build_exec_args(
         self,
@@ -68,9 +88,9 @@ class RovodevIntegration(SkillsIntegration):
         integration_options: Mapping[str, Any] | None = None,
         project_root: Path | None = None,
     ) -> list[str] | None:
-        """Build non-interactive ACLI args for RovoDev.
+        """Build non-interactive args for ``rovo run`` or ``acli rovodev run``.
 
-        RovoDev supports a positional ``message`` for non-interactive runs.
+        Both CLIs accept a positional ``message`` for non-interactive runs.
         ``output_json`` maps to ``--output-schema`` so dispatch callers can
         request structured output.
 
@@ -79,12 +99,14 @@ class RovodevIntegration(SkillsIntegration):
         in this adapter.
 
         Honours the standard env-var contract:
-          - ``SPECKIT_INTEGRATION_ROVODEV_EXECUTABLE`` overrides ``acli``
+          - ``SPECKIT_INTEGRATION_ROVODEV_EXECUTABLE`` overrides the binary;
+            a ``rovo`` binary runs ``run``, anything else ``rovodev run``
           - ``SPECKIT_INTEGRATION_ROVODEV_EXTRA_ARGS`` injects extra CLI flags
         """
         _ = model
         self.validate_runtime_config(integration_args, integration_options)
-        args = [self._resolve_executable(), "rovodev", "run", prompt]
+        executable = self._resolve_executable()
+        args = [executable, *self._run_subcommand(executable), prompt]
         self._apply_extra_args_env_var(args)
         if output_json:
             args.extend([

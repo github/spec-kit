@@ -175,7 +175,9 @@ def check_tool(tool: str, tracker=None) -> bool:
         # accept kiro as a compatibility fallback.
         found = shutil.which("kiro-cli") is not None or shutil.which("kiro") is not None
     elif tool == "rovodev":
-        found = shutil.which("acli") is not None
+        # Rovo CLI (rovo) replaces Rovo Dev CLI (acli rovodev). Accept either
+        # while Rovo Dev CLI is still supported; dispatch prefers rovo.
+        found = shutil.which("rovo") is not None or shutil.which("acli") is not None
     elif tool == "docker-agent":
         found = docker_agent_command() is not None
     else:

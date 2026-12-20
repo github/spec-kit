@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 
 import pytest
 import yaml
@@ -53,37 +54,83 @@ class TestRovodevIntegration:
 
     KEY = "rovodev"
 
-    # -- ACLI dispatch -----------------------------------------------------
+    # -- CLI dispatch ------------------------------------------------------
 
-    def test_build_exec_args(self):
+    @staticmethod
+    def _on_path(monkeypatch, *names: str) -> None:
+        """Make ``shutil.which`` find only *names*, as ``/usr/bin/<name>``."""
+        monkeypatch.setattr(
+            shutil, "which", lambda name: f"/usr/bin/{name}" if name in names else None
+        )
+
+    def test_build_exec_args(self, monkeypatch):
+        self._on_path(monkeypatch, "rovo")
         impl = get_integration(self.KEY)
         args = impl.build_exec_args("/speckit.plan add OAuth")
-        assert args[0:3] == ["acli", "rovodev", "run"]
-        assert args[3] == "/speckit.plan add OAuth"
+        assert args[0:2] == ["rovo", "run"]
+        assert args[2] == "/speckit.plan add OAuth"
         assert "--output-schema" in args
 
-    def test_build_exec_args_without_json(self):
+    def test_build_exec_args_without_json(self, monkeypatch):
+        self._on_path(monkeypatch, "rovo")
         impl = get_integration(self.KEY)
         args = impl.build_exec_args("/speckit.plan add OAuth", output_json=False)
-        assert args == ["acli", "rovodev", "run", "/speckit.plan add OAuth"]
+        assert args == ["rovo", "run", "/speckit.plan add OAuth"]
+
+    def test_build_exec_args_prefers_rovo_cli_over_acli(self, monkeypatch):
+        """With both CLIs installed, dispatch uses Rovo CLI, not ``acli``."""
+        self._on_path(monkeypatch, "rovo", "acli")
+        impl = get_integration(self.KEY)
+        args = impl.build_exec_args("hello", output_json=False)
+        assert args == ["rovo", "run", "hello"]
+
+    def test_build_exec_args_falls_back_to_acli(self, monkeypatch):
+        """With only Rovo Dev CLI installed, dispatch keeps ``acli rovodev run``."""
+        self._on_path(monkeypatch, "acli")
+        impl = get_integration(self.KEY)
+        args = impl.build_exec_args("hello")
+        assert args[0:4] == ["acli", "rovodev", "run", "hello"]
+        assert "--output-schema" in args
+
+    def test_build_exec_args_defaults_to_rovo_cli_when_neither_installed(
+        self, monkeypatch
+    ):
+        """With neither CLI on PATH, missing-tool reports name ``rovo``."""
+        self._on_path(monkeypatch)
+        impl = get_integration(self.KEY)
+        args = impl.build_exec_args("hello", output_json=False)
+        assert args == ["rovo", "run", "hello"]
 
     def test_build_exec_args_executable_env_override(self, monkeypatch):
         """SPECKIT_INTEGRATION_ROVODEV_EXECUTABLE overrides the binary path.
 
         Lets operators pin a specific ``acli`` build or relocate the binary
         without modifying the integration. Mirrors codex/devin/claude/etc.
+        An override that is not named ``rovo`` keeps its historical meaning
+        (it replaces ``acli``) and wins over a ``rovo`` found on PATH.
         """
+        self._on_path(monkeypatch, "rovo")
         monkeypatch.setenv("SPECKIT_INTEGRATION_ROVODEV_EXECUTABLE", "/opt/atl/bin/acli")
         impl = get_integration(self.KEY)
         args = impl.build_exec_args("hello", output_json=False)
         assert args == ["/opt/atl/bin/acli", "rovodev", "run", "hello"]
 
+    @pytest.mark.parametrize("override", ["/opt/atl/bin/rovo", "/opt/atl/bin/rovo.exe"])
+    def test_build_exec_args_rovo_cli_env_override(self, monkeypatch, override):
+        """An override that names the ``rovo`` binary uses ``rovo run``."""
+        self._on_path(monkeypatch, "acli")
+        monkeypatch.setenv("SPECKIT_INTEGRATION_ROVODEV_EXECUTABLE", override)
+        impl = get_integration(self.KEY)
+        args = impl.build_exec_args("hello", output_json=False)
+        assert args == [override, "run", "hello"]
+
     def test_build_exec_args_executable_env_blank_falls_back(self, monkeypatch):
-        """Whitespace/empty env override is treated as unset → default ``acli``."""
+        """Whitespace/empty env override is treated as unset → PATH lookup."""
+        self._on_path(monkeypatch, "acli")
         monkeypatch.setenv("SPECKIT_INTEGRATION_ROVODEV_EXECUTABLE", "   ")
         impl = get_integration(self.KEY)
         args = impl.build_exec_args("hello", output_json=False)
-        assert args[0] == "acli"
+        assert args[0:3] == ["acli", "rovodev", "run"]
 
     def test_build_exec_args_extra_args_env_injection(self, monkeypatch):
         """SPECKIT_INTEGRATION_ROVODEV_EXTRA_ARGS injects extra CLI flags.
@@ -92,11 +139,12 @@ class TestRovodevIntegration:
         the integration doesn't expose. Mirrors the contract on every other
         CLI integration (claude, codex, devin, …).
         """
+        self._on_path(monkeypatch, "rovo")
         monkeypatch.setenv("SPECKIT_INTEGRATION_ROVODEV_EXTRA_ARGS", "--quiet --no-color")
         impl = get_integration(self.KEY)
         args = impl.build_exec_args("hello", output_json=False)
         assert args == [
-            "acli", "rovodev", "run", "hello", "--quiet", "--no-color",
+            "rovo", "run", "hello", "--quiet", "--no-color",
         ]
 
     # -- Setup-level: prompt wrappers + prompts.yml ------------------------

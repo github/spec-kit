@@ -1,7 +1,8 @@
 # RovoDev
 
 Install [RovoDev](https://www.atlassian.com/software/rovo-dev) before setup.
-The integration key is `rovodev`; runtime dispatch uses `acli rovodev`.
+The integration key is `rovodev`; runtime dispatch uses Rovo CLI (`rovo`), or
+Rovo Dev CLI (`acli rovodev`) when only that is installed.
 
 ## Multi-Install Safety
 
@@ -32,8 +33,12 @@ contains previously merged user entries. Back up that manifest if needed.
 
 ## Workflow Dispatch
 
-Workflow steps use `acli rovodev run <prompt>`. The executable override
-`SPECKIT_INTEGRATION_ROVODEV_EXECUTABLE` replaces `acli`, not the `rovodev`
-subcommand. Structured-output requests add `--output-schema` with a result
-object schema. The workflow `model` setting is not forwarded.
+Workflow steps use `rovo run <prompt>`. When `rovo` is not on `PATH` but
+`acli` is, they use `acli rovodev run <prompt>` instead; `specify init` and
+`specify check` accept either CLI. The executable override
+`SPECKIT_INTEGRATION_ROVODEV_EXECUTABLE` wins over the `PATH` lookup: an
+executable named `rovo` runs `run`, and any other name keeps the earlier
+meaning and runs `rovodev run`. Structured-output requests add
+`--output-schema` with a result object schema. The workflow `model` setting is
+not forwarded.
 There are no integration-specific setup options; skills mode is unconditional.

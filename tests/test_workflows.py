@@ -2217,12 +2217,15 @@ class TestBuildExecArgs:
         assert "--output-format" not in args
 
     def test_rovodev_exec_args(self):
+        from unittest.mock import patch
         from specify_cli.integrations.rovodev import RovodevIntegration
 
         impl = RovodevIntegration()
-        args = impl.build_exec_args("/speckit.plan add OAuth")
-        assert args[0:3] == ["acli", "rovodev", "run"]
-        assert args[3] == "/speckit.plan add OAuth"
+        with patch("shutil.which",
+                   lambda name: "/usr/bin/rovo" if name == "rovo" else None):
+            args = impl.build_exec_args("/speckit.plan add OAuth")
+        assert args[0:2] == ["rovo", "run"]
+        assert args[2] == "/speckit.plan add OAuth"
         assert "--output-schema" in args
 
 
@@ -2477,6 +2480,39 @@ class TestCommandStep:
         assert result.status == StepStatus.COMPLETED
         assert result.output["dispatched"] is True
         assert result.output["exit_code"] == 0
+
+    def test_try_dispatch_resolves_rovodev_via_rovo_cli(self, tmp_path):
+        """With only Rovo CLI installed, rovodev dispatch runs ``rovo run``."""
+        from unittest.mock import patch, MagicMock
+        from specify_cli.workflows.step.command import CommandStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        step = CommandStep()
+        ctx = StepContext(
+            default_integration="rovodev",
+            project_root=str(tmp_path),
+        )
+        config = {
+            "id": "test",
+            "command": "speckit.plan",
+            "input": {"args": "add OAuth"},
+        }
+
+        mock_result = MagicMock()
+        mock_result.returncode = 0
+        mock_result.stdout = ""
+        mock_result.stderr = ""
+
+        with patch("specify_cli.workflows.step.command.shutil.which",
+                    lambda name: "/usr/bin/rovo" if name == "rovo" else None), \
+             patch("subprocess.run", return_value=mock_result) as run:
+            result = step.execute(config, ctx)
+
+        assert result.status == StepStatus.COMPLETED
+        assert result.output["dispatched"] is True
+        assert run.call_args.args[0][0:3] == [
+            "/usr/bin/rovo", "run", "/speckit-plan add OAuth",
+        ]
 
     def test_validate_missing_command(self):
         from specify_cli.workflows.step.command import CommandStep
@@ -2981,6 +3017,37 @@ class TestPromptStep:
         assert result.status == StepStatus.COMPLETED
         assert result.output["dispatched"] is True
         assert result.output["exit_code"] == 0
+
+    def test_try_dispatch_resolves_rovodev_via_rovo_cli(self, tmp_path):
+        """With only Rovo CLI installed, rovodev prompt dispatch runs ``rovo run``."""
+        from unittest.mock import patch, MagicMock
+        from specify_cli.workflows.step.prompt import PromptStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        step = PromptStep()
+        ctx = StepContext(
+            default_integration="rovodev",
+            project_root=str(tmp_path),
+        )
+        config = {
+            "id": "test",
+            "type": "prompt",
+            "prompt": "Explain this code",
+        }
+
+        mock_result = MagicMock()
+        mock_result.returncode = 0
+        mock_result.stdout = ""
+        mock_result.stderr = ""
+
+        with patch("specify_cli.workflows.step.prompt.shutil.which",
+                    lambda name: "/usr/bin/rovo" if name == "rovo" else None), \
+             patch("subprocess.run", return_value=mock_result) as run:
+            result = step.execute(config, ctx)
+
+        assert result.status == StepStatus.COMPLETED
+        assert result.output["dispatched"] is True
+        assert run.call_args.args[0] == ["/usr/bin/rovo", "run", "Explain this code"]
 
     def test_try_dispatch_executes_the_resolved_executable(self, tmp_path):
         """argv[0] must be the shutil.which-resolved path, not the bare name.
