@@ -1005,3 +1005,69 @@ def test_init_force_registers_extensions_in_the_new_generic_commands_dir(tmp_pat
         path.name for path in old_artifacts
     ]
     assert not list((project / ".old" / "commands").glob("speckit.git.*"))
+
+
+def test_reparse_point_fallback_without_isjunction(tmp_path, monkeypatch):
+    """Python 3.11 has no os.path.isjunction; the file attribute decides.
+
+    Covers the Windows fallback in _is_reparse_point: a reparse-point
+    attribute is rejected, an ordinary directory is accepted, and an
+    lstat() failure is treated as not-a-reparse-point instead of raising.
+    """
+    from types import SimpleNamespace
+
+    from specify_cli import shared_infra
+    from specify_cli.shared_infra import (
+        SymlinkedSharedPathError,
+        _is_reparse_point,
+        _validate_safe_shared_directory,
+    )
+
+    skills = tmp_path / ".github" / "skills"
+    junction = skills / "speckit-test-ext-hello"
+    junction.mkdir(parents=True)
+
+    # Simulate Windows on Python 3.11: no isjunction, os.name is "nt".
+    monkeypatch.delattr(os.path, "isjunction", raising=False)
+    monkeypatch.setattr(shared_infra.os, "name", "nt")
+
+    real_lstat = os.lstat
+
+    def fake_lstat(attributes):
+        def _lstat(path, *args, **kwargs):
+            result = real_lstat(path, *args, **kwargs)
+            # Compare as strings: os.name is patched to "nt" above, so
+            # Path(path) would build a WindowsPath that never equals the
+            # PosixPath junction on a POSIX test runner.
+            is_junction = os.fspath(path) == os.fspath(junction)
+            return SimpleNamespace(
+                st_mode=result.st_mode,
+                st_file_attributes=attributes if is_junction else 0,
+            )
+
+        return _lstat
+
+    # Reparse-point attribute (0x400) set: rejected, even though
+    # isjunction is absent and is_symlink() is False for a junction.
+    monkeypatch.setattr(shared_infra.os, "lstat", fake_lstat(0x400))
+    assert _is_reparse_point(junction) is True
+    with pytest.raises(SymlinkedSharedPathError):
+        _validate_safe_shared_directory(tmp_path, junction)
+
+    # Ordinary directory attribute (FILE_ATTRIBUTE_DIRECTORY, 0x10):
+    # accepted by both the helper and the validator.
+    monkeypatch.setattr(shared_infra.os, "lstat", fake_lstat(0x10))
+    assert _is_reparse_point(junction) is False
+    _validate_safe_shared_directory(tmp_path, junction)
+
+    # isjunction present but reporting False must not mask the attribute.
+    monkeypatch.setattr(os.path, "isjunction", lambda p: False, raising=False)
+    monkeypatch.setattr(shared_infra.os, "lstat", fake_lstat(0x400))
+    assert _is_reparse_point(junction) is True
+
+    # lstat() failure: not a reparse point, and no exception escapes.
+    def failing_lstat(path, *args, **kwargs):
+        raise OSError("cannot stat")
+
+    monkeypatch.setattr(shared_infra.os, "lstat", failing_lstat)
+    assert _is_reparse_point(junction) is False
