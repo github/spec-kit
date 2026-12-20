@@ -52,7 +52,10 @@ from specify_cli.artifacts.models import HookStackEntry, StackLayer
 from specify_cli.mcp_server.server import create_server
 from specify_cli.presets import PresetError
 from tests.specify_cli.artifacts.helpers import install_extension_with_hooks
-from tests.specify_cli.mcp_schema_helpers import without_generated_titles
+from tests.specify_cli.mcp_schema_helpers import (
+    UntitledFieldsJsonSchema,
+    as_published_by_current_sdk,
+)
 
 TOOL_NAME = "specify_artifact_info"
 TOOL_DESCRIPTION = (
@@ -502,8 +505,10 @@ def test_artifact_info_discovery_has_exact_contract(
         "title": "specify_artifact_infoArguments",
         "type": "object",
     }
-    assert without_generated_titles(tool.output_schema) == without_generated_titles(
-        ArtifactInfoToolResult.model_json_schema()
+    assert as_published_by_current_sdk(
+        tool.output_schema
+    ) == ArtifactInfoToolResult.model_json_schema(
+        schema_generator=UntitledFieldsJsonSchema
     )
     assert tool.output_schema["discriminator"] == {
         "mapping": {

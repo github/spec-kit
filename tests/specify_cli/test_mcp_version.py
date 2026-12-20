@@ -27,7 +27,7 @@ from specify_cli.mcp_version import (
     register,
     specify_version,
 )
-from tests.specify_cli.mcp_schema_helpers import without_generated_titles
+from tests.specify_cli.mcp_schema_helpers import as_published_by_current_sdk
 
 TOOL_NAME = VERSION_TOOL.mcp_tool_name
 TOOL_DESCRIPTION = (
@@ -235,14 +235,13 @@ def test_specify_version_discovery_has_no_argument_schema_and_typed_output():
         "type": "object",
     }
     assert tool.description == TOOL_DESCRIPTION
-    assert without_generated_titles(tool.output_schema) == without_generated_titles({
+    assert as_published_by_current_sdk(tool.output_schema) == {
         "$defs": {
             "VersionRuntimeResult": {
                 "additionalProperties": False,
                 "description": "Runtime portion of the MCP version result.",
                 "properties": {
                     "python": {
-                        "title": "Python",
                         "type": "string",
                     },
                     "openssl": {
@@ -250,7 +249,6 @@ def test_specify_version_discovery_has_no_argument_schema_and_typed_output():
                             {"type": "string"},
                             {"type": "null"},
                         ],
-                        "title": "Openssl",
                     },
                 },
                 "required": ["python", "openssl"],
@@ -262,15 +260,12 @@ def test_specify_version_discovery_has_no_argument_schema_and_typed_output():
                 "description": "System portion of the MCP version result.",
                 "properties": {
                     "platform": {
-                        "title": "Platform",
                         "type": "string",
                     },
                     "architecture": {
-                        "title": "Architecture",
                         "type": "string",
                     },
                     "os_version": {
-                        "title": "Os Version",
                         "type": "string",
                     },
                 },
@@ -287,7 +282,6 @@ def test_specify_version_discovery_has_no_argument_schema_and_typed_output():
         "description": "Typed structured result returned by ``specify_version``.",
         "properties": {
             "cli_version": {
-                "title": "Cli Version",
                 "type": "string",
             },
             "runtime": {
@@ -300,7 +294,6 @@ def test_specify_version_discovery_has_no_argument_schema_and_typed_output():
                 "additionalProperties": {
                     "type": "boolean",
                 },
-                "title": "Features",
                 "type": "object",
             },
         },
@@ -312,7 +305,7 @@ def test_specify_version_discovery_has_no_argument_schema_and_typed_output():
         ],
         "title": "VersionToolResult",
         "type": "object",
-    })
+    }
     assert tool.annotations.read_only_hint is True
     assert tool.annotations.destructive_hint is None
     assert tool.annotations.idempotent_hint is True

@@ -3,16 +3,11 @@
 from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
-from pydantic.json_schema import GenerateJsonSchema
 
-from tests.specify_cli.mcp_schema_helpers import without_generated_titles
-
-
-class _UntitledFields(GenerateJsonSchema):
-    """Generate schemas the way MCP SDK 2.4 publishes them."""
-
-    def field_title_should_be_set(self, schema) -> bool:
-        return False
+from tests.specify_cli.mcp_schema_helpers import (
+    UntitledFieldsJsonSchema,
+    as_published_by_current_sdk,
+)
 
 
 class _Inner(BaseModel):
@@ -31,52 +26,63 @@ class _Outer(BaseModel):
     note: str | None = None
 
 
-def test_matches_schemas_published_without_generated_titles():
+def _expected() -> dict:
+    return _Outer.model_json_schema(schema_generator=UntitledFieldsJsonSchema)
+
+
+def test_expected_form_keeps_model_titles_and_explicit_titles_only():
+    expected = _expected()
+
+    assert expected["title"] == "_Outer"
+    assert expected["description"] == "Outer result."
+    assert expected["$defs"]["_Inner"]["title"] == "_Inner"
+    assert expected["$defs"]["_Inner"]["additionalProperties"] is False
+    assert expected["$defs"]["_Inner"]["properties"] == {
+        "os_version": {"type": "string"},
+        "label": {"title": "Custom label", "type": "string"},
+    }
+    assert expected["properties"]["cli_version"] == {"type": "string"}
+
+
+def test_current_sdk_schemas_are_compared_exactly():
     titled = _Outer.model_json_schema()
-    untitled = _Outer.model_json_schema(schema_generator=_UntitledFields)
 
-    assert titled != untitled
-    assert without_generated_titles(titled) == untitled
-    assert without_generated_titles(untitled) == untitled
-
-
-def test_keeps_model_titles_explicit_titles_and_other_keywords():
-    normalized = without_generated_titles(_Outer.model_json_schema())
-
-    assert normalized["title"] == "_Outer"
-    assert normalized["description"] == "Outer result."
-    assert normalized["$defs"]["_Inner"]["title"] == "_Inner"
-    assert normalized["$defs"]["_Inner"]["additionalProperties"] is False
-    assert normalized["$defs"]["_Inner"]["properties"]["label"] == {
-        "title": "Custom label",
-        "type": "string",
-    }
-    assert normalized["properties"]["cli_version"] == {"type": "string"}
-    assert normalized["properties"]["note"] == {
-        "anyOf": [{"type": "string"}, {"type": "null"}],
-        "default": None,
-    }
-
-
-def test_title_differences_that_are_not_generated_still_fail_comparison():
-    expected = {
-        "properties": {"name": {"title": "Name", "type": "string"}},
-        "title": "Result",
-        "type": "object",
-    }
-    renamed_model = {**expected, "title": "OtherResult"}
-    custom_field_title = {
-        **expected,
-        "properties": {"name": {"title": "Display name", "type": "string"}},
-    }
-
-    assert without_generated_titles(renamed_model) != without_generated_titles(expected)
-    assert without_generated_titles(custom_field_title) != without_generated_titles(
-        expected
+    assert as_published_by_current_sdk(titled, sdk_adds_generated_titles=False) is titled
+    assert (
+        as_published_by_current_sdk(titled, sdk_adds_generated_titles=False)
+        != _expected()
+    )
+    assert (
+        as_published_by_current_sdk(_expected(), sdk_adds_generated_titles=False)
+        == _expected()
     )
 
 
-def test_property_names_matching_schema_keywords_are_kept():
+def test_old_sdk_schemas_drop_only_generated_titles():
+    titled = _Outer.model_json_schema()
+    published = as_published_by_current_sdk(titled, sdk_adds_generated_titles=True)
+
+    assert published == _expected()
+
+    without_custom_title = _expected()
+    del without_custom_title["$defs"]["_Inner"]["properties"]["label"]["title"]
+    assert published != without_custom_title
+
+    other_custom_title = _expected()
+    other_custom_title["$defs"]["_Inner"]["properties"]["label"]["title"] = "Label"
+    assert published != other_custom_title
+
+
+def test_old_sdk_schemas_still_fail_on_a_renamed_model():
+    renamed = {**_Outer.model_json_schema(), "title": "OtherResult"}
+
+    assert (
+        as_published_by_current_sdk(renamed, sdk_adds_generated_titles=True)
+        != _expected()
+    )
+
+
+def test_old_sdk_keeps_properties_named_like_schema_keywords():
     schema = {
         "properties": {
             "title": {"title": "Title", "type": "string"},
@@ -85,7 +91,7 @@ def test_property_names_matching_schema_keywords_are_kept():
         "type": "object",
     }
 
-    assert without_generated_titles(schema) == {
+    assert as_published_by_current_sdk(schema, sdk_adds_generated_titles=True) == {
         "properties": {
             "title": {"type": "string"},
             "properties": {"type": "object"},

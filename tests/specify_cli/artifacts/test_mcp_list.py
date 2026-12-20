@@ -35,7 +35,7 @@ from specify_cli.artifacts.mcp_list import (
 )
 from specify_cli.mcp_server.server import create_server
 from specify_cli.presets import PresetError
-from tests.specify_cli.mcp_schema_helpers import without_generated_titles
+from tests.specify_cli.mcp_schema_helpers import as_published_by_current_sdk
 
 TOOL_NAME = "specify_artifact_list"
 TOOL_DESCRIPTION = (
@@ -107,16 +107,15 @@ EXPECTED_OUTPUT_SCHEMA = {
             "additionalProperties": False,
             "description": "One hook inventory row.",
             "properties": {
-                "id": {"title": "Id", "type": "string"},
-                "name": {"title": "Name", "type": "string"},
-                "kind": {"const": "hook", "title": "Kind", "type": "string"},
-                "description": {"title": "Description", "type": "string"},
-                "eventName": {"title": "Eventname", "type": "string"},
-                "targetCommand": {"title": "Targetcommand", "type": "string"},
-                "registered": {"title": "Registered", "type": "boolean"},
+                "id": {"type": "string"},
+                "name": {"type": "string"},
+                "kind": {"const": "hook", "type": "string"},
+                "description": {"type": "string"},
+                "eventName": {"type": "string"},
+                "targetCommand": {"type": "string"},
+                "registered": {"type": "boolean"},
                 "stack": {
                     "items": {"$ref": "#/$defs/ArtifactListHookStackEntryResult"},
-                    "title": "Stack",
                     "type": "array",
                 },
             },
@@ -137,33 +136,29 @@ EXPECTED_OUTPUT_SCHEMA = {
             "additionalProperties": False,
             "description": "Composition entry for a hook artifact.",
             "properties": {
-                "id": {"title": "Id", "type": "string"},
+                "id": {"type": "string"},
                 "layer": {
                     "enum": ["preset", "extension"],
-                    "title": "Layer",
                     "type": "string",
                 },
-                "sourceId": {"title": "Sourceid", "type": "string"},
+                "sourceId": {"type": "string"},
                 "presetId": {
                     "anyOf": [{"type": "string"}, {"type": "null"}],
-                    "title": "Presetid",
                 },
                 "presetName": {
                     "anyOf": [{"type": "string"}, {"type": "null"}],
-                    "title": "Presetname",
                 },
                 "strategy": {
                     "const": "additive",
-                    "title": "Strategy",
                     "type": "string",
                 },
-                "active": {"title": "Active", "type": "boolean"},
-                "hidden": {"title": "Hidden", "type": "boolean"},
-                "manifestPath": {"title": "Manifestpath", "type": "string"},
-                "lookupId": {"title": "Lookupid", "type": "string"},
-                "sourcePath": {"title": "Sourcepath", "type": "null"},
-                "priority": {"title": "Priority", "type": "integer"},
-                "optional": {"title": "Optional", "type": "boolean"},
+                "active": {"type": "boolean"},
+                "hidden": {"type": "boolean"},
+                "manifestPath": {"type": "string"},
+                "lookupId": {"type": "string"},
+                "sourcePath": {"type": "null"},
+                "priority": {"type": "integer"},
+                "optional": {"type": "boolean"},
             },
             "required": [
                 "id",
@@ -187,17 +182,15 @@ EXPECTED_OUTPUT_SCHEMA = {
             "additionalProperties": False,
             "description": "One named artifact inventory row.",
             "properties": {
-                "id": {"title": "Id", "type": "string"},
-                "name": {"title": "Name", "type": "string"},
+                "id": {"type": "string"},
+                "name": {"type": "string"},
                 "kind": {
                     "enum": ["command", "template", "script"],
-                    "title": "Kind",
                     "type": "string",
                 },
-                "description": {"title": "Description", "type": "string"},
+                "description": {"type": "string"},
                 "stack": {
                     "items": {"$ref": "#/$defs/ArtifactListStackEntryResult"},
-                    "title": "Stack",
                     "type": "array",
                 },
             },
@@ -209,7 +202,7 @@ EXPECTED_OUTPUT_SCHEMA = {
             "additionalProperties": False,
             "description": "Composition entry for a named artifact.",
             "properties": {
-                "id": {"title": "Id", "type": "string"},
+                "id": {"type": "string"},
                 "layer": {
                     "anyOf": [
                         {
@@ -218,38 +211,30 @@ EXPECTED_OUTPUT_SCHEMA = {
                         },
                         {"type": "null"},
                     ],
-                    "title": "Layer",
                 },
                 "sourceId": {
                     "anyOf": [{"type": "string"}, {"type": "null"}],
-                    "title": "Sourceid",
                 },
                 "presetId": {
                     "anyOf": [{"type": "string"}, {"type": "null"}],
-                    "title": "Presetid",
                 },
                 "presetName": {
                     "anyOf": [{"type": "string"}, {"type": "null"}],
-                    "title": "Presetname",
                 },
                 "strategy": {
                     "enum": ["replace", "wrap", "prepend", "append", "replace-section"],
-                    "title": "Strategy",
                     "type": "string",
                 },
-                "active": {"title": "Active", "type": "boolean"},
-                "hidden": {"title": "Hidden", "type": "boolean"},
+                "active": {"type": "boolean"},
+                "hidden": {"type": "boolean"},
                 "manifestPath": {
                     "anyOf": [{"type": "string"}, {"type": "null"}],
-                    "title": "Manifestpath",
                 },
                 "lookupId": {
                     "anyOf": [{"type": "string"}, {"type": "null"}],
-                    "title": "Lookupid",
                 },
                 "sourcePath": {
                     "anyOf": [{"type": "string"}, {"type": "null"}],
-                    "title": "Sourcepath",
                 },
             },
             "required": [
@@ -288,7 +273,6 @@ EXPECTED_OUTPUT_SCHEMA = {
                     {"$ref": "#/$defs/ArtifactListHookRowResult"},
                 ],
             },
-            "title": "Rows",
             "type": "array",
         },
         "next_cursor": {
@@ -300,10 +284,8 @@ EXPECTED_OUTPUT_SCHEMA = {
                 },
                 {"type": "null"},
             ],
-            "title": "Next Cursor",
         },
         "truncated": {
-            "title": "Truncated",
             "type": "boolean",
         },
     },
@@ -586,9 +568,7 @@ def test_artifact_list_discovery_has_exact_contract(
         "title": "specify_artifact_listArguments",
         "type": "object",
     }
-    assert without_generated_titles(tool.output_schema) == without_generated_titles(
-        EXPECTED_OUTPUT_SCHEMA
-    )
+    assert as_published_by_current_sdk(tool.output_schema) == EXPECTED_OUTPUT_SCHEMA
     assert tool.annotations.read_only_hint is True
     assert tool.annotations.destructive_hint is None
     assert tool.annotations.idempotent_hint is True
