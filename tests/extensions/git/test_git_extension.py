@@ -200,7 +200,7 @@ class TestGitExtensionManifest:
 
         m = ExtensionManifest(EXT_DIR / "extension.yml")
         assert m.id == "git"
-        assert m.version == "1.0.11"
+        assert m.version == "1.0.12"
 
     def test_manifest_commands(self):
         """Manifest declares expected commands."""

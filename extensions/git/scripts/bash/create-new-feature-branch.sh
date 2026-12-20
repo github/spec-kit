@@ -308,7 +308,7 @@ read_git_config_value() {
     grep -E "^[[:space:]]*${key}:" "$CONFIG_FILE" 2>/dev/null \
         | head -n 1 \
         | sed -E "s/^[[:space:]]*${key}:[[:space:]]*//" \
-        | sed -E 's/[[:space:]]+#.*$//' \
+        | sed -E 's/(^|[[:space:]]+)#.*$//' \
         | sed -E 's/^[[:space:]]+|[[:space:]]+$//g' \
         | sed -E 's/^"//; s/"$//' \
         | sed -E "s/^'//; s/'$//"

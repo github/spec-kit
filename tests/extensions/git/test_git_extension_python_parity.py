@@ -1087,6 +1087,40 @@ class TestGitConfigYamlComments:
         assert result.returncode == 0, result.stdout + result.stderr
         assert self._subject(project) == (expected or "[Spec Kit] Initial commit")
 
+    @pytest.mark.parametrize(
+        "config,expected",
+        [
+            ("branch_prefix:  # optional namespace\n", "001-user-auth"),
+            ('branch_template:  # e.g. "{number}-{slug}"\n', "001-user-auth"),
+            ("branch_prefix: features  # shared\n", "features/001-user-auth"),
+        ],
+        ids=["empty-prefix", "empty-template", "prefix-and-comment"],
+    )
+    def test_branch_name_ignores_comment(
+        self, tmp_path: Path, variant: str, config: str, expected: str
+    ):
+        project = _setup_py_project(tmp_path)
+        self._write_yaml(variant, project, config)
+        flags = (
+            ("-Json", "-DryRun", "-ShortName")
+            if variant.startswith("pwsh")
+            else ("--json", "--dry-run", "--short-name")
+        )
+        result = _run_variant(
+            variant, "create-new-feature-branch", project, *flags, "user-auth", "Add auth"
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(result.stdout)["BRANCH_NAME"] == expected
+
+    def test_empty_commit_style_with_comment_does_not_warn(
+        self, tmp_path: Path, variant: str
+    ):
+        project = _setup_py_project(tmp_path)
+        self._write_yaml(variant, project, "commit_style:  # fixed or conventional\n")
+        result = _run_variant(variant, "auto-commit", project, "after_specify")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "unknown commit_style" not in result.stdout + result.stderr
+
 
 class TestGitCommonPython:
     """Unit tests for git_common.py (imported directly)."""

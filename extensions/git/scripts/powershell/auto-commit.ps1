@@ -103,7 +103,7 @@ if (Test-Path -LiteralPath $configFile) {
     # Top-level scalar key: commit_style (fixed | conventional)
     foreach ($line in Get-Content -LiteralPath $configFile -Encoding UTF8) {
         if ($line -match '^commit_style:\s*(.+)$') {
-            $styleVal = (($matches[1] -replace '\s+#.*$', '').Trim()) -replace '^["'']' -replace '["'']$'
+            $styleVal = ((Remove-YamlComment $matches[1]).Trim()) -replace '^["'']' -replace '["'']$'
             if ($styleVal) {
                 $styleVal = $styleVal.ToLower()
                 if ($styleVal -eq 'fixed' -or $styleVal -eq 'conventional') {
