@@ -117,6 +117,7 @@ if [ -f "$_config_file" ]; then
     # Also check auto_commit.default as fallback.
     _in_auto_commit=false
     _in_event=false
+    _event_lead=""
     _default_enabled=false
 
     while IFS= read -r _line; do
@@ -142,13 +143,16 @@ if [ -f "$_config_file" ]; then
             # Detect our event subsection
             if echo "$_line" | grep -Eq "^[[:space:]]+${EVENT_NAME}:"; then
                 _in_event=true
+                _event_lead="${_line%%[![:space:]]*}"
                 continue
             fi
 
             # Inside our event subsection
             if $_in_event; then
-                # Exit on next sibling key (same indent level as event name)
-                if echo "$_line" | grep -Eq '^[[:space:]]{2}[a-z]' && ! echo "$_line" | grep -Eq '^[[:space:]]{4}'; then
+                # Exit on the next key indented no deeper than the event name
+                # (a sibling event), whatever indent width the file uses.
+                _line_lead="${_line%%[![:space:]]*}"
+                if [ "${#_line_lead}" -le "${#_event_lead}" ] && echo "$_line" | grep -Eq '^[[:space:]]*[a-z]'; then
                     _in_event=false
                     continue
                 fi
