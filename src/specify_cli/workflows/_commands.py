@@ -196,6 +196,15 @@ def _parse_input_values(
     return inputs
 
 
+def _warn_unknown_inputs(unknown: list[str], declared: list[str]) -> None:
+    """Report input names the workflow does not declare, which are ignored."""
+    err_console.print(
+        "[yellow]Warning:[/yellow] Ignoring undeclared workflow input(s): "
+        f"{_escape_markup(', '.join(unknown))}. "
+        f"Declared inputs: {_escape_markup(', '.join(declared) or 'none')}."
+    )
+
+
 def _reject_unsafe_dir(path: Path, label: str) -> None:
     """Refuse to proceed when *path* is a symlink or an existing non-directory.
 

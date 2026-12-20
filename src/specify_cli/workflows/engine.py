@@ -1061,6 +1061,7 @@ class WorkflowEngine:
     def __init__(self, project_root: Path | None = None) -> None:
         self.project_root = project_root or Path(".")
         self.on_step_start: Any = None  # Callable[[str, str], None] | None
+        self.on_unknown_inputs: Any = None  # Callable[[list[str], list[str]], None]
         # Serializes on_step_start so a concurrent fan-out can't interleave the
         # callback's output (the CLI sets it to a console.print lambda). Uncontended
         # for sequential runs.
@@ -1403,6 +1404,9 @@ class WorkflowEngine:
         # via its own isinstance check.
         if not isinstance(definition.inputs, dict):
             return {}
+        unknown = sorted(provided.keys() - definition.inputs.keys())
+        if unknown and self.on_unknown_inputs is not None:
+            self.on_unknown_inputs(unknown, [str(name) for name in definition.inputs])
         for name, input_def in definition.inputs.items():
             if not isinstance(input_def, dict):
                 continue

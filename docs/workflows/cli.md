@@ -16,6 +16,8 @@ specify workflow run <source>
 Runs an installed, enabled workflow ID or a local YAML file. Install a catalog
 workflow or URL with `specify workflow add` before running it by ID. Inputs
 declared by the workflow can be provided via `--input` or prompted interactively.
+Names the workflow does not declare are ignored with a warning, on `run` and
+`resume`.
 
 Example:
 
