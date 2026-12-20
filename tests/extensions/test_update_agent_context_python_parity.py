@@ -655,6 +655,46 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
             "---\nalwaysApply: &s\n  # note\n  - false\nother: 1\n---\n\n# Rules\n",
             "---\nalwaysApply: true\n  # note\nother: 1\n---\n",
         ),
+        (
+            "---\nalwaysApply: !!str # keep\n  false\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # keep\nother: 1\n---\n",
+        ),
+        (
+            "---\nalwaysApply: !!seq # keep\n  [false]\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # keep\nother: 1\n---\n",
+        ),
+        (
+            "---\n!!value alwaysApply: false\n---\n\n# Rules\n",
+            "---\n!!value alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n{alwaysApply: !!str # keep\n  false, other: 1}\n---\n\n# Rules\n",
+            "---\n{alwaysApply: true # keep\n, other: 1}\n---\n",
+        ),
+        (
+            "---\n{alwaysApply: !!seq # keep\n  [false], other: 1}\n---\n\n# Rules\n",
+            "---\n{alwaysApply: true # keep\n, other: 1}\n---\n",
+        ),
+        (
+            "---\n{other: 1, alwaysApply: !!str # keep\n  false}\n---\n\n# Rules\n",
+            "---\n{other: 1, alwaysApply: true # keep\n}\n---\n",
+        ),
+        (
+            "---\n{alwaysApply: !!str # keep\n  false   \n, other: 1}\n---\n\n# Rules\n",
+            "---\n{alwaysApply: true # keep   \n, other: 1}\n---\n",
+        ),
+        (
+            "---\nalwaysApply: !!str \xa0# c\n  false\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\nother: 1\n---\n",
+        ),
+        (
+            "---\nalwaysApply: !!str # keep\u2028  false\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # keep\nother: 1\n---\n",
+        ),
+        (
+            "---\n{alwaysApply: !!str # keep\u2028  false, other: 1}\n---\n\n# Rules\n",
+            "---\n{alwaysApply: true # keep\n, other: 1}\n---\n",
+        ),
     ],
     ids=[
         "indented-true-only",
@@ -741,6 +781,16 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         "tagged-block-sequence-comment",
         "tagged-block-mapping-comment",
         "anchored-block-sequence-comment-line",
+        "tagged-scalar-value-comment",
+        "tagged-flow-sequence-comment",
+        "value-tag-on-always-apply-key",
+        "flow-root-tagged-scalar-comment",
+        "flow-root-tagged-flow-sequence-comment",
+        "flow-root-tagged-scalar-comment-last",
+        "flow-root-value-trailing-spaces",
+        "nbsp-before-hash-after-tag",
+        "line-separator-after-tag-comment",
+        "flow-root-line-separator-after-tag-comment",
     ],
 )
 def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(

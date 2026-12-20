@@ -525,21 +525,21 @@ def ensure_mdc_frontmatter(content):
                 end = value.end_mark.index
                 scalar = isinstance(value, yaml.ScalarNode)
                 block_scalar = scalar and value.style in ("|", ">")
-                if block_scalar or not (scalar or value.flow_style):
-                    span = fm_text[value.start_mark.index : end]
-                    part = re.compile(r"(\s*)(#[^\r\n]*|[!&]\S*|[|>][0-9+-]*)")
-                    pos = 0
-                    while True:
-                        found = part.match(span, pos)
-                        if not found or (
-                            not block_scalar and found.group(2)[0] in "|>"
-                        ):
-                            break
-                        pos = found.end()
-                        if found.group(2)[0] == "#":
-                            text += found.group(0)
-                        elif found.group(2)[0] in "|>":
-                            break
+                span = fm_text[value.start_mark.index : end]
+                part = re.compile(
+                    r"([ \t\r\n\x85\u2028\u2029]*)"
+                    r"(#[^\r\n\x85\u2028\u2029]*|[!&]\S*|[|>][0-9+-]*)"
+                )
+                pos = 0
+                while True:
+                    found = part.match(span, pos)
+                    if not found or (not block_scalar and found.group(2)[0] in "|>"):
+                        break
+                    pos = found.end()
+                    if found.group(2)[0] == "#":
+                        text += found.group(0)
+                    elif found.group(2)[0] in "|>":
+                        break
                 if block_scalar:
                     if not found:
                         print(warning, file=sys.stderr)
@@ -562,6 +562,12 @@ def ensure_mdc_frontmatter(content):
                             last = max(last, token.end_mark.index)
                     if last > start:
                         end = len(fm_text[:last].rstrip("\r\n"))
+                if (
+                    root.flow_style
+                    and text != "true"
+                    and not re.match(r"[ \t]*[\r\n]", fm_text[end:])
+                ):
+                    text += newline
                 edits.append((value.start_mark.index, end, text))
         if keys and not edits:
             return content
@@ -606,8 +612,10 @@ def ensure_mdc_frontmatter(content):
     class NoMergeLoader(yaml.SafeLoader):
         def flatten_mapping(self, node):
             for key, _ in node.value:
-                if key.tag in ("tag:yaml.org,2002:merge", "tag:yaml.org,2002:value"):
+                if key.tag == "tag:yaml.org,2002:merge":
                     key.tag = "!speckit-merge-key"
+                elif key.tag == "tag:yaml.org,2002:value":
+                    key.tag = "tag:yaml.org,2002:str"
 
     NoMergeLoader.add_constructor(
         "!speckit-merge-key",

@@ -1181,6 +1181,56 @@ _MDC_ROOT_KEY_CASES = [
         "---\nalwaysApply: true\n  # note\nother: 1\n---\n",
         id="anchored-block-sequence-comment-line",
     ),
+    pytest.param(
+        "---\nalwaysApply: !!str # keep\n  false\nother: 1\n---\n\nUser notes\n",
+        "---\nalwaysApply: true # keep\nother: 1\n---\n",
+        id="tagged-scalar-value-comment",
+    ),
+    pytest.param(
+        "---\nalwaysApply: !!seq # keep\n  [false]\nother: 1\n---\n\nUser notes\n",
+        "---\nalwaysApply: true # keep\nother: 1\n---\n",
+        id="tagged-flow-sequence-comment",
+    ),
+    pytest.param(
+        "---\n!!value alwaysApply: false\n---\n\nUser notes\n",
+        "---\n!!value alwaysApply: true\n---\n",
+        id="value-tag-on-always-apply-key",
+    ),
+    pytest.param(
+        "---\n{alwaysApply: !!str # keep\n  false, other: 1}\n---\n\nUser notes\n",
+        "---\n{alwaysApply: true # keep\n, other: 1}\n---\n",
+        id="flow-root-tagged-scalar-comment",
+    ),
+    pytest.param(
+        "---\n{alwaysApply: !!seq # keep\n  [false], other: 1}\n---\n\nUser notes\n",
+        "---\n{alwaysApply: true # keep\n, other: 1}\n---\n",
+        id="flow-root-tagged-flow-sequence-comment",
+    ),
+    pytest.param(
+        "---\n{other: 1, alwaysApply: !!str # keep\n  false}\n---\n\nUser notes\n",
+        "---\n{other: 1, alwaysApply: true # keep\n}\n---\n",
+        id="flow-root-tagged-scalar-comment-last",
+    ),
+    pytest.param(
+        "---\n{alwaysApply: !!str # keep\n  false   \n, other: 1}\n---\n\nUser notes\n",
+        "---\n{alwaysApply: true # keep   \n, other: 1}\n---\n",
+        id="flow-root-value-trailing-spaces",
+    ),
+    pytest.param(
+        "---\nalwaysApply: !!str \xa0# c\n  false\nother: 1\n---\n\nUser notes\n",
+        "---\nalwaysApply: true\nother: 1\n---\n",
+        id="nbsp-before-hash-after-tag",
+    ),
+    pytest.param(
+        "---\nalwaysApply: !!str # keep\u2028  false\nother: 1\n---\n\nUser notes\n",
+        "---\nalwaysApply: true # keep\nother: 1\n---\n",
+        id="line-separator-after-tag-comment",
+    ),
+    pytest.param(
+        "---\n{alwaysApply: !!str # keep\u2028  false, other: 1}\n---\n\nUser notes\n",
+        "---\n{alwaysApply: true # keep\n, other: 1}\n---\n",
+        id="flow-root-line-separator-after-tag-comment",
+    ),
 ]
 
 _MDC_UNREPAIRABLE_WARNING = "agent-context: unable to set alwaysApply: true"
