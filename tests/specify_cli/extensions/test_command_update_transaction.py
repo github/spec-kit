@@ -2736,7 +2736,38 @@ def test_uninstall_codex_keeps_shared_generic_skill(project_dir, secondary_updat
     assert "codex" not in manager.registry.get("test-ext")["registered_commands"]
 
 
-def test_remove_extension_keeps_edited_shared_generic_skill(project_dir, secondary_update):
+@pytest.mark.parametrize("first", ["generic", "codex"])
+def test_shared_generic_skill_survives_first_unregistration(
+    project_dir, secondary_update, first
+):
+    from specify_cli import save_init_options
+    from specify_cli.integration_state import write_integration_json
+
+    secondary_update(resources=True)
+    write_integration_json(
+        project_dir, version="1.0.0", integration_key="generic",
+        settings={"generic": {"parsed_options": {"commands_dir": ".agents/skills", "skills": True}}},
+    )
+    save_init_options(project_dir, {"ai": "generic", "ai_skills": True, "script": "sh"})
+    result = _run_secondary_update()
+    assert result.exit_code == 0, result.output
+    skill = project_dir / ".agents/skills/speckit-test-ext-run/SKILL.md"
+    before = skill.read_bytes()
+    resource = skill.parent / "references/a.md"
+    resource_before = resource.read_bytes()
+
+    manager = ExtensionManager(project_dir)
+    manager.unregister_agent_artifacts(first)
+    assert skill.read_bytes() == before
+    assert resource.read_bytes() == resource_before
+    manager.unregister_agent_artifacts("codex" if first == "generic" else "generic")
+    assert not skill.exists()
+    assert not resource.exists()
+    assert not manager.registry.get("test-ext").get("generic_artifact_hashes")
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_remove_extension_handles_shared_generic_skill(project_dir, secondary_update, edited):
     from specify_cli import save_init_options
     from specify_cli.integration_state import write_integration_json
 
@@ -2749,10 +2780,14 @@ def test_remove_extension_keeps_edited_shared_generic_skill(project_dir, seconda
     result = _run_secondary_update()
     assert result.exit_code == 0, result.output
     skill = project_dir / ".agents/skills/speckit-test-ext-run/SKILL.md"
-    skill.write_text("user-edited generic skill")
+    if edited:
+        skill.write_text("user-edited generic skill")
 
     assert ExtensionManager(project_dir).remove("test-ext")
-    assert skill.read_text() == "user-edited generic skill"
+    if edited:
+        assert skill.read_text() == "user-edited generic skill"
+    else:
+        assert not skill.exists()
 
 
 @pytest.mark.parametrize("opts", ["{}", '{"ai":null}'])
@@ -2815,7 +2850,12 @@ def test_secondary_generic_uses_persisted_root(project_dir, secondary_update):
     assert entry["generic_artifact_hashes"][rel] == sha256(content).hexdigest()
 
 
-def test_secondary_generic_shares_active_flat_commands(project_dir, secondary_update):
+@pytest.mark.parametrize(("edited", "remove_extension"), [
+    (False, False), (True, False), (False, True),
+])
+def test_secondary_generic_shares_active_flat_commands(
+    project_dir, secondary_update, edited, remove_extension
+):
     from hashlib import sha256
 
     from specify_cli import save_init_options
@@ -2842,12 +2882,52 @@ def test_secondary_generic_shares_active_flat_commands(project_dir, secondary_up
     assert entry["registered_commands"]["generic"] == entry["registered_commands"]["qwen"]
     assert entry["generic_artifact_hashes"][path.relative_to(project_dir).as_posix()] == sha256(path.read_bytes()).hexdigest()
 
+    if remove_extension:
+        assert ExtensionManager(project_dir).remove("test-ext")
+        assert not path.exists()
+        return
+
     before = path.read_bytes()
     save_init_options(project_dir, {"ai": "generic", "script": "sh"})
     manager = ExtensionManager(project_dir)
     manager.unregister_agent_artifacts("generic")
     assert path.read_bytes() == before
     assert "qwen" in manager.registry.get("test-ext")["registered_commands"]
+
+    if edited:
+        path.write_text("user edit")
+    manager.unregister_agent_artifacts("qwen")
+    if edited:
+        assert path.read_text() == "user edit"
+    else:
+        assert not path.exists()
+    assert not manager.registry.get("test-ext").get("generic_artifact_hashes")
+
+
+def test_shared_generic_edit_blocks_active_update(project_dir, secondary_update):
+    from specify_cli import save_init_options
+    from specify_cli.integration_state import write_integration_json
+
+    write_integration_json(
+        project_dir, version="1.0.0", integration_key="generic",
+        settings={"generic": {"parsed_options": {"commands_dir": ".qwen/commands"}}},
+    )
+    (project_dir / ".qwen/commands").mkdir(parents=True)
+    secondary_update(active="generic", secondary="qwen")
+    write_integration_json(
+        project_dir, version="1.0.0", integration_key="qwen",
+        installed_integrations=["qwen", "generic"],
+        settings={"generic": {"parsed_options": {"commands_dir": ".qwen/commands"}}},
+    )
+    save_init_options(project_dir, {"ai": "qwen", "script": "sh"})
+    path = project_dir / ".qwen/commands/speckit.test-ext.run.md"
+    path.write_text("user edit")
+    before = ExtensionManager(project_dir).registry.get("test-ext")
+
+    result = _run_secondary_update()
+    assert result.exit_code == 1, result.output
+    assert path.read_text() == "user edit"
+    assert ExtensionManager(project_dir).registry.get("test-ext") == before
 
 
 def test_secondary_generic_without_saved_directory_is_skipped(project_dir, secondary_update):

@@ -574,6 +574,32 @@ def run_update_command(extension: str | None) -> None:
                     secondary_targets = _secondary_targets(
                         registrar, project_root, registered_commands, command_targets
                     )
+                    # The active renderer must not replace a generic-owned edit
+                    # when both integrations write the same command path.
+                    if "generic" in secondary_targets and backup_registry_entry:
+                        generic_hashes = backup_registry_entry.get("generic_artifact_hashes", {})
+                        if isinstance(generic_hashes, dict):
+                            for agent_name, commands_dir in command_targets.items():
+                                config = registrar.AGENT_CONFIGS[agent_name]
+                                for command_name in new_command_names:
+                                    output = _AgentReg._compute_output_name(
+                                        agent_name, command_name, config
+                                    )
+                                    path = commands_dir / f"{output}{config['extension']}"
+                                    if not path.is_relative_to(project_root):
+                                        continue
+                                    _AgentReg._ensure_inside(path, commands_dir)
+                                    expected = generic_hashes.get(
+                                        path.relative_to(project_root).as_posix()
+                                    )
+                                    if expected and (
+                                        path.is_symlink() or
+                                        (path.is_file() and
+                                         hashlib.sha256(path.read_bytes()).hexdigest() != expected)
+                                    ):
+                                        raise RuntimeError(
+                                            f"Cannot overwrite modified generic command '{path}'"
+                                        )
                     command_targets.update(secondary_targets)
                     active_skills = _AgentReg._active_skills_agent(project_root)
                     active_root = manager._get_skills_dir(create=False) if active_skills else None
