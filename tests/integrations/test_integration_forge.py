@@ -730,6 +730,14 @@ class TestForgeFrontmatterTransformations:
         }
         assert parts[1].count("name:") == 1
 
+    def test_unicode_separators_do_not_start_frontmatter_keys(self):
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        for separator in ("\u2028", "\u2029", "\x85"):
+            raw = f'---\nname: keep\ndescription: "first{separator}handoffs: second"\n---\nBody\n'
+            assert forge._apply_forge_transformations(raw, "specify") == raw
+
     def test_injects_top_level_name_with_crlf_line_endings(self):
         from specify_cli.integrations.forge import ForgeIntegration
 

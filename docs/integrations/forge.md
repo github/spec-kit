@@ -25,8 +25,9 @@ hyphenated, such as `speckit-specify`; filenames and invocation names differ.
 Invoke them in the agent's chat as `/speckit-specify` or
 `/speckit-bug-assess` for the installed bug extension, not dotted commands.
 
-Forge templates use `{{parameters}}` for arguments. Spec Kit strips incompatible
-`handoffs` frontmatter during core setup.
+Forge templates use `{{parameters}}` for arguments. During core setup, Spec Kit
+removes the top-level `handoffs` block and adds a hyphenated command `name`
+only if the top-level name is missing. Nested keys are preserved.
 
 ## Workflow Dispatch
 

@@ -10,6 +10,7 @@ Forge has several unique behaviors compared to standard markdown agents:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -203,7 +204,7 @@ class ForgeIntegration(MarkdownIntegration):
         1. Strip 'handoffs' frontmatter key (from Claude Code templates; incompatible with Forge)
         2. Inject 'name' field if missing (using hyphenated format)
         """
-        lines = content.splitlines(keepends=True)
+        lines = list(StringIO(content))  # Unicode separators are data, not YAML line breaks.
         if not lines or lines[0].rstrip() != "---":
             return content
 
