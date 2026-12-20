@@ -545,7 +545,7 @@ def retire_skill_resources(
         # contain an unshared copy that needs to be retired.
         prefixes = [
             prefix for prefix in _authorized_prefixes(roots, trusted, names)
-            if trusted.joinpath(*prefix, "SKILL.md") not in other_outputs
+            if registrar._output_key(trusted.joinpath(*prefix, "SKILL.md")) not in other_outputs
         ]
         selected = {
             key: value for key, value in records.items()

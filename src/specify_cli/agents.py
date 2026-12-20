@@ -643,7 +643,7 @@ class CommandRegistrar:
             # actual copies carrying the extension's ownership marker.
             skills = manager._valid_name_list(metadata.get("registered_skills"))
             for _, path in manager._extension_owned_skill_paths(skills, owner):
-                owners[path] = owner
+                owners[self._output_key(path)] = owner
             # A previous generic integration may have used a native agent's
             # directory. Verify its recorded paths even when generic is inactive.
             hashes = metadata.get("generic_artifact_hashes")
@@ -655,7 +655,7 @@ class CommandRegistrar:
                     try:
                         _validate_safe_shared_directory(project, path.parent)
                         if self._generic_owned_output(path, owner, project, hashes=hashes):
-                            owners[path] = owner
+                            owners[self._output_key(path)] = owner
                     except (OSError, ValueError):
                         continue
             registrations = metadata.get("registered_commands")
@@ -672,14 +672,21 @@ class CommandRegistrar:
                     if isinstance(name, str):
                         output = self._compute_output_name(agent, name, config)
                         for root in roots:
-                            owners[Path(os.path.abspath(root / f"{output}{config['extension']}"))] = owner
+                            owners[self._output_key(root / f"{output}{config['extension']}")] = owner
                         if agent == "copilot":
-                            owners[project / ".github" / "prompts" / f"{name}.prompt.md"] = owner
+                            owners[self._output_key(project / ".github" / "prompts" / f"{name}.prompt.md")] = owner
         return owners
 
     @staticmethod
+    def _output_key(path: Path) -> Path:
+        """Identify the destination, following linked directories but not the leaf."""
+        from .file_helper import canonical_output_key
+
+        return canonical_output_key(path)
+
+    @staticmethod
     def _skip_claimed_output(path: Path, name: str, owners: dict[Path, str]) -> bool:
-        owner = owners.get(Path(os.path.abspath(path)))
+        owner = owners.get(CommandRegistrar._output_key(path))
         if not owner:
             return False
         import warnings
@@ -1576,7 +1583,7 @@ class CommandRegistrar:
                         except ValueError:
                             continue
                         # Older registrations can claim the same file twice.
-                        if Path(os.path.abspath(cmd_file)) in other_outputs:
+                        if self._output_key(cmd_file) in other_outputs:
                             continue
                         if cmd_file.exists() or cmd_file.is_symlink():
                             from .integrations._file_changes import after_file_change, before_file_change
@@ -1599,7 +1606,7 @@ class CommandRegistrar:
                     prompt_file = (
                         project_root / ".github" / "prompts" / f"{cmd_name}.prompt.md"
                     )
-                    if Path(os.path.abspath(prompt_file)) in other_outputs:
+                    if self._output_key(prompt_file) in other_outputs:
                         continue
                     if prompt_file.exists():
                         from .integrations._file_changes import after_file_change, before_file_change

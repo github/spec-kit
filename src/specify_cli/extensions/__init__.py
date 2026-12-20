@@ -1826,6 +1826,7 @@ class ExtensionManager:
             return []
 
         from ._skill_resources import skill_name_parts, skill_roots
+        from ..agents import CommandRegistrar as _Registrar
 
         project_root = Path(os.path.abspath(self.project_root))
         candidate_dirs = skill_roots(self.project_root, skills_dir=skills_dir)
@@ -1869,13 +1870,11 @@ class ExtensionManager:
                 skill_md = skill_subdir / "SKILL.md"
                 # Match the registered path before resolve() expands Windows
                 # short names in the directory returned to the caller.
-                if protected_outputs and skill_md in protected_outputs:
+                if protected_outputs and _Registrar._output_key(skill_md) in protected_outputs:
                     continue
                 if not skill_md.is_file():
                     continue
                 try:
-                    from ..agents import CommandRegistrar as _Registrar
-
                     raw = skill_md.read_text(encoding="utf-8")
                     fm, _ = _Registrar.parse_frontmatter(raw)
                     source = (
@@ -2261,7 +2260,7 @@ class ExtensionManager:
             }:
                 continue
             path = root / name
-            if path in other_outputs:
+            if registrar._registrar._output_key(path) in other_outputs:
                 continue
             try:
                 _validate_safe_shared_directory(root, path.parent)
@@ -2350,6 +2349,13 @@ class ExtensionManager:
                     except OSError:
                         pass
                     continue
+            # A nested skill can belong to another extension even when this
+            # extension owns the parent SKILL.md. Retire our marker and leave
+            # the directory (and its protected descendant) in place.
+            if any(path.is_relative_to(skill_subdir) for path in other_outputs):
+                with changing_file(skill_file, removal=True):
+                    unlink(skill_file)
+                continue
             with changing_file(skill_subdir, removal=True):
                 shutil.rmtree(skill_subdir)
 

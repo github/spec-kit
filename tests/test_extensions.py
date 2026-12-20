@@ -3463,6 +3463,65 @@ class TestExtensionManager:
             assert (root / "shared.md").read_text() == "keep"
             assert not (root / "beta-only.md").exists()
 
+    def test_linked_skills_root_preserves_other_extension_output(
+        self, project_dir, extension_source
+    ):
+        """Two agent roots pointing to one directory share output ownership."""
+        skills = project_dir / ".agents" / "skills"
+        skills.mkdir(parents=True)
+        claude = project_dir / ".claude"
+        claude.mkdir()
+        try:
+            (claude / "skills").symlink_to(skills, target_is_directory=True)
+        except OSError:
+            pytest.skip("directory symlinks unavailable")
+        shared = skills / "speckit-shared-sync" / "SKILL.md"
+        shared.parent.mkdir()
+        shared.write_text("alpha")
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("alpha", {
+            "registered_commands": {"codex": ["shared.sync"]}
+        })
+        source = extension_source("beta", "shared-sync")
+        registrar = CommandRegistrar(project_dir)
+        with pytest.warns(UserWarning, match="Skipping.*shared-sync.*alpha"):
+            registered = registrar.register_commands_for_agent(
+                "claude", ExtensionManifest(source / "extension.yml"), source,
+                project_dir,
+            )
+        assert shared.read_text() == "alpha"
+        assert "shared-sync" not in registered
+        registrar.unregister_commands(
+            {"claude": ["shared-sync", *registered]}, project_dir, extension_id="beta"
+        )
+        assert shared.read_text() == "alpha"
+
+    def test_supplemental_cleanup_keeps_nested_native_skill(self, project_dir):
+        """Removing a parent skill cannot recursively remove another owner's child."""
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("alpha", {
+            "registered_commands": {"zed": ["beta.hello/child"]}
+        })
+        parent = project_dir / ".agents" / "skills" / "speckit-beta-hello"
+        parent.mkdir(parents=True)
+        marker = parent / "SKILL.md"
+        marker.write_text("---\nmetadata:\n  source: extension:beta\n---\nbeta")
+        resource = parent / "data.txt"
+        resource.write_bytes(b"beta")
+        child = parent / "child" / "SKILL.md"
+        child.parent.mkdir()
+        child.write_text("alpha")
+        manager.registry.add("beta", {
+            "registered_skills": ["speckit-beta-hello"],
+            "skill_resource_hashes": {"project": {
+                resource.relative_to(project_dir).as_posix(): hashlib.sha256(b"beta").hexdigest()
+            }},
+        })
+        assert manager.remove("beta")
+        assert child.read_text() == "alpha"
+        assert not marker.exists()
+        assert not resource.exists()
+
     def test_install_rejects_alias_shadowing_core_command(self, temp_dir, project_dir):
         """An alias equal to a core command's qualified name must not install.
 

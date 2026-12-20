@@ -1,5 +1,10 @@
 # Scoped FileHelper and project policy
 
+`canonical_output_key` compares generated outputs through symlinked parent
+directories while leaving the output leaf unresolved (including dev-mode
+links). It is an ownership comparison only; callers still perform their
+normal policy preflight before reading, writing or deleting a file.
+
 `specify_cli.file_helper.FileHelper` owns filesystem operations under one
 explicitly established root. Project-command boundaries now validate persisted
 policy, and init-options bootstrap I/O uses the helper. Other existing command

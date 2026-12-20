@@ -34,6 +34,15 @@ _DELETE_DIRECTORY_CACHE_SIZE = 8
 _POSIX_OPEN = os.open
 
 
+def canonical_output_key(path: Path) -> Path:
+    """Identify an output through linked parents without following its leaf.
+
+    This is only a comparison key for ownership checks. It does not authorize
+    a write or replace the scoped preflight for the eventual file operation.
+    """
+    return Path(os.path.realpath(path.parent)) / path.name
+
+
 def _full_fsync(fd: int) -> None:
     """Flush to stable storage; macOS ``fsync`` alone leaves data in the drive cache."""
     os.fsync(fd)
