@@ -115,7 +115,10 @@ class TestRovodevIntegration:
         args = impl.build_exec_args("hello", output_json=False)
         assert args == ["/opt/atl/bin/acli", "rovodev", "run", "hello"]
 
-    @pytest.mark.parametrize("override", ["/opt/atl/bin/rovo", "/opt/atl/bin/rovo.exe"])
+    @pytest.mark.parametrize(
+        "override",
+        ["/opt/atl/bin/rovo", "/opt/atl/bin/rovo.exe", "/opt/atl/bin/ROVO.CMD"],
+    )
     def test_build_exec_args_rovo_cli_env_override(self, monkeypatch, override):
         """An override that names the ``rovo`` binary uses ``rovo run``."""
         self._on_path(monkeypatch, "acli")
@@ -123,6 +126,23 @@ class TestRovodevIntegration:
         impl = get_integration(self.KEY)
         args = impl.build_exec_args("hello", output_json=False)
         assert args == [override, "run", "hello"]
+
+    @pytest.mark.parametrize(
+        "override", ["/opt/atl/bin/rovo.sh", "/opt/atl/bin/rovo.backup"]
+    )
+    def test_build_exec_args_rovo_like_override_keeps_acli_form(
+        self, monkeypatch, override
+    ):
+        """Only ``rovo``/``rovo.exe``/``rovo.cmd`` count as Rovo CLI.
+
+        A wrapper such as ``rovo.sh`` is not the Rovo CLI binary, so it keeps
+        the historical meaning of the override and gets ``rovodev run``.
+        """
+        self._on_path(monkeypatch, "rovo")
+        monkeypatch.setenv("SPECKIT_INTEGRATION_ROVODEV_EXECUTABLE", override)
+        impl = get_integration(self.KEY)
+        args = impl.build_exec_args("hello", output_json=False)
+        assert args == [override, "rovodev", "run", "hello"]
 
     def test_build_exec_args_executable_env_blank_falls_back(self, monkeypatch):
         """Whitespace/empty env override is treated as unset → PATH lookup."""

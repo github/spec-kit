@@ -37,7 +37,8 @@ Workflow steps use `rovo run <prompt>`. When `rovo` is not on `PATH` but
 `acli` is, they use `acli rovodev run <prompt>` instead; `specify init` and
 `specify check` accept either CLI. The executable override
 `SPECKIT_INTEGRATION_ROVODEV_EXECUTABLE` wins over the `PATH` lookup: an
-executable named `rovo` runs `run`, and any other name keeps the earlier
+executable named `rovo` (`rovo.exe` or `rovo.cmd` on Windows) runs `run`,
+and any other name, including a wrapper such as `rovo.sh`, keeps the earlier
 meaning and runs `rovodev run`. Structured-output requests add
 `--output-schema` with a result object schema. The workflow `model` setting is
 not forwarded.

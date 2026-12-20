@@ -70,11 +70,13 @@ class RovodevIntegration(SkillsIntegration):
     def _run_subcommand(executable: str) -> list[str]:
         """Return the subcommand that starts a run for *executable*.
 
-        Rovo CLI takes ``run`` directly. Anything else is treated as
-        ``acli``, which needs ``rovodev run``; this keeps the historical
-        meaning of an executable override that does not name ``rovo``.
+        Rovo CLI (``rovo``, or ``rovo.exe``/``rovo.cmd`` on Windows) takes
+        ``run`` directly. Anything else, including wrappers such as
+        ``rovo.sh``, is treated as ``acli``, which needs ``rovodev run``;
+        this keeps the historical meaning of an executable override that
+        does not name the Rovo CLI binary.
         """
-        if Path(executable).stem.lower() == "rovo":
+        if Path(executable).name.lower() in {"rovo", "rovo.exe", "rovo.cmd"}:
             return ["run"]
         return ["rovodev", "run"]
 
