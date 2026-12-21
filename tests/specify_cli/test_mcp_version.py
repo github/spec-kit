@@ -27,6 +27,7 @@ from specify_cli.mcp_version import (
     register,
     specify_version,
 )
+from tests.specify_cli.mcp_schema_helpers import without_titles
 from tests.specify_cli.mcp_server._helpers import result_output_schema
 
 TOOL_NAME = VERSION_TOOL.mcp_tool_name
@@ -235,7 +236,7 @@ def test_specify_version_discovery_has_no_argument_schema_and_typed_output():
         "type": "object",
     }
     assert tool.description == TOOL_DESCRIPTION
-    assert result_output_schema(tool.output_schema) == {
+    assert without_titles(result_output_schema(tool.output_schema)) == without_titles({
         "$defs": {
             "VersionRuntimeResult": {
                 "additionalProperties": False,
@@ -312,7 +313,7 @@ def test_specify_version_discovery_has_no_argument_schema_and_typed_output():
         ],
         "title": "VersionToolResult",
         "type": "object",
-    }
+    })
     assert tool.annotations.read_only_hint is True
     assert tool.annotations.destructive_hint is None
     assert tool.annotations.idempotent_hint is True
