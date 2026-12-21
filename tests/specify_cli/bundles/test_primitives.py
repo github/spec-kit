@@ -1126,7 +1126,7 @@ def test_extension_refresh_lifecycle(tmp_path, monkeypatch, route, state, integr
 
 @pytest.mark.parametrize("route", ["directory", "catalog"])
 @pytest.mark.parametrize("failure", [OSError, SystemExit])
-def test_extension_refresh_scaffold_failure_keeps_disabled(tmp_path, monkeypatch, route, failure):
+def test_extension_refresh_scaffold_failure_keeps_disabled(tmp_path, monkeypatch, capsys, route, failure):
     project, _source, manager, component, downloads = _extension_refresh_case(
         tmp_path, monkeypatch, route,
     )
@@ -1139,9 +1139,11 @@ def test_extension_refresh_scaffold_failure_keeps_disabled(tmp_path, monkeypatch
         raise original
 
     monkeypatch.setattr(manager._manager, "scaffold_config", fail_scaffold)
+    capsys.readouterr()
     with pytest.raises(failure) as caught:
         manager.refresh(component)
     assert caught.value is original
+    assert "Could not preserve disabled state" not in capsys.readouterr().err
     _assert_refresh_extension_disabled(project)
     assert all(not path.exists() for path in downloads)
 
@@ -1169,10 +1171,166 @@ def test_disabled_extension_refresh_rejection_preserves_state(tmp_path, monkeypa
     _assert_refresh_extension_disabled(project)
 
 
+@pytest.mark.parametrize("invalid", [
+    pytest.param(None, id="read-error"),
+    b"\xff", b"hooks: [", b"null", b"[]", b"hooks: []", b"hooks: {before: false}",
+    b"hooks: {before: [{extension: my-ext}, broken]}",
+    b"settings: {keep: true}\nsettings: {}\nhooks: {before: [{extension: my-ext}]}",
+    pytest.param(
+        b"<<: {hooks: {after: [{extension: other}]}, hooks: {before: [{extension: my-ext}]}}",
+        id="duplicate-in-merge",
+    ),
+    pytest.param(
+        b"settings: {custom: !!pairs [a: 1]}\nhooks: {before: [{extension: my-ext}]}",
+        id="lossy-pairs",
+    ),
+])
+def test_disabled_extension_refresh_rejection_fails_closed(tmp_path, monkeypatch, invalid):
+    import specify_cli._assets as assets
+    from specify_cli.extensions import HookExecutor
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.integrations._file_changes import file_change_observer
+
+    project, _, manager, component, _ = _extension_refresh_case(tmp_path, monkeypatch, integration="generic")
+    manager.install(component)
+    manager._manager.registry.update(component.id, {"enabled": False})
+    monkeypatch.setattr(assets, "_locate_bundled_extension", lambda cid: None)
+    config = HookExecutor(project).config_file
+    commands = project / ".generic/commands"
+    assert list(commands.glob("*.md"))
+    if invalid is not None:
+        config.write_bytes(invalid)
+    else:
+        config.write_text(
+            "installed: [my-ext, other]\nsettings: {auto_execute_hooks: false}\n"
+            "hooks: {before: [{extension: my-ext}, {extension: other}]}\n", encoding="utf-8",
+        )
+        # Fail only the configuration read, leaving the original destination writable.
+        path_read, scoped_read = Path.read_text, FileHelper.read_text
+
+        def fail_read(owner, *args, **kwargs):
+            path = owner if isinstance(owner, Path) else owner.root / args[0]
+            if path == config:
+                raise OSError("hook read denied")
+            read = path_read if isinstance(owner, Path) else scoped_read
+            return read(owner, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", fail_read)
+        monkeypatch.setattr(FileHelper, "read_text", fail_read)
+
+    before = config.read_bytes()
+    changes = []
+    token = file_change_observer.set(lambda path, *_: changes.append(path))
+    try:
+        with pytest.raises(BundlerError) as caught:
+            manager.refresh(component)
+    finally:
+        file_change_observer.reset(token)
+    assert config.read_bytes() == before
+    assert config not in changes
+    assert "hooks:" in str(caught.value) and "extensions.yml" in str(caught.value)
+    if invalid is None:
+        assert "hook read denied" in str(caught.value)
+    assert isinstance(caught.value.__cause__, BundlerError)
+    assert "network access is disabled" in str(caught.value.__cause__)
+    assert not list(commands.glob("*.md"))
+
+
+@pytest.mark.parametrize("content", [
+    None, "# empty\n", "settings: {custom: true}\n", "hooks: {before: [{extension: other}]}\n",
+    "hooks: {before: [{extension: my-ext, enabled: false}]}\n",
+])
+def test_disable_hooks_skips_unchanged_config(tmp_path, content):
+    from specify_cli.extensions import HookExecutor
+
+    executor = HookExecutor(tmp_path)
+    path = executor.config_file
+    path.parent.mkdir()
+    if content is not None:
+        path.write_bytes(content.encode())
+    executor.disable_hooks("my-ext")
+    if content is None:
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == content.encode()
+
+
+def test_disable_hooks_preserves_unrelated_config(tmp_path, monkeypatch):
+    import yaml
+
+    from specify_cli.extensions import HookExecutor
+    from specify_cli.integrations._file_changes import file_change_observer
+
+    executor = HookExecutor(tmp_path)
+    shared = {"extension": "my-ext"}
+    config = {
+        "installed": ["my-ext", "other"], "settings": {"auto_execute_hooks": False},
+        "custom": shared,  # A YAML alias outside hooks must retain its original value.
+        "hooks": {"before": [shared, {"extension": "other", "enabled": True}]},
+    }
+    executor.save_project_config(config)
+    monkeypatch.setattr(executor, "get_project_config", lambda: pytest.fail("tolerant reread"))
+    changes = []
+    token = file_change_observer.set(lambda *args: changes.append(args))
+    try:
+        executor.disable_hooks("my-ext")
+    finally:
+        file_change_observer.reset(token)
+    assert changes == [(executor.config_file, True, False), (executor.config_file, False, False)]
+    config["hooks"]["before"][0] = {**shared, "enabled": False}
+    assert yaml.safe_load(executor.config_file.read_bytes()) == config
+
+
+def test_disable_hooks_preserves_chained_merge_overrides(tmp_path):
+    import yaml
+
+    from specify_cli.extensions import HookExecutor
+
+    executor = HookExecutor(tmp_path)
+    path = executor.config_file
+    path.parent.mkdir()
+    content = (
+        "base: &b {hooks: {}}\n"
+        "profile: &p {<<: *b, hooks: {before: [{extension: my-ext}, {extension: other}]}}\n"
+        "<<: *p\n"
+    )
+    path.write_text(content, encoding="utf-8")
+    expected = yaml.safe_load(content)
+    expected["hooks"] = {"before": [{"extension": "my-ext", "enabled": False}, {"extension": "other"}]}
+
+    executor.disable_hooks("my-ext")
+
+    assert yaml.safe_load(path.read_bytes()) == expected
+
+
+def test_disable_hooks_respects_project_link_policy(tmp_path):
+    import yaml
+
+    from specify_cli.extensions import HookExecutor
+
+    executor = HookExecutor(tmp_path)
+    path = executor.config_file
+    path.parent.mkdir()
+    target = tmp_path / "hooks.yml"
+    original = b"hooks: {before: [{extension: my-ext}]}"
+    target.write_bytes(original)
+    try:
+        path.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlink: {exc}")
+    with pytest.raises(ValueError, match="symlink"):
+        executor.disable_hooks("my-ext")
+    assert target.read_bytes() == original
+    (path.parent / "init-options.json").write_text('{"allow_symlinks": true}', encoding="utf-8")
+    executor.disable_hooks("my-ext")
+    assert path.is_symlink()
+    assert yaml.safe_load(target.read_bytes())["hooks"]["before"][0]["enabled"] is False
+
+
 @pytest.mark.parametrize("repair", ["registry", "hooks", "generic"])
-@pytest.mark.parametrize("scaffold_failure", [None, OSError, KeyboardInterrupt])
+@pytest.mark.parametrize("scaffold_failure", [None, OSError, KeyboardInterrupt, SystemExit])
 def test_extension_refresh_reports_disable_repair_failure(
-    tmp_path, monkeypatch, repair, scaffold_failure,
+    tmp_path, monkeypatch, capsys, repair, scaffold_failure,
 ):
     from specify_cli.events import collect_extension_events
     from specify_cli.extensions import ExtensionManager, HookExecutor
@@ -1182,7 +1340,8 @@ def test_extension_refresh_reports_disable_repair_failure(
     )
     manager.install(component)
     _disable_refresh_extension(project, manager)
-    original = scaffold_failure("scaffold failed after install") if scaffold_failure else None
+    reason = 23 if scaffold_failure is SystemExit else "scaffold failed after install"
+    original = scaffold_failure(reason) if scaffold_failure else None
 
     def fail_scaffold(_id):
         raise original
@@ -1198,10 +1357,17 @@ def test_extension_refresh_reports_disable_repair_failure(
         monkeypatch.setattr(HookExecutor, "disable_hooks", fail_repair)
     else:
         monkeypatch.setattr(manager._manager, "disable_generic_extension_artifacts", fail_repair)
-    expected = KeyboardInterrupt if scaffold_failure is KeyboardInterrupt else BundlerError
+    expected = scaffold_failure if scaffold_failure in (KeyboardInterrupt, SystemExit) else BundlerError
+    capsys.readouterr()
     with pytest.raises(expected) as caught:
         manager.refresh(component)
-    if scaffold_failure is KeyboardInterrupt:
+    if scaffold_failure is SystemExit:
+        assert caught.value is original and original.code == 23
+        captured = capsys.readouterr()
+        assert captured.err.count("Could not preserve disabled state for extension 'my-ext'") == 1
+        assert f"{repair} write denied" in captured.err
+        assert "Could not preserve disabled state" not in captured.out
+    elif scaffold_failure is KeyboardInterrupt:
         assert caught.value is original
         assert any(f"{repair} write denied" in note for note in original.__notes__)
     else:
@@ -1215,6 +1381,28 @@ def test_extension_refresh_reports_disable_repair_failure(
     if repair != "registry":
         assert ExtensionManager(project).registry.get("my-ext")["enabled"] is False
         assert collect_extension_events(project) == {}
+
+
+def test_extension_refresh_broken_stderr_preserves_exit(tmp_path, monkeypatch):
+    import sys
+
+    project, _, manager, component, _ = _extension_refresh_case(tmp_path, monkeypatch)
+    manager.install(component)
+    _disable_refresh_extension(project, manager)
+    original = SystemExit(23)
+
+    def cancel(*args, **kwargs):
+        raise original
+
+    def fail(*args):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(manager, "_do_install", cancel)
+    monkeypatch.setattr(manager, "_preserve_disabled", fail)
+    monkeypatch.setattr(sys, "stderr", SimpleNamespace(write=fail))
+    with pytest.raises(SystemExit) as caught:
+        manager.refresh(component)
+    assert caught.value is original and original.code == 23
 
 
 def test_extension_refresh_missing_registry_does_not_resurrect_old_metadata(tmp_path, monkeypatch):

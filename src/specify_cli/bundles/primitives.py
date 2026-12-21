@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
@@ -452,7 +453,13 @@ class _ExtensionKindManager:
             try:
                 self._preserve_disabled(component.id)
             except BaseException as repair_error:
-                exc.add_note(f"{type(repair_error).__name__}: {repair_error}")
+                # SystemExit hides notes. A broken diagnostic stream must not
+                # replace the original cancellation or its exit status.
+                with contextlib.suppress(BaseException):
+                    diagnostic = f"{type(repair_error).__name__}: {repair_error}"
+                    exc.add_note(diagnostic)
+                    if isinstance(exc, SystemExit) and sys.stderr is not None:
+                        print(diagnostic, file=sys.stderr)
             raise
         self._preserve_disabled(component.id)
         return warning

@@ -5888,6 +5888,26 @@ class ConfigManager:
         return True
 
 
+class _HookConfigLoader(yaml.SafeLoader):
+    """Reject duplicate keys that would silently lose data on a rewrite."""
+
+    def compose_mapping_node(self, anchor):
+        # Check each source before SafeLoader flattens merges in place.
+        node = super().compose_mapping_node(anchor)
+        seen = set()
+        for key, _ in node.value:
+            if key.tag == "tag:yaml.org,2002:merge":
+                continue
+            if not isinstance(key, yaml.ScalarNode):
+                raise yaml.YAMLError(f"non-scalar mapping key at line {key.start_mark.line + 1}")
+            # SafeLoader treats the special '=' key as a string during flattening.
+            value = key.value if key.tag == "tag:yaml.org,2002:value" else self.construct_object(key)
+            if value in seen:
+                raise yaml.YAMLError(f"duplicate mapping key at line {key.start_mark.line + 1}")
+            seen.add(value)
+        return node
+
+
 class HookExecutor:
     """Manages extension hook execution."""
 
@@ -6530,20 +6550,48 @@ class HookExecutor:
         self.save_project_config(config)
 
     def disable_hooks(self, extension_id: str):
-        """Disable all hooks for an extension.
+        """Restore disablement without persisting get_project_config's fallbacks."""
+        from .._file_policy import project_files
+        from ..integrations._file_changes import changing_file
 
-        Args:
-            extension_id: Extension ID
-        """
-        config = self.get_project_config()
+        path = self.config_file.relative_to(self.project_root)
+        with project_files(self.project_root) as files:
+            try:
+                text = files.read_text(path)
+            except FileNotFoundError:
+                # A dangling link is present even though its target is missing.
+                if files.directory_exists(path.parent) and files.iterdir(
+                    path.parent, select=lambda name: name == path.name
+                ):
+                    raise
+                return
+            except (OSError, UnicodeError) as exc:
+                raise ExtensionError(f"Cannot read {path}: {exc}") from exc
 
-        if "hooks" not in config:
-            return
+            try:
+                config = yaml.load(text, Loader=_HookConfigLoader)
+                if config is None and yaml.compose(text) is None:
+                    return  # Empty document, unlike an explicit null.
+            except (yaml.YAMLError, ValueError) as exc:
+                raise ExtensionError(f"Invalid YAML in {path}: {exc}") from exc
+            if not isinstance(config, dict) or not isinstance(config.get("hooks", {}), dict):
+                raise ExtensionError(f"{path} and its hooks must be mappings")
 
-        # Disable all hooks for this extension
-        for hook_name in config["hooks"]:
-            for hook in config["hooks"][hook_name]:
-                if hook.get("extension") == extension_id:
-                    hook["enabled"] = False
-
-        self.save_project_config(config)
+            # YAML aliases can share hook entries with unrelated settings.
+            hooks = copy.deepcopy(config.get("hooks", {}))
+            changed = False
+            for event, entries in hooks.items():
+                if not isinstance(entries, list) or not all(isinstance(h, dict) for h in entries):
+                    raise ExtensionError(f"{path}: hooks.{event} must be a list of mappings")
+                for hook in entries:
+                    if hook.get("extension") == extension_id and hook.get("enabled") is not False:
+                        hook["enabled"] = False
+                        changed = True
+            if changed:
+                config["hooks"] = hooks
+                content = yaml.safe_dump(config, default_flow_style=False, sort_keys=False, allow_unicode=True)
+                # Even safe_dump can change values, e.g. !!pairs tuples become lists.
+                if yaml.safe_load(content) != config:
+                    raise ExtensionError(f"Cannot preserve {path} during YAML serialization")
+                with changing_file(self.config_file):
+                    files.overwrite_text(path, content)
