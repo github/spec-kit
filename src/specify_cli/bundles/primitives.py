@@ -435,7 +435,7 @@ class _ExtensionKindManager:
 
         # Force installation registers enabled commands and hooks. Restore the
         # extension-wide disablement even if a later phase (e.g. scaffolding)
-        # fails after the install has committed. This is not a package rollback.
+        # fails or is interrupted after commit. This is not a package rollback.
         try:
             warning = self._do_install(component, force=True)
         except Exception as exc:
@@ -446,6 +446,13 @@ class _ExtensionKindManager:
                     f"Failed to refresh extension '{component.id}': {exc}. "
                     f"{repair_error}"
                 ) from exc
+            raise
+        except BaseException as exc:
+            # Preserve cancellation even when restoring disablement fails.
+            try:
+                self._preserve_disabled(component.id)
+            except BaseException as repair_error:
+                exc.add_note(f"{type(repair_error).__name__}: {repair_error}")
             raise
         self._preserve_disabled(component.id)
         return warning

@@ -1053,7 +1053,8 @@ def _assert_refresh_extension_disabled(project):
 @pytest.mark.parametrize("route", ["directory", "catalog"])
 @pytest.mark.parametrize("state", ["disabled", "enabled", "default-enabled"])
 @pytest.mark.parametrize("integration", ["copilot", "generic"])
-def test_extension_refresh_lifecycle(tmp_path, monkeypatch, route, state, integration):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_extension_refresh_lifecycle(tmp_path, monkeypatch, route, state, integration, interrupted):
     import yaml
 
     from specify_cli.events import collect_extension_events
@@ -1089,7 +1090,18 @@ def test_extension_refresh_lifecycle(tmp_path, monkeypatch, route, state, integr
     })
     (source / "extension.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
 
-    manager.refresh(component)
+    if interrupted:
+        interrupt = KeyboardInterrupt()
+
+        def interrupt_scaffold(_id):
+            raise interrupt
+
+        monkeypatch.setattr(manager._manager, "scaffold_config", interrupt_scaffold)
+        with pytest.raises(KeyboardInterrupt) as caught:
+            manager.refresh(component)
+        assert caught.value is interrupt
+    else:
+        manager.refresh(component)
 
     metadata = ExtensionManager(project).registry.get("my-ext")
     assert metadata["enabled"] is (state != "disabled")
@@ -1113,19 +1125,23 @@ def test_extension_refresh_lifecycle(tmp_path, monkeypatch, route, state, integr
 
 
 @pytest.mark.parametrize("route", ["directory", "catalog"])
-def test_extension_refresh_scaffold_failure_keeps_disabled(tmp_path, monkeypatch, route):
+@pytest.mark.parametrize("failure", [OSError, SystemExit])
+def test_extension_refresh_scaffold_failure_keeps_disabled(tmp_path, monkeypatch, route, failure):
     project, _source, manager, component, downloads = _extension_refresh_case(
         tmp_path, monkeypatch, route,
     )
     manager.install(component)
     _disable_refresh_extension(project, manager)
 
+    original = failure("scaffold failed after install")
+
     def fail_scaffold(_id):
-        raise OSError("scaffold failed after install")
+        raise original
 
     monkeypatch.setattr(manager._manager, "scaffold_config", fail_scaffold)
-    with pytest.raises(OSError, match="scaffold failed after install"):
+    with pytest.raises(failure) as caught:
         manager.refresh(component)
+    assert caught.value is original
     _assert_refresh_extension_disabled(project)
     assert all(not path.exists() for path in downloads)
 
@@ -1154,9 +1170,9 @@ def test_disabled_extension_refresh_rejection_preserves_state(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("repair", ["registry", "hooks", "generic"])
-@pytest.mark.parametrize("scaffold_fails", [False, True])
+@pytest.mark.parametrize("scaffold_failure", [None, OSError, KeyboardInterrupt])
 def test_extension_refresh_reports_disable_repair_failure(
-    tmp_path, monkeypatch, repair, scaffold_fails,
+    tmp_path, monkeypatch, repair, scaffold_failure,
 ):
     from specify_cli.events import collect_extension_events
     from specify_cli.extensions import ExtensionManager, HookExecutor
@@ -1166,7 +1182,7 @@ def test_extension_refresh_reports_disable_repair_failure(
     )
     manager.install(component)
     _disable_refresh_extension(project, manager)
-    original = OSError("scaffold failed after install")
+    original = scaffold_failure("scaffold failed after install") if scaffold_failure else None
 
     def fail_scaffold(_id):
         raise original
@@ -1174,7 +1190,7 @@ def test_extension_refresh_reports_disable_repair_failure(
     def fail_repair(*args, **kwargs):
         raise OSError(f"{repair} write denied")
 
-    if scaffold_fails:
+    if scaffold_failure:
         monkeypatch.setattr(manager._manager, "scaffold_config", fail_scaffold)
     if repair == "registry":
         monkeypatch.setattr(manager._manager.registry, "update", fail_repair)
@@ -1182,9 +1198,15 @@ def test_extension_refresh_reports_disable_repair_failure(
         monkeypatch.setattr(HookExecutor, "disable_hooks", fail_repair)
     else:
         monkeypatch.setattr(manager._manager, "disable_generic_extension_artifacts", fail_repair)
-    with pytest.raises(BundlerError, match=f"{repair}.*write denied") as caught:
+    expected = KeyboardInterrupt if scaffold_failure is KeyboardInterrupt else BundlerError
+    with pytest.raises(expected) as caught:
         manager.refresh(component)
-    if scaffold_fails:
+    if scaffold_failure is KeyboardInterrupt:
+        assert caught.value is original
+        assert any(f"{repair} write denied" in note for note in original.__notes__)
+    else:
+        assert f"{repair} write denied" in str(caught.value)
+    if scaffold_failure is OSError:
         assert caught.value.__cause__ is original
         assert "scaffold failed after install" in str(caught.value)
     # Failure of one repair must not prevent the independent one.
