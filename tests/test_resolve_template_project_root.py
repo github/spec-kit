@@ -46,8 +46,10 @@ def _make_monorepo(tmp_path: Path) -> tuple[Path, Path]:
     mono = tmp_path / "mono"
     member = mono / "apps" / "api"
     (member / ".specify" / "templates").mkdir(parents=True)
+    # newline="\n": write_text() would otherwise emit CRLF on Windows and the
+    # resolvers preserve template bytes.
     (member / ".specify" / "templates" / f"{TEMPLATE}.md").write_text(
-        "# Spec\n", encoding="utf-8"
+        "# Spec\n", encoding="utf-8", newline="\n"
     )
     install_scripts(member, SCRIPT)
     return mono, member
@@ -68,14 +70,8 @@ def _env(route: str, **extra: str) -> dict[str, str]:
     return env
 
 
-def _skip_unsupported_path_compare(route: str) -> None:
-    if route == "bash" and sys.platform == "win32":
-        pytest.skip("Git Bash reports POSIX-style paths that samefile cannot compare")
-
-
 @pytest.mark.parametrize("route", ROUTES)
 def test_project_root_honors_specify_init_dir_from_git_root(tmp_path, route):
-    _skip_unsupported_path_compare(route)
     mono, member = _make_monorepo(tmp_path)
 
     result = run(
@@ -94,7 +90,6 @@ def test_project_root_honors_specify_init_dir_from_git_root(tmp_path, route):
 
 @pytest.mark.parametrize("route", ROUTES)
 def test_project_root_is_nearest_specify_dir_from_nested_cwd(tmp_path, route):
-    _skip_unsupported_path_compare(route)
     _, member = _make_monorepo(tmp_path)
     nested = member / "src" / "deep"
     nested.mkdir(parents=True)
@@ -120,3 +115,42 @@ def test_invalid_specify_init_dir_errors_without_project_root(tmp_path, route):
     assert result.returncode != 0
     assert result.stdout == ""
     assert "SPECIFY_INIT_DIR" in result.stderr
+
+
+def _fake_cygpath(tmp_path: Path, body: str) -> dict[str, str]:
+    """Env with a stand-in ``cygpath`` first on PATH, to exercise the Git Bash branch."""
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    shim = shim_dir / "cygpath"
+    shim.write_text("#!/bin/sh\n" + body, encoding="utf-8", newline="\n")
+    shim.chmod(0o755)
+    env = _env("bash")
+    env["PATH"] = f"{shim_dir}{os.pathsep}{env['PATH']}"
+    return env
+
+
+@requires_bash
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a POSIX shell shim for cygpath")
+def test_bash_reports_native_project_root_when_cygpath_is_available(tmp_path):
+    """Git for Windows emits shell-local roots (/tmp/...); native file tools need C:/..."""
+    mono, member = _make_monorepo(tmp_path)
+    env = _fake_cygpath(tmp_path, 'printf "C:/native%s\\n" "$(eval echo \\${$#})"\n')
+
+    result = run(_command("bash", member), mono, dict(env, SPECIFY_INIT_DIR="apps/api"), timeout=30)
+
+    assert result.returncode == 0, result.stderr
+    root = json_stdout(result)["PROJECT_ROOT"]
+    assert root.startswith("C:/native/")
+    assert root.endswith("/apps/api")
+
+
+@requires_bash
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a POSIX shell shim for cygpath")
+def test_bash_keeps_raw_project_root_when_cygpath_fails(tmp_path):
+    mono, member = _make_monorepo(tmp_path)
+    env = _fake_cygpath(tmp_path, "exit 1\n")
+
+    result = run(_command("bash", member), mono, dict(env, SPECIFY_INIT_DIR="apps/api"), timeout=30)
+
+    assert result.returncode == 0, result.stderr
+    assert os.path.samefile(json_stdout(result)["PROJECT_ROOT"], member)

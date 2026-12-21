@@ -42,17 +42,26 @@ else
     exit 1
 fi
 
+# PROJECT_ROOT is consumed by native file tools, not by this shell. Git for
+# Windows (MSYS/Cygwin) reports shell-local paths such as /tmp/..., which
+# native tools resolve against a different root, so emit a native path there.
+# cygpath does not exist on Linux, macOS or WSL, where the path is already usable.
+PROJECT_ROOT_OUT="$REPO_ROOT"
+if command -v cygpath >/dev/null 2>&1; then
+    PROJECT_ROOT_OUT=$(cygpath -m -- "$REPO_ROOT" 2>/dev/null) || PROJECT_ROOT_OUT="$REPO_ROOT"
+fi
+
 if $JSON_MODE; then
     if has_jq; then
         jq -cn \
             --arg template_name "$TEMPLATE_NAME" \
             --arg template_content "$TEMPLATE_CONTENT" \
-            --arg project_root "$REPO_ROOT" \
+            --arg project_root "$PROJECT_ROOT_OUT" \
             '{TEMPLATE_NAME:$template_name,TEMPLATE_CONTENT:$template_content,PROJECT_ROOT:$project_root}'
     else
         printf '{"TEMPLATE_NAME":"%s","TEMPLATE_CONTENT":"%s","PROJECT_ROOT":"%s"}\n' \
             "$(json_escape "$TEMPLATE_NAME")" "$(json_escape "$TEMPLATE_CONTENT")" \
-            "$(json_escape "$REPO_ROOT")"
+            "$(json_escape "$PROJECT_ROOT_OUT")"
     fi
 else
     printf '%s' "$TEMPLATE_CONTENT"
