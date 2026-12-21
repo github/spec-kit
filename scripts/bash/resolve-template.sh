@@ -47,10 +47,12 @@ if $JSON_MODE; then
         jq -cn \
             --arg template_name "$TEMPLATE_NAME" \
             --arg template_content "$TEMPLATE_CONTENT" \
-            '{TEMPLATE_NAME:$template_name,TEMPLATE_CONTENT:$template_content}'
+            --arg project_root "$REPO_ROOT" \
+            '{TEMPLATE_NAME:$template_name,TEMPLATE_CONTENT:$template_content,PROJECT_ROOT:$project_root}'
     else
-        printf '{"TEMPLATE_NAME":"%s","TEMPLATE_CONTENT":"%s"}\n' \
-            "$(json_escape "$TEMPLATE_NAME")" "$(json_escape "$TEMPLATE_CONTENT")"
+        printf '{"TEMPLATE_NAME":"%s","TEMPLATE_CONTENT":"%s","PROJECT_ROOT":"%s"}\n' \
+            "$(json_escape "$TEMPLATE_NAME")" "$(json_escape "$TEMPLATE_CONTENT")" \
+            "$(json_escape "$REPO_ROOT")"
     fi
 else
     printf '%s' "$TEMPLATE_CONTENT"

@@ -344,6 +344,18 @@ def json_stdout(result: subprocess.CompletedProcess[str]) -> object:
     return json.loads(result.stdout)
 
 
+def without_project_root(payload: dict) -> dict:
+    """Check resolve-template's ``PROJECT_ROOT`` is an absolute path, then drop it.
+
+    Lets content/encoding tests keep comparing the full payload without
+    hard-coding a platform-specific root; the value itself is covered by
+    ``test_resolve_template_project_root.py``.
+    """
+    payload = dict(payload)
+    assert os.path.isabs(payload.pop("PROJECT_ROOT"))
+    return payload
+
+
 def write_feature_json(
     repo: Path, feature_directory: str = "specs/001-my-feature"
 ) -> None:

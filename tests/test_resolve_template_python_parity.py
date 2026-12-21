@@ -29,6 +29,7 @@ from tests.parity_helpers import (
     ps_legacy_stdout_cmd,
     py_cmd,
     run,
+    without_project_root,
 )
 from tests.powershell_helpers import HAS_PWSH, script_invocation
 
@@ -454,7 +455,7 @@ def test_python_json_preserves_constitution_on_legacy_stdout(tmp_path: Path) -> 
     result = run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, env)
 
     assert result.returncode == 0, result.stderr
-    assert json_stdout(result) == {
+    assert without_project_root(json_stdout(result)) == {
         "TEMPLATE_NAME": TEMPLATE, "TEMPLATE_CONTENT": expected,
     }
     assert template.read_bytes() == expected.encode("utf-8")
@@ -472,7 +473,7 @@ def test_powershell_json_preserves_constitution_on_legacy_stdout(tmp_path: Path)
     result = run(ps_legacy_stdout_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo)
 
     assert result.returncode == 0, result.stderr
-    assert json_stdout(result) == {
+    assert without_project_root(json_stdout(result)) == {
         "TEMPLATE_NAME": TEMPLATE, "TEMPLATE_CONTENT": expected,
     }
 
@@ -497,7 +498,7 @@ def test_all_variants_emit_composed_template_content(tmp_path: Path) -> None:
     assert all(result.returncode == 0 for result in results)
     assert all(result.stderr == "" for result in results)
     assert all(
-        json_stdout(result)
+        without_project_root(json_stdout(result))
         == {"TEMPLATE_NAME": TEMPLATE, "TEMPLATE_CONTENT": expected}
         for result in results
     )
@@ -1143,7 +1144,7 @@ def test_all_variants_honor_speckit_python_override_when_yaml_missing(
 
     assert all(result.returncode == 0 for result in override_results)
     assert all(
-        json_stdout(result)
+        without_project_root(json_stdout(result))
         == {"TEMPLATE_NAME": TEMPLATE, "TEMPLATE_CONTENT": expected}
         for result in override_results
     )
@@ -1184,7 +1185,7 @@ def test_all_variants_fall_back_when_speckit_python_lacks_pyyaml(
 
     assert all(result.returncode == 0 for result in results)
     assert all(
-        json_stdout(result)
+        without_project_root(json_stdout(result))
         == {"TEMPLATE_NAME": TEMPLATE, "TEMPLATE_CONTENT": expected}
         for result in results
     )
@@ -1221,7 +1222,7 @@ def test_all_variants_prefer_speckit_python_executable_when_both_set(
 
     assert all(result.returncode == 0 for result in results)
     assert all(
-        json_stdout(result)
+        without_project_root(json_stdout(result))
         == {"TEMPLATE_NAME": TEMPLATE, "TEMPLATE_CONTENT": expected}
         for result in results
     )
@@ -1284,7 +1285,7 @@ def test_bash_honors_speckit_python_path_containing_spaces(tmp_path: Path) -> No
     result = run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, env)
 
     assert result.returncode == 0, result.stderr
-    assert json_stdout(result) == {
+    assert without_project_root(json_stdout(result)) == {
         "TEMPLATE_NAME": TEMPLATE,
         "TEMPLATE_CONTENT": expected,
     }
@@ -1314,7 +1315,7 @@ def test_python_variant_delegates_manifest_with_non_json_native_yaml_value(
     result = run([str(no_yaml_exe), str(py_script), TEMPLATE, "--json"], repo, env)
 
     assert result.returncode == 0, result.stderr
-    assert json_stdout(result) == {
+    assert without_project_root(json_stdout(result)) == {
         "TEMPLATE_NAME": TEMPLATE,
         "TEMPLATE_CONTENT": expected,
     }
@@ -1382,7 +1383,7 @@ def test_python_variant_delegates_manifest_with_non_ascii_metadata_under_ascii_l
     result = run([str(no_yaml_exe), str(py_script), TEMPLATE, "--json"], repo, env)
 
     assert result.returncode == 0, result.stderr
-    assert json_stdout(result) == {
+    assert without_project_root(json_stdout(result)) == {
         "TEMPLATE_NAME": TEMPLATE,
         "TEMPLATE_CONTENT": expected,
     }
@@ -1414,7 +1415,7 @@ def test_python_variant_delegates_manifest_with_non_json_native_mapping_key(
     result = run([str(no_yaml_exe), str(py_script), TEMPLATE, "--json"], repo, env)
 
     assert result.returncode == 0, result.stderr
-    assert json_stdout(result) == {
+    assert without_project_root(json_stdout(result)) == {
         "TEMPLATE_NAME": TEMPLATE,
         "TEMPLATE_CONTENT": expected,
     }
@@ -1447,7 +1448,7 @@ def test_python_variant_delegates_manifest_with_omap_metadata(
     result = run([str(no_yaml_exe), str(py_script), TEMPLATE, "--json"], repo, env)
 
     assert result.returncode == 0, result.stderr
-    assert json_stdout(result) == {
+    assert without_project_root(json_stdout(result)) == {
         "TEMPLATE_NAME": TEMPLATE,
         "TEMPLATE_CONTENT": expected,
     }
@@ -1479,7 +1480,7 @@ def test_python_variant_delegates_manifest_with_recursive_yaml_alias(
     result = run([str(no_yaml_exe), str(py_script), TEMPLATE, "--json"], repo, env)
 
     assert result.returncode == 0, result.stderr
-    assert json_stdout(result) == {
+    assert without_project_root(json_stdout(result)) == {
         "TEMPLATE_NAME": TEMPLATE,
         "TEMPLATE_CONTENT": expected,
     }
@@ -1520,7 +1521,7 @@ def test_python_variant_delegates_manifest_with_shared_non_recursive_alias(
     result = run([str(no_yaml_exe), str(py_script), TEMPLATE, "--json"], repo, env)
 
     assert result.returncode == 0, result.stderr
-    assert json_stdout(result) == {
+    assert without_project_root(json_stdout(result)) == {
         "TEMPLATE_NAME": TEMPLATE,
         "TEMPLATE_CONTENT": expected,
     }
@@ -1563,7 +1564,7 @@ def test_python_variant_delegates_manifest_with_exponential_alias_dag(
     elapsed = time.monotonic() - start
 
     assert result.returncode == 0, result.stderr
-    assert json_stdout(result) == {
+    assert without_project_root(json_stdout(result)) == {
         "TEMPLATE_NAME": TEMPLATE,
         "TEMPLATE_CONTENT": expected,
     }
@@ -1611,7 +1612,7 @@ def test_python_variant_delegates_manifest_with_exponential_alias_dag_in_entry(
     elapsed = time.monotonic() - start
 
     assert result.returncode == 0, result.stderr
-    assert json_stdout(result) == {
+    assert without_project_root(json_stdout(result)) == {
         "TEMPLATE_NAME": TEMPLATE,
         "TEMPLATE_CONTENT": expected,
     }
@@ -1812,7 +1813,7 @@ def test_bash_resolves_composed_template_without_bash4_mapfile_builtin(
     )
 
     assert result.returncode == 0, result.stderr
-    assert json_stdout(result) == {
+    assert without_project_root(json_stdout(result)) == {
         "TEMPLATE_NAME": TEMPLATE,
         "TEMPLATE_CONTENT": expected,
     }

@@ -114,6 +114,11 @@ when it is present in the environment of the shell that runs those scripts.
   agent, and verify once (e.g. run `/speckit.specify` and confirm the new feature
   landed under the intended project's `specs/`).
 
+`/speckit.specify` also writes files itself (`specs/<feature>/` and
+`.specify/feature.json`). It resolves the project root through the same
+resolver (`resolve-template` reports it as `PROJECT_ROOT`), so those writes land
+in the member project even when the agent was launched at the repository root.
+
 ## Git in a monorepo
 
 > [!NOTE]

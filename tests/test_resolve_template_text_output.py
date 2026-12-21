@@ -17,6 +17,7 @@ from tests.parity_helpers import (
     install_section_stack,
     make_repo,
     py_cmd,
+    without_project_root,
 )
 
 SCRIPT = "resolve-template"
@@ -129,7 +130,7 @@ def test_json_output_still_emits_ascii_json_with_unicode_and_crlf(
     assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
     assert result.stderr == b""
     assert result.stdout.isascii()
-    assert json.loads(result.stdout.decode("ascii")) == {
+    assert without_project_root(json.loads(result.stdout.decode("ascii"))) == {
         "TEMPLATE_NAME": "sample-template",
         "TEMPLATE_CONTENT": expected,
     }
