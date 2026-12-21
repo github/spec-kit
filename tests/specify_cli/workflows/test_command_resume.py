@@ -787,3 +787,214 @@ steps:
 
         result = runner.invoke(app, ["workflow", "resume", run_id, "--json"])
         assert result.exit_code == 0, result.output
+
+
+_LEGACY_REVIEW = """
+workflow:
+  id: legacy-review
+  name: Legacy Review
+  version: "1.0.0"
+inputs:
+  verdict: {type: string, enum: [approve, reject]}
+  note: {type: string, default: initial}
+steps:
+  - id: rework
+    type: do-while
+    condition: "{{ steps.review.output.choice != 'approve' }}"
+    max_iterations: 3
+    steps:
+      - {id: work, type: shell, run: "echo reworked"}
+      - id: review
+        type: gate
+        message: "Review?"
+        on_reject: skip
+        verdict_input: verdict
+"""
+
+
+def test_resume_legacy_review_without_rewriting_saved_enum(project_dir):
+    from typer.testing import CliRunner
+    from unittest.mock import patch
+
+    from specify_cli import app
+    from specify_cli.workflows.base import RunStatus
+    from specify_cli.workflows.engine import RunState, WorkflowDefinition, WorkflowEngine
+
+    # Save exactly the state an older CLI would leave at the initial prompt:
+    # no verdict supplied, and the original enum (which was legal for skip).
+    # Starting through this version's CLI would apply its new install/run
+    # validation rather than recreating an already-paused run.
+    engine = WorkflowEngine(project_dir)
+    state = engine.execute(WorkflowDefinition.from_string(_LEGACY_REVIEW))
+    assert state.status == RunStatus.PAUSED
+    assert "verdict" not in state.inputs
+    snapshot = state.runs_dir / "workflow.yml"
+    saved = snapshot.read_bytes()
+
+    def resume(*values):
+        args = ["workflow", "resume", state.run_id, "--json"]
+        for value in values:
+            args.extend(["--input", value])
+        with patch.object(Path, "cwd", return_value=project_dir):
+            return CliRunner().invoke(app, args, catch_exceptions=False)
+
+    rejected = resume("verdict=reject")
+    assert json.loads(rejected.stdout)["status"] == "paused"
+    after_rework = RunState.load(state.run_id, project_dir)
+    assert after_rework.step_results["rework:work:1"]["status"] == "completed"
+    assert after_rework.step_results["rework:review:1"]["output"]["choice"] is None
+    assert after_rework.inputs["verdict"] == ""
+
+    updated = resume("note=updated")
+    assert updated.exit_code == 0, updated.stderr
+    assert json.loads(updated.stdout)["status"] == "paused"
+    assert RunState.load(state.run_id, project_dir).inputs == {
+        "verdict": "", "note": "updated",
+    }
+    invalid = resume("verdict=")
+    assert invalid.exit_code == 1
+    assert "not in allowed values" in invalid.stderr
+    assert json.loads(resume("verdict=approve").stdout)["status"] == "completed"
+    assert snapshot.read_bytes() == saved
+
+
+@pytest.mark.parametrize("on_reject", ["skip", "retry"])
+def test_prompt_only_rejection_with_approve_only_verdict_enum(
+    project_dir, monkeypatch, on_reject,
+):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from typer.testing import CliRunner
+
+    from specify_cli import app
+    from specify_cli.workflows.engine import RunState
+    from specify_cli.workflows.step import gate
+
+    path = project_dir / "prompt-only.yml"
+    path.write_text(
+        _LEGACY_REVIEW.replace("[approve, reject]", "[approve]").replace(
+            "on_reject: skip", f"on_reject: {on_reject}",
+        ),
+        encoding="utf-8",
+    )
+
+    def invoke(*args, **kwargs):
+        with patch.object(Path, "cwd", return_value=project_dir):
+            return CliRunner().invoke(app, list(args), catch_exceptions=False, **kwargs)
+
+    for value in ("", "reject"):
+        result = invoke("workflow", "run", str(path), "--input", f"verdict={value}")
+        assert result.exit_code == 1
+        assert "not in allowed values" in result.output
+    monkeypatch.setattr(gate, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: True)))
+    # A real interactive selection through the CLI chooses reject and then
+    # approve. Neither decision writes to the bound non-interactive input.
+    result = invoke("workflow", "run", str(path), input="2\n1\n")
+    assert result.exit_code == 0, result.output
+    runs = list((project_dir / ".specify" / "workflows" / "runs").iterdir())
+    assert len(runs) == 1
+    state = RunState.load(runs[0].name, project_dir)
+    if on_reject == "retry":
+        assert state.status.value == "paused"
+        assert state.step_results["review"]["output"]["choice"] == "reject"
+        result = invoke("workflow", "resume", state.run_id, input="1\n")
+        assert result.exit_code == 0, result.output
+        state = RunState.load(state.run_id, project_dir)
+    assert state.status.value == "completed"
+    assert state.step_results["review"]["output"]["choice"] == "approve"
+    assert "verdict" not in state.inputs
+
+
+@pytest.mark.parametrize("called", [False, True], ids=["root", "called"])
+def test_resume_preserves_verdict_consumed_by_custom_expansion(project_dir, monkeypatch, called):
+    from typer.testing import CliRunner
+
+    from specify_cli import app
+    from specify_cli.workflows.engine import RunState
+
+    monkeypatch.chdir(project_dir)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    step = project_dir / ".specify" / "workflows" / "steps" / "expand-review"
+    step.mkdir(parents=True)
+    (step / "step.yml").write_text(
+        'schema_version: "1.0"\nstep: {type_key: expand-review, name: Expand Review, version: "1.0.0"}\n',
+        encoding="utf-8",
+    )
+    (step / "__init__.py").write_text(
+        """
+from specify_cli.workflows.base import StepBase, StepResult
+
+
+class ExpandReview(StepBase):
+    type_key = "expand-review"
+
+    def execute(self, config, context):
+        return StepResult(next_steps=[
+            {"id": "review", "type": "gate", "message": "Review?",
+             "on_reject": "skip", "verdict_input": "verdict"},
+            {"id": "final", "type": "gate", "message": "Ready?",
+             "verdict_input": "approval"},
+        ])
+""",
+        encoding="utf-8",
+    )
+    workflow = project_dir / "dynamic-review.yml"
+    workflow.write_text(
+        """
+workflow: {id: dynamic-review, name: Dynamic Review, version: "1.0.0"}
+inputs:
+  verdict: {type: string, enum: [approve, reject]}
+  approval: {type: string, default: ""}
+steps:
+  - {id: expand, type: expand-review}
+""",
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    if called:
+        installed = runner.invoke(app, ["workflow", "add", str(workflow)])
+        assert installed.exit_code == 0, installed.output
+        workflow = project_dir / "parent.yml"
+        workflow.write_text(
+            """
+workflow: {id: parent, name: Parent, version: "1.0.0"}
+inputs:
+  verdict: {type: string, enum: [approve, reject]}
+  approval: {type: string, default: ""}
+steps:
+  - id: call
+    type: workflow
+    workflow: dynamic-review
+    input:
+      verdict: "{{ inputs.verdict }}"
+      approval: "{{ inputs.approval }}"
+""",
+            encoding="utf-8",
+        )
+
+    started = runner.invoke(
+        app, ["workflow", "run", str(workflow), "--json", "--input", "verdict=reject"]
+    )
+    assert started.exit_code == 0, started.output
+    info = json.loads(started.stdout)
+    assert info["status"] == "paused"
+    run_id = info["run_id"]
+
+    invalid = runner.invoke(
+        app, ["workflow", "resume", run_id, "--json", "--input", "verdict="]
+    )
+    assert invalid.exit_code == 1
+    assert "not in allowed values" in invalid.stderr
+
+    resumed = runner.invoke(
+        app, ["workflow", "resume", run_id, "--json", "--input", "approval=approve"]
+    )
+    assert resumed.exit_code == 0, resumed.output
+    assert json.loads(resumed.stdout)["status"] == "completed"
+    saved = RunState.load(run_id, project_dir)
+    if called:
+        assert saved.inputs["verdict"] == "reject"
+        assert saved.execution["sequence"]["nodes"][0]["binding"]["inputs"]["verdict"] == ""
+    else:
+        assert saved.inputs["verdict"] == ""

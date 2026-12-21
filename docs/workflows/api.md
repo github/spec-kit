@@ -148,7 +148,9 @@ checks that its target is installed and enabled when execution reaches it.
 Ordinary resume retains bound inputs. Explicit `--input` rebinds reached,
 incomplete calls through their original mappings: newly mapped values override
 the prior binding, while values not mapped again retain their bound values.
-Completed calls retain their results. Failed output evaluation retries only
+A child's consumed gate verdict stays cleared unless its mapping reads a
+newly supplied input. Supplying the same verdict again explicitly counts as
+a new decision. Completed calls retain their results. Failed output evaluation retries only
 finalization, without repeating completed child commands.
 
 Snapshots preserve the workflow definition's YAML scalar types. Inputs and

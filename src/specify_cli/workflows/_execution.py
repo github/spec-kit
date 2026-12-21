@@ -74,7 +74,7 @@ TRANSITIONS = {
     "rebind": (frozenset({"children", "blocked", "outputs"}), frozenset({"binding"})),
     "iterate": (frozenset({"children"}), frozenset({"children"})),
     "outputs": (frozenset({"children", "blocked", "outputs"}), frozenset()),
-    "finish": (frozenset({"ready", "blocked", "children", "outputs"}), frozenset({"result", "outcome", "error"})),
+    "finish": (frozenset({"ready", "blocked", "children", "outputs"}), frozenset({"result", "outcome", "error", "verdict_consumed"})),
     "settle": (frozenset({"children"}), frozenset({"outcome", "error", "fan_results"})),
     "leave": (frozenset({"ready", "blocked", "children", "outputs", "done"}), frozenset()),
 }
@@ -212,6 +212,10 @@ def check_node(step, node, *, changed=None, new_children=()):
     if not isinstance(children, list):
         raise ValueError("Invalid execution children")
     kind = step.get("type")
+    if "verdict_consumed" in node and (
+        kind != "gate" or type(node["verdict_consumed"]) is not bool
+    ):
+        raise ValueError("Invalid execution gate verdict metadata")
     if "fan_results" in node and (
         kind != "fan-out" or not isinstance(node["fan_results"], list)
     ):
@@ -370,9 +374,46 @@ def scope_summaries(tree, run_status="running"):
     return summaries
 
 
-def child_context_for_call(parent, binding, definition):
+def previously_consumed_verdict(config, node):
+    """Check the private receipt, with a fallback for unmarked checkpoints."""
+    if "verdict_consumed" in node:
+        return node["verdict_consumed"]
+    # Older checkpoints recorded the rejection but not its source. The caller
+    # uses this only when the matching bound input is still blank.
+    choice = node.get("result", {}).get("output", {}).get("choice")
+    return (
+        config.get("on_reject") in ("retry", "skip")
+        and isinstance(choice, str)
+        and choice.lower() in ("reject", "abort")
+    )
+
+
+def consumed_scope_verdicts(seq, inputs, *, steps=None):
+    """Find cleared gate inputs in this scope, including persisted expansions."""
+    candidates = {key for key, value in inputs.items() if value == ""}
+    if not candidates:
+        return set()
+    consumed = set()
+    pending = [(seq, steps_of(seq) if steps is None else steps)]
+    while pending and candidates - consumed:
+        seq, steps = pending.pop()
+        for config, node in zip(steps, seq["nodes"]):
+            kind = config.get("type")
+            if kind == "gate":
+                key = config.get("verdict_input")
+                if isinstance(key, str) and key in candidates and previously_consumed_verdict(config, node):
+                    consumed.add(key)
+            if kind not in {"workflow", "fan-out"}:
+                pending.extend(
+                    (child, child_steps(config, node, index))
+                    for index, child in enumerate(node.get("children", []))
+                )
+    return consumed
+
+
+def child_context_for_call(parent, binding, definition, resupplied):
     """Create the private context for one bound workflow call."""
-    return StepContext(
+    context = StepContext(
         inputs=binding["inputs"],
         project_root=parent.project_root,
         run_id=parent.run_id,
@@ -385,6 +426,8 @@ def child_context_for_call(parent, binding, definition):
         default_reasoning_effort=definition.default_reasoning_effort,
         default_context_size=definition.default_context_size,
     )
+    context._resupplied_inputs = frozenset(resupplied)
+    return context
 
 
 def qualified_id(name, loop_alias=None):
@@ -822,15 +865,19 @@ class Execution:
             outcome = "aborted" if result.output.get("aborted") else "failed"
             if not missing and outcome == "failed" and config.get("continue_on_error") is True:
                 outcome = "completed"
-        self.transition(
-            "finish", occurrence,
-            {
-                "result": self.record(config, result, context),
-                "outcome": outcome,
-                "error": result.error,
-            },
-            publish=not missing,
-        )
+        changes = {
+            "result": self.record(config, result, context),
+            "outcome": outcome,
+            "error": result.error,
+        }
+        if config.get("type") == "gate":
+            # The receipt tracks the still-cleared binding: neither a later
+            # prompt nor a pause renews the caller's value. Record false when
+            # nothing was consumed so legacy inference ignores prompt rejection.
+            changes["verdict_consumed"] = (
+                result._consumed_verdict or previously_consumed_verdict(config, occurrence.node)
+            )
+        self.transition("finish", occurrence, changes, publish=not missing)
         return outcome
 
     def workflow(self, occurrence):
@@ -839,16 +886,18 @@ class Execution:
         config, node, context = occurrence.config, occurrence.node, occurrence.context
         ancestry, path = occurrence.ancestry, occurrence.path
         binding = node.get("binding")
+        resupplied = set()
         target = binding["workflow"] if binding else config.get("workflow")
         if binding is None:
             try:
                 validate_runtime_call(config)
                 target = evaluate_expression(target, context)
                 definition = resolve_target(self.state.project_root, target, ancestry)
+                inputs, resupplied = bind_inputs(self.engine, definition, config, context)
                 binding = {
                     "workflow": target,
                     "definition": yaml.safe_dump(definition.data, sort_keys=False),
-                    "inputs": bind_inputs(self.engine, definition, config, context),
+                    "inputs": inputs,
                     "workflow_dir": workflow_dir_for(definition),
                 }
                 self.transition(
@@ -868,12 +917,16 @@ class Execution:
         else:
             definition = WorkflowDefinition(yaml.safe_load(binding["definition"]))
             if self.rebind:
-                inputs = bind_inputs(
-                    self.engine, definition, config, context, binding["inputs"]
+                previous = binding["inputs"]
+                inputs, resupplied = bind_inputs(
+                    self.engine, definition, config, context, previous,
+                    consumed_verdicts=consumed_scope_verdicts(
+                        node["children"][0], previous, steps=definition.steps,
+                    ),
                 )
                 binding = {**binding, "inputs": inputs}
                 self.transition("rebind", occurrence, {"binding": binding})
-        child_context = child_context_for_call(context, binding, definition)
+        child_context = child_context_for_call(context, binding, definition, resupplied)
         outcome, error = self.run(
             node["children"][0],
             child_context,
