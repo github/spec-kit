@@ -2352,7 +2352,8 @@ class ExtensionManager:
                 shutil.rmtree(skill_subdir)
 
     def _extension_owned_skill_names(
-        self, skill_names: List[str], extension_id: str
+        self, skill_names: List[str], extension_id: str,
+        *, exclude_dirs: Optional[set[Path]] = None,
     ) -> List[str]:
         """Return the subset of *skill_names* still marker-verified anywhere.
 
@@ -2390,6 +2391,8 @@ class ExtensionManager:
             skills_candidate,
             trusted_root,
         ) in self._extension_skill_candidate_dirs().items():
+            if exclude_dirs and skills_candidate in exclude_dirs:
+                continue
             if len(owned) == len(skill_names):
                 break  # every name already confirmed owned somewhere
             if not skills_candidate.is_dir():
@@ -4057,9 +4060,13 @@ class ExtensionManager:
                         if self.project_root / relative in other_outputs
                     }
                 if shared_skill_names and not commands_only:
+                    independent_skills = set(self._extension_owned_skill_names(
+                        list(shared_skill_names), ext_id,
+                        exclude_dirs={agent_skills_dir},
+                    ))
                     updates["registered_skills"] = [
                         name for name in registered_skill_names
-                        if name not in shared_skill_names
+                        if name not in shared_skill_names or name in independent_skills
                     ]
 
             registered_commands = metadata.get("registered_commands", {})
@@ -4083,7 +4090,8 @@ class ExtensionManager:
                 if agent_name != "generic" and generic_hashes and not metadata.get("registered_skills"):
                     updates["generic_artifact_hashes"] = {
                         relative: digest for relative, digest in generic_hashes.items()
-                        if self.project_root / relative in other_outputs
+                        if "generic" in new_registered
+                        or self.project_root / relative in other_outputs
                     }
 
             registered_skills = self._valid_name_list(
