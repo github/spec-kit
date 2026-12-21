@@ -2,15 +2,43 @@
 
 from typing import Any
 
+_SCHEMA_KEYS = {
+    "$defs",
+    "additionalProperties",
+    "allOf",
+    "anyOf",
+    "contains",
+    "contentSchema",
+    "definitions",
+    "dependentSchemas",
+    "else",
+    "if",
+    "items",
+    "not",
+    "oneOf",
+    "patternProperties",
+    "prefixItems",
+    "properties",
+    "propertyNames",
+    "then",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+}
 
-def without_titles(value: Any) -> Any:
-    """Drop optional JSON Schema titles while preserving all contract keywords."""
-    if isinstance(value, dict):
-        return {
-            key: without_titles(item)
-            for key, item in value.items()
-            if key != "title"
-        }
-    if isinstance(value, list):
-        return [without_titles(item) for item in value]
-    return value
+
+def without_titles(schema: Any) -> Any:
+    """Drop schema metadata titles without changing data named ``title``."""
+    if not isinstance(schema, dict):
+        return schema
+
+    normalized = dict(schema)
+    normalized.pop("title", None)
+    for key in _SCHEMA_KEYS & normalized.keys():
+        value = normalized[key]
+        if isinstance(value, dict):
+            normalized[key] = {
+                name: without_titles(child) for name, child in value.items()
+            }
+        elif isinstance(value, list):
+            normalized[key] = [without_titles(child) for child in value]
+    return normalized

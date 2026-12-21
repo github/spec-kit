@@ -6,8 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-import pytest
 import anyio
+import pytest
 from mcp import ClientSession
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -17,7 +17,8 @@ from typer.testing import CliRunner
 
 from specify_cli import app
 from specify_cli.mcp_server.server import create_server
-from specify_cli.workflows import _mcp, _operation_list as operation, mcp_list
+from specify_cli.workflows import _mcp, mcp_list
+from specify_cli.workflows import _operation_list as operation
 from tests.specify_cli.mcp_schema_helpers import without_titles
 
 
