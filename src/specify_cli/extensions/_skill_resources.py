@@ -322,6 +322,7 @@ def sync_skill_resources(
     previous: dict[str, str],
     *,
     overwrite_modified: bool = False,
+    protected_outputs: dict[Path, str] | None = None,
 ) -> tuple[dict[str, str], list[Path], list[str]]:
     """Write resources through a throwaway manifest, preserving unowned edits."""
     skill_dir = skills_dir / skill_name
@@ -334,6 +335,14 @@ def sync_skill_resources(
         rel = (skill_dir / resource).relative_to(trusted_root).as_posix()
         dest = trusted_root / rel
         expected = previous.get(rel)
+        from ..agents import CommandRegistrar
+
+        owner = CommandRegistrar._claimed_resource_owner(dest, protected_outputs or {})
+        if owner:
+            if expected is not None:
+                updated[rel] = expected
+            warnings.append(f"Skipped resource {rel}: output belongs to extension '{owner}'")
+            continue
         try:
             _validate_record_path(Path(rel), trusted_root)
         except (ValueError, OSError) as exc:
@@ -456,9 +465,13 @@ def deliver_skill_resources(
     bucket, root = scope
     skills_dir = locate_skills_dir(project_root, skills_dir)[0]
     try:
+        from ..agents import CommandRegistrar
+
+        protected = CommandRegistrar(project_root)._other_extension_outputs(project_root, ext_id)
         hashes, written, messages = sync_skill_resources(
             ext_id, skills_dir, root, skill_name, ext_dir, paths,
             previous.get(bucket, {}), overwrite_modified=overwrite_modified,
+            protected_outputs=protected,
         )
     except (ValueError, OSError) as exc:
         warnings.warn(f"Skipped unsafe skill resources in {skills_dir}: {exc}", stacklevel=2)
@@ -554,6 +567,7 @@ def retire_skill_resources(
                 and len(parts) > len(prefix)
                 for prefix in prefixes
             )
+            and not registrar._claimed_resource_owner(trusted / key, other_outputs)
         }
         if preserve_modified:
             for key, digest in list(selected.items()):

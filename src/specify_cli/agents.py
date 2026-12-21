@@ -8,6 +8,7 @@ command files into agent-specific directories in the correct format.
 
 import os
 import re
+import stat
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
@@ -631,19 +632,62 @@ class CommandRegistrar:
         if not extension_id:
             return {}
         from .extensions import ExtensionManager
+        from .extensions._skill_resources import skill_name_parts
+        from .file_helper import FileHelper
         from .shared_infra import _validate_safe_shared_directory
 
         manager = ExtensionManager(project_root)
         project = Path(os.path.abspath(project_root))
+        files = FileHelper(project)
         owners = {}
         for owner, metadata in manager.registry.list().items():
             if owner == extension_id or not isinstance(metadata, dict):
                 continue
-            # Supplemental registrations are flat across agents. Only claim
-            # actual copies carrying the extension's ownership marker.
+            # A registered output remains another extension's claim even if
+            # its marker was edited or its skills root is linked elsewhere.
+            # These claims only prevent writes; deletion still verifies ownership.
             skills = manager._valid_name_list(metadata.get("registered_skills"))
-            for _, path in manager._extension_owned_skill_paths(skills, owner):
-                owners[self._output_key(path)] = owner
+            registrations = metadata.get("registered_commands")
+            skill_prefixes = {
+                parts for name in skills
+                if (parts := skill_name_parts(name, generated_only=True))
+            }
+            if isinstance(registrations, dict):
+                for agent, names in registrations.items():
+                    config = self.AGENT_CONFIGS.get(agent)
+                    if not config or config.get("extension") != "/SKILL.md" or not isinstance(names, list):
+                        continue
+                    for name in names:
+                        if isinstance(name, str):
+                            output = self._compute_output_name(agent, name, config)
+                            if (parts := skill_name_parts(output, generated_only=True)):
+                                skill_prefixes.add(parts)
+            skill_roots = manager._extension_skill_candidate_dirs()
+            for root in skill_roots:
+                for name in skills:
+                    parts = skill_name_parts(name, generated_only=True)
+                    if parts:
+                        owners[self._output_key(root.joinpath(*parts, "SKILL.md"))] = owner
+            resource_hashes = metadata.get("skill_resource_hashes")
+            if isinstance(resource_hashes, dict):
+                for bucket, trusted in (("project", project), ("home", Path.home())):
+                    records = resource_hashes.get(bucket)
+                    if not isinstance(records, dict):
+                        continue
+                    for relative in records:
+                        if not isinstance(relative, str) or relative_extension_path_violation(relative):
+                            continue
+                        path = trusted / relative
+                        for root, boundary in skill_roots.items():
+                            if boundary != trusted or not path.is_relative_to(root):
+                                continue
+                            parts = path.relative_to(root).parts
+                            if any(
+                                len(parts) > len(prefix) and parts[:len(prefix)] == prefix
+                                for prefix in skill_prefixes
+                            ):
+                                owners[self._output_key(path)] = owner
+                                break
             # A previous generic integration may have used a native agent's
             # directory. Verify its recorded paths even when generic is inactive.
             hashes = metadata.get("generic_artifact_hashes")
@@ -654,11 +698,11 @@ class CommandRegistrar:
                     path = project / relative
                     try:
                         _validate_safe_shared_directory(project, path.parent)
-                        if self._generic_owned_output(path, owner, project, hashes=hashes):
+                        info = files.stat(path.relative_to(project))
+                        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                             owners[self._output_key(path)] = owner
                     except (OSError, ValueError):
                         continue
-            registrations = metadata.get("registered_commands")
             if not isinstance(registrations, dict):
                 continue
             for agent, names in registrations.items():
@@ -697,6 +741,18 @@ class CommandRegistrar:
             stacklevel=2,
         )
         return True
+
+    @staticmethod
+    def _claimed_resource_owner(path: Path, owners: dict[Path, str]) -> Optional[str]:
+        """Include resources under another owner's registered skill."""
+        key = CommandRegistrar._output_key(path)
+        if key in owners:
+            return owners[key]
+        for parent in key.parents:
+            owner = owners.get(parent / "skill.md")
+            if owner:
+                return owner
+        return None
 
     @staticmethod
     def _generic_owned_output(

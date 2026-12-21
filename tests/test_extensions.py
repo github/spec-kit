@@ -3344,6 +3344,94 @@ class TestExtensionManager:
         assert manager.remove("beta")
         assert skill.read_bytes() == original
 
+    @pytest.mark.parametrize("agent", ["codex", "claude"])
+    def test_registered_skill_claim_survives_changed_marker(self, project_dir, extension_source, agent):
+        manager = ExtensionManager(project_dir)
+        skills = project_dir / ".agents" / "skills"
+        skills.mkdir(parents=True)
+        if agent == "claude":
+            claude = project_dir / ".claude"
+            claude.mkdir()
+            try:
+                (claude / "skills").symlink_to(skills, target_is_directory=True)
+            except OSError:
+                pytest.skip("directory symlinks unavailable")
+        skill = skills / "speckit-alpha-hello" / "SKILL.md"
+        skill.parent.mkdir()
+        skill.write_text("edited marker")
+        manager.registry.add("alpha", {"registered_skills": ["speckit-alpha-hello"]})
+        source = extension_source("beta", "alpha-hello")
+        with pytest.warns(UserWarning, match="Skipping.*alpha-hello.*alpha"):
+            CommandRegistrar(project_dir).register_commands_for_agent(
+                agent, ExtensionManifest(source / "extension.yml"), source, project_dir
+            )
+        assert skill.read_text() == "edited marker"
+
+    def test_recorded_resource_blocks_nested_alias(self, project_dir, extension_source):
+        manager = ExtensionManager(project_dir)
+        skill = project_dir / ".agents" / "skills" / "speckit-alpha-hello" / "child" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("alpha resource")
+        manager.registry.add("alpha", {"registered_skills": ["speckit-alpha-hello"],
+            "skill_resource_hashes": {"project": {
+            skill.relative_to(project_dir).as_posix(): hashlib.sha256(skill.read_bytes()).hexdigest()
+        }}})
+        source = extension_source("beta", "alpha.hello/child")
+        with pytest.warns(UserWarning, match="Skipping.*alpha.hello/child.*alpha"):
+            CommandRegistrar(project_dir).register_commands_for_agent(
+                "codex", ExtensionManifest(source / "extension.yml"), source, project_dir
+            )
+        assert skill.read_text() == "alpha resource"
+
+    def test_unrelated_resource_record_cannot_claim_command_output(self, project_dir, extension_source):
+        manager = ExtensionManager(project_dir)
+        command = project_dir / ".forge" / "commands" / "speckit-shared-sync.md"
+        command.parent.mkdir(parents=True)
+        command.write_text("unrelated")
+        manager.registry.add("alpha", {
+            "registered_skills": ["speckit-alpha-hello"],
+            "skill_resource_hashes": {"project": {command.relative_to(project_dir).as_posix(): "digest"}},
+        })
+        source = extension_source("beta", "shared.sync")
+        registered = CommandRegistrar(project_dir).register_commands_for_agent(
+            "forge", ExtensionManifest(source / "extension.yml"), source, project_dir
+        )
+        assert "shared.sync" in registered
+        assert "Hello from beta" in command.read_text()
+
+    def test_forced_resource_copy_preserves_nested_skill(self, project_dir, extension_source):
+        options = project_dir / ".specify" / "init-options.json"
+        options.write_text(json.dumps({"ai": "codex", "ai_skills": True, "script": "py"}))
+        manager = ExtensionManager(project_dir)
+        child = project_dir / ".agents" / "skills" / "speckit-beta-hello" / "child" / "SKILL.md"
+        child.parent.mkdir(parents=True)
+        child.write_text("alpha")
+        manager.registry.add("alpha", {"registered_commands": {"zed": ["beta.hello/child"]}})
+        source = extension_source("beta", "beta-alt")
+        data = yaml.safe_load((source / "extension.yml").read_text())
+        data["provides"]["commands"][0]["resources"] = ["child/SKILL.md"]
+        (source / "extension.yml").write_text(yaml.safe_dump(data))
+        (source / "child").mkdir()
+        (source / "child" / "SKILL.md").write_text("beta")
+        with pytest.warns(UserWarning, match="Skipped resource.*alpha"):
+            manager.install_from_directory(source, "0.1.0", force=True)
+        assert child.read_text() == "alpha"
+        assert manager.remove("beta")
+        assert child.read_text() == "alpha"
+
+    def test_case_variant_forge_alias_preserves_recorded_output(self, project_dir, extension_source):
+        manager = ExtensionManager(project_dir)
+        command = project_dir / ".forge" / "commands" / "Shared.Sync.md"
+        command.parent.mkdir(parents=True)
+        command.write_text("alpha")
+        manager.registry.add("alpha", {"registered_commands": {"forge": ["Shared.Sync"]}})
+        source = extension_source("beta", "shared.sync")
+        with pytest.warns(UserWarning, match="Skipping.*shared.sync.*alpha"):
+            CommandRegistrar(project_dir).register_commands_for_agent(
+                "forge", ExtensionManifest(source / "extension.yml"), source, project_dir
+            )
+        assert command.read_text() == "alpha"
+
     def test_forced_skill_refresh_preserves_native_alias(self, project_dir, extension_source):
         options = project_dir / ".specify" / "init-options.json"
         options.write_text(json.dumps({"ai": "codex", "ai_skills": True, "script": "py"}))
@@ -3380,7 +3468,7 @@ class TestExtensionManager:
         manager = ExtensionManager(project_dir)
         command = project_dir / ".forge" / "commands" / "speckit-shared-sync.md"
         command.parent.mkdir(parents=True)
-        command.write_bytes(b"generic")
+        command.write_bytes(b"edited generic")
         manager.registry.add("alpha", {
             "registered_commands": {"generic": ["speckit-shared-sync"]},
             "generic_artifact_hashes": {
@@ -3394,11 +3482,11 @@ class TestExtensionManager:
                 "forge", ExtensionManifest(source / "extension.yml"), source, project_dir
             )
         assert registered == ["speckit.beta.hello"]
-        assert command.read_bytes() == b"generic"
+        assert command.read_bytes() == b"edited generic"
         registrar.unregister_commands(
             {"forge": [*registered, "shared.sync"]}, project_dir, extension_id="beta"
         )
-        assert command.read_bytes() == b"generic"
+        assert command.read_bytes() == b"edited generic"
         assert not (command.parent / "speckit-beta-hello.md").exists()
 
     def test_shared_copilot_companion_survives_cleanup(self, project_dir):
@@ -3511,14 +3599,18 @@ class TestExtensionManager:
         child = parent / "child" / "SKILL.md"
         child.parent.mkdir()
         child.write_text("alpha")
+        child_resource = child.parent / "data.txt"
+        child_resource.write_bytes(b"shared")
         manager.registry.add("beta", {
             "registered_skills": ["speckit-beta-hello"],
             "skill_resource_hashes": {"project": {
-                resource.relative_to(project_dir).as_posix(): hashlib.sha256(b"beta").hexdigest()
+                resource.relative_to(project_dir).as_posix(): hashlib.sha256(b"beta").hexdigest(),
+                child_resource.relative_to(project_dir).as_posix(): hashlib.sha256(b"shared").hexdigest(),
             }},
         })
         assert manager.remove("beta")
         assert child.read_text() == "alpha"
+        assert child_resource.read_bytes() == b"shared"
         assert not marker.exists()
         assert not resource.exists()
 

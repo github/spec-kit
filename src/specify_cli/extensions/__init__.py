@@ -1861,7 +1861,7 @@ class ExtensionManager:
                 skill_subdir = skills_candidate.joinpath(*name_parts)
                 try:
                     _validate_safe_shared_directory(trusted_root, skill_subdir)
-                    resolved_skill_dir = skill_subdir.resolve()
+                    resolved_skill_dir = _Registrar._output_key(skill_subdir / "SKILL.md").parent
                 except (OSError, ValueError):
                     continue
                 if resolved_skill_dir in seen_dirs or not skill_subdir.is_dir():
@@ -2352,7 +2352,8 @@ class ExtensionManager:
             # A nested skill can belong to another extension even when this
             # extension owns the parent SKILL.md. Retire our marker and leave
             # the directory (and its protected descendant) in place.
-            if any(path.is_relative_to(skill_subdir) for path in other_outputs):
+            skill_key_dir = registrar._registrar._output_key(skill_file).parent
+            if any(path.is_relative_to(skill_key_dir) for path in other_outputs):
                 with changing_file(skill_file, removal=True):
                     unlink(skill_file)
                 continue

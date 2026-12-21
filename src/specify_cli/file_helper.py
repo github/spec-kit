@@ -40,7 +40,9 @@ def canonical_output_key(path: Path) -> Path:
     This is only a comparison key for ownership checks. It does not authorize
     a write or replace the scoped preflight for the eventual file operation.
     """
-    return Path(os.path.realpath(path.parent)) / path.name
+    # Case folding is conservative on case-sensitive hosts and also matches
+    # the destination identity on Windows and case-insensitive POSIX volumes.
+    return Path(os.path.realpath(path.parent).casefold()) / path.name.casefold()
 
 
 def _full_fsync(fd: int) -> None:
