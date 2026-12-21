@@ -26,21 +26,6 @@ def real_path(path: Path) -> Path:
     return Path(os.path.realpath(path))
 
 
-def file_identity(path: Path, *, follow_symlinks: bool = True) -> tuple[int, int] | None:
-    """Return the device and inode of the existing file *path* reaches, else ``None``.
-
-    Set follow_symlinks=False to identify the leaf entry itself.
-    Two paths with the same identity are the same file (hard links, links,
-    case-insensitive spellings). ``None`` when the file is missing or the
-    platform reports no inode.
-    """
-    try:
-        info = os.stat(path, follow_symlinks=follow_symlinks)
-    except (OSError, ValueError):
-        return None
-    return (info.st_dev, info.st_ino) if info.st_ino else None
-
-
 def rename_noreplace(source: Path, destination: Path) -> None:
     """Rename on the same filesystem without ever replacing the destination."""
     if os.name == "nt":

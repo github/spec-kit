@@ -8,7 +8,7 @@ import typer
 from rich.markup import escape
 
 from .._console import console
-from .._file_handles import file_identity as _file_identity, real_path as _real_path
+from .._file_handles import real_path as _real_path
 from ..file_helper import FileHelper, SymlinkDeniedError
 from ..integration_runtime import invoke_prefix_for_integration as _invoke_prefix_for_integration, invoke_separator_for_integration as _invoke_separator_for_integration
 from ..integration_state import (
@@ -44,26 +44,16 @@ def _setup_output_matcher(
     (``PresetManager.planned_register_agent_outputs()``,
     ``ExtensionManager.planned_register_agent_outputs()``), and
     matches any project path whose real path equals a planned file's real
-    path or that refers to the same existing file (device and inode), so
-    symlinks (including through not-yet-created ``..`` components), hard
-    links and case-insensitive spellings that ``setup()`` would write
-    through match too. Registration follows leaf symlinks only for
-    companion prompts and composed files. Other registration writers
-    replace or reject the link, so match the directory entry itself.
+    path, so symlinks that ``setup()`` would write through (including through
+    not-yet-created ``..`` components) match too. Registration follows leaf
+    symlinks only for companion prompts and composed files. Other
+    registration writers replace or reject the link, so match the directory
+    entry itself.
 
-    Files ``setup()`` merges into in place keep their
-    other content, so they match only by device and inode (a file linked to
-    one): the integration's own merges (``planned_setup_merge_outputs()``,
-    Copilot's ``.vscode/settings.json``), the native event config
-    (``planned_event_merge_outputs()``) and, with no target events, that
-    config when it still holds Spec Kit hooks to strip
-    (``planned_event_cleanup_outputs()``).
+    Not counted: files ``setup()`` merges into, which keep their other
+    content, and hard links, which Spec Kit never creates.
     """
-    from ..events import (
-        planned_event_cleanup_outputs,
-        planned_event_merge_outputs,
-        planned_event_outputs,
-    )
+    from ..events import planned_event_outputs
     from ..extensions import ExtensionManager
     from ..presets import PresetManager
 
@@ -79,7 +69,7 @@ def _setup_output_matcher(
     )
     raw_planned.extend(planned_event_outputs(integration, events or {}))
     skills_mode = integration.is_skills_mode(parsed_options, project_root)
-    replacements: list[Path] = []
+    entries: set[str] = set()
     for manager in (PresetManager(project_root), ExtensionManager(project_root)):
         for item in manager.planned_register_agent_outputs(
             integration.key, skills_mode=skills_mode
@@ -88,32 +78,13 @@ def _setup_output_matcher(
             if path.parent.name == ".composed" or path.is_relative_to(project_root / ".github/prompts"):
                 raw_planned.append(item)
             else:
-                replacements.append(path)
-    entries = {_entry_path_key(path) for path in replacements}
-
-    planned = [_real_path(project_root / Path(item)) for item in raw_planned]
-    paths = {os.path.normcase(path) for path in planned}
-    merged = [
-        _real_path(project_root / item)
-        for item in [
-            *integration.planned_setup_merge_outputs(
-                project_root, parsed_options=parsed_options, **opts
-            ),
-            *planned_event_merge_outputs(integration, events or {}),
-            *planned_event_cleanup_outputs(integration, project_root, events or {}),
-        ]
-    ]
-    identities = {_file_identity(path) for path in [*planned, *merged]}
-    identities.update(_file_identity(path, follow_symlinks=False) for path in replacements)
-    identities.discard(None)
+                entries.add(_entry_path_key(path))
+    paths = {os.path.normcase(_real_path(project_root / item)) for item in raw_planned}
+    paths |= entries
 
     def writes(rel: str) -> bool:
-        path = _real_path(project_root / rel)
-        return (
-            os.path.normcase(path) in paths
-            or _file_identity(path) in identities
-            or _entry_path_key(project_root / rel) in entries
-        )
+        path = project_root / rel
+        return os.path.normcase(_real_path(path)) in paths or _entry_path_key(path) in entries
 
     return writes
 
@@ -348,7 +319,7 @@ def integration_switch(
     target_raw_options, target_parsed_options = _resolve_integration_options(
         target_integration, current, target, integration_options
     )
-    target_integration.is_skills_mode(target_parsed_options, project_root)
+    target_skills_mode = target_integration.is_skills_mode(target_parsed_options, project_root)
     # Required options are otherwise only enforced by setup(), which runs
     # after Phase 1 has already removed the current integration.
     missing_options = _missing_required_options(target_integration, target_parsed_options)
@@ -515,6 +486,13 @@ def integration_switch(
             _remove_integration_json(project_root)
         current = _read_integration_json(project_root)
 
+    # Without a flag, Copilot and Bob infer their layout from files on disk,
+    # and teardown may have removed those. Keep the skills layout the guard
+    # checked, so setup() doesn't write command files it never looked at.
+    setup_parsed_options = target_parsed_options
+    if target_skills_mode and not target_integration.is_skills_mode(target_parsed_options, project_root):
+        setup_parsed_options = {**(target_parsed_options or {}), "skills": True}
+
     # Refresh shared infrastructure to the current CLI version. Switching
     # integrations is exactly when stale vendored shared scripts (e.g.
     # update-agent-context.sh that pre-dates the target integration's
@@ -530,11 +508,11 @@ def integration_switch(
         force=refresh_shared_infra,
         refresh_managed=True,
         invoke_separator=_invoke_separator_for_integration(
-            target_integration, current, target, target_parsed_options,
+            target_integration, current, target, setup_parsed_options,
             project_root=project_root,
         ),
         invoke_prefix=_invoke_prefix_for_integration(
-            target_integration, target, target_parsed_options, project_root
+            target_integration, target, setup_parsed_options, project_root
         ),
         refresh_hint=(
             "To overwrite customizations, re-run with "
@@ -554,7 +532,7 @@ def integration_switch(
     try:
         target_integration.setup(
             project_root, manifest,
-            parsed_options=target_parsed_options,
+            parsed_options=setup_parsed_options,
             script_type=selected_script,
             raw_options=target_raw_options,
             events=events_map,

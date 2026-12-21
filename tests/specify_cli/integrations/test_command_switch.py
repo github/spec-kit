@@ -1635,9 +1635,48 @@ def test_switch_ignores_modified_files_outside_target_directory(tmp_path):
     assert state["default_integration"] == "agy"
 
 
-@pytest.mark.parametrize("alias", ["edited", "hardlinked-skill", "target-without-events"])
+@pytest.mark.skipif(os.name == "nt", reason="directory symlinks need extra privileges on Windows")
+def test_switch_keeps_the_layout_the_guard_checked(tmp_path):
+    """Teardown removes the skills Copilot's layout is inferred from; setup still uses that layout.
+
+    Commands mode would write through the .agent.md link to the edited dispatcher.
+    """
+    project = tmp_path / "proj"
+    (project / ".specify").mkdir(parents=True)
+    (project / ".specify" / "integration-events.yml").write_text(
+        "integrations:\n  codex:\n    events:\n      session_start:\n        command: speckit.plan\n",
+        encoding="utf-8",
+    )
+    result = _run_in_project(project, [
+        "init", "--here", "--force", "--integration", "codex",
+        "--script", "sh", "--ignore-agent-tools",
+    ])
+    assert result.exit_code == 0, result.output
+    dispatcher = project / ".specify/events.py"
+    content = dispatcher.read_bytes() + b"\n# User's hook tweak\n"
+    dispatcher.write_bytes(content)
+    (project / ".github/agents").mkdir(parents=True)
+    (project / ".github/skills").symlink_to("../.agents/skills", target_is_directory=True)
+    (project / ".github/agents/speckit.plan.agent.md").symlink_to("../../.specify/events.py")
+
+    result = _run_in_project(project, ["integration", "switch", "copilot"])
+
+    assert result.exit_code == 0, result.output
+    assert dispatcher.read_bytes() == content
+    assert (project / ".github/skills/speckit-plan/SKILL.md").is_file()
+    assert not (project / ".github/prompts").exists()
+    state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+    assert "parsed_options" not in state["integration_settings"]["copilot"]
+    init_options = json.loads((project / ".specify/init-options.json").read_text(encoding="utf-8"))
+    assert init_options["ai_skills"] is True
+
+
+@pytest.mark.parametrize("alias", ["edited", "target-without-events"])
 def test_switch_guard_sees_the_event_dispatcher_target_rewrites(tmp_path, alias):
-    """Claude's setup rewrites .specify/events.py, so an edited dispatcher blocks the switch."""
+    """Claude's setup rewrites .specify/events.py, so an edited dispatcher blocks the switch.
+
+    With no events for Claude, setup leaves the file alone and the switch goes ahead.
+    """
     project = tmp_path / "proj"
     (project / ".specify").mkdir(parents=True)
     events = "integrations:\n  codex:\n    events:\n      session_start:\n        command: speckit.plan\n"
@@ -1650,120 +1689,17 @@ def test_switch_guard_sees_the_event_dispatcher_target_rewrites(tmp_path, alias)
     ])
     assert result.exit_code == 0, result.output
     dispatcher = project / ".specify/events.py"
-    edited = dispatcher
-    if alias == "hardlinked-skill":
-        edited = project / ".agents/skills/speckit-plan/SKILL.md"
-        edited.unlink()
-        try:
-            edited.hardlink_to(dispatcher)
-        except OSError as exc:
-            pytest.skip(f"hard links unavailable: {exc}")
     dispatcher.write_text(dispatcher.read_text(encoding="utf-8") + "\n# User's hook tweak\n", encoding="utf-8")
     before = _project_file_state(project)
 
     result = _run_in_project(project, ["integration", "switch", "claude"])
 
-    assert "# User's hook tweak" in edited.read_text(encoding="utf-8")
+    assert "# User's hook tweak" in dispatcher.read_text(encoding="utf-8")
     if alias == "target-without-events":
         assert result.exit_code == 0, result.output
         return
     assert result.exit_code == 1, result.output
     assert ".specify/events.py" in result.output
-    if alias == "hardlinked-skill":
-        assert ".agents/skills/speckit-plan/SKILL.md" in result.output
-    assert "No files were changed" in result.output
-    assert _project_file_state(project) == before
-
-
-@pytest.mark.parametrize(
-    "alias", ["hardlinked-skill", "target-without-events", "target-without-events-owned-hook"]
-)
-def test_switch_guard_sees_a_file_hard_linked_to_the_native_event_config(tmp_path, alias):
-    """Codex's setup merges into .codex/config.toml in place, so a hard link there writes through.
-
-    With no Codex events, setup still strips Spec Kit's own hooks from that
-    file in place, so a linked file holding one blocks the switch too.
-    """
-    project = tmp_path / "proj"
-    (project / ".specify").mkdir(parents=True)
-    events = "integrations:\n  claude:\n    events:\n      session_start:\n        command: speckit.plan\n"
-    if alias == "hardlinked-skill":
-        events += "  codex:\n    events:\n      session_start:\n        command: speckit.plan\n"
-    (project / ".specify" / "integration-events.yml").write_text(events, encoding="utf-8")
-    result = _run_in_project(project, [
-        "init", "--here", "--force", "--integration", "claude",
-        "--script", "sh", "--ignore-agent-tools",
-    ])
-    assert result.exit_code == 0, result.output
-    skill = project / ".claude/skills/speckit-plan/SKILL.md"
-    content = skill.read_bytes() + b"\nUser's planning instructions\n"
-    if alias == "target-without-events-owned-hook":
-        content += (
-            b'\n[[hooks.SessionStart]]\nmatcher = "*"\n\n[[hooks.SessionStart.hooks]]\n'
-            b'type = "command"\ncommand = "old-hook"\nspeckit_marker = true\n\n'
-            b"More of the user's notes\n"
-        )
-    skill.write_bytes(content)
-    config = project / ".codex/config.toml"
-    config.parent.mkdir()
-    try:
-        config.hardlink_to(skill)
-    except OSError as exc:
-        pytest.skip(f"hard links unavailable: {exc}")
-    before = _project_file_state(project)
-
-    result = _run_in_project(project, ["integration", "switch", "codex"])
-
-    assert skill.read_bytes() == content
-    if alias == "target-without-events":
-        assert result.exit_code == 0, result.output
-        return
-    assert result.exit_code == 1, result.output
-    assert ".claude/skills/speckit-plan/SKILL.md" in result.output
-    assert "No files were changed" in result.output
-    assert _project_file_state(project) == before
-
-
-@pytest.mark.parametrize("link", ["hardlink", "symlink", "none", "hardlink-skills-mode"])
-def test_switch_guard_sees_a_file_linked_to_the_copilot_vscode_settings(tmp_path, link):
-    """Copilot's commands mode merges into an existing .vscode/settings.json in place.
-
-    Skills mode does not touch that file, so a link there doesn't block it.
-    """
-    project = _init_project(tmp_path, "claude")
-    skill = project / ".claude/skills/speckit-plan/SKILL.md"
-    content = b'{"notes": "User\'s planning instructions"}\n'
-    skill.write_bytes(content)
-    settings = project / ".vscode/settings.json"
-    settings.parent.mkdir()
-    try:
-        if link.startswith("hardlink"):
-            settings.hardlink_to(skill)
-        elif link == "symlink":
-            settings.symlink_to(skill)
-        else:
-            settings.write_bytes(content)
-    except OSError as exc:
-        pytest.skip(f"links unavailable: {exc}")
-    before = _project_file_state(project)
-
-    args = ["integration", "switch", "copilot"]
-    if link != "hardlink-skills-mode":
-        args += ["--integration-options", "--commands"]
-
-    result = _run_in_project(project, args)
-
-    assert skill.read_bytes() == content
-    if link == "none":
-        assert result.exit_code == 0, result.output
-        assert "chat.promptFilesRecommendations" in settings.read_text(encoding="utf-8")
-        return
-    if link == "hardlink-skills-mode":
-        assert result.exit_code == 0, result.output
-        assert (project / ".github/skills/speckit-plan/SKILL.md").is_file()
-        return
-    assert result.exit_code == 1, result.output
-    assert ".claude/skills/speckit-plan/SKILL.md" in result.output
     assert "No files were changed" in result.output
     assert _project_file_state(project) == before
 
@@ -1801,11 +1737,7 @@ def test_switch_keeps_flat_generic_command_in_codex_skills_directory(tmp_path):
 
 @pytest.mark.parametrize(("key", "options"), _integration_mode_cases())
 def test_setup_output_matcher_matches_every_command_file(tmp_path, monkeypatch, key, options):
-    """The switch guard recognises each command file setup() writes, and no other file.
-
-    A file setup() merges into in place (Copilot's ``.vscode/settings.json``)
-    matches too: it is the same file.
-    """
+    """The switch guard recognises each command file setup() writes, and no other file."""
     from specify_cli.integrations import get_integration
     from specify_cli.integrations.command_switch import _setup_output_matcher
 
@@ -1823,23 +1755,15 @@ def test_setup_output_matcher_matches_every_command_file(tmp_path, monkeypatch, 
         rel for rel in manifest["files"]
         if ("speckit" in rel and not rel.startswith(".specify/")) or rel == ".rovodev/prompts.yml"
     }
-    merges = {
-        (project / item).relative_to(project).as_posix()
-        for item in get_integration(key).planned_setup_merge_outputs(
-            project,
-            parsed_options=setting.get("parsed_options"),
-            raw_options=setting.get("raw_options"),
-        )
-    }
 
     # Hermes writes its skills under the home directory, so no project file.
     assert commands or key == "hermes"
-    assert {rel for rel in manifest["files"] if writes(rel)} == commands | merges
+    assert {rel for rel in manifest["files"] if writes(rel)} == commands
 
 
 @pytest.mark.parametrize(("key", "options"), _integration_mode_cases())
 def test_setup_output_matcher_matches_every_existing_file_setup_changes(tmp_path, monkeypatch, key, options):
-    """Each existing project file setup() changes is planned, in full or as a merge."""
+    """Each existing project file setup() changes is planned, except the settings file it merges into."""
     from specify_cli.integrations import get_integration
     from specify_cli.integrations.command_switch import _setup_output_matcher
     from specify_cli.integrations.manifest import IntegrationManifest
@@ -1873,7 +1797,7 @@ def test_setup_output_matcher_matches_every_existing_file_setup_changes(tmp_path
     }
     # Hermes writes its skills under the home directory, so no project file.
     assert changed or key == "hermes"
-    assert {rel for rel in changed if not writes(rel)} == set()
+    assert {rel for rel in changed if not writes(rel)} <= {".vscode/settings.json"}
 
 
 def test_switch_to_hermes_keeps_project_local_generic_skill(tmp_path, monkeypatch):
@@ -2057,35 +1981,6 @@ def test_switch_unknown_manifest_preserves_modified_outputs(tmp_path, mode):
         assert (skill.read_bytes() == content) == (mode == "disjoint")
 
 
-@pytest.mark.parametrize("linked", [True, False], ids=["hardlink", "independent-copy"])
-def test_switch_guard_matches_hardlinked_outputs_by_identity(tmp_path, linked):
-    """An alias to the same file collides; a separate file with equal bytes does not."""
-    project = _init_project(tmp_path, "codex")
-    skill = project / ".agents/skills/speckit-plan/SKILL.md"
-    content = skill.read_bytes() + b"\nUser's planning instructions\n"
-    skill.write_bytes(content)
-    target = project / ".agents/commands/speckit.plan.md"
-    target.parent.mkdir(parents=True)
-    if linked:
-        try:
-            target.hardlink_to(skill)
-        except OSError as exc:
-            pytest.skip(f"hard links unavailable: {exc}")
-    else:
-        target.write_bytes(content)
-    before = _project_file_state(project)
-
-    result = _run_in_project(project, ["integration", "switch", "amp"])
-
-    assert skill.read_bytes() == content
-    if linked:
-        assert result.exit_code == 1, result.output
-        assert "No files were changed" in result.output
-        assert _project_file_state(project) == before
-    else:
-        assert result.exit_code == 0, result.output
-
-
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need extra privileges on Windows")
 @pytest.mark.parametrize("legacy_resolve", [False, True], ids=["native-resolve", "pre-3.13-resolve"])
 def test_switch_keeps_unrelated_looping_source_link(tmp_path, monkeypatch, legacy_resolve):
@@ -2141,12 +2036,9 @@ def test_switch_with_preset_still_refuses_an_edited_core_skill(tmp_path):
     assert _project_file_state(project) == before
 
 
-@pytest.mark.parametrize("alias", ["hardlink", "symlink", "none"])
-def test_switch_guard_sees_preset_command_the_target_registers(tmp_path, alias):
-    """Preset registration after setup writes the target's custom preset commands too.
-
-    It replaces a symlink at the target instead of writing through it.
-    """
+@pytest.mark.parametrize("linked", [True, False], ids=["symlink", "none"])
+def test_switch_replaces_preset_command_symlink_without_overwriting_edit(tmp_path, linked):
+    """Preset registration replaces a symlink at its target, so the edited skill it links to is safe."""
     from tests.specify_cli.presets._helpers import PresetArtifactTestHelpers
 
     project = _init_project(tmp_path, "codex")
@@ -2161,25 +2053,17 @@ def test_switch_guard_sees_preset_command_the_target_registers(tmp_path, alias):
     target = project / ".claude/skills/speckit-team-review/SKILL.md"
     target.parent.mkdir(parents=True)
     try:
-        if alias == "hardlink":
-            target.hardlink_to(skill)
-        elif alias == "symlink":
+        if linked:
             target.symlink_to(skill)
     except OSError as exc:
-        pytest.skip(f"{alias} unavailable: {exc}")
-    before = _project_file_state(project)
+        pytest.skip(f"symlinks unavailable: {exc}")
 
     result = _run_in_project(project, ["integration", "switch", "claude"])
 
     assert skill.read_bytes() == content
-    if alias != "hardlink":
-        assert result.exit_code == 0, result.output
-        assert not target.is_symlink()
-        assert b"speckit.team-review body" in target.read_bytes()
-    else:
-        assert result.exit_code == 1, result.output
-        assert ".agents/skills/speckit-plan/SKILL.md" in result.output
-        assert _project_file_state(project) == before
+    assert result.exit_code == 0, result.output
+    assert not target.is_symlink()
+    assert b"speckit.team-review body" in target.read_bytes()
 
 
 def _edited_codex_plan_skill(project):
@@ -2187,47 +2071,6 @@ def _edited_codex_plan_skill(project):
     content = skill.read_bytes() + b"\nUser's planning instructions\n"
     skill.write_bytes(content)
     return skill, content
-
-
-def _hardlink_or_skip(target, source):
-    target.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        target.hardlink_to(source)
-    except OSError as exc:
-        pytest.skip(f"hard links unavailable: {exc}")
-
-
-def _assert_switch_to_claude_guarded(project, skill, content, linked, written, body):
-    """Switch codex -> claude: refused when *written* is linked to the edited skill."""
-    if linked:
-        _hardlink_or_skip(written, skill)
-    before = _project_file_state(project)
-
-    result = _run_in_project(project, ["integration", "switch", "claude"])
-
-    assert skill.read_bytes() == content
-    if linked:
-        assert result.exit_code == 1, result.output
-        assert ".agents/skills/speckit-plan/SKILL.md" in result.output
-        assert _project_file_state(project) == before
-    else:
-        assert result.exit_code == 0, result.output
-        assert body in written.read_bytes()
-
-
-@pytest.mark.parametrize("linked", [True, False], ids=["hardlink", "none"])
-def test_switch_guard_sees_extension_command_the_target_registers(tmp_path, linked):
-    """Extension registration after setup rewrites the target's extension command files."""
-    project = _init_project(tmp_path, "codex")
-    added = _run_in_project(project, ["extension", "add", "git"])
-    assert added.exit_code == 0, added.output
-    skill, content = _edited_codex_plan_skill(project)
-
-    _assert_switch_to_claude_guarded(
-        project, skill, content, linked,
-        project / ".claude/skills/speckit-git-commit/SKILL.md",
-        b"speckit-git-commit",
-    )
 
 
 def test_switch_replaces_extension_command_symlink_without_overwriting_edit(tmp_path):
@@ -2243,32 +2086,76 @@ def test_switch_replaces_extension_command_symlink_without_overwriting_edit(tmp_
     except OSError as exc:
         pytest.skip(f"symlinks unavailable: {exc}")
 
-    _assert_switch_to_claude_guarded(project, skill, content, False, target, b"speckit-git-commit")
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert result.exit_code == 0, result.output
+    assert skill.read_bytes() == content
     assert not target.is_symlink()
+    assert b"speckit-git-commit" in target.read_bytes()
 
 
-@pytest.mark.parametrize("linked", [True, False], ids=["hardlink", "none"])
-def test_switch_guard_sees_preset_alias_the_target_registers(tmp_path, linked):
-    """Preset registration writes each command's aliases for the target too."""
+def test_switch_guard_sees_a_tracked_skill_linked_to_a_registered_command(tmp_path):
+    """A tracked skill that links to an edited file registration replaces blocks the switch."""
+    project = _init_project(tmp_path, "codex")
+    added = _run_in_project(project, ["extension", "add", "git"])
+    assert added.exit_code == 0, added.output
+    target = project / ".claude/skills/speckit-git-commit/SKILL.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("# User's own skill\n", encoding="utf-8")
+    skill = project / ".agents/skills/speckit-plan/SKILL.md"
+    skill.unlink()
+    try:
+        skill.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    before = _project_file_state(project)
+
+    result = _run_in_project(project, ["integration", "switch", "claude"])
+
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert _project_file_state(project) == before
+
+
+@pytest.mark.parametrize(
+    ("source", "prompt"),
+    [("extension", "speckit.git.commit"), ("preset-alias", "speckit.team-check")],
+)
+def test_switch_guard_sees_symlinked_prompt_of_a_registered_command(tmp_path, source, prompt):
+    """Registration writes Copilot's companion prompts through a symlink, for aliases too."""
     from tests.specify_cli.presets._helpers import PresetArtifactTestHelpers
 
     project = _init_project(tmp_path, "codex")
-    preset_dir = PresetArtifactTestHelpers()._create_multi_command_preset_with_aliases(
-        tmp_path, "team-preset", [("speckit.team-review", ["speckit.team-check"])]
-    )
-    added = _run_in_project(project, ["preset", "add", "--dev", str(preset_dir)])
+    if source == "extension":
+        args = ["extension", "add", "git"]
+    else:
+        preset_dir = PresetArtifactTestHelpers()._create_multi_command_preset_with_aliases(
+            tmp_path, "team-preset", [("speckit.team-review", ["speckit.team-check"])]
+        )
+        args = ["preset", "add", "--dev", str(preset_dir)]
+    added = _run_in_project(project, args)
     assert added.exit_code == 0, added.output
     skill, content = _edited_codex_plan_skill(project)
+    link = project / f".github/prompts/{prompt}.prompt.md"
+    link.parent.mkdir(parents=True)
+    try:
+        link.symlink_to(skill)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    before = _project_file_state(project)
 
-    _assert_switch_to_claude_guarded(
-        project, skill, content, linked,
-        project / ".claude/skills/speckit-team-check/SKILL.md",
-        b"speckit.team-review body",
+    result = _run_in_project(
+        project, ["integration", "switch", "copilot", "--integration-options", "--commands"]
     )
 
+    assert skill.read_bytes() == content
+    assert result.exit_code == 1, result.output
+    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
+    assert _project_file_state(project) == before
 
-@pytest.mark.parametrize("alias", ["hardlink", "symlink", "none"])
-def test_switch_guard_sees_composed_preset_command_file(tmp_path, alias):
+
+@pytest.mark.parametrize("linked", [True, False], ids=["symlink", "none"])
+def test_switch_guard_sees_composed_preset_command_file(tmp_path, linked):
     """Preset registration rewrites a wrapped command's .composed file in place."""
     project = _init_project(tmp_path, "codex")
     added = _run_in_project(project, ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "constitution-sync")])
@@ -2276,21 +2163,18 @@ def test_switch_guard_sees_composed_preset_command_file(tmp_path, alias):
     composed = project / ".specify/presets/constitution-sync/.composed/speckit.constitution.md"
     assert composed.is_file()
     skill, content = _edited_codex_plan_skill(project)
-    if alias != "none":
+    if linked:
         composed.unlink()
         try:
-            if alias == "hardlink":
-                composed.hardlink_to(skill)
-            else:
-                composed.symlink_to(skill)
+            composed.symlink_to(skill)
         except OSError as exc:
-            pytest.skip(f"{alias} unavailable: {exc}")
+            pytest.skip(f"symlinks unavailable: {exc}")
     before = _project_file_state(project)
 
     result = _run_in_project(project, ["integration", "switch", "claude"])
 
     assert skill.read_bytes() == content
-    if alias == "none":
+    if not linked:
         assert result.exit_code == 0, result.output
         assert b"## Constitution Template Sync" in composed.read_bytes()
     else:
@@ -2299,8 +2183,7 @@ def test_switch_guard_sees_composed_preset_command_file(tmp_path, alias):
         assert _project_file_state(project) == before
 
 
-@pytest.mark.parametrize("alias", ["hardlink", "symlink"])
-def test_switch_guard_ignores_stale_composed_file_of_replace_command(tmp_path, alias):
+def test_switch_guard_ignores_stale_composed_file_of_replace_command(tmp_path):
     """A replace-only preset command is never composed, so its stale .composed file doesn't block a switch."""
     from tests.specify_cli.presets._helpers import PresetArtifactTestHelpers
 
@@ -2316,12 +2199,9 @@ def test_switch_guard_ignores_stale_composed_file_of_replace_command(tmp_path, a
     stale = project / ".specify/presets/plan-preset/.composed/speckit.plan.md"
     stale.parent.mkdir()
     try:
-        if alias == "hardlink":
-            stale.hardlink_to(skill)
-        else:
-            stale.symlink_to(skill)
+        stale.symlink_to(skill)
     except OSError as exc:
-        pytest.skip(f"{alias} unavailable: {exc}")
+        pytest.skip(f"symlinks unavailable: {exc}")
 
     result = _run_in_project(project, ["integration", "switch", "claude"])
 
@@ -2339,7 +2219,11 @@ def test_switch_guard_ignores_stale_composed_file_without_base(tmp_path):
     install_self_test_preset(manager)
     skill, content = _edited_codex_plan_skill(project)
     stale = manager.presets_dir / "self-test/.composed/speckit.wrap-test.md"
-    _hardlink_or_skip(stale, skill)
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        stale.symlink_to(skill)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
 
     result = _run_in_project(project, ["integration", "switch", "claude"])
 
@@ -2558,35 +2442,6 @@ def test_switch_guard_sees_symlinked_alias_with_missing_parent_traversal(tmp_pat
     assert _project_file_state(project) == before
 
 
-def test_switch_guard_sees_hardlinked_output_with_missing_parent_traversal(tmp_path):
-    """Identity matching resolves missing .. segments like setup(), catching hard-linked edits."""
-    project = _init_project(tmp_path, "codex")
-    skill = project / ".agents/skills/speckit-plan/SKILL.md"
-    skill.write_bytes(skill.read_bytes() + b"\nUser's planning instructions\n")
-    target = project / ".other/commands/speckit.plan.md"
-    target.parent.mkdir(parents=True)
-    try:
-        target.hardlink_to(skill)
-    except OSError as exc:
-        pytest.skip(f"hard links unavailable: {exc}")
-    assert not (project / ".other/not-created").exists()
-    before = _project_file_state(project)
-
-    result = _run_in_project(
-        project,
-        [
-            "integration", "switch", "generic",
-            "--script", "sh",
-            "--integration-options", "--commands-dir .other/not-created/../commands",
-        ],
-    )
-
-    assert result.exit_code == 1, result.output
-    assert ".agents/skills/speckit-plan/SKILL.md" in result.output
-    assert "No files were changed" in result.output
-    assert _project_file_state(project) == before
-
-
 def test_switch_refuses_overwriting_retained_preset_skill_replaced_by_user(tmp_path):
     """A preset skill replaced by personal content is kept by cleanup, so switch must refuse."""
     project = _init_project(tmp_path, "copilot")
@@ -2640,32 +2495,6 @@ def test_switch_refuses_deleting_native_preset_skill_replaced_by_user(tmp_path, 
     assert result.exit_code == 1, result.output
     assert ".agents/skills/speckit-plan/SKILL.md" in result.output
     assert ".agents/skills/speckit-tasks/SKILL.md" not in result.output
-    assert "No files were changed" in result.output
-    assert _project_file_state(project) == before
-
-
-def test_switch_preset_exemption_does_not_match_hardlinked_edited_skill(tmp_path):
-    """An edited skill hard-linked to a preset path stays protected: cleanup unlinks only its own path."""
-    project = _init_project(tmp_path, "codex")
-    added = _run_in_project(
-        project,
-        ["preset", "add", "--dev", str(Path(__file__).resolve().parents[3] / "presets" / "lean")],
-    )
-    assert added.exit_code == 0, added.output
-    clarify = project / ".agents/skills/speckit-clarify/SKILL.md"
-    clarify.write_bytes(clarify.read_bytes() + b"\nUser's clarify instructions\n")
-    plan = project / ".agents/skills/speckit-plan/SKILL.md"
-    plan.unlink()
-    try:
-        plan.hardlink_to(clarify)
-    except OSError as exc:
-        pytest.skip(f"hard links unavailable: {exc}")
-    before = _project_file_state(project)
-
-    result = _run_in_project(project, ["integration", "switch", "agy"])
-
-    assert result.exit_code == 1, result.output
-    assert ".agents/skills/speckit-clarify/SKILL.md" in result.output
     assert "No files were changed" in result.output
     assert _project_file_state(project) == before
 
