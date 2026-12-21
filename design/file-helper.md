@@ -269,6 +269,9 @@ descriptor-relative or change their documented concurrency limitations.
   followed. Missing entries raise `FileNotFoundError`. It is a
   point-in-time query, not an anchor: callers that act on the result must
   re-check identity on the descriptor they act through.
+- `resolved_path(path)` returns an existing path after the same scoped link
+  policy walk. It is a point-in-time comparison path for ownership checks, not
+  authorization for later I/O; callers must preflight their actual operation.
 - `create_bytes(path, content, mode=0o644)` / `create_text(...)` exclusively
   create files with existing parents. A no-follow `lstat` preflight rejects
   existing leaves, including dangling links, before opening the destination.

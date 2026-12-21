@@ -638,7 +638,6 @@ class CommandRegistrar:
 
         manager = ExtensionManager(project_root)
         project = Path(os.path.abspath(project_root))
-        files = FileHelper(project)
         owners = {}
         for owner, metadata in manager.registry.list().items():
             if owner == extension_id or not isinstance(metadata, dict):
@@ -667,7 +666,9 @@ class CommandRegistrar:
                 for name in skills:
                     parts = skill_name_parts(name, generated_only=True)
                     if parts:
-                        owners[self._output_key(root.joinpath(*parts, "SKILL.md"))] = owner
+                        skill_file = root.joinpath(*parts, "SKILL.md")
+                        if skill_file.is_file():
+                            owners[self._output_key(skill_file)] = owner
             resource_hashes = metadata.get("skill_resource_hashes")
             if isinstance(resource_hashes, dict):
                 for bucket, trusted in (("project", project), ("home", Path.home())):
@@ -698,11 +699,26 @@ class CommandRegistrar:
                     path = project / relative
                     try:
                         _validate_safe_shared_directory(project, path.parent)
-                        info = files.stat(path.relative_to(project))
+                    except (OSError, ValueError):
+                        continue
+                    try:
+                        with FileHelper(project) as files:
+                            info = files.stat(path.relative_to(project))
                         if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                             owners[self._output_key(path)] = owner
                     except (OSError, ValueError):
-                        continue
+                        try:
+                            with FileHelper(project, allow_symlinks=True) as files:
+                                target = files.resolved_path(path.relative_to(project))
+                                owner_root = files.resolved_path(
+                                    Path(".specify") / "extensions" / owner
+                                )
+                                info = files.stat(path.relative_to(project))
+                            if (target.is_relative_to(owner_root) and stat.S_ISREG(info.st_mode)
+                                    and info.st_nlink == 1):
+                                owners[self._output_key(path)] = owner
+                        except (OSError, ValueError):
+                            continue
             if not isinstance(registrations, dict):
                 continue
             for agent, names in registrations.items():

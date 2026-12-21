@@ -3489,6 +3489,83 @@ class TestExtensionManager:
         assert command.read_bytes() == b"edited generic"
         assert not (command.parent / "speckit-beta-hello.md").exists()
 
+    def test_inactive_generic_dev_link_survives_forge_alias(self, project_dir, extension_source):
+        manager = ExtensionManager(project_dir)
+        cache = project_dir / ".specify" / "extensions" / "alpha" / "rendered.md"
+        cache.parent.mkdir(parents=True)
+        cache.write_text("alpha")
+        command = project_dir / ".forge" / "commands" / "speckit-shared-sync.md"
+        command.parent.mkdir(parents=True)
+        try:
+            command.symlink_to(cache)
+        except OSError:
+            pytest.skip("file symlinks unavailable")
+        manager.registry.add("alpha", {
+            "generic_artifact_hashes": {command.relative_to(project_dir).as_posix(): "edited"},
+        })
+        source = extension_source("beta", "shared.sync")
+        registrar = CommandRegistrar(project_dir)
+        with pytest.warns(UserWarning, match="Skipping.*shared.sync.*alpha"):
+            registered = registrar.register_commands_for_agent(
+                "forge", ExtensionManifest(source / "extension.yml"), source, project_dir
+            )
+        assert "shared.sync" not in registered
+        assert command.is_symlink()
+        assert command.read_text() == "alpha"
+
+    def test_supplemental_skill_claims_only_existing_root(self, project_dir, extension_source):
+        skills = project_dir / ".agents" / "skills" / "speckit-shared-sync"
+        skills.mkdir(parents=True)
+        (skills / "SKILL.md").write_text("edited marker")
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("alpha", {"registered_skills": ["speckit-shared-sync"]})
+        source = extension_source("beta", "shared.sync")
+        registrar = CommandRegistrar(project_dir)
+        registered = registrar.register_commands_for_agent(
+            "claude", ExtensionManifest(source / "extension.yml"), source, project_dir
+        )
+        assert "shared.sync" in registered
+        assert (project_dir / ".claude" / "skills" / "speckit-shared-sync" / "SKILL.md").is_file()
+        with pytest.warns(UserWarning, match="Skipping.*shared.sync.*alpha"):
+            other = registrar.register_commands_for_agent(
+                "codex", ExtensionManifest(source / "extension.yml"), source, project_dir
+            )
+        assert "shared.sync" not in other
+        assert (skills / "SKILL.md").read_text() == "edited marker"
+
+    @pytest.mark.parametrize("fail_after_registration", [False, True])
+    def test_force_update_keeps_newly_colliding_owner(
+        self, project_dir, extension_source, monkeypatch, fail_after_registration
+    ):
+        import copy
+
+        options = project_dir / ".specify" / "init-options.json"
+        options.write_text(json.dumps({"ai": "claude", "ai_skills": True, "script": "py"}))
+        (project_dir / ".claude" / "skills").mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_source("alpha", "shared.sync"), "0.1.0")
+        source = extension_source("beta", "beta-old")
+        manager.install_from_directory(source, "0.1.0")
+        shared = project_dir / ".claude" / "skills" / "speckit-shared-sync" / "SKILL.md"
+        original = shared.read_bytes()
+        owner_metadata = copy.deepcopy(manager.registry.get("alpha"))
+        manifest = yaml.safe_load((source / "extension.yml").read_text())
+        manifest["provides"]["commands"][0]["aliases"] = ["shared-sync", "beta-old"]
+        (source / "extension.yml").write_text(yaml.safe_dump(manifest))
+        if fail_after_registration:
+            def fail_hooks(*args, **kwargs):
+                raise RuntimeError("failed after registration")
+            monkeypatch.setattr("specify_cli.extensions.HookExecutor.register_hooks", fail_hooks)
+            with pytest.raises(RuntimeError, match="failed after registration"):
+                with pytest.warns(UserWarning, match="Skipping.*shared-sync.*alpha"):
+                    manager.install_from_directory(source, "0.1.0", force=True)
+        else:
+            with pytest.warns(UserWarning, match="Skipping.*shared-sync.*alpha"):
+                manager.install_from_directory(source, "0.1.0", force=True)
+            assert "shared-sync" not in manager.registry.get("beta")["registered_commands"]["claude"]
+        assert shared.read_bytes() == original
+        assert manager.registry.get("alpha") == owner_metadata
+
     def test_shared_copilot_companion_survives_cleanup(self, project_dir):
         manager = ExtensionManager(project_dir)
         name = "Shared.Sync" if os.name == "nt" else "shared.sync"

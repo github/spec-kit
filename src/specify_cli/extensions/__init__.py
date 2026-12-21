@@ -1861,7 +1861,7 @@ class ExtensionManager:
                 skill_subdir = skills_candidate.joinpath(*name_parts)
                 try:
                     _validate_safe_shared_directory(trusted_root, skill_subdir)
-                    resolved_skill_dir = _Registrar._output_key(skill_subdir / "SKILL.md").parent
+                    resolved_skill_dir = skill_subdir.resolve()
                 except (OSError, ValueError):
                     continue
                 if resolved_skill_dir in seen_dirs or not skill_subdir.is_dir():

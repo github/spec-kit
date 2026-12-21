@@ -415,6 +415,14 @@ class FileHelper:
                 parts, allow_missing=allow_missing, follow_leaf=follow_leaf, directories=directories
             )
 
+    def resolved_path(self, path: Path | str) -> Path:
+        """Return an existing path after applying this helper's link policy.
+
+        This is a point-in-time ownership comparison, not authorization for a
+        later filesystem operation. Callers must still preflight that operation.
+        """
+        return self._path(path)
+
     @staticmethod
     def _require_file(path: Path) -> None:
         if not stat.S_ISREG(path.stat().st_mode):
