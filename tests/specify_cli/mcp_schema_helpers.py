@@ -2,23 +2,26 @@
 
 from typing import Any
 
-_SCHEMA_KEYS = {
+_SCHEMA_MAP_KEYS = {
     "$defs",
-    "additionalProperties",
     "allOf",
     "anyOf",
-    "contains",
-    "contentSchema",
     "definitions",
-    "dependentSchemas",
-    "else",
-    "if",
-    "items",
-    "not",
     "oneOf",
     "patternProperties",
     "prefixItems",
     "properties",
+    "dependentSchemas",
+}
+_SCHEMA_SINGLE_KEYS = {
+    "additionalItems",
+    "additionalProperties",
+    "contentSchema",
+    "contains",
+    "else",
+    "if",
+    "items",
+    "not",
     "propertyNames",
     "then",
     "unevaluatedItems",
@@ -33,12 +36,18 @@ def without_titles(schema: Any) -> Any:
 
     normalized = dict(schema)
     normalized.pop("title", None)
-    for key in _SCHEMA_KEYS & normalized.keys():
+    for key in _SCHEMA_MAP_KEYS & normalized.keys():
         value = normalized[key]
         if isinstance(value, dict):
             normalized[key] = {
                 name: without_titles(child) for name, child in value.items()
             }
+        elif isinstance(value, list):
+            normalized[key] = [without_titles(child) for child in value]
+    for key in _SCHEMA_SINGLE_KEYS & normalized.keys():
+        value = normalized[key]
+        if isinstance(value, dict):
+            normalized[key] = without_titles(value)
         elif isinstance(value, list):
             normalized[key] = [without_titles(child) for child in value]
     return normalized

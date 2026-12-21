@@ -27,3 +27,37 @@ def test_without_titles_preserves_title_property_contract():
     }
 
     assert without_titles(string_schema) != without_titles(integer_schema)
+
+
+def test_without_titles_preserves_title_property_in_array_item_schema():
+    string_schema = {
+        "items": {
+            "type": "object",
+            "properties": {"title": {"title": "Title", "type": "string"}},
+        }
+    }
+    integer_schema = {
+        "items": {
+            "type": "object",
+            "properties": {"title": {"title": "Title", "type": "integer"}},
+        }
+    }
+
+    assert without_titles(string_schema) != without_titles(integer_schema)
+
+
+def test_without_titles_preserves_title_property_in_additional_properties_schema():
+    string_schema = {
+        "additionalProperties": {
+            "type": "object",
+            "properties": {"title": {"title": "Title", "type": "string"}},
+        }
+    }
+    integer_schema = {
+        "additionalProperties": {
+            "type": "object",
+            "properties": {"title": {"title": "Title", "type": "integer"}},
+        }
+    }
+
+    assert without_titles(string_schema) != without_titles(integer_schema)
