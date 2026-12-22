@@ -30,6 +30,7 @@ from specify_cli.workflows._operation_list import WORKFLOW_LIST_OPERATION
 from specify_cli.workflows.mcp_list import WorkflowListToolInput, WorkflowListToolResult
 from specify_cli.workflows.step import catalog as step_catalog
 from tests.specify_cli.mcp_schema_helpers import without_titles
+from tests.specify_cli.mcp_server._helpers import result_output_schema
 
 
 def _workflow_cli_paths() -> list[str]:
@@ -134,7 +135,7 @@ def _assert_inventory(
             expected_input = WorkflowListToolInput.model_json_schema()
             assert tool.input_schema["properties"] == expected_input["properties"]
             assert tool.input_schema["additionalProperties"] is False
-            assert without_titles(tool.output_schema) == without_titles(
+            assert without_titles(result_output_schema(tool.output_schema)) == without_titles(
                 WorkflowListToolResult.model_json_schema()
             )
         else:

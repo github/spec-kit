@@ -53,6 +53,7 @@ from specify_cli.mcp_server.server import create_server
 from specify_cli.presets import PresetError
 from tests.specify_cli.artifacts.helpers import install_extension_with_hooks
 from tests.specify_cli.mcp_schema_helpers import without_titles
+from tests.specify_cli.mcp_server._helpers import result_output_schema
 
 TOOL_NAME = "specify_artifact_info"
 TOOL_DESCRIPTION = (
@@ -502,10 +503,11 @@ def test_artifact_info_discovery_has_exact_contract(
         "title": "specify_artifact_infoArguments",
         "type": "object",
     }
-    assert without_titles(tool.output_schema) == without_titles(
+    output_schema = result_output_schema(tool.output_schema)
+    assert without_titles(output_schema) == without_titles(
         ArtifactInfoToolResult.model_json_schema()
     )
-    assert tool.output_schema["discriminator"] == {
+    assert output_schema["discriminator"] == {
         "mapping": {
             "command": "#/$defs/ArtifactInfoNamedResult",
             "hook": "#/$defs/ArtifactInfoHookResult",
@@ -515,11 +517,11 @@ def test_artifact_info_discovery_has_exact_contract(
         "propertyName": "kind",
     }
     assert (
-        tool.output_schema["$defs"]["ArtifactInfoNamedResult"]["additionalProperties"]
+        output_schema["$defs"]["ArtifactInfoNamedResult"]["additionalProperties"]
         is False
     )
     assert (
-        tool.output_schema["$defs"]["ArtifactInfoHookResult"]["additionalProperties"]
+        output_schema["$defs"]["ArtifactInfoHookResult"]["additionalProperties"]
         is False
     )
     assert tool.annotations.read_only_hint is True
