@@ -1513,23 +1513,24 @@ class TestWorkflowRunWithoutProject:
         assert result.exit_code != 0
         assert "Not a Spec Kit project" in result.output
 
-    def test_workflow_run_missing_yaml_file(self, tmp_path):
-        """Running a non-existent .yml file should still require a project."""
+    @pytest.mark.parametrize("source, in_project", [("nonexistent.yml", False), ("./review[qa].YAML", True)])
+    @pytest.mark.parametrize("json_output", [False, True])
+    def test_workflow_run_missing_yaml_file(self, tmp_path, monkeypatch, source, in_project, json_output):
         from typer.testing import CliRunner
+
         from specify_cli import app
 
-        runner = CliRunner()
+        monkeypatch.chdir(tmp_path)
+        if in_project:
+            (tmp_path / ".specify").mkdir()
+        args = ["workflow", "run", source] + (["--json"] if json_output else [])
+        result = CliRunner().invoke(app, args, catch_exceptions=False)
 
-        old_cwd = os.getcwd()
-        try:
-            os.chdir(tmp_path)
-            result = runner.invoke(app, [
-                "workflow", "run", "nonexistent.yml",
-            ], catch_exceptions=False)
-        finally:
-            os.chdir(old_cwd)
-        # non-existent .yml files fall through to project check or file-not-found
-        assert result.exit_code != 0
+        assert result.exit_code == 1
+        assert f"Workflow file not found: {source}" in (result.stderr if json_output else result.stdout)
+        if json_output:
+            assert result.stdout == ""
+        assert not (tmp_path / ".specify" / "workflows").exists()
 
     def test_workflow_run_failing_yaml_without_project(self, tmp_path):
         """A failing workflow YAML should report failure status."""
