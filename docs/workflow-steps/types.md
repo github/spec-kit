@@ -334,7 +334,9 @@ Use this for CLIs that always write UTF-8 under a legacy code page (such as `cp1
 
 Set `output_format: json` to parse stdout into typed `output.data`. Invalid JSON,
 including bare `NaN`, `Infinity`, and `-Infinity` constants, fails the step while
-preserving `stdout`, `stderr`, and `exit_code`. Quoted strings such as `"NaN"`
+preserving `stdout`, `stderr`, and `exit_code`. Numbers that overflow to infinity
+during parsing (such as `1e400`) also fail the step so the saved run state
+remains valid JSON. Quoted strings such as `"NaN"`
 remain valid. Without `output_format`, stdout remains raw text with no `data` field.
 
 ## Shell Step Environment Variables
