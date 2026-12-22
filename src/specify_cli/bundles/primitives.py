@@ -24,11 +24,14 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from . import BundlerError
 from .manifest import ComponentRef
 from .versioning import same_version
+
+if TYPE_CHECKING:
+    from ..extensions import _DisabledRefresh
 
 DEFAULT_PRIORITY = 10
 
@@ -430,18 +433,20 @@ class _ExtensionKindManager:
         return self._do_install(component, force=False)
 
     def refresh(self, component: ComponentRef) -> BundledPatchWarning | None:
-        existing = self._manager.registry.get(component.id)
+        from ..extensions import _DisabledRefresh
+
+        existing = self._manager.registry.get_current(component.id)
         if not isinstance(existing, dict) or existing.get("enabled", True):
             return self._do_install(component, force=True)
 
-        # Force installation registers enabled commands and hooks. Restore the
-        # extension-wide disablement even if a later phase (e.g. scaffolding)
-        # fails or is interrupted after commit. This is not a package rollback.
+        # Commit disabled metadata directly. Hooks and generic commands still
+        # need cleanup if installation fails or is interrupted after registration.
+        refresh = _DisabledRefresh(component.id, existing)
         try:
-            warning = self._do_install(component, force=True)
+            warning = self._do_install(component, force=True, disabled_refresh=refresh)
         except Exception as exc:
             try:
-                self._preserve_disabled(component.id)
+                self._preserve_disabled(refresh)
             except BundlerError as repair_error:
                 raise BundlerError(
                     f"Failed to refresh extension '{component.id}': {exc}. "
@@ -451,7 +456,7 @@ class _ExtensionKindManager:
         except BaseException as exc:
             # Preserve cancellation even when restoring disablement fails.
             try:
-                self._preserve_disabled(component.id)
+                self._preserve_disabled(refresh)
             except BaseException as repair_error:
                 # SystemExit hides notes. A broken diagnostic stream must not
                 # replace the original cancellation or its exit status.
@@ -461,22 +466,23 @@ class _ExtensionKindManager:
                     if isinstance(exc, SystemExit) and sys.stderr is not None:
                         print(diagnostic, file=sys.stderr)
             raise
-        self._preserve_disabled(component.id)
+        self._preserve_disabled(refresh)
         return warning
 
-    def _preserve_disabled(self, extension_id: str) -> None:
+    def _preserve_disabled(self, refresh: _DisabledRefresh) -> None:
         from .. import load_init_options
-        from ..extensions import HookExecutor
+        from ..extensions import HookExecutor, _RefreshConflict
 
+        extension_id = refresh.extension_id
         errors = []
-        # Repair independent readers separately: a registry write failure must
-        # not prevent disabling hooks in extensions.yml (or retiring generic
-        # invocations). Merge into current metadata, never resurrect an old entry.
+        # A missing entry or read failure must not prevent independent hook
+        # cleanup. A superseding installation owns its own hooks and commands.
         try:
-            current = self._manager.registry.get(extension_id)
-            if not isinstance(current, dict):
-                raise RuntimeError("registry entry missing or corrupted after install")
-            self._manager.registry.update(extension_id, {"enabled": False})
+            refresh.check(extension_id, self._manager.registry.get_current(extension_id))
+        except _RefreshConflict as error:
+            raise BundlerError(
+                f"Could not preserve disabled state for extension '{extension_id}': registry: {error}"
+            ) from error
         except Exception as error:
             errors.append(f"registry: {error}")
         try:
@@ -485,7 +491,7 @@ class _ExtensionKindManager:
             errors.append(f"hooks: {error}")
         try:
             if load_init_options(self._root).get("ai") == "generic":
-                self._manager.disable_generic_extension_artifacts(extension_id)
+                self._manager.disable_generic_extension_artifacts(extension_id, disabled_refresh=refresh)
         except Exception as error:
             errors.append(f"generic artifacts: {error}")
         if errors:
@@ -495,13 +501,14 @@ class _ExtensionKindManager:
             )
 
     def _do_install(
-        self, component: ComponentRef, *, force: bool,
+        self, component: ComponentRef, *, force: bool, disabled_refresh: _DisabledRefresh | None = None,
     ) -> BundledPatchWarning | None:
         from .. import get_speckit_version
         from .._assets import _locate_bundled_extension
         from ..extensions import normalize_priority
 
         speckit_version = get_speckit_version()
+        refresh_options = {"disabled_refresh": disabled_refresh} if disabled_refresh else {}
 
         # Preserve existing priority from registry if available
         existing_priority = None
@@ -528,7 +535,8 @@ class _ExtensionKindManager:
                 _bundled_manifest_version(bundled / "extension.yml", "extension"),
             )
             manifest = self._manager.install_from_directory(
-                bundled, speckit_version, priority=priority, force=force
+                bundled, speckit_version, priority=priority, force=force,
+                **refresh_options,
             )
             self._manager.scaffold_config(manifest.id)
             return warning
@@ -562,6 +570,7 @@ class _ExtensionKindManager:
                 priority=priority,
                 force=force,
                 catalog_name=info.get("_catalog_name"),
+                **refresh_options,
                 **(
                     {"expected_id": component.id, "expected_version": expected_version}
                     if expected_version is not None
