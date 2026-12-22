@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import codecs
 import io
-import json
 import locale
 import math
 import os
@@ -12,12 +11,9 @@ import re
 import subprocess
 from typing import Any
 
+from specify_cli.workflows._json import safe_json_loads
 from specify_cli.workflows.base import StepBase, StepContext, StepResult, StepStatus
 from specify_cli.workflows.expressions import evaluate_expression
-
-
-def _reject_json_constant(value: str) -> Any:
-    raise ValueError(f"Invalid JSON constant: {value}")
 
 
 def _read_text(data: bytes, encoding: str) -> str:
@@ -171,7 +167,7 @@ class ShellStep(StepBase):
                 # (e.g. a fan-out's ``items:``). A parse failure fails the
                 # step — declaring ``output_format: json`` is a contract.
                 try:
-                    output["data"] = json.loads(output["stdout"], parse_constant=_reject_json_constant)
+                    output["data"] = safe_json_loads(output["stdout"])
                 except ValueError as exc:
                     return StepResult(
                         status=StepStatus.FAILED,

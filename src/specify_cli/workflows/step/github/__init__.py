@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from specify_cli.workflows._json import safe_json_loads
 from specify_cli.workflows.base import StepBase, StepContext, StepResult, StepStatus
 from specify_cli.workflows.expressions import evaluate_expression
 
@@ -52,8 +53,8 @@ def _api(root: Path, endpoint: str, *, labels: list[str] | None = None) -> Any:
         input_text=json.dumps({"labels": labels}) if labels is not None else None,
     )
     try:
-        return json.loads(raw)
-    except json.JSONDecodeError as exc:
+        return safe_json_loads(raw)
+    except ValueError as exc:
         raise ValueError(f"GitHub returned invalid JSON for {endpoint}") from exc
 
 
