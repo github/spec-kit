@@ -72,6 +72,27 @@ steps:
         assert status["status"] == "failed"
         assert status.get("error")
 
+    def test_status_text_preserves_brackets_in_step_id(self, project_dir):
+        step_id = "review[qa]"
+        workflow = self._write_wf(
+            project_dir, self._WF.replace("id: ask", f'id: "{step_id}"'), "qa"
+        )
+        run = self._invoke(project_dir, ["workflow", "run", str(workflow), "--json"])
+        assert run.exit_code == 0, run.output
+        run_id = json.loads(run.stdout)["run_id"]
+
+        status = self._invoke(project_dir, ["workflow", "status", run_id])
+
+        assert status.exit_code == 0, status.output
+        assert f"Current:  {step_id}" in status.stdout
+        assert f"{step_id}: paused" in status.stdout
+
+        json_status = self._invoke(project_dir, ["workflow", "status", run_id, "--json"])
+        assert json_status.exit_code == 0, json_status.output
+        payload = json.loads(json_status.stdout)
+        assert payload["current_step_id"] == step_id
+        assert payload["steps"][step_id] == "paused"
+
     def test_status_json_single_and_list(self, project_dir):
         wf = self._write_wf(project_dir, self._WF, "gated2")
         run = json.loads(
