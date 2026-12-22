@@ -17,6 +17,11 @@ def workflow_run(
         "--json",
         help="Emit the run outcome as a single JSON object instead of formatted text.",
     ),
+    allow_project_hooks: bool = cli.typer.Option(
+        False,
+        "--allow-project-hooks",
+        help="Allow execution-probing project-local and configured hook interpreters during step pre-flight.",
+    ),
 ):
     """Run a workflow from an installed ID or local YAML path."""
     from ..integrations.installer import IntegrationInstallError
@@ -152,6 +157,11 @@ def workflow_run(
                         registry_root, project_root
                     )
                     else None
+                ),
+                **(
+                    {"allow_untrusted_hook_probes": True}
+                    if allow_project_hooks
+                    else {}
                 ),
             )
     except IntegrationInstallError as exc:
