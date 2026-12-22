@@ -1849,3 +1849,49 @@ def test_run_short_circuits_optional_json(tmp_path, monkeypatch, condition, empt
     branch = "provided" if payload else empty_branch
     assert state["step_results"][branch]["output"]["stdout"].strip() == branch
     assert set(state["step_results"]) == {"check", branch}
+
+
+class TestWorkflowRunUndeclaredInputs:
+    _WF = """
+schema_version: "1.0"
+workflow:
+  id: "typed-wf"
+  name: "Typed WF"
+  version: "1.0.0"
+inputs:
+  scope:
+    type: string
+    default: "full"
+steps:
+  - id: ask
+    type: gate
+    message: "Review"
+    options: [approve, reject]
+"""
+
+    @pytest.mark.parametrize("flags", [[], ["--json"]], ids=["text", "json"])
+    @pytest.mark.parametrize(
+        "name,warns", [("scpoe", True), ("scope", False)], ids=["typo", "declared"]
+    )
+    def test_run_warns_about_undeclared_input(
+        self, tmp_path, monkeypatch, flags, name, warns
+    ):
+        from typer.testing import CliRunner
+
+        from specify_cli import app
+
+        workflow = tmp_path / "workflow.yml"
+        workflow.write_text(self._WF, encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+
+        result = CliRunner().invoke(
+            app,
+            ["workflow", "run", str(workflow), "-i", f"{name}=backend", *flags],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0, result.output
+        warning = "Ignoring undeclared workflow input(s): scpoe. Declared inputs: scope."
+        assert (warning in " ".join(result.stderr.split())) is warns
+        if flags:
+            assert json.loads(result.stdout)["status"] == "paused"

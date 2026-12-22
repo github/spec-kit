@@ -29,6 +29,7 @@ def workflow_resume(
     )
     try:
         engine = WorkflowEngine(project_root)
+        engine.on_unknown_inputs = cli._warn_unknown_inputs
         with cli._stdout_to_stderr_when(json_output):
             engine._load_integrations()
     except (IntegrationInstallError, OSError) as exc:

@@ -787,3 +787,48 @@ steps:
 
         result = runner.invoke(app, ["workflow", "resume", run_id, "--json"])
         assert result.exit_code == 0, result.output
+
+
+class TestWorkflowResumeUndeclaredInputs:
+    _WF = """
+schema_version: "1.0"
+workflow:
+  id: "typed-wf"
+  name: "Typed WF"
+  version: "1.0.0"
+inputs:
+  scope:
+    type: string
+    default: "full"
+steps:
+  - id: ask
+    type: gate
+    message: "Review"
+    options: [approve, reject]
+"""
+
+    def test_resume_warns_about_undeclared_input(self, project_dir, monkeypatch):
+        from typer.testing import CliRunner
+
+        from specify_cli import app
+
+        workflow = project_dir / "workflow.yml"
+        workflow.write_text(self._WF, encoding="utf-8")
+        monkeypatch.chdir(project_dir)
+        runner = CliRunner()
+        started = runner.invoke(
+            app, ["workflow", "run", str(workflow), "--json"], catch_exceptions=False
+        )
+        run_id = json.loads(started.stdout)["run_id"]
+
+        result = runner.invoke(
+            app,
+            ["workflow", "resume", run_id, "-i", "scpoe=backend", "--json"],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "Ignoring undeclared workflow input(s): scpoe." in " ".join(
+            result.stderr.split()
+        )
+        assert json.loads(result.stdout)["run_id"] == run_id
