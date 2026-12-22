@@ -22,7 +22,7 @@ def workflow_status(
     project_root = cli._require_specify_project()
     engine = WorkflowEngine(project_root)
 
-    if run_id:
+    if run_id is not None:
         # Route errors to stderr under --json so the stdout JSON stream stays
         # parseable (mirrors `workflow run`/`workflow resume`); both handlers
         # fire before the json_output branch below.
