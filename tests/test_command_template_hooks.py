@@ -54,6 +54,26 @@ def test_hook_templates_discovered():
     )
 
 
+@pytest.mark.parametrize(
+    ("command", "section", "before", "inside", "after"),
+    [
+        ("plan", "design", "Phase 0: Generate research.md", "Phase 1: Generate data-model.md",
+         "Re-evaluate Constitution Check post-design"),
+        ("tasks", "generate", "**Load design documents**", "**Generate tasks.md**",
+         "## Mandatory Post-Execution Hooks"),
+    ],
+)
+def test_section_hooks_bracket_the_intended_work(command, section, before, inside, after):
+    text = (TEMPLATES_DIR / f"{command}.md").read_text(encoding="utf-8")
+    opening = f"<!-- section: {section} -->"
+    closing = f"<!-- /section: {section} -->"
+    assert text.count(opening) == text.count(closing) == 1
+    assert f"`before_{command}.{section}`" in text
+    assert f"`after_{command}.{section}`" in text
+    assert text.index(before) < text.index(opening) < text.index(inside)
+    assert text.index(inside) < text.index(closing) < text.index(after)
+
+
 @pytest.mark.parametrize("name", HOOK_TEMPLATES)
 def test_unreadable_manifest_is_never_skipped_silently(name: str):
     text = (TEMPLATES_DIR / name).read_text(encoding="utf-8")
