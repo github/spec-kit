@@ -265,6 +265,12 @@ def test_guard_checks_direct_io_in_integration_state():
     ) == [(1, "open")]
 
 
+def test_guard_checks_direct_io_in_workflow_engine():
+    assert guard.scan_added_calls(
+        "open('unrelated')\n", "src/specify_cli/workflows/engine.py", {1}
+    ) == [(1, "open")]
+
+
 @pytest.mark.parametrize(
     ("before", "after", "expected"),
     [

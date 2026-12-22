@@ -10,12 +10,15 @@ The engine is the orchestrator that:
 
 from __future__ import annotations
 
+import errno
+import io
 import json
 import os
 import re
-import tempfile
+import stat
 import threading
 import uuid
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +26,9 @@ from typing import Any
 
 import yaml
 
+from ..file_helper import (
+    FileHelper, SymlinkDeniedError, UnsupportedPathError, _ScopedDirectory,
+)
 from ..integration_state import (
     default_integration_key,
     try_read_integration_json,
@@ -644,6 +650,11 @@ def _validate_steps(
 class RunState:
     """Manages workflow run state for persistence and resume."""
 
+    _RUN_ARTIFACTS = frozenset(
+        {"state.json", "inputs.json", "workflow.yml", "log.jsonl"}
+    )
+    _STARTUP_ARTIFACTS = ("workflow.yml", "state.json", "inputs.json")
+
     # ``run_id`` is interpolated into a filesystem path (``runs/<run_id>``)
     # by both ``save()`` and ``load()``. Constrain it to a charset that
     # cannot contain path separators (``/`` ``\``), parent-directory
@@ -670,6 +681,289 @@ class RunState:
                 "hyphens/underscores only (and must start with an "
                 "alphanumeric character)."
             )
+
+    @classmethod
+    def _run_directory(
+        cls, project_root: Path, run_id: str, *, create: bool = False
+    ) -> Path:
+        """Return a run directory after enforcing the persisted-run boundary."""
+        cls._validate_run_id(run_id)
+        runs_root = project_root / ".specify" / "workflows" / "runs"
+        cls._validate_runs_path(project_root)
+        run_dir = runs_root / run_id
+        cls._reject_symlink(run_dir, "workflow run")
+        if create:
+            with cls._open_runs_directory(project_root, create=True) as runs:
+                try:
+                    runs.mkdir(run_id)
+                except FileExistsError:
+                    # Existing entries are validated before artifact access.
+                    pass
+                except (SymlinkDeniedError, UnsupportedPathError):
+                    cls._validate_runs_path(project_root)
+                    cls._reject_symlink(run_dir, "workflow run")
+                    raise
+
+        mode = cls._reject_symlink(run_dir, "workflow run")
+        if mode is not None and not stat.S_ISDIR(mode):
+            raise OSError(f"Workflow run path is not a directory: {run_dir}")
+        return run_dir
+
+    @staticmethod
+    def _reject_symlink(
+        path: Path, label: str, *, dir_fd: int | None = None,
+        logical_path: Path | None = None,
+    ) -> int | None:
+        """Reject links and return an existing entry's mode via FileHelper."""
+        display_path = path if logical_path is None else logical_path
+        try:
+            mode = FileHelper._entry_mode(path, dir_fd=dir_fd)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        except UnsupportedPathError as exc:
+            raise UnsupportedPathError(
+                "Unsupported Windows reparse point (including directory junctions) "
+                f"for {label} path: {display_path}"
+            ) from exc
+        except OSError as exc:
+            if (
+                exc.errno in (errno.ENOENT, errno.ENOTDIR)
+                or getattr(exc, "winerror", None) == 267
+            ):
+                return
+            raise
+        if stat.S_ISLNK(mode):
+            raise SymlinkDeniedError(
+                f"Refusing to use symlinked {label} path: {display_path}"
+            )
+        return mode
+
+    @classmethod
+    def _reject_special_artifact(
+        cls, path: Path, *, dir_fd: int | None = None, logical_path: Path | None = None
+    ) -> None:
+        mode = cls._reject_symlink(
+            path, f"workflow run artifact {path.name!r}",
+            dir_fd=dir_fd, logical_path=logical_path,
+        )
+        # Preserve the existing directory-specific OS errors at the actual open.
+        if mode is not None and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            display_path = path if logical_path is None else logical_path
+            raise UnsupportedPathError(f"Expected a regular file: {display_path}")
+
+    @staticmethod
+    def _report_open_error(
+        exc: OSError, *, dir_fd: int | None, label: str, path: Path
+    ) -> None:
+        """Translate no-follow open failures into the workflow storage policy."""
+        symlink_errnos = {
+            errno.ELOOP,
+            errno.ENOTDIR,
+            getattr(errno, "EMLINK", errno.ELOOP),
+        }
+        if exc.errno in symlink_errnos:
+            try:
+                if dir_fd is None:
+                    RunState._validate_fallback_path(path)
+                else:
+                    RunState._reject_symlink(path, label, dir_fd=dir_fd)
+            except (SymlinkDeniedError, UnsupportedPathError) as policy_exc:
+                raise policy_exc from exc
+            except (OSError, NotImplementedError):
+                pass
+
+    @classmethod
+    def _validate_runs_path(
+        cls, project_root: Path, *, logical_root: Path | None = None
+    ) -> None:
+        path = project_root
+        display = project_root if logical_root is None else logical_root
+        for name in (".specify", "workflows", "runs"):
+            path = path / name
+            display = display / name
+            cls._reject_symlink(path, f"workflow storage {name!r}", logical_path=display)
+
+    @classmethod
+    @contextmanager
+    def _open_runs_directory(
+        cls, project_root: Path, *, create=False, readable=False
+    ):
+        """Walk storage ancestors relative to the trusted project directory."""
+        cls._validate_runs_path(project_root)
+        descriptor_access = FileHelper._supports_scoped_descriptors()
+        runs_path = project_root / ".specify" / "workflows" / "runs"
+        if create:
+            try:
+                FileHelper._prepare_trusted_root(project_root)
+            except FileExistsError:
+                if not descriptor_access:
+                    try:
+                        with FileHelper(project_root):
+                            pass
+                    except NotADirectoryError as exc:
+                        raise NotADirectoryError(
+                            errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(runs_path)
+                        ) from exc
+                    except (OSError, ValueError, RuntimeError):
+                        pass
+                raise
+
+        def storage_open_error(exc, name, *, dir_fd, path):
+            cls._report_open_error(
+                exc, dir_fd=dir_fd, label=f"workflow storage {name!r}", path=path,
+            )
+
+        try:
+            try:
+                files = FileHelper(project_root)
+            except NotADirectoryError as exc:
+                path = project_root if descriptor_access else runs_path
+                raise NotADirectoryError(
+                    errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path)
+                ) from exc
+            with files:
+                with files._open_scoped_directory(
+                    (".specify", "workflows", "runs"), create=create,
+                    readable=readable, on_open_error=storage_open_error,
+                    logical_root=project_root,
+                ) as runs:
+                    if runs.fd is None:
+                        cls._validate_runs_path(project_root)
+                    yield runs
+        except (SymlinkDeniedError, UnsupportedPathError) as exc:
+            if not descriptor_access and not getattr(exc, "_workflow_scoped_read", False):
+                cls._validate_runs_path(project_root)
+            raise
+
+    @classmethod
+    def _validate_fallback_path(
+        cls, path: Path, *, files: FileHelper | None = None
+    ) -> None:
+        """Recheck persisted-run components before path-based access."""
+        logical_root = path.parents[4]
+        root = logical_root if files is None else files._canonical_root
+        actual = root / path.relative_to(logical_root)
+        try:
+            cls._validate_runs_path(root, logical_root=logical_root)
+            cls._reject_symlink(actual.parent, "workflow run", logical_path=path.parent)
+            cls._reject_special_artifact(actual, logical_path=path)
+        except OSError as exc:
+            if files is not None:
+                files._rewrite_logical_os_error(exc, logical_root)
+            raise
+
+    @classmethod
+    def _run_artifact(
+        cls, project_root: Path, run_id: str, name: str, *, create: bool = False
+    ) -> Path:
+        if name not in cls._RUN_ARTIFACTS:
+            raise ValueError(f"Unknown workflow run artifact: {name}")
+        run_dir = cls._run_directory(project_root, run_id, create=create)
+        artifact = run_dir / name
+        cls._reject_special_artifact(artifact)
+        return artifact
+
+    @classmethod
+    @contextmanager
+    def _open_run_directory(cls, project_root: Path, run_id: str, *, create=False):
+        """Open a run directory without following a replacement symlink."""
+        cls._run_directory(project_root, run_id, create=create)
+
+        def run_open_error(exc, name, *, dir_fd, path):
+            cls._report_open_error(exc, dir_fd=dir_fd, label="workflow run", path=path)
+
+        with cls._open_runs_directory(project_root) as runs:
+            try:
+                with runs.open_directory(run_id, on_open_error=run_open_error) as run:
+                    yield run
+            except (SymlinkDeniedError, UnsupportedPathError) as exc:
+                if runs.fd is None and not getattr(exc, "_workflow_scoped_read", False):
+                    cls._validate_runs_path(project_root)
+                    cls._reject_symlink(runs.path / run_id, "workflow run")
+                raise
+
+    @staticmethod
+    def _read_with_file_helper(path: Path, *, files: FileHelper | None = None, **kwargs):
+        """Read *path* through a deny-mode FileHelper for handle-backed reads."""
+        project_root = path.parents[4]
+        rel_path = path.relative_to(project_root)
+        actual = path if files is None else files._canonical_root / rel_path
+        try:
+            with nullcontext(files) if files is not None else FileHelper(project_root) as owner:
+                raw = owner.read_bytes(rel_path)
+        except (SymlinkDeniedError, UnsupportedPathError) as exc:
+            RunState._validate_fallback_path(path, files=files)
+            if RunState._is_directory(actual):
+                raise IsADirectoryError(
+                    errno.EISDIR, os.strerror(errno.EISDIR), str(path)
+                ) from exc
+            if isinstance(exc, UnsupportedPathError):
+                raise UnsupportedPathError(
+                    "Unsupported Windows reparse point (including directory "
+                    f"junctions) for workflow run artifact {path.name!r} path: {path}"
+                ) from exc
+            raise SymlinkDeniedError(
+                f"Refusing to use symlinked workflow run artifact {path.name!r} path: {path}"
+            ) from exc
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                RunState._validate_fallback_path(path, files=files)
+                raise UnsupportedPathError(
+                    "Unsupported Windows reparse point (including directory "
+                    f"junctions) for workflow run artifact {path.name!r} path: {path}"
+                ) from exc
+            if exc.errno == errno.EINVAL and RunState._is_directory(actual):
+                raise IsADirectoryError(
+                    errno.EISDIR, os.strerror(errno.EISDIR), str(path)
+                ) from exc
+            raise
+        return io.TextIOWrapper(io.BytesIO(raw), **kwargs)
+
+    @staticmethod
+    def _is_directory(path: Path) -> bool:
+        try:
+            return stat.S_ISDIR(FileHelper._entry_mode(path))
+        except (OSError, ValueError):
+            return False
+
+    @staticmethod
+    def _open_artifact(
+        path: Path, mode: str, *, dir_fd: _ScopedDirectory | None = None, **kwargs
+    ):
+        """Open a run artifact relative to its safely opened run directory."""
+        directory = dir_fd or _ScopedDirectory(path.parent, None)
+        directory._require_open()
+        if directory.fd is None:
+            if mode == "r" and os.name == "nt":
+                try:
+                    RunState._validate_fallback_path(path, files=directory.files)
+                    return RunState._read_with_file_helper(path, files=directory.files, **kwargs)
+                except (SymlinkDeniedError, UnsupportedPathError) as exc:
+                    if directory.files is not None:
+                        # Outer fallback scopes must not reclassify this error through a changed alias.
+                        exc._workflow_scoped_read = True
+                    raise
+            RunState._validate_fallback_path(path)
+
+        def artifact_open_error(exc, name, *, dir_fd, path):
+            RunState._report_open_error(
+                exc, dir_fd=dir_fd, label=f"workflow run artifact {name!r}", path=path,
+            )
+
+        try:
+            return directory.open_text(
+                path.name, mode, on_open_error=artifact_open_error, **kwargs
+            )
+        except (SymlinkDeniedError, UnsupportedPathError):
+            if directory.fd is None:
+                RunState._validate_fallback_path(path)
+            raise
+        except OSError as exc:
+            if directory.fd is None and os.name == "posix":
+                RunState._report_open_error(
+                    exc, dir_fd=None, label=f"workflow run artifact {path.name!r}", path=path,
+                )
+            raise
 
     @staticmethod
     def _validate_installed_origin(
@@ -748,6 +1042,9 @@ class RunState:
         self.step_results: dict[str, dict[str, Any]] = {}
         self.execution: dict[str, Any] | None = None
         self._checkpoint_failed = False
+        # Scoped run directory currently retained during startup persistence
+        # so the initial save() shares the same directory descriptor under _lock.
+        self._active_run_dir: _ScopedDirectory | None = None
         # The exception this process just recorded as the run's failure (never
         # persisted), so the CLI can tell it apart from an older failure.
         self._recorded_exception: BaseException | None = None
@@ -771,7 +1068,7 @@ class RunState:
 
     @property
     def runs_dir(self) -> Path:
-        return self.project_root / ".specify" / "workflows" / "runs" / self.run_id
+        return self._run_directory(self.project_root, self.run_id)
 
     @property
     def definition_path(self) -> Path:
@@ -780,7 +1077,7 @@ class RunState:
         Storage contract: ``resume`` and ``specify workflow definition`` both
         read this file, so its location and persisted shape must not change.
         """
-        return self.runs_dir / "workflow.yml"
+        return self._run_artifact(self.project_root, self.run_id, "workflow.yml")
 
     def load_definition(self) -> WorkflowDefinition:
         """Load the definition persisted when this run started.
@@ -789,7 +1086,16 @@ class RunState:
         for invalid YAML or a non-mapping document. Never consults the
         installed workflow.
         """
-        return WorkflowDefinition.from_yaml(self.definition_path)
+        run_copy = self.definition_path
+        with self._open_run_directory(self.project_root, self.run_id) as run_fd:
+            with self._open_artifact(
+                run_copy, "r", dir_fd=run_fd, encoding="utf-8"
+            ) as f:
+                data = _safe_yaml_load(f, str(run_copy))
+        if not isinstance(data, dict):
+            msg = f"Workflow YAML must be a mapping, got {type(data).__name__}."
+            raise ValueError(msg)
+        return WorkflowDefinition(data, source_path=run_copy)
 
     def load_workflow_scopes(
         self,
@@ -819,6 +1125,98 @@ class RunState:
             )
         return scopes
 
+    def _state_payload(self) -> dict[str, Any]:
+        """Build the serialized ``state.json`` payload under ``self._lock``."""
+        # Stamp updated_at inside the lock so the timestamp matches the
+        # snapshot this thread serializes (concurrent savers don't race it).
+        self.updated_at = datetime.now(timezone.utc).isoformat()
+        state_data: dict[str, Any] = {
+            "run_id": self.run_id,
+            "workflow_id": self.workflow_id,
+            "installed_workflow_id": self.installed_workflow_id,
+            "installed_registry_root": self.installed_registry_root,
+            "status": self.status.value,
+            "current_step_index": self.current_step_index,
+            "current_step_id": self.current_step_id,
+            "step_results": self.step_results,
+            "workflow_dir": self.workflow_dir,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "error": self.error,
+            "inputs": self.inputs,
+        }
+        if self.execution is not None:
+            state_data["execution"] = self.execution
+        return state_data
+
+    def _write_checkpoint(
+        self,
+        run_fd: _ScopedDirectory,
+        state_data: dict[str, Any],
+        *,
+        state_path: Path | None = None,
+        inputs_path: Path | None = None,
+    ) -> None:
+        self._atomic_write_json(
+            state_path or (run_fd.path / "state.json"),
+            state_data,
+            dir_fd=run_fd,
+        )
+        self._atomic_write_json(
+            inputs_path or (run_fd.path / "inputs.json"),
+            {"inputs": self.inputs},
+            dir_fd=run_fd,
+        )
+
+    def _persist_startup(self, definition: WorkflowDefinition) -> None:
+        """Preflight and persist startup artifacts for a workflow run.
+
+        Storage contract (see ``definition_path``): ``workflow.yml`` is read by
+        ``resume`` and ``specify workflow definition``. All three startup
+        artifacts (``workflow.yml``, ``state.json``, ``inputs.json``) are
+        preflighted before creating directories or mutating any file so a
+        symlinked ``state.json`` or ``inputs.json`` cannot leave an updated
+        ``workflow.yml`` paired with stale state. The snapshot is serialized
+        before the existing file is opened and then rewritten in place, so
+        serialization errors leave it untouched and an existing snapshot keeps
+        its permissions.
+        """
+        with self._lock:
+            if self._checkpoint_failed:
+                from ._execution import CheckpointError
+
+                raise CheckpointError("A previous checkpoint failed; reload the run")
+
+            run_dir = self._run_directory(
+                self.project_root, self.run_id, create=False
+            )
+            for name in self._STARTUP_ARTIFACTS:
+                self._reject_special_artifact(run_dir / name)
+
+            with self._open_run_directory(
+                self.project_root, self.run_id, create=True
+            ) as run_fd:
+                for name in self._STARTUP_ARTIFACTS:
+                    self._reject_special_artifact(run_fd.path / name, dir_fd=run_fd.fd)
+
+                snapshot = yaml.safe_dump(
+                    definition.data, sort_keys=False, allow_unicode=True
+                )
+                with self._open_artifact(
+                    run_fd.path / "workflow.yml",
+                    "w",
+                    dir_fd=run_fd,
+                    encoding="utf-8",
+                ) as f:
+                    f.write(snapshot)
+
+                previous_run_dir = self._active_run_dir
+                self._active_run_dir = run_fd
+                try:
+                    self.save()
+                finally:
+                    self._active_run_dir = previous_run_dir
+
     def save(self) -> None:
         """Persist current state to disk.
 
@@ -827,37 +1225,31 @@ class RunState:
         nor leave a reader observing a half-written file. Racing writers only
         contend to be last; they never corrupt.
         """
-        runs_dir = self.runs_dir
-        runs_dir.mkdir(parents=True, exist_ok=True)
-
         with self._lock:
             if self._checkpoint_failed:
                 from ._execution import CheckpointError
 
                 raise CheckpointError("A previous checkpoint failed; reload the run")
-            # Stamp updated_at inside the lock so the timestamp matches the
-            # snapshot this thread serializes (concurrent savers don't race it).
-            self.updated_at = datetime.now(timezone.utc).isoformat()
-            state_data = {
-                "run_id": self.run_id,
-                "workflow_id": self.workflow_id,
-                "installed_workflow_id": self.installed_workflow_id,
-                "installed_registry_root": self.installed_registry_root,
-                "status": self.status.value,
-                "current_step_index": self.current_step_index,
-                "current_step_id": self.current_step_id,
-                "step_results": self.step_results,
-                "workflow_dir": self.workflow_dir,
-                "created_at": self.created_at,
-                "updated_at": self.updated_at,
-                "error": self.error,
-                "inputs": self.inputs,
-            }
-            if self.execution is not None:
-                state_data["execution"] = self.execution
+            state_data = self._state_payload()
             try:
-                self._atomic_write_json(runs_dir / "state.json", state_data)
-                self._atomic_write_json(runs_dir / "inputs.json", {"inputs": self.inputs})
+                if self._active_run_dir is not None:
+                    self._write_checkpoint(self._active_run_dir, state_data)
+                else:
+                    state_path = self._run_artifact(
+                        self.project_root, self.run_id, "state.json"
+                    )
+                    inputs_path = self._run_artifact(
+                        self.project_root, self.run_id, "inputs.json"
+                    )
+                    with self._open_run_directory(
+                        self.project_root, self.run_id, create=True
+                    ) as run_fd:
+                        self._write_checkpoint(
+                            run_fd,
+                            state_data,
+                            state_path=state_path,
+                            inputs_path=inputs_path,
+                        )
             except Exception as exc:
                 # Only write failures poison the instance. A graceful interrupt
                 # (KeyboardInterrupt) propagates unchanged: during step
@@ -871,51 +1263,49 @@ class RunState:
                 raise CheckpointError(str(exc)) from exc
 
     @staticmethod
-    def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
-        """Write *data* as indented JSON to *path* atomically (temp + ``os.replace``)."""
-        fd, tmp = tempfile.mkstemp(
-            dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+    def _atomic_write_json(
+        path: Path, data: dict[str, Any], *, dir_fd: _ScopedDirectory | None = None
+    ) -> None:
+        """Write *data* as indented JSON to *path* atomically."""
+        directory = dir_fd or _ScopedDirectory(path.parent, None)
+        directory.atomic_write_text(
+            path.name,
+            lambda stream: json.dump(data, stream, indent=2, ensure_ascii=False),
+            validate=RunState._validate_fallback_path,
         )
-        try:
-            # Keep non-ASCII text readable in these human-auditable records;
-            # backslashreplace writes a lone surrogate as its JSON \u escape.
-            with os.fdopen(
-                fd, "w", encoding="utf-8", errors="backslashreplace"
-            ) as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
 
     @classmethod
     def load(cls, run_id: str, project_root: Path) -> RunState:
         """Load a run state from disk.
 
-        Validates ``run_id`` against ``_RUN_ID_PATTERN`` *before* building
-        the lookup path. Without this guard, a caller passing a value like
-        ``../escape`` (e.g. via ``specify workflow resume`` CLI argument)
-        would interpolate path-traversal segments into
-        ``runs_dir`` below, letting ``state_path.exists()`` probe arbitrary
-        paths and ``json.load`` read attacker-planted JSON from outside
-        the project's ``runs/`` directory. ``__init__`` already runs this
+        Validates ``run_id`` against ``_RUN_ID_PATTERN`` and enforces the
+        persisted-run storage boundary *before* opening any artifact. Without
+        this guard, a caller passing a value like ``../escape`` (e.g. via
+        ``specify workflow resume`` CLI argument) would interpolate
+        path-traversal segments into the run directory path, letting the
+        lookup probe arbitrary paths and read attacker-planted JSON from
+        outside the project's ``runs/`` directory. ``__init__`` already runs this
         check on the stored ``state_data["run_id"]``, but that fires
         *after* the file lookup — too late to prevent the disclosure.
         Mirrors the precedent in ``agents._ensure_within_directory``.
         """
-        cls._validate_run_id(run_id)
-        runs_dir = project_root / ".specify" / "workflows" / "runs" / run_id
-        state_path = runs_dir / "state.json"
+        state_path = cls._run_artifact(project_root, run_id, "state.json")
 
         try:
-            with open(state_path, encoding="utf-8") as f:
-                state_data = _safe_json_load(f, f"run state for {run_id}")
+            with cls._open_run_directory(project_root, run_id) as run_fd:
+                with cls._open_artifact(
+                    state_path, "r", dir_fd=run_fd, encoding="utf-8"
+                ) as f:
+                    state_data = _safe_json_load(f, f"run state for {run_id}")
         except FileNotFoundError:
             msg = f"Run state not found: {state_path}"
             raise FileNotFoundError(msg)
+        except NotADirectoryError as exc:
+            if not FileHelper._supports_scoped_descriptors():
+                raise NotADirectoryError(
+                    errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(state_path)
+                ) from exc
+            raise
         if not isinstance(state_data, dict):
             raise ValueError("Invalid run state: expected a JSON object")
         missing_fields = [
@@ -1003,20 +1393,27 @@ class RunState:
 
             validate_execution(state.execution)
 
-        inputs_path = runs_dir / "inputs.json"
-        if "inputs" not in state_data and inputs_path.exists():
-            with open(inputs_path, encoding="utf-8") as f:
-                inputs_data = _safe_json_load(f, f"run inputs for {run_id}")
-            if not isinstance(inputs_data, dict):
-                raise ValueError(
-                    "Invalid run inputs: expected a JSON object"
-                )
-            inputs = inputs_data.get("inputs", {})
-            if not isinstance(inputs, dict):
-                raise ValueError(
-                    "Invalid run inputs: 'inputs' must be a JSON object"
-                )
-            state.inputs = inputs
+        if "inputs" not in state_data:
+            inputs_path = cls._run_artifact(project_root, run_id, "inputs.json")
+            try:
+                with cls._open_run_directory(project_root, run_id) as run_fd:
+                    with cls._open_artifact(
+                        inputs_path, "r", dir_fd=run_fd, encoding="utf-8"
+                    ) as f:
+                        inputs_data = _safe_json_load(f, f"run inputs for {run_id}")
+            except FileNotFoundError:
+                pass
+            else:
+                if not isinstance(inputs_data, dict):
+                    raise ValueError(
+                        "Invalid run inputs: expected a JSON object"
+                    )
+                inputs = inputs_data.get("inputs", {})
+                if not isinstance(inputs, dict):
+                    raise ValueError(
+                        "Invalid run inputs: 'inputs' must be a JSON object"
+                    )
+                state.inputs = inputs
 
         if "inputs" in state_data:
             if not isinstance(state_data["inputs"], dict):
@@ -1034,22 +1431,27 @@ class RunState:
         worker can log once any checkpoint of this run has failed.
         """
         entry["timestamp"] = datetime.now(timezone.utc).isoformat()
-        runs_dir = self.runs_dir
-        runs_dir.mkdir(parents=True, exist_ok=True)
         with self._lock:
             if self._checkpoint_failed:
                 from ._execution import CheckpointError
 
                 raise CheckpointError("A previous checkpoint failed; reload the run")
             with self._log_lock:
+                log_path = self._run_artifact(
+                    self.project_root, self.run_id, "log.jsonl"
+                )
+                with self._open_run_directory(
+                    self.project_root, self.run_id, create=True
+                ) as run_fd:
+                    with self._open_artifact(
+                        log_path,
+                        "a",
+                        dir_fd=run_fd,
+                        encoding="utf-8",
+                        errors="backslashreplace",
+                    ) as f:
+                        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
                 self.log_entries.append(entry)
-                with open(
-                    runs_dir / "log.jsonl",
-                    "a",
-                    encoding="utf-8",
-                    errors="backslashreplace",
-                ) as f:
-                    f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 # -- Workflow Engine ------------------------------------------------------
@@ -1193,18 +1595,13 @@ class WorkflowEngine:
         # Validate inputs before creating or replacing any run artifacts.
         resolved_inputs = self._resolve_inputs(definition, inputs or {})
 
-        # Persist the definition the run was started with. Storage contract
-        # (see RunState.definition_path): read by resume and by
-        # `specify workflow definition`; do not change location or content.
-        state.runs_dir.mkdir(parents=True, exist_ok=True)
-        with open(state.definition_path, "w", encoding="utf-8") as f:
-            yaml.safe_dump(definition.data, f, sort_keys=False, allow_unicode=True)
-
-        state.inputs = resolved_inputs
+        # Persist the definition snapshot and initial run state together so
+        # policy checks validate all startup artifacts before mutating any file.
         workflow_dir = workflow_dir_for(definition)
+        state.inputs = resolved_inputs
         state.workflow_dir = workflow_dir
         state.status = RunStatus.RUNNING
-        state.save()
+        state._persist_startup(definition)
 
         context = StepContext(
             inputs=resolved_inputs,
@@ -1223,8 +1620,8 @@ class WorkflowEngine:
             self._execute_steps(definition.steps, context, state, STEP_REGISTRY)
         except KeyboardInterrupt:
             state.status = RunStatus.PAUSED
-            state.append_log({"event": "workflow_interrupted"})
             state.save()
+            state.append_log({"event": "workflow_interrupted"})
             return state
         except Exception as exc:
             if state._checkpoint_failed:
@@ -1232,14 +1629,14 @@ class WorkflowEngine:
             state.status = RunStatus.FAILED
             state.error = str(exc)
             state._recorded_exception = exc
-            state.append_log({"event": "workflow_failed", "error": str(exc)})
             state.save()
+            state.append_log({"event": "workflow_failed", "error": str(exc)})
             raise
 
         if state.status == RunStatus.RUNNING:
             state.status = RunStatus.COMPLETED
-        state.append_log({"event": "workflow_finished", "status": state.status.value})
         state.save()
+        state.append_log({"event": "workflow_finished", "status": state.status.value})
         return state
 
     def resume(
@@ -1575,24 +1972,52 @@ class WorkflowEngine:
     def list_runs(self) -> list[dict[str, Any]]:
         """List all workflow runs in the project."""
         runs_dir = self.project_root / ".specify" / "workflows" / "runs"
-        if not runs_dir.exists():
-            return []
+        result: list[dict[str, Any]] = []
 
-        runs: list[dict[str, Any]] = []
-        for run_dir in sorted(runs_dir.iterdir()):
-            if not run_dir.is_dir():
-                continue
-            state_path = run_dir / "state.json"
-            if state_path.exists():
-                try:
-                    with open(state_path, encoding="utf-8") as f:
-                        state_data = json.load(f)
-                except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-                    continue
-                if not isinstance(state_data, dict) or "run_id" not in state_data:
-                    continue
-                runs.append(state_data)
-        return runs
+        def run_open_error(exc, name, *, dir_fd, path):
+            RunState._report_open_error(exc, dir_fd=dir_fd, label="workflow run", path=path)
+
+        try:
+            with RunState._open_runs_directory(
+                self.project_root, readable=True
+            ) as runs:
+                for name in sorted(runs.list_names()):
+                    if not RunState._RUN_ID_PATTERN.fullmatch(name):
+                        # The engine never creates such entries, so they cannot be runs.
+                        continue
+                    run_dir = runs_dir / name
+                    try:
+                        mode = RunState._reject_symlink(
+                            run_dir, "workflow run", dir_fd=runs.fd
+                        )
+                        if mode is None or not stat.S_ISDIR(mode):
+                            continue
+                        if runs.fd is None:
+                            state_path = RunState._run_artifact(
+                                self.project_root, name, "state.json"
+                            )
+                            with RunState._open_run_directory(
+                                self.project_root, name
+                            ) as run:
+                                with RunState._open_artifact(
+                                    state_path, "r", dir_fd=run, encoding="utf-8"
+                                ) as f:
+                                    state_data = json.load(f)
+                        else:
+                            with runs.open_directory(name, on_open_error=run_open_error) as run:
+                                state_path = run_dir / "state.json"
+                                RunState._reject_special_artifact(state_path, dir_fd=run.fd)
+                                with RunState._open_artifact(
+                                    state_path, "r", dir_fd=run, encoding="utf-8"
+                                ) as f:
+                                    state_data = json.load(f)
+                    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+                        continue
+                    if isinstance(state_data, dict) and "run_id" in state_data:
+                        result.append(state_data)
+        except FileNotFoundError:
+            return []
+        return result
 
 
 class WorkflowAbortError(Exception):

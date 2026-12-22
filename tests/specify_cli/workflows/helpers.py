@@ -5,7 +5,18 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
+
+
+def skip_unless_symlinks_supported(tmp_path: Path) -> None:
+    """Skip the test when the platform/environment cannot create symlinks."""
+    probe = tmp_path / ".symlink-probe"
+    try:
+        probe.symlink_to(tmp_path, target_is_directory=True)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"Symlink creation unavailable: {exc}")
+    probe.unlink()
 
 
 class _StubStdin:
