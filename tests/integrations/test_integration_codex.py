@@ -1,6 +1,5 @@
 """Tests for CodexIntegration."""
 
-import shutil
 import subprocess
 import tomllib
 
@@ -227,6 +226,7 @@ class TestCodexDispatchSettings:
             return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr("specify_cli.integrations.base.dispatch_which", lambda name: name)
         return calls
 
     @pytest.mark.parametrize("via", ["dispatch_command", "build_exec_args"])
@@ -354,7 +354,11 @@ class TestCodexDispatchSettings:
 
     @staticmethod
     def _execute(monkeypatch, tmp_path, step, config, *, steps=None, **settings):
-        monkeypatch.setattr(shutil, "which", lambda name, *a, **k: f"/bin/{name}")
+        for module in (
+            "specify_cli.workflows.step.command",
+            "specify_cli.workflows.step.prompt",
+        ):
+            monkeypatch.setattr(f"{module}.dispatch_which", lambda name: name)
         return step().execute(
             {"id": "ask", **config, **settings},
             StepContext(

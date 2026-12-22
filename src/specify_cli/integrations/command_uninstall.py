@@ -11,7 +11,7 @@ from .._utils import _display_project_path
 from ..integration_state import default_integration_key as _default_integration_key, installed_integration_keys as _installed_integration_keys, integration_settings as _integration_settings
 from ._commands import integration_app
 from ._lifecycle import external_lifecycle, lifecycle_success
-from ._helpers import _MANIFEST_READ_ERRORS, _clear_init_options_for_integration, _read_integration_json, _register_extensions_for_agent, _register_presets_for_agent, _remove_integration_json, _resync_manifest_after_registration, _resolve_integration_options, _set_default_integration_or_exit, _snapshot_manifest_before_registration, _unregister_extensions_for_agent, _unregister_presets_for_agent, _write_integration_json
+from ._helpers import _MANIFEST_READ_ERRORS, _clear_init_options_for_integration, _preflight_cleanup_or_exit, _read_integration_json, _register_extensions_for_agent, _register_presets_for_agent, _remove_integration_json, _resync_manifest_after_registration, _resolve_integration_options, _set_default_integration_or_exit, _snapshot_manifest_before_registration, _unregister_extensions_for_agent, _unregister_presets_for_agent, _write_integration_json
 
 
 def _register_fallback_contributions(project_root: Path, new_default: str) -> None:
@@ -123,6 +123,7 @@ def integration_uninstall(
         )
         removed, skipped = manifest.uninstall(project_root, force=force)
     else:
+        _preflight_cleanup_or_exit(integration, project_root, manifest, "uninstall", force=force)
         removed, skipped = integration.teardown(project_root, manifest, force=force)
 
     # Extension/preset artifacts are tracked in their own registries, not the
