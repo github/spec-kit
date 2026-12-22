@@ -349,8 +349,10 @@ def _find_command_template(command_name, project_root):
                                 continue
                             content = stripped
                         # Only a direct key of the entry reaches here.
+                        # ``<<`` is the YAML merge key: a mapping key,
+                        # not a bare scalar, so keys after it still count.
                         key_match = re.match(
-                            r"^(?:([A-Za-z_][A-Za-z0-9_-]*)"
+                            r"^(?:([A-Za-z_][A-Za-z0-9_-]*|<<)"
                             r"|\\\"([^\\\"]+)\\\"|'([^']+)')\\s*:\\s*(.*)$",
                             content,
                         )

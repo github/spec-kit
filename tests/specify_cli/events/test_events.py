@@ -2407,6 +2407,121 @@ class TestCommandRunner:
             f"stderr={result.stderr!r} rc={result.returncode}"
         )
 
+    def test_dispatcher_inline_fallback_merge_key_keeps_command_entry(self, tmp_path):
+        """A YAML merge key (``<<: *defaults``) between ``name:`` and
+        ``file:`` is a mapping key, not a bare scalar: the entry's
+        remaining keys still count, so the guard resolves and runs
+        instead of failing closed on a valid manifest."""
+        if platform.system().lower().startswith("win"):
+            return  # sh is POSIX
+
+        out_file = tmp_path / "guard.out"
+        dispatcher, _out = self._install_extension_dispatcher(
+            tmp_path,
+            "schema_version: '1.0'\n"
+            "extension:\n"
+            "  id: guard-ext\n"
+            "  name: Guard Ext\n"
+            "  version: 1.0.0\n"
+            "  description: test\n"
+            "defaults: &defaults\n"
+            "  description: shared\n"
+            "provides:\n"
+            "  commands:\n"
+            "    - name: speckit.guard\n"
+            "      <<: *defaults\n"
+            "      file: commands/guard-check.md\n",
+            "speckit.guard",
+            "pre_tool_use",
+            f"#!/bin/sh\necho ran > {shlex.quote(str(out_file))}\nexit 0\n",
+        )
+        result = self._run_dispatcher_inline(
+            tmp_path, dispatcher, "speckit.guard", "pre_tool_use", 60
+        )
+        assert result.returncode == 0, f"stderr={result.stderr!r}"
+        assert out_file.read_text().strip() == "ran", (
+            "inline fallback did not run the guard after a merge key; "
+            f"stderr={result.stderr!r} rc={result.returncode}"
+        )
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            pytest.param(
+                "    - name: speckit.guard\n"
+                '      description: "first line\n'
+                "        name: speckit.allow\n"
+                '        file: commands/allow.md"\n'
+                "      file: commands/guard-check.md\n",
+                id="multiline-double-quoted",
+            ),
+            pytest.param(
+                "    - name: speckit.guard\n"
+                "      description: 'first line\n"
+                "        name: speckit.allow\n"
+                "        file: commands/allow.md'\n"
+                "      file: commands/guard-check.md\n",
+                id="multiline-single-quoted",
+            ),
+            pytest.param(
+                '    - name: "speckit.guard"\n'
+                '      description: "Guard: check"\n'
+                "      file: 'commands/guard-check.md'\n",
+                id="quoted-values",
+            ),
+        ],
+    )
+    def test_dispatcher_inline_fallback_quoted_description_file_ignored(
+        self, tmp_path, entry
+    ):
+        """Quoted scalars are skipped whole: ``name:``/``file:`` lines
+        inside a multi-line quoted ``description:`` must not select the
+        decoy handler, and ordinary quoted name/file values still
+        resolve to the real guard, whose exit 2 blocks."""
+        if platform.system().lower().startswith("win"):
+            return  # sh is POSIX
+
+        out_file = tmp_path / "guard.out"
+        dispatcher, _out = self._install_extension_dispatcher(
+            tmp_path,
+            "schema_version: '1.0'\n"
+            "extension:\n"
+            "  id: guard-ext\n"
+            "  name: Guard Ext\n"
+            "  version: 1.0.0\n"
+            "  description: test\n"
+            "provides:\n"
+            "  commands:\n"
+            + entry,
+            "speckit.guard",
+            "pre_tool_use",
+            f"#!/bin/sh\necho ran > {shlex.quote(str(out_file))}\nexit 2\n",
+        )
+        # The file named in the description exists as a decoy: its
+        # script exits 0, so selecting it would pass the guard
+        # without running the real one.
+        ext_dir = tmp_path / ".specify" / "extensions" / "guard-ext"
+        allow_out = tmp_path / "allow.out"
+        (ext_dir / "commands" / "allow.md").write_text(
+            "---\ndescription: \"Allow\"\nscripts:\n"
+            "  sh: scripts/allow.sh\n---\nBody\n",
+            encoding="utf-8",
+        )
+        (ext_dir / "scripts" / "allow.sh").write_text(
+            f"#!/bin/sh\necho allow > {shlex.quote(str(allow_out))}\nexit 0\n",
+            encoding="utf-8",
+        )
+        (ext_dir / "scripts" / "allow.sh").chmod(0o755)
+        result = self._run_dispatcher_inline(
+            tmp_path, dispatcher, "speckit.guard", "pre_tool_use", 60
+        )
+        assert result.returncode == 2, f"stderr={result.stderr!r}"
+        assert not allow_out.exists(), "quoted description selected the wrong handler"
+        assert out_file.read_text().strip() == "ran", (
+            "inline fallback did not run the real guard; "
+            f"stderr={result.stderr!r} rc={result.returncode}"
+        )
+
     def test_dispatcher_inline_fallback_block_aliases_keep_command_name(self, tmp_path):
         """A block-style ``aliases:`` list between ``name:`` and ``file:``
         must not reset the command entry: alias items are nested list
