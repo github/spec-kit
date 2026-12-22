@@ -559,15 +559,13 @@ def _validate_steps(
                         f"undeclared input {verdict_input!r}."
                     )
                 elif input_defs is not None:
-                    # ``on_reject: retry`` resets the bound input to "" before
-                    # pausing, and every later resume re-resolves the persisted
+                    # ``on_reject: retry`` and ``skip`` reset the bound input to
+                    # "", and every later resume re-resolves the persisted
                     # inputs through ``_coerce_input``. If the input declares an
-                    # ``enum`` that omits "", that reset value is instantly
-                    # illegal: the run pauses fine, but the next resume that
-                    # supplies any input raises "value '' not in allowed
-                    # values", and no verdict can be routed through the gate
-                    # again. Require the enum to admit the sentinel so the
-                    # retry cycle the field advertises is actually reachable.
+                    # ``enum`` that omits "", that reset value is illegal:
+                    # a later resume that changes another input fails while
+                    # re-resolving the persisted verdict. Require the enum
+                    # to admit the sentinel for the next review cycle.
                     verdict_def = input_defs.get(verdict_input)
                     enum_values = (
                         verdict_def.get("enum")
@@ -575,16 +573,17 @@ def _validate_steps(
                         else None
                     )
                     if (
-                        step_config.get("on_reject") == "retry"
+                        step_config.get("on_reject") in ("retry", "skip")
                         and isinstance(enum_values, list)
                         and "" not in enum_values
                     ):
                         errors.append(
-                            f"Gate step {step_id!r}: on_reject='retry' resets "
+                            f"Gate step {step_id!r}: on_reject="
+                            f"{step_config['on_reject']!r} resets "
                             f"verdict input {verdict_input!r} to '' when the "
                             f"gate is rejected, but that input's 'enum' does "
                             f"not allow ''. Add '' to the enum or use "
-                            f"on_reject='abort'/'skip'."
+                            f"on_reject='abort'."
                         )
 
         # Recursively validate nested steps

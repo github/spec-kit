@@ -4222,8 +4222,48 @@ steps:
         assert result.status.value == status
         assert result.output.get("aborted", False) is aborted
         assert context.inputs["spec_verdict"] == (
-            "" if on_reject == "retry" else "reject"
+            "" if on_reject in ("retry", "skip") else "reject"
         )
+
+    def test_skip_verdict_pauses_for_fresh_review_after_loop_rework(self, project_dir):
+        from specify_cli.workflows.base import RunStatus
+        from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine
+
+        definition = WorkflowDefinition.from_string("""
+schema_version: "1.0"
+workflow:
+  id: "review-loop"
+  name: "Review Loop"
+  version: "1.0.0"
+inputs:
+  verdict: {type: string, default: ""}
+steps:
+  - id: review-loop
+    type: do-while
+    condition: "{{ steps.approve.output.choice != 'approve' }}"
+    max_iterations: 3
+    steps:
+      - {id: draft, type: shell, run: "echo draft"}
+      - id: approve
+        type: gate
+        message: "Approve the draft?"
+        verdict_input: verdict
+        options: [approve, reject]
+        on_reject: skip
+""")
+        engine = WorkflowEngine(project_dir)
+        initial = engine.execute(definition)
+        assert initial.status == RunStatus.PAUSED
+
+        rejected = engine.resume(initial.run_id, {"verdict": "reject"})
+        assert rejected.status == RunStatus.PAUSED
+        assert rejected.inputs["verdict"] == ""
+        assert rejected.step_results["review-loop:draft:1"]["status"] == "completed"
+        assert rejected.step_results["approve"]["status"] == "paused"
+
+        approved = engine.resume(initial.run_id, {"verdict": "approve"})
+        assert approved.status == RunStatus.COMPLETED
+        assert approved.step_results["approve"]["output"]["choice"] == "approve"
 
     def test_validate_missing_message(self):
         from specify_cli.workflows.step.gate import GateStep
@@ -6850,59 +6890,13 @@ steps:
         # No undeclared-input error (123 is not a string, so cross-check skips)
         assert not any("undeclared input" in e for e in errors)
 
-    def test_retry_verdict_enum_must_allow_reset_sentinel(self):
-        # on_reject: retry resets the bound input to "" before pausing, and
+    @pytest.mark.parametrize("on_reject", ["retry", "skip"])
+    def test_reject_verdict_enum_must_allow_reset_sentinel(self, on_reject):
+        # Both reject policies reset the bound input to "", and
         # every resume re-resolves persisted inputs through _coerce_input. An
-        # enum that omits "" makes that reset value instantly illegal, so the
-        # next resume supplying any input dies with "value '' not in allowed
-        # values" and no verdict can reach the gate again.
-        errors = self._errors("""
-workflow:
-  id: wf
-  name: wf
-  version: "1.0.0"
-inputs:
-  spec_verdict:
-    type: string
-    enum: [approve, reject]
-steps:
-  - id: review
-    type: gate
-    message: "Review?"
-    options: [approve, reject]
-    on_reject: retry
-    verdict_input: spec_verdict
-""")
-        assert any(
-            "on_reject='retry' resets verdict input 'spec_verdict'" in e
-            for e in errors
-        ), errors
-
-    def test_retry_verdict_enum_including_sentinel_passes(self):
-        errors = self._errors("""
-workflow:
-  id: wf
-  name: wf
-  version: "1.0.0"
-inputs:
-  spec_verdict:
-    type: string
-    enum: ["", approve, reject]
-    default: ""
-steps:
-  - id: review
-    type: gate
-    message: "Review?"
-    options: [approve, reject]
-    on_reject: retry
-    verdict_input: spec_verdict
-""")
-        assert not any("on_reject='retry'" in e for e in errors), errors
-
-    def test_verdict_enum_without_sentinel_passes_when_not_retry(self):
-        # abort/skip never reset the input, so the enum need not admit "".
-        for on_reject in ("abort", "skip"):
-            errors = self._errors(f"""
+        # enum that omits "" makes that reset value illegal, so a later resume
+        # changing another input fails while re-resolving the verdict.
+        errors = self._errors(f"""
 workflow:
   id: wf
   name: wf
@@ -6919,10 +6913,53 @@ steps:
     on_reject: {on_reject}
     verdict_input: spec_verdict
 """)
-            assert not any("on_reject='retry'" in e for e in errors), (
-                on_reject,
-                errors,
-            )
+        assert any(
+            f"on_reject='{on_reject}' resets verdict input 'spec_verdict'" in e
+            for e in errors
+        ), errors
+
+    @pytest.mark.parametrize("on_reject", ["retry", "skip"])
+    def test_reject_verdict_enum_including_sentinel_passes(self, on_reject):
+        errors = self._errors(f"""
+workflow:
+  id: wf
+  name: wf
+  version: "1.0.0"
+inputs:
+  spec_verdict:
+    type: string
+    enum: ["", approve, reject]
+    default: ""
+steps:
+  - id: review
+    type: gate
+    message: "Review?"
+    options: [approve, reject]
+    on_reject: {on_reject}
+    verdict_input: spec_verdict
+""")
+        assert not any("resets verdict input" in e for e in errors), errors
+
+    def test_verdict_enum_without_sentinel_passes_when_abort(self):
+        # Abort leaves the input unchanged, so the enum need not admit "".
+        errors = self._errors("""
+workflow:
+  id: wf
+  name: wf
+  version: "1.0.0"
+inputs:
+  spec_verdict:
+    type: string
+    enum: [approve, reject]
+steps:
+  - id: review
+    type: gate
+    message: "Review?"
+    options: [approve, reject]
+    on_reject: abort
+    verdict_input: spec_verdict
+""")
+        assert not any("resets verdict input" in e for e in errors), errors
 
     def test_retry_verdict_without_enum_passes(self):
         # No enum means _coerce_input accepts "" — the documented shape.
