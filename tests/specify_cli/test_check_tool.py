@@ -114,6 +114,20 @@ class TestCheckToolOther:
         with patch("shutil.which", side_effect=fake_which):
             assert check_tool("rovodev") is True
 
+    def test_rovodev_detects_rovo_cli(self):
+        """rovodev should also be found when only Rovo CLI (rovo) is installed."""
+
+        def fake_which(name):
+            return "/usr/bin/rovo" if name == "rovo" else None
+
+        with patch("shutil.which", side_effect=fake_which):
+            assert check_tool("rovodev") is True
+
+    def test_rovodev_missing(self):
+        """rovodev should be missing when neither rovo nor acli is installed."""
+        with patch("shutil.which", return_value=None):
+            assert check_tool("rovodev") is False
+
     def test_docker_agent_plugin_fallback(self):
         """docker-agent should detect a working Docker CLI plugin form."""
 
