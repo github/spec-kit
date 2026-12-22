@@ -434,9 +434,15 @@ Other agent-specific details are listed in the
 Event-capable integrations accept `--events true|false` through the setup
 `--integration-options` string; the default is enabled. Handler definitions
 come from integration defaults, installed extensions, and
-`.specify/integration-events.yml`. Enabling events does not create handlers
-where none are configured, and an integration emits only the native events
-it supports.
+`.specify/integration-events.yml`. Integrations that declare context delivery
+install a built-in `session_start` handler by default. Otherwise enabling
+events does not create handlers where none are configured. An integration
+emits only the native events it supports.
+
+`integration install`, `switch`, and `upgrade` preflight event and dispatcher
+destinations for symlink and path safety before changing files. Even with
+`--events false`, an unsafe existing hook or dispatcher file that requires
+cleanup is refused.
 
 To configure project overrides, create `.specify/integration-events.yml`.
 Replace `<key>` with your integration key and the example command with an
@@ -476,7 +482,9 @@ Supplying `--integration-options` replaces stored setup options, so repeat other
 options you want to keep. A disabled event set removes previously installed
 Spec Kit hooks rather than merely stopping new hook generation.
 Agent-specific guides identify native event configuration paths and
-limitations. These runtime events are distinct from extension command hooks.
+limitations. For example, [Antigravity](agy.md#runtime-events-and-additional-context)
+supports only `session_start`. These runtime events are distinct from extension
+command hooks.
 
 ## Workflow CLI Dispatch
 
@@ -561,3 +569,22 @@ Use `upgrade` when you've upgraded Spec Kit and want to refresh an installed int
 ### Do extensions and presets I install apply to every installed integration?
 
 No. Extensions (`specify extension add`) and presets (`specify preset add`) register their command overrides for the currently active (default) integration only, even if other integrations are installed. A non-default integration does not receive those artifacts until it becomes the default: `specify integration use <key>` (or `switch <key>`) rescaffolds every enabled extension and preset for the newly active integration. `specify integration upgrade` follows the same rule — it only re-registers extensions and presets when upgrading the active integration.
+
+### PATH during workflow dispatch
+
+When Spec Kit launches an integration for a command or prompt step, relative
+PATH entries are anchored to the directory from which the workflow was run or
+resumed. This affects lookup of tools in the integration process and its hooks.
+Copilot retains its existing CLI launch behavior: on Windows, the initial CLI
+lookup does not use this child PATH; on POSIX, explicit relative executable
+overrides remain relative to the child working directory. Prompt steps retain
+their existing executable fallback. An unset PATH remains unset; an entirely
+empty PATH stays empty. With an empty PATH, a shell or a direct integration dispatch may still search its child
+working directory, so that case is not stabilized. If anchoring a relative
+entry would insert a PATH separator into that entry (for example, `:` in a
+POSIX caller directory), dispatch fails rather than search unintended paths;
+use absolute entries or start from a directory without that separator.
+Shell steps and manually started agents are unchanged. Custom adapters that start
+subprocesses without the shared dispatch helpers are not covered. A native
+hook whose interpreter selection changed since installation can still fail
+strict verification; upgrade the integration in the current environment.

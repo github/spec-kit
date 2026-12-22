@@ -204,6 +204,99 @@ def test_reinit_preserves_feature_numbering(tmp_path: Path, monkeypatch, numberi
     assert updated["here"] is True
 
 
+def test_init_copilot_refuses_symlinked_hooks_dir(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    outside = tmp_path / "outside"
+    (project / ".github").mkdir(parents=True)
+    outside.mkdir()
+    hooks = project / ".github/hooks"
+    _symlink_or_skip(hooks, outside, directory=True)
+    before = _tree(project)
+    monkeypatch.chdir(project)
+
+    result = CliRunner().invoke(app, [
+        "init", ".", "--integration", "copilot", "--script", "sh",
+        "--ignore-agent-tools", "--force",
+    ])
+
+    assert result.exit_code == 1, result.output
+    output = " ".join(_strip(result.output).split()).replace("\\", "/")
+    assert "Cannot initialize integration 'copilot'" in output
+    assert "Refusing to record symlinked manifest path:" in output
+    assert ".github/hooks/speckit.json (symlinked at .github/hooks)" in output
+    assert "No files were changed." in output
+    assert _tree(project) == before
+    assert hooks.is_symlink()
+    assert not list(outside.iterdir())
+
+
+def test_init_copilot_with_events_disabled_allows_symlinked_hooks_dir(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    outside = tmp_path / "outside"
+    (project / ".github").mkdir(parents=True)
+    outside.mkdir()
+    hooks = project / ".github/hooks"
+    _symlink_or_skip(hooks, outside, directory=True)
+    monkeypatch.chdir(project)
+
+    result = CliRunner().invoke(app, [
+        "init", ".", "--integration", "copilot", "--script", "sh",
+        "--ignore-agent-tools", "--force", "--integration-options=--events false",
+    ])
+
+    assert result.exit_code == 0, result.output
+    assert hooks.is_symlink()
+    assert not (hooks / "speckit.json").exists()
+    assert not list(outside.iterdir())
+
+
+def test_init_existing_copilot_refuses_symlinked_hooks_dir_before_writes(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    init_res = runner.invoke(
+        app,
+        ["init", "project", "--integration", "copilot", "--script", "sh", "--ignore-agent-tools", "--non-interactive", "--offline"],
+    )
+    assert init_res.exit_code == 0, init_res.output
+
+    project = tmp_path / "project"
+    skill_file = project / ".github/skills/speckit-plan/SKILL.md"
+    dispatcher = project / ".specify/events.py"
+    manifest_path = project / ".specify/integrations/copilot.manifest.json"
+    skill_file.write_text("local skill\n", encoding="utf-8")
+    dispatcher.write_text("# local dispatcher\n", encoding="utf-8")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    hooks = project / ".github/hooks"
+    shutil.rmtree(hooks)
+    _symlink_or_skip(hooks, outside, directory=True)
+
+    skill_before = skill_file.read_bytes()
+    dispatcher_before = dispatcher.read_bytes()
+    manifest_before = manifest_path.read_bytes()
+    before_project = _tree(project)
+    before_outside = _tree(outside)
+
+    monkeypatch.chdir(project)
+    result = runner.invoke(
+        app,
+        ["init", "--here", "--force", "--integration", "copilot", "--script", "sh", "--ignore-agent-tools", "--non-interactive", "--offline"],
+    )
+
+    output = " ".join(_strip(result.output).split()).replace("\\", "/")
+    assert result.exit_code == 1, output
+    assert "Cannot initialize integration 'copilot'" in output
+    assert ".github/hooks/speckit.json (symlinked at .github/hooks)" in output
+    assert "No files were changed." in output
+    assert _tree(project) == before_project
+    assert _tree(outside) == before_outside
+    assert skill_file.read_bytes() == skill_before
+    assert dispatcher.read_bytes() == dispatcher_before
+    assert manifest_path.read_bytes() == manifest_before
+    assert hooks.is_symlink()
+
+
 @pytest.mark.parametrize("selected", ["claude", "codex", "gemini"])
 def test_reinit_keeps_other_installed_integrations(tmp_path, monkeypatch, selected):
     """The upgrade-guide fallback must keep the other installed integrations."""
