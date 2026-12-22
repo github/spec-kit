@@ -109,6 +109,11 @@ Installing an additional integration does not change the default integration. Us
 Extensions and presets follow the default integration only. Use `use <key>` or
 `switch <key>` to activate another integration and register their commands for it.
 
+New installs register with the default integration. An extension update also
+refreshes previously registered commands for other integrations if their
+output directories and any required project markers still exist. Integrations
+sharing a skills directory keep the active integration's rendering.
+
 ### Catalog-installed external adapters
 
 Register a reviewed catalog in the initialized project, then install its adapter:

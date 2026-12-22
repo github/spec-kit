@@ -512,6 +512,11 @@ context-file handling to the CLI. `specify init` does not enable the extension
 implicitly. Extensions and presets register command or skill overrides for the
 current default integration, not every installed integration.
 
+New installs register with the default integration. An extension update also
+refreshes previously registered commands for other integrations if their
+output directories and any required project markers still exist. Integrations
+sharing a skills directory keep the active integration's rendering.
+
 ## Integration delivery boundary
 
 Integration-specific behavior belongs in the integration package. Its delivery

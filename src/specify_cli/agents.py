@@ -64,19 +64,23 @@ class CommandRegistrar:
 
         snapshot_configs()
         if project_root is not None and include_generic:
-            from .integrations.generic import registration_directory
-
             from ._init_options import load_init_options
 
             opts = load_init_options(project_root)
             if isinstance(opts, dict) and opts.get("ai") == "generic":
-                self.AGENT_CONFIGS["generic"] = {
-                    "dir": str(registration_directory(project_root)),
-                    "format": "markdown",
-                    "args": "$ARGUMENTS",
-                    "extension": ".md",
-                    "invoke_separator": ".",
-                }
+                self.AGENT_CONFIGS["generic"] = self._generic_command_config(project_root)
+
+    @staticmethod
+    def _generic_command_config(project_root: Path) -> dict[str, Any]:
+        from .integrations.generic import registration_directory
+
+        return {
+            "dir": str(registration_directory(project_root)),
+            "format": "markdown",
+            "args": "$ARGUMENTS",
+            "extension": ".md",
+            "invoke_separator": ".",
+        }
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
