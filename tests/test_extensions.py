@@ -1360,6 +1360,110 @@ class TestExtensionManifestTemplatesAndScripts:
 class TestExtensionRegistry:
     """Test ExtensionRegistry operations."""
 
+    def test_registry_writers_do_not_require_init_options(self, project_dir):
+        registry = ExtensionManager(project_dir).registry
+        registry.add("target", {"enabled": False})
+        options = project_dir / ".specify/init-options.json"
+        options.write_bytes(b"{")
+        ExtensionManager(project_dir).registry.add("other", {})
+        registry.update("target", {"priority": 42})
+        current = ExtensionManager(project_dir).registry
+        assert current.get("target")["priority"] == 42
+        assert current.get("target")["enabled"] is False
+        assert current.is_installed("other")
+        assert options.read_bytes() == b"{"
+
+    @pytest.mark.parametrize("operation", ["add", "update", "remove", "restore"])
+    def test_stale_writer_merges_current_registry(self, project_dir, operation):
+        registry = ExtensionManager(project_dir).registry
+        registry.add("target", {"version": "1"})
+        registry.add("removed", {})
+        other = ExtensionManager(project_dir).registry
+        other.remove("removed")
+        other.add("added", {})
+        other.update("target", {"priority": 42})
+        if operation == "remove":
+            registry.remove("target")
+        else:
+            getattr(registry, operation)("target", {"version": "2"})
+        current = ExtensionManager(project_dir).registry
+        assert current.get("removed") is None
+        assert current.get("added") == other.get("added")
+        assert registry.list() == current.list()
+        if operation == "update":
+            assert current.get("target")["priority"] == 42
+        elif operation == "remove":
+            assert current.get("target") is None
+        else:
+            assert current.get("target")["version"] == "2"
+
+    @pytest.mark.parametrize("operation", ["update", "disable", "rollback"])
+    def test_registry_writers_share_lock(self, project_dir, monkeypatch, operation):
+        import threading
+
+        from tests.lock_helpers import wait_until_blocked_or_done, watch_lock_attempt
+
+        manager = ExtensionManager(project_dir)
+        registry = manager.registry
+        registry.add("target", {"enabled": True})
+        other = ExtensionManager(project_dir).registry
+        other.update("target", {"priority": 42})
+        entered, release, done = threading.Event(), threading.Event(), threading.Event()
+        attempted = watch_lock_attempt(monkeypatch, "other-writer")
+        save = registry._save
+        errors = []
+
+        def pause_save():
+            if not entered.is_set():
+                entered.set()
+                assert release.wait(10)
+                if operation == "rollback":
+                    save()
+                    raise OSError("failed after save")
+            save()
+
+        def first_writer():
+            try:
+                if operation == "update":
+                    registry.update("target", {"enabled": False})
+                elif operation == "rollback":
+                    with pytest.raises(OSError, match="failed after save"):
+                        manager.disable_generic_extension_artifacts("target")
+                else:
+                    manager.disable_generic_extension_artifacts("target")
+            except BaseException as exc:
+                errors.append(exc)
+
+        def other_writer():
+            try:
+                other.add("other", {})
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+
+        monkeypatch.setattr(registry, "_save", pause_save)
+        first = threading.Thread(target=first_writer)
+        second = threading.Thread(target=other_writer, name="other-writer")
+        first.start()
+        try:
+            assert entered.wait(10)
+            second.start()
+            wait_until_blocked_or_done(attempted, done)
+            assert attempted.is_set() and not done.is_set()
+        finally:
+            release.set()
+            first.join(10)
+            if second.ident is not None:
+                second.join(10)
+        assert not first.is_alive() and not second.is_alive()
+        assert not errors
+        current = ExtensionManager(project_dir).registry
+        assert current.is_installed("other")
+        assert current.get("target")["priority"] == 42
+        assert current.get("target")["enabled"] is (operation == "rollback")
+        assert registry.get("target") == current.get("target")
+
     def test_empty_registry(self, temp_dir):
         """Test creating a new empty registry."""
         extensions_dir = temp_dir / "extensions"
@@ -1704,6 +1808,34 @@ class TestExtensionManager:
 
         result = manager.check_compatibility(manifest, "0.8.8.dev0")
         assert result is True
+
+    @pytest.mark.parametrize("invalid_registry", ["malformed", "symlink"])
+    def test_hook_only_install_checks_registry_before_writes(
+        self, extension_dir, project_dir, valid_manifest_data, invalid_registry,
+    ):
+        from specify_cli.file_helper import SymlinkDeniedError
+
+        valid_manifest_data["provides"]["commands"] = []
+        (extension_dir / "extension.yml").write_text(yaml.safe_dump(valid_manifest_data), encoding="utf-8")
+        manager = ExtensionManager(project_dir)
+        manager.extensions_dir.mkdir()
+        path = manager.registry.registry_path
+        if invalid_registry == "symlink":
+            if not can_create_symlink(project_dir):
+                pytest.skip("symlinks unavailable")
+            target = project_dir / "other.json"
+            target.write_bytes(b"{}")
+            path.symlink_to(target)
+            error = SymlinkDeniedError
+        else:
+            path.write_bytes(b"{")
+            error = ExtensionError
+
+        with pytest.raises(error):
+            manager.install_from_directory(extension_dir, "1.0.0")
+        assert not (manager.extensions_dir / "test-ext").exists()
+        assert not (project_dir / ".specify/extensions.yml").exists()
+        assert path.read_bytes() == (b"{}" if invalid_registry == "symlink" else b"{")
 
     def test_install_from_directory(self, extension_dir, project_dir):
         """Test installing extension from directory."""
@@ -3353,6 +3485,27 @@ class TestExtensionManager:
         assert result is True
         assert not manager.registry.is_installed("test-ext")
         assert not ext_dir.exists()
+
+    def test_remove_checks_registry_before_cleanup(self, extension_dir, project_dir):
+        from specify_cli.file_helper import SymlinkDeniedError
+
+        if not can_create_symlink(project_dir):
+            pytest.skip("symlinks unavailable")
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        registry = manager.registry.registry_path
+        target = registry.rename(project_dir / "registry.json")
+        registry.symlink_to(target)
+        package = manager.extensions_dir / "test-ext"
+        hooks = HookExecutor(project_dir)
+        assert hooks.get_hooks_for_event("after_tasks")
+        files = [package / "extension.yml", package / "commands/hello.md", hooks.config_file, target]
+        before = [path.read_bytes() for path in files]
+
+        with pytest.raises(SymlinkDeniedError):
+            ExtensionManager(project_dir).remove("test-ext")
+        assert registry.is_symlink()
+        assert [path.read_bytes() for path in files] == before
 
     def test_remove_nonexistent(self, project_dir):
         """Test removing non-existent extension."""
@@ -8258,6 +8411,97 @@ class TestExtensionPriorityBackwardsCompatibility:
         assert result[0][0] == "ext-with-priority"
         assert result[1][0] == "legacy-ext"
         assert result[2][0] == "ext-low-priority"
+
+
+@pytest.mark.parametrize("content", [
+    None, "# empty\n", "settings: {custom: true}\n", "hooks: {before: [{extension: other}]}\n",
+    "hooks: {before: [{extension: my-ext, enabled: false}]}\n",
+])
+def test_disable_hooks_skips_unchanged_config(tmp_path, content):
+    from specify_cli.extensions import HookExecutor
+
+    executor = HookExecutor(tmp_path)
+    path = executor.config_file
+    path.parent.mkdir()
+    if content is not None:
+        path.write_bytes(content.encode())
+    executor.disable_hooks("my-ext")
+    if content is None:
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == content.encode()
+
+
+def test_disable_hooks_preserves_unrelated_config(tmp_path, monkeypatch):
+    import yaml
+
+    from specify_cli.extensions import HookExecutor
+    from specify_cli.integrations._file_changes import file_change_observer
+
+    executor = HookExecutor(tmp_path)
+    shared = {"extension": "my-ext"}
+    config = {
+        "installed": ["my-ext", "other"], "settings": {"auto_execute_hooks": False},
+        "custom": shared,  # A YAML alias outside hooks must retain its original value.
+        "hooks": {"before": [shared, {"extension": "other", "enabled": True}]},
+    }
+    executor.save_project_config(config)
+    monkeypatch.setattr(executor, "get_project_config", lambda: pytest.fail("tolerant reread"))
+    changes = []
+    token = file_change_observer.set(lambda *args: changes.append(args))
+    try:
+        executor.disable_hooks("my-ext")
+    finally:
+        file_change_observer.reset(token)
+    assert changes == [(executor.config_file, True, False), (executor.config_file, False, False)]
+    config["hooks"]["before"][0] = {**shared, "enabled": False}
+    assert yaml.safe_load(executor.config_file.read_bytes()) == config
+
+
+def test_disable_hooks_preserves_chained_merge_overrides(tmp_path):
+    import yaml
+
+    from specify_cli.extensions import HookExecutor
+
+    executor = HookExecutor(tmp_path)
+    path = executor.config_file
+    path.parent.mkdir()
+    content = (
+        "base: &b {hooks: {}}\n"
+        "profile: &p {<<: *b, hooks: {before: [{extension: my-ext}, {extension: other}]}}\n"
+        "<<: *p\n"
+    )
+    path.write_text(content, encoding="utf-8")
+    expected = yaml.safe_load(content)
+    expected["hooks"] = {"before": [{"extension": "my-ext", "enabled": False}, {"extension": "other"}]}
+
+    executor.disable_hooks("my-ext")
+
+    assert yaml.safe_load(path.read_bytes()) == expected
+
+
+def test_disable_hooks_respects_project_link_policy(tmp_path):
+    import yaml
+
+    from specify_cli.extensions import HookExecutor
+
+    executor = HookExecutor(tmp_path)
+    path = executor.config_file
+    path.parent.mkdir()
+    target = tmp_path / "hooks.yml"
+    original = b"hooks: {before: [{extension: my-ext}]}"
+    target.write_bytes(original)
+    try:
+        path.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlink: {exc}")
+    with pytest.raises(ValueError, match="symlink"):
+        executor.disable_hooks("my-ext")
+    assert target.read_bytes() == original
+    (path.parent / "init-options.json").write_text('{"allow_symlinks": true}', encoding="utf-8")
+    executor.disable_hooks("my-ext")
+    assert path.is_symlink()
+    assert yaml.safe_load(target.read_bytes())["hooks"]["before"][0]["enabled"] is False
 
 
 class _StubManifest(ExtensionManifest):

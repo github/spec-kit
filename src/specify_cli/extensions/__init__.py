@@ -49,6 +49,7 @@ from .._invocation_style import is_dollar_skills_agent, is_slash_skills_agent
 from .._utils import dump_frontmatter, relative_extension_path_violation, version_satisfies
 from ..catalogs import CatalogEntry as BaseCatalogEntry
 from ..catalogs import CatalogStackBase
+from ..file_helper import FileHelper
 from ..integration_state import (
     INTEGRATION_STATE_SCHEMA,
     default_integration_key,
@@ -780,6 +781,35 @@ class ExtensionManifest:
         return f"sha256:{h.hexdigest()}"
 
 
+class _RefreshConflict(ExtensionError):
+    """Another writer owns the target of a disabled refresh."""
+
+
+@dataclass
+class _DisabledRefresh:
+    """Track the expected entry across force removal and replacement."""
+
+    extension_id: str
+    expected: dict | None
+    removed_priority: int | None = None
+
+    def check(self, extension_id: str, current: dict | None) -> dict:
+        if extension_id != self.extension_id:
+            raise _RefreshConflict("Downloaded extension does not match the disabled extension")
+        if current is None:
+            raise ExtensionError("registry entry missing or corrupted after install")
+        # Priority and agent registrations can change in place. Updates can
+        # preserve installed_at, so check the package and its provenance too.
+        identity = ("installed_at", "version", "manifest_hash", "source")
+        if (
+            self.expected is None
+            or current.get("enabled") is not False
+            or any(current.get(key) != self.expected.get(key) for key in identity)
+        ):
+            raise _RefreshConflict(f"registry entry for '{extension_id}' changed during refresh")
+        return current
+
+
 class ExtensionRegistry:
     """Manages the registry of installed extensions."""
 
@@ -794,7 +824,73 @@ class ExtensionRegistry:
         """
         self.extensions_dir = extensions_dir
         self.registry_path = extensions_dir / self.REGISTRY_FILE
+        # Standalone registries have no project marker or project lock.
+        self._project_root = (
+            extensions_dir.parent.parent
+            if extensions_dir.parts[-2:] == (".specify", "extensions") else None
+        )
         self.data = self._load()
+
+    def _reload(self) -> None:
+        """Read the current project registry without normalizing corruption to empty."""
+        if self._project_root is None:
+            self.data = self._load()
+            return
+        path = self.registry_path.relative_to(self._project_root)
+        # Managed registry reads and writes always deny links. Hook-only
+        # installs can operate without usable init options.
+        with FileHelper(self._project_root) as files:
+            try:
+                data = json.loads(files.read_text(path))
+            except FileNotFoundError:
+                if files.directory_exists(path.parent) and files.iterdir(
+                    path.parent, select=lambda name: name == path.name
+                ):
+                    raise
+                data = {"schema_version": self.SCHEMA_VERSION, "extensions": {}}
+            except (UnicodeError, json.JSONDecodeError) as exc:
+                raise ExtensionError(f"Invalid extension registry: {exc}") from exc
+        if not isinstance(data, dict) or not isinstance(data.setdefault("extensions", {}), dict):
+            raise ExtensionError("Invalid extension registry structure")
+        self.data = data
+
+    @contextlib.contextmanager
+    def _locked(self):
+        """Serialize fresh read, mutation and any rollback with other project writers."""
+        from ..shared_infra import _exclusive_project_lock
+
+        lock = (
+            _exclusive_project_lock(self._project_root, ".extension-registry.lock", context="extension registry")
+            if self._project_root is not None else contextlib.nullcontext()
+        )
+        with lock:
+            self._reload()
+            try:
+                yield
+            except BaseException:
+                # A save may fail before or after publishing the new contents.
+                with contextlib.suppress(Exception):
+                    self._reload()
+                raise
+
+    def get_current(self, extension_id: str) -> dict | None:
+        """Read a fresh entry, distinguishing absence from corrupt metadata."""
+        # A first install may be responsible for creating the project itself.
+        # Don't create a marker or lock just to probe a nonexistent registry.
+        if self._project_root is not None:
+            try:
+                with FileHelper(self._project_root) as files:
+                    has_marker = files.directory_exists(".specify")
+            except FileNotFoundError:
+                has_marker = False
+            if not has_marker:
+                self.data = {"schema_version": self.SCHEMA_VERSION, "extensions": {}}
+                return None
+        with self._locked():
+            current = self.get(extension_id)
+            if current is None and self.is_installed(extension_id):
+                raise ExtensionError(f"Corrupt registry entry for '{extension_id}'")
+            return current
 
     def _load(self) -> dict:
         """Load registry from disk."""
@@ -863,24 +959,42 @@ class ExtensionRegistry:
         """Save registry to disk."""
         from ..integrations._file_changes import after_file_change, before_file_change
 
+        if self._project_root is not None:
+            path = self.registry_path.relative_to(self._project_root)
+            with FileHelper(self._project_root) as files:
+                files.mkdir(path.parent, parents=True, exist_ok=True)
+                before_file_change(self.registry_path)
+                files.overwrite_text(path, json.dumps(self.data, indent=2))
+                after_file_change(self.registry_path)
+            return
         before_file_change(self.registry_path)
         self.extensions_dir.mkdir(parents=True, exist_ok=True)
         with open(self.registry_path, "w", encoding="utf-8") as f:
             json.dump(self.data, f, indent=2)
         after_file_change(self.registry_path)
 
-    def add(self, extension_id: str, metadata: dict):
+    def add(self, extension_id: str, metadata: dict, *, disabled_refresh: _DisabledRefresh | None = None):
         """Add extension to registry.
 
         Args:
             extension_id: Extension ID
             metadata: Extension metadata (version, source, etc.)
         """
-        self.data["extensions"][extension_id] = {
-            **copy.deepcopy(metadata),
-            "installed_at": datetime.now(timezone.utc).isoformat(),
-        }
-        self._save()
+        with self._locked():
+            # The force removal must still be the last change to this ID.
+            if disabled_refresh and (
+                disabled_refresh.extension_id != extension_id
+                or disabled_refresh.expected is not None
+                or self.is_installed(extension_id)
+            ):
+                raise _RefreshConflict(f"registry entry for '{extension_id}' changed during refresh")
+            self.data["extensions"][extension_id] = {
+                **copy.deepcopy(metadata),
+                "installed_at": datetime.now(timezone.utc).isoformat(),
+            }
+            if disabled_refresh:
+                disabled_refresh.expected = self.get(extension_id)
+            self._save()
 
     def update(self, extension_id: str, metadata: dict):
         """Update extension metadata in registry, merging with existing entry.
@@ -900,6 +1014,10 @@ class ExtensionRegistry:
         Raises:
             KeyError: If extension is not installed
         """
+        with self._locked():
+            self._update_locked(extension_id, metadata)
+
+    def _update_locked(self, extension_id: str, metadata: dict):
         extensions = self.data.get("extensions")
         if not isinstance(extensions, dict) or extension_id not in extensions:
             raise KeyError(f"Extension '{extension_id}' is not installed")
@@ -938,24 +1056,28 @@ class ExtensionRegistry:
             raise ValueError(
                 f"Cannot restore '{extension_id}': metadata must be a dict"
             )
-        # Ensure extensions dict exists (handle corrupted registry)
-        if not isinstance(self.data.get("extensions"), dict):
-            self.data["extensions"] = {}
+        with self._locked():
+            self._restore_locked(extension_id, metadata)
+
+    def _restore_locked(self, extension_id: str, metadata: dict):
         self.data["extensions"][extension_id] = copy.deepcopy(metadata)
         self._save()
 
-    def remove(self, extension_id: str):
+    def remove(self, extension_id: str, *, disabled_refresh: _DisabledRefresh | None = None):
         """Remove extension from registry.
 
         Args:
             extension_id: Extension ID
         """
-        extensions = self.data.get("extensions")
-        if not isinstance(extensions, dict):
-            return
-        if extension_id in extensions:
-            del extensions[extension_id]
-            self._save()
+        with self._locked():
+            if disabled_refresh:
+                current = disabled_refresh.check(extension_id, self.get(extension_id))
+                disabled_refresh.removed_priority = current.get("priority")
+            if self.is_installed(extension_id):
+                del self.data["extensions"][extension_id]
+                self._save()
+                if disabled_refresh:
+                    disabled_refresh.expected = None
 
     def get(self, extension_id: str) -> Optional[dict]:
         """Get extension metadata from registry.
@@ -2482,6 +2604,7 @@ class ExtensionManager:
         force: bool = False,
         *,
         catalog_name: str | None = None,
+        disabled_refresh: _DisabledRefresh | None = None,
     ) -> ExtensionManifest:
         """Install extension from a local directory.
 
@@ -2516,7 +2639,9 @@ class ExtensionManager:
         # Preserve ownership across a force reinstall, whose removal precedes rendering.
         from ._skill_resources import recorded_resource_hashes
 
-        previous_metadata = self.registry.get(manifest.id) or {}
+        # Check the registry before copying files or publishing hooks. The
+        # eventual add still reloads under the lock to merge concurrent edits.
+        previous_metadata = self.registry.get_current(manifest.id) or {}
         previous_resource_hashes = recorded_resource_hashes(previous_metadata)
 
         # Check if already installed
@@ -2666,6 +2791,9 @@ class ExtensionManager:
         # validation failure doesn't leave the user with a half-uninstalled
         # extension (configs stranded in .backup/).
         did_remove = False
+        refresh_options = {"disabled_refresh": disabled_refresh} if disabled_refresh else {}
+        if disabled_refresh:
+            disabled_refresh.check(manifest.id, self.registry.get_current(manifest.id))
         if force and self.registry.is_installed(manifest.id):
             # Clear any stale backup from a previous remove so that only the
             # backup produced by the current remove() call is restored later.
@@ -2679,7 +2807,9 @@ class ExtensionManager:
                     shutil.rmtree(backup_config_dir)
                 elif backup_config_dir.exists():
                     backup_config_dir.unlink()
-                did_remove = self.remove(manifest.id)
+                did_remove = self.remove(manifest.id, **refresh_options)
+                if disabled_refresh:
+                    priority = normalize_priority(disabled_refresh.removed_priority, default=priority)
             finally:
                 after_file_change(dest_dir)
                 after_file_change(backup_config_dir)
@@ -3271,7 +3401,7 @@ class ExtensionManager:
                 "version": manifest.version,
                 "source": source,
                 "manifest_hash": manifest.get_hash(),
-                "enabled": True,
+                "enabled": disabled_refresh is None,
                 "priority": priority,
                 "registered_commands": registered_commands,
                 "registered_skills": registered_skills,
@@ -3280,7 +3410,10 @@ class ExtensionManager:
                 registry_entry["skill_resource_hashes"] = resource_hashes
             if generic_active:
                 registry_entry["generic_artifact_hashes"] = generic_hashes
-            self.registry.add(manifest.id, registry_entry)
+            self.registry.add(manifest.id, registry_entry, **refresh_options)
+        except _RefreshConflict:
+            # The current registry entry and invocations belong to another install.
+            raise
         except Exception as exc:
             # Any failed commit must retire outputs before the original error
             # is re-raised, including errors from hook serialization.
@@ -3288,7 +3421,7 @@ class ExtensionManager:
                 rollback_errors = []
                 if registry_started:
                     try:
-                        self.registry.remove(manifest.id)
+                        self.registry.remove(manifest.id, **refresh_options)
                     except Exception as error:
                         rollback_errors.append(f"registry: {error}")
                 if hooks_started:
@@ -3385,6 +3518,7 @@ class ExtensionManager:
         catalog_name: str | None = None,
         expected_id: str | None = None,
         expected_version: str | None = None,
+        disabled_refresh: _DisabledRefresh | None = None,
     ) -> ExtensionManifest:
         """Install an extension from a supported archive.
 
@@ -3461,6 +3595,7 @@ class ExtensionManager:
                 priority=priority,
                 force=force,
                 catalog_name=catalog_name,
+                **({"disabled_refresh": disabled_refresh} if disabled_refresh else {}),
             )
 
     def _config_root_is_contained(self, specify_dir: Path) -> bool:
@@ -3619,6 +3754,7 @@ class ExtensionManager:
         catalog_name: str | None = None,
         expected_id: str | None = None,
         expected_version: str | None = None,
+        disabled_refresh: _DisabledRefresh | None = None,
     ) -> ExtensionManifest:
         """Backward-compatible wrapper for archive installation."""
         return self.install_from_archive(
@@ -3632,9 +3768,12 @@ class ExtensionManager:
             catalog_name=catalog_name,
             expected_id=expected_id,
             expected_version=expected_version,
+            **({"disabled_refresh": disabled_refresh} if disabled_refresh else {}),
         )
 
-    def remove(self, extension_id: str, keep_config: bool = False) -> bool:
+    def remove(
+        self, extension_id: str, keep_config: bool = False, *, disabled_refresh: _DisabledRefresh | None = None,
+    ) -> bool:
         """Remove an installed extension.
 
         Args:
@@ -3644,11 +3783,15 @@ class ExtensionManager:
         Returns:
             True if extension was removed
         """
-        if not self.registry.is_installed(extension_id):
+        # Check registry access and current ownership before retiring any
+        # artifacts. The final registry removal still reloads under the lock.
+        metadata = self.registry.get_current(extension_id)
+        if disabled_refresh:
+            disabled_refresh.check(extension_id, metadata)
+        if metadata is None:
             return False
 
         # Get registered commands and skills before removal
-        metadata = self.registry.get(extension_id)
         registered_commands = (
             metadata.get("registered_commands", {}) if metadata else {}
         )
@@ -3743,12 +3886,20 @@ class ExtensionManager:
         hook_executor.unregister_hooks(extension_id)
 
         # Update registry
-        self.registry.remove(extension_id)
+        self.registry.remove(extension_id, **({"disabled_refresh": disabled_refresh} if disabled_refresh else {}))
 
         return True
 
-    def disable_generic_extension_artifacts(self, extension_id: str) -> None:
+    def disable_generic_extension_artifacts(
+        self, extension_id: str, *, disabled_refresh: _DisabledRefresh | None = None,
+    ) -> None:
         """Disable and retire generic invocations without removing sources."""
+        with self.registry._locked():
+            if disabled_refresh:
+                disabled_refresh.check(extension_id, self.registry.get(extension_id))
+            self._disable_generic_extension_artifacts_locked(extension_id)
+
+    def _disable_generic_extension_artifacts_locked(self, extension_id: str) -> None:
         metadata = self.registry.get(extension_id)
         if not metadata:
             raise ExtensionError(f"Extension '{extension_id}' is not installed")
@@ -3825,8 +3976,9 @@ class ExtensionManager:
                     "registered_skills": self._extension_owned_skill_names(skills, extension_id),
                     "generic_artifact_hashes": {},
                 })
-            registry_update_started = True
-            self.registry.update(extension_id, updates)
+            if any(metadata.get(key) != value for key, value in updates.items()):
+                registry_update_started = True
+                self.registry._update_locked(extension_id, updates)
         except Exception as exc:
             rollback_errors = []
             try:
@@ -3835,7 +3987,7 @@ class ExtensionManager:
                 rollback_errors.append(f"artifacts: {error}")
             if registry_update_started:
                 try:
-                    self.registry.restore(extension_id, metadata)
+                    self.registry._restore_locked(extension_id, metadata)
                 except Exception as error:
                     rollback_errors.append(f"registry: {error}")
             if rollback_errors:
@@ -5888,6 +6040,26 @@ class ConfigManager:
         return True
 
 
+class _HookConfigLoader(yaml.SafeLoader):
+    """Reject duplicate keys that would silently lose data on a rewrite."""
+
+    def compose_mapping_node(self, anchor):
+        # Check each source before SafeLoader flattens merges in place.
+        node = super().compose_mapping_node(anchor)
+        seen = set()
+        for key, _ in node.value:
+            if key.tag == "tag:yaml.org,2002:merge":
+                continue
+            if not isinstance(key, yaml.ScalarNode):
+                raise yaml.YAMLError(f"non-scalar mapping key at line {key.start_mark.line + 1}")
+            # SafeLoader treats the special '=' key as a string during flattening.
+            value = key.value if key.tag == "tag:yaml.org,2002:value" else self.construct_object(key)
+            if value in seen:
+                raise yaml.YAMLError(f"duplicate mapping key at line {key.start_mark.line + 1}")
+            seen.add(value)
+        return node
+
+
 class HookExecutor:
     """Manages extension hook execution."""
 
@@ -6530,20 +6702,48 @@ class HookExecutor:
         self.save_project_config(config)
 
     def disable_hooks(self, extension_id: str):
-        """Disable all hooks for an extension.
+        """Restore disablement without persisting get_project_config's fallbacks."""
+        from .._file_policy import project_files
+        from ..integrations._file_changes import changing_file
 
-        Args:
-            extension_id: Extension ID
-        """
-        config = self.get_project_config()
+        path = self.config_file.relative_to(self.project_root)
+        with project_files(self.project_root) as files:
+            try:
+                text = files.read_text(path)
+            except FileNotFoundError:
+                # A dangling link is present even though its target is missing.
+                if files.directory_exists(path.parent) and files.iterdir(
+                    path.parent, select=lambda name: name == path.name
+                ):
+                    raise
+                return
+            except (OSError, UnicodeError) as exc:
+                raise ExtensionError(f"Cannot read {path}: {exc}") from exc
 
-        if "hooks" not in config:
-            return
+            try:
+                config = yaml.load(text, Loader=_HookConfigLoader)
+                if config is None and yaml.compose(text) is None:
+                    return  # Empty document, unlike an explicit null.
+            except (yaml.YAMLError, ValueError) as exc:
+                raise ExtensionError(f"Invalid YAML in {path}: {exc}") from exc
+            if not isinstance(config, dict) or not isinstance(config.get("hooks", {}), dict):
+                raise ExtensionError(f"{path} and its hooks must be mappings")
 
-        # Disable all hooks for this extension
-        for hook_name in config["hooks"]:
-            for hook in config["hooks"][hook_name]:
-                if hook.get("extension") == extension_id:
-                    hook["enabled"] = False
-
-        self.save_project_config(config)
+            # YAML aliases can share hook entries with unrelated settings.
+            hooks = copy.deepcopy(config.get("hooks", {}))
+            changed = False
+            for event, entries in hooks.items():
+                if not isinstance(entries, list) or not all(isinstance(h, dict) for h in entries):
+                    raise ExtensionError(f"{path}: hooks.{event} must be a list of mappings")
+                for hook in entries:
+                    if hook.get("extension") == extension_id and hook.get("enabled") is not False:
+                        hook["enabled"] = False
+                        changed = True
+            if changed:
+                config["hooks"] = hooks
+                content = yaml.safe_dump(config, default_flow_style=False, sort_keys=False, allow_unicode=True)
+                # Even safe_dump can change values, e.g. !!pairs tuples become lists.
+                if yaml.safe_load(content) != config:
+                    raise ExtensionError(f"Cannot preserve {path} during YAML serialization")
+                with changing_file(self.config_file):
+                    files.overwrite_text(path, content)
