@@ -140,10 +140,10 @@ steps:
         registry_path = WorkflowRegistry(project_dir).registry_path.resolve()
         real_read = FileHelper.read_bytes
 
-        def _raising_read(files, file):
+        def _raising_read(files, file, **kwargs):
             if (files.root / file).resolve() == registry_path:
                 raise OSError("simulated read failure")
-            return real_read(files, file)
+            return real_read(files, file, **kwargs)
 
         monkeypatch.setattr(FileHelper, "read_bytes", _raising_read)
         result = runner.invoke(app, ["workflow", "list"])

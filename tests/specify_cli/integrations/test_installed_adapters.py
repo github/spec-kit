@@ -3345,12 +3345,13 @@ def test_round3_managers_snapshot_the_requested_project_atomically(tmp_path, ser
         })
         first_leaf = first / ".sample-first/skills/speckit-sample/SKILL.md"
         other_leaf = first / ".sample-second/skills/speckit-sample/SKILL.md"
+        owned = "---\nmetadata:\n  source: extension:sample-extension\n---\nSkill content"
         for leaf in (first_leaf, other_leaf):
             leaf.parent.mkdir(parents=True, exist_ok=True)
-            leaf.write_text("preserve the correct project scope")
+            leaf.write_text(owned)
         assert manager.remove("sample-extension")
         assert not first_leaf.exists()
-        assert other_leaf.read_text() == "preserve the correct project scope"
+        assert other_leaf.read_text() == owned
 
 
 @pytest.mark.parametrize("operation", ["add", "remove", "enable", "disable"])
