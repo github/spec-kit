@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-17T00:00:00Z",
+  "updated_at": "2026-12-22T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/extensions/catalog.community.json",
   "extensions": {
     "ado": {
@@ -8366,9 +8366,9 @@
       "id": "wiremark",
       "description": "Low-fidelity UI wireframes written as text inside spec.md: versioned in git, diffable in PRs, and read by /speckit.plan, /speckit.tasks and /speckit.implement.",
       "author": "Blackburn Labs",
-      "version": "0.1.0",
-      "download_url": "https://github.com/Blackburn-Labs/wiremark-spec-kit/releases/download/v0.1.0/wiremark-spec-kit.zip",
-      "sha256": "4aca7ad3d1e261a1d0070ca29e4d855360c92e9782f649586b7647073aaeb896",
+      "version": "0.1.1",
+      "download_url": "https://github.com/Blackburn-Labs/wiremark-spec-kit/releases/download/v0.1.1/wiremark-spec-kit.zip",
+      "sha256": "3a98f4e049a57f397c9f225ca73e264b37341dbd601efb8f28b95ab7606d4e30",
       "repository": "https://github.com/Blackburn-Labs/wiremark-spec-kit",
       "homepage": "https://wiremark.dev",
       "documentation": "https://github.com/Blackburn-Labs/wiremark-spec-kit#readme",
@@ -8399,7 +8399,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-12-14T00:00:00Z",
-      "updated_at": "2026-12-14T00:00:00Z"
+      "updated_at": "2026-12-22T00:00:00Z"
     },
     "workflow": {
       "name": "Sanduq Workflow",
