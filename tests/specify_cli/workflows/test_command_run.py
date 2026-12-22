@@ -1773,7 +1773,8 @@ class TestWorkflowRunJsonErrorStream:
         # The message is routed to stderr instead.
         assert "validation failed" in result.stderr
 
-    def test_run_json_invalid_input_not_on_stdout(self, tmp_path):
+    @pytest.mark.parametrize("invalid_input", ["no-equals", "[staging]", "[/tmp/data]", ":smile:", r"C:\[Test]"])
+    def test_run_json_invalid_input_not_on_stdout(self, tmp_path, invalid_input):
         from typer.testing import CliRunner
         from specify_cli import app
 
@@ -1801,15 +1802,15 @@ class TestWorkflowRunJsonErrorStream:
             os.chdir(tmp_path)
             result = runner.invoke(
                 app,
-                ["workflow", "run", str(wf), "--json", "--input", "no-equals"],
+                ["workflow", "run", str(wf), "--json", "--input", invalid_input],
                 catch_exceptions=False,
             )
         finally:
             os.chdir(old)
 
         assert result.exit_code == 1
-        assert "Invalid input format" not in result.stdout
-        assert "Invalid input format" in result.stderr
+        assert result.stdout == ""
+        assert f"Invalid input format: {invalid_input!r} (expected key=value)" in result.stderr
 
 
 @pytest.mark.parametrize(("condition", "empty_branch"), [
