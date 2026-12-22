@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import tempfile
@@ -1585,6 +1586,12 @@ class ExtensionManager:
                 files and the skip guard would otherwise prevent extension
                 content from being layered on top.
 
+        A pre-existing directory without a SKILL.md is skipped as the user's
+        unless removal recorded it as retained (see
+        :meth:`_remember_retained_skill_dir`): it was this extension's skill
+        directory, kept alive only by the user's own files, and the skill is
+        recreated beside them.
+
         Returns:
             List of skill names that were created (for registry storage).
         """
@@ -1699,8 +1706,12 @@ class ExtensionManager:
                 # Never add files to a pre-existing user directory. Without a
                 # verifiable SKILL.md ownership marker, rollback/removal cannot
                 # distinguish our output from unrelated user artifacts.
-                # Skipped when force=True (upgrade path).
-                continue
+                # Skipped when force=True (upgrade path), and for a directory
+                # removal recorded as retained: its ownership was verified
+                # before its SKILL.md was removed, and only the user's own
+                # files kept it alive, so the skill is recreated beside them.
+                if not self._is_retained_skill_dir(manifest.id, skill_subdir):
+                    continue
 
             # Create skill directory; track whether we created it so we can clean
             # up safely if reading the source file subsequently fails.
@@ -1780,6 +1791,8 @@ class ExtensionManager:
                 if skill_file.is_symlink():
                     unlink(skill_file)
                 write_text(skill_file, skill_content, encoding="utf-8")
+            # The directory carries its ownership marker again.
+            self._forget_retained_skill_dir(manifest.id, skill_subdir)
             written.append(skill_name)
             if copy_mode:
                 assert resource_hashes is not None
@@ -1821,7 +1834,8 @@ class ExtensionManager:
         if not skill_names:
             return []
 
-        from ._skill_resources import skill_name_parts, skill_roots
+        from ..file_helper import FileHelper
+        from ._skill_resources import locate_skills_dir, skill_name_parts, skill_roots
 
         project_root = Path(os.path.abspath(self.project_root))
         candidate_dirs = skill_roots(self.project_root, skills_dir=skills_dir)
@@ -1834,6 +1848,7 @@ class ExtensionManager:
 
         from ..shared_infra import _validate_safe_shared_directory
 
+        cache_root = Path(os.path.abspath(self.extensions_dir / extension_id / ".specify-dev/extension-skills"))
         owned_dirs: List[Path] = []
         seen_dirs: set[Path] = set()
         for skills_candidate, trusted_root in candidate_dirs.items():
@@ -1867,6 +1882,14 @@ class ExtensionManager:
                     continue
                 try:
                     from ..agents import CommandRegistrar as _Registrar
+
+                    with FileHelper(trusted_root) as files:
+                        target = files.resolve_link_target(skill_md)
+                    if target is not None:
+                        target_location = locate_skills_dir(self.project_root, target)
+                        expected = cache_root.joinpath(*name_parts, "SKILL.md")
+                        if target_location is None or target_location[0] != expected:
+                            continue
 
                     raw = skill_md.read_text(encoding="utf-8")
                     fm, _ = _Registrar.parse_frontmatter(raw)
@@ -2276,7 +2299,7 @@ class ExtensionManager:
         extension_id: str,
         skills_dir: Optional[Path] = None,
         generic_hashes: Optional[Dict[str, str]] = None,
-    ) -> None:
+    ) -> List[Path]:
         """Remove SKILL.md directories for extension skills.
 
         Called during extension removal to clean up skill files that
@@ -2297,8 +2320,39 @@ class ExtensionManager:
                 currently-active agent in init-options. When omitted,
                 every configured agent's skills directory is scanned
                 instead of resolving just the currently active one.
+
+        Returns:
+            The resolved skill directories whose ownership was verified and
+            whose SKILL.md this call removed. A directory that still exists
+            afterwards (it held user files, so only the SKILL.md was
+            removed) is recorded through
+            :meth:`_remember_retained_skill_dir`, so any later registration
+            — a force reinstall, ``extension update``, or switching the
+            integration away and back, even in another process — may
+            recreate the skill beside the user's files.
         """
-        from ..integrations._file_changes import changing_file, unlink
+        from ..integrations._file_changes import unlink_in_directory
+        from ..integrations._lifecycle import _journalled, lifecycle_owns_rollback
+        from ._skill_resources import locate_skills_dir
+
+        removed_owned: List[Path] = []
+        project = Path(os.path.abspath(self.project_root))
+
+        def retire(skill_subdir: Path) -> None:
+            located = locate_skills_dir(self.project_root, skill_subdir)
+            if located is None:
+                return
+            directory, root = located
+            transaction = contextlib.nullcontext()
+            if root == project and not lifecycle_owns_rollback():
+                # Restore SKILL.md if recording its retained directory fails.
+                transaction = _journalled(root, [], [], {"retained": False}, initial={})
+            with transaction:
+                removed, retained_stat = unlink_in_directory(directory / "SKILL.md", root=root)
+                if removed:
+                    if retained_stat is not None:
+                        self._remember_retained_skill_dir(extension_id, skill_subdir, retained_stat)
+                    removed_owned.append(skill_subdir)
 
         generic_roots = {
             Path(path).parent.parent
@@ -2326,14 +2380,257 @@ class ExtensionManager:
                         skill_file.read_bytes()
                     ).hexdigest():
                         continue
-                    unlink(skill_file)
-                    try:
-                        skill_subdir.rmdir()
-                    except OSError:
-                        pass
+                    retire(skill_subdir)
                     continue
-            with changing_file(skill_subdir, removal=True):
-                shutil.rmtree(skill_subdir)
+            # Remove only the extension's own output. Ownership of the
+            # directory is established through the SKILL.md provenance
+            # marker alone, so every other file in it is the user's (notes,
+            # extra references) and must survive removal (#5381) — the same
+            # per-file discipline the generic branch above applies with its
+            # hash check. The directory itself goes only once it is empty.
+            retire(skill_subdir)
+        return removed_owned
+
+    # -- Retained skill directories -------------------------------------------
+    #
+    # Per-file removal (#5381) leaves a skill directory alive when the user's
+    # own files are in it. The directory then has no SKILL.md, so it carries
+    # no ownership marker, and registration would skip it as an unverifiable
+    # pre-existing user directory. Removal verified the ownership, though, so
+    # it records such a directory here, and registration consults the record
+    # instead of weakening its guard. The record is a file rather than
+    # manager state because the removal and the next registration can be
+    # separate operations in separate processes (``extension update``,
+    # switching the integration away and back) and can outlive the
+    # extension's registry entry (``remove`` followed by ``install``).
+
+    def _retained_skill_dirs_file(self) -> Path:
+        return self.extensions_dir / ".retained-skill-dirs.json"
+
+    def _load_retained_skill_dirs(self) -> Dict[str, Dict[str, List[int | str]]]:
+        """Read the record, tolerating a missing, unreadable, or malformed file."""
+        from ..file_helper import FileHelper, FileHelperError
+
+        try:
+            name = self._retained_skill_dirs_file().relative_to(self.project_root)
+            with FileHelper(self.project_root) as files:
+                data = json.loads(files.read_text(name))
+        except (OSError, FileHelperError, UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {
+            ext_id: {
+                key: identity
+                for key, identity in entries.items()
+                if self._valid_retained_record(identity)
+            }
+            for ext_id, entries in data.items()
+            if isinstance(entries, dict)
+        }
+
+    @staticmethod
+    def _valid_retained_record(identity: object) -> bool:
+        if not isinstance(identity, list) or len(identity) not in (3, 6):
+            return False
+        if not all(type(value) is int for value in identity[:2]) or identity[1] <= 0:
+            return False
+        if len(identity) == 3:
+            return type(identity[2]) is int and identity[2] > 0
+        token, device, inode, ctime = identity[2:]
+        return (
+            isinstance(token, str)
+            and re.fullmatch(r"[0-9a-f]{32}", token) is not None
+            and all(type(value) is int for value in (device, inode, ctime))
+            and inode > 0
+            and ctime > 0
+        )
+
+    def _save_retained_skill_dirs(
+        self, data: Dict[str, Dict[str, List[int | str]]], *, require_safe_destination: bool = False,
+    ) -> None:
+        from ..file_helper import FileHelper, SymlinkDeniedError
+        from ..integrations._file_changes import changing_file
+        from ..shared_infra import (
+            SymlinkedSharedPathError,
+            _ensure_safe_shared_destination,
+            _ensure_safe_shared_directory,
+            _write_shared_text,
+        )
+
+        root = self.project_root
+        path = self._retained_skill_dirs_file()
+        data = {ext_id: entries for ext_id, entries in data.items() if entries}
+        try:
+            if data:
+                _ensure_safe_shared_directory(root, path.parent)
+                _write_shared_text(root, path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+            else:
+                _ensure_safe_shared_destination(root, path, parent_must_exist=False)
+                if path.is_file():
+                    with FileHelper(root) as files, changing_file(path, removal=True):
+                        files.delete(path.relative_to(root))
+        except (SymlinkedSharedPathError, SymlinkDeniedError):
+            if require_safe_destination:
+                raise
+
+    @staticmethod
+    def _retained_birth_time(entry: os.stat_result) -> int:
+        stamp = getattr(entry, "st_birthtime_ns", 0)
+        if stamp:
+            return stamp
+        return round(getattr(entry, "st_birthtime", 0) * 1_000_000_000)
+
+    def _retained_skill_dir(self, skill_subdir: Path) -> tuple[str, os.stat_result] | None:
+        """Identify a real project-local directory and its project-relative key."""
+        from ..file_helper import FileHelper, FileHelperError
+        from ._skill_resources import locate_skills_dir
+
+        located = locate_skills_dir(self.project_root, skill_subdir)
+        if located is None:
+            return None
+        directory, root = located
+        if root != Path(os.path.abspath(self.project_root)):
+            return None
+        relative = directory.relative_to(root)
+        try:
+            with FileHelper(root) as files:
+                entry = files.directory_stat(relative)
+        except (OSError, FileHelperError):
+            return None
+        return (relative.as_posix(), entry) if entry.st_ino > 0 else None
+
+    @staticmethod
+    def _retained_marker_path(key: str, token: int | str) -> Path:
+        return Path(key) / f".specify-retained-{token}"
+
+    def _retained_marker_matches(self, marker: Path, identity: List[int | str]) -> bool:
+        from ..file_helper import FileHelper, FileHelperError
+
+        try:
+            with FileHelper(self.project_root) as files:
+                entry = files.file_stat(marker)
+        except (OSError, FileHelperError):
+            return False
+        return identity == [entry.st_dev, entry.st_ino, entry.st_ctime_ns]
+
+    def _retained_record_matches(
+        self, key: str, entry: os.stat_result, record: List[int | str],
+    ) -> bool:
+        if record[:2] != [entry.st_dev, entry.st_ino]:
+            return False
+        if len(record) == 3:
+            # Older ctime-only records do not authorize a directory without
+            # birth time. They cannot establish its long-lived ownership.
+            return record[2] == self._retained_birth_time(entry)
+        return self._retained_marker_matches(self._retained_marker_path(key, record[2]), record[3:])
+
+    def _remember_retained_skill_dir(
+        self, extension_id: str, skill_subdir: Path, removed_from: os.stat_result
+    ) -> None:
+        from ..file_helper import FileHelper
+        from ..integrations._file_changes import changing_file
+        from ..shared_infra import _exclusive_project_lock
+
+        if self._retained_skill_dir(skill_subdir) is None:
+            return
+        with _exclusive_project_lock(
+            self.project_root, ".retained-skill-dirs.lock", context="retained skill records",
+        ):
+            directory = self._retained_skill_dir(skill_subdir)
+            if directory is None:
+                return
+            key, entry = directory
+            birth_time = self._retained_birth_time(entry)
+            # ctime can corroborate the immediate handoff from removal, but
+            # is unsuitable for a record that must survive directory edits.
+            if not os.path.samestat(entry, removed_from) or (
+                (birth_time or entry.st_ctime_ns)
+                != (self._retained_birth_time(removed_from) or removed_from.st_ctime_ns)
+            ):
+                return
+            data = self._load_retained_skill_dirs()
+            entries = data.setdefault(extension_id, {})
+            old_record = entries.get(key)
+            if old_record and self._retained_record_matches(key, entry, old_record):
+                return
+
+            record: List[int | str] = [entry.st_dev, entry.st_ino]
+            if birth_time > 0:
+                record.append(birth_time)
+            else:
+                token = secrets.token_hex(16)
+                marker = self._retained_marker_path(key, token)
+                # A private per-directory marker survives changes to sibling
+                # entries. Its own identity prevents a copied marker from
+                # authorizing an unrelated directory if its inode was reused.
+                with FileHelper(self.project_root) as files:
+                    with changing_file(self.project_root / marker):
+                        files.create_bytes(marker, b"", mode=0o600)
+                    marker_entry = files.file_stat(marker)
+                record.extend((token, marker_entry.st_dev, marker_entry.st_ino, marker_entry.st_ctime_ns))
+            entries[key] = record
+            self._save_retained_skill_dirs(data, require_safe_destination=True)
+
+    def _is_retained_skill_dir(self, extension_id: str, skill_subdir: Path) -> bool:
+        directory = self._retained_skill_dir(skill_subdir)
+        if directory is None:
+            return False
+        key, entry = directory
+        record = self._load_retained_skill_dirs().get(extension_id, {}).get(key)
+        return record is not None and self._retained_record_matches(key, entry, record)
+
+    def _forget_retained_skill_dir(
+        self, extension_id: str, skill_subdir: Path
+    ) -> None:
+        from ..integrations._lifecycle import after_lifecycle_commit
+        from ..shared_infra import _exclusive_project_lock
+
+        directory = self._retained_skill_dir(skill_subdir)
+        if directory is None:
+            return
+        key, _ = directory
+        with _exclusive_project_lock(
+            self.project_root, ".retained-skill-dirs.lock", context="retained skill records",
+        ):
+            data = self._load_retained_skill_dirs()
+            record = data.get(extension_id, {}).pop(key, None)
+            if record is None:
+                return
+            self._save_retained_skill_dirs(data)
+        if len(record) == 6:
+            # Rollback can restore the record, but recreating a deleted
+            # marker would change its identity and invalidate that record.
+            after_lifecycle_commit(
+                lambda: self._delete_retained_marker(extension_id, skill_subdir, key, record)
+            )
+
+    def _delete_retained_marker(
+        self, extension_id: str, skill_subdir: Path, key: str, record: List[int | str],
+    ) -> None:
+        import warnings
+
+        from ..file_helper import FileHelper, FileHelperError
+        from ..shared_infra import _exclusive_project_lock
+
+        try:
+            with _exclusive_project_lock(
+                self.project_root, ".retained-skill-dirs.lock", context="retained skill records",
+            ):
+                if self._load_retained_skill_dirs().get(extension_id, {}).get(key) == record:
+                    # A later removal still needs this marker.
+                    return
+                directory = self._retained_skill_dir(skill_subdir)
+                if directory is None or directory[0] != key or not self._retained_record_matches(
+                    key, directory[1], record,
+                ):
+                    return
+                with FileHelper(self.project_root) as files:
+                    files.delete(self._retained_marker_path(key, record[2]))
+        except FileNotFoundError:
+            pass
+        except (OSError, FileHelperError) as exc:
+            warnings.warn(f"Could not remove retained skill marker for '{key}': {exc}", stacklevel=2)
 
     def _extension_owned_skill_names(
         self, skill_names: List[str], extension_id: str

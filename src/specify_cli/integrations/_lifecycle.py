@@ -9,6 +9,7 @@ import os
 import shutil
 import stat
 import tempfile
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -34,13 +35,26 @@ _init_root: ContextVar[Path | None] = ContextVar("external_integration_init_root
 _success_messages: ContextVar[list[str] | None] = ContextVar(
     "external_integration_success_messages", default=None
 )
+_rollback_active: ContextVar[bool] = ContextVar("integration_rollback_active", default=False)
+_commit_actions: ContextVar[list[Callable[[], None]] | None] = ContextVar(
+    "integration_commit_actions", default=None,
+)
 _MAX_BACKUP_BYTES = 128 * 1024 * 1024
 _MAX_BACKUP_ENTRIES = 4096
 
 
 def lifecycle_owns_rollback() -> bool:
     """Leave failure cleanup to the active transaction's mutation journal."""
-    return file_change_observer.get() is not None
+    return _rollback_active.get()
+
+
+def after_lifecycle_commit(action: Callable[[], None]) -> None:
+    """Defer cleanup until the outer rollback journal has committed."""
+    actions = _commit_actions.get()
+    if actions is None:
+        action()
+    else:
+        actions.append(action)
 
 
 def lifecycle_success(message: str) -> None:
@@ -452,7 +466,18 @@ def _journalled(
     backup = Path(tempfile.mkdtemp(prefix="speckit-integration-rollback-"))
     try:
         journal = _FileJournal(root, paths, backup, initial, tuple(home_scopes))
-        token = file_change_observer.set(journal.observe)
+        tracking_observer = None if lifecycle_owns_rollback() else file_change_observer.get()
+
+        def observe(path: Path, before: bool, removal: bool) -> None:
+            journal.observe(path, before, removal)
+            if tracking_observer is not None:
+                tracking_observer(path, before, removal)
+
+        parent_actions = _commit_actions.get()
+        actions: list[Callable[[], None]] = []
+        commit_token = _commit_actions.set(actions)
+        rollback_token = _rollback_active.set(True)
+        token = file_change_observer.set(observe)
         directory_token = directory_creation_observer.set(journal.directory_created)
         try:
             yield
@@ -484,10 +509,17 @@ def _journalled(
                 ) from operation_error
             raise
         finally:
+            _rollback_active.reset(rollback_token)
+            _commit_actions.reset(commit_token)
             if token is not None:
                 file_change_observer.reset(token)
             if directory_token is not None:
                 directory_creation_observer.reset(directory_token)
+        if parent_actions is None:
+            for action in actions:
+                action()
+        else:
+            parent_actions.extend(actions)
     finally:
         if not outcome["retained"]:
             # Snapshots keep their source's modes, so make a read-only one
