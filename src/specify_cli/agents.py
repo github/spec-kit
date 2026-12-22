@@ -1382,9 +1382,18 @@ class CommandRegistrar:
         for agent_name, agent_config in self.AGENT_CONFIGS.items():
             if only_agent is not None and agent_name != only_agent:
                 continue
+            refresh_target = (
+                refresh_active()
+                and only_agent is not None
+                and agent_name == only_agent
+            )
             active_skills_output = (
                 agent_name == active_skills_agent
                 and agent_config.get("extension") == "/SKILL.md"
+            )
+            refresh_missing_command_target = (
+                refresh_target
+                and agent_config.get("extension") != "/SKILL.md"
             )
             recovered_active_skills_dir: Optional[Path] = None
             # Check detect_dir first (project-local marker) if configured,
@@ -1396,18 +1405,20 @@ class CommandRegistrar:
                 detect_path = project_root / detect_dir_str
                 if not detect_path.is_dir():
                     if not active_skills_output:
-                        continue
-                    try:
-                        from . import resolve_active_skills_dir
+                        if not refresh_missing_command_target:
+                            continue
+                    else:
+                        try:
+                            from . import resolve_active_skills_dir
 
-                        recovered_active_skills_dir = (
-                            resolve_active_skills_dir(project_root)
-                        )
-                    except (ValueError, OSError):
-                        continue
-                    if recovered_active_skills_dir is None or not detect_path.is_dir():
-                        continue
-                    active_created_skills_dir = recovered_active_skills_dir
+                            recovered_active_skills_dir = (
+                                resolve_active_skills_dir(project_root)
+                            )
+                        except (ValueError, OSError):
+                            continue
+                        if recovered_active_skills_dir is None or not detect_path.is_dir():
+                            continue
+                        active_created_skills_dir = recovered_active_skills_dir
             agent_dir = self._resolve_agent_dir(
                 agent_name, agent_config, project_root,
             )
@@ -1448,14 +1459,16 @@ class CommandRegistrar:
             )
             should_register = (
                 agent_dir_existed and not created_by_active_agent
-            ) or register_missing_active_skills_agent
+            ) or register_missing_active_skills_agent or refresh_missing_command_target
 
             if should_register:
                 targets.append((
                     agent_name,
                     agent_config,
                     agent_dir,
-                    register_missing_active_skills_agent,
+                    register_missing_active_skills_agent or (
+                        refresh_missing_command_target and not agent_dir_existed
+                    ),
                 ))
 
         resolved_resources: Optional[dict[str, list[str]]] = None
@@ -1470,7 +1483,7 @@ class CommandRegistrar:
                     "resource_hashes is required when registering commands with skill resources"
                 )
 
-        for agent_name, _agent_config, agent_dir, register_missing_active_skills_agent in targets:
+        for agent_name, _agent_config, agent_dir, register_missing_dir in targets:
             try:
                 registered = self.register_commands(
                     agent_name,
@@ -1496,7 +1509,7 @@ class CommandRegistrar:
                 report_registration_error(agent_name, exc)
                 continue
             except OSError as exc:
-                if register_missing_active_skills_agent:
+                if register_missing_dir:
                     report_registration_error(agent_name, exc)
                     continue
                 raise
@@ -1556,15 +1569,21 @@ class CommandRegistrar:
                 continue
             if agent_config.get("extension") == "/SKILL.md":
                 continue
+            refresh_missing_target = (
+                refresh_active()
+                and only_agent is not None
+                and agent_name == only_agent
+            )
             detect_dir_str = agent_config.get("detect_dir")
             if detect_dir_str:
                 detect_path = project_root / detect_dir_str
-                if not detect_path.is_dir():
+                if not detect_path.is_dir() and not refresh_missing_target:
                     continue
             agent_dir = self._resolve_agent_dir(
                 agent_name, agent_config, project_root,
             )
-            if agent_dir.is_dir():
+            agent_dir_existed = agent_dir.is_dir()
+            if agent_dir_existed or refresh_missing_target:
                 try:
                     registered = self.register_commands(
                         agent_name,
@@ -1583,6 +1602,11 @@ class CommandRegistrar:
                 except ValueError as exc:
                     report_registration_error(agent_name, exc)
                     continue
+                except OSError as exc:
+                    if refresh_missing_target and not agent_dir_existed:
+                        report_registration_error(agent_name, exc)
+                        continue
+                    raise
         return results
 
     def unregister_commands(

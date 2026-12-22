@@ -786,3 +786,131 @@ class TestIntegrationRefresh:
         result = _run_in_project(project, ["integration", "refresh", "copilot"])
         assert result.exit_code == 1, result.output
         assert outside.read_text(encoding="utf-8") == "keep preset safe\n"
+
+    def test_refresh_preset_only_recreates_missing_copilot_agents_dir(
+        self, tmp_path: Path, tasks_preset_src: Path
+    ) -> None:
+        import shutil
+
+        project = _init_project(tmp_path, "claude")
+        for args in (
+            [
+                "integration",
+                "install",
+                "copilot",
+                "--force",
+                "--script",
+                "sh",
+                "--integration-options",
+                "--commands",
+            ],
+            ["preset", "add", "--dev", str(tasks_preset_src)],
+        ):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+
+        agents_dir = project / ".github" / "agents"
+        assert agents_dir.is_dir()
+        shutil.rmtree(agents_dir)
+        assert not agents_dir.exists()
+
+        integration_before = (project / ".specify" / "integration.json").read_text(encoding="utf-8")
+        init_opts_before = (project / ".specify" / "init-options.json").read_text(encoding="utf-8")
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 0, result.output
+        assert "Refreshed extensions and presets for copilot" in strip_ansi(result.output)
+
+        agent_file = agents_dir / "speckit.tasks.agent.md"
+        prompt_file = project / ".github" / "prompts" / "speckit.tasks.prompt.md"
+        assert agent_file.is_file()
+        assert prompt_file.is_file()
+        assert "Preset tasks body" in agent_file.read_text(encoding="utf-8")
+
+        preset_reg = json.loads(
+            (project / ".specify" / "presets" / ".registry").read_text(encoding="utf-8")
+        )
+        assert "copilot" in preset_reg["presets"]["tasks-preset"]["registered_commands"]
+        assert (project / ".specify" / "integration.json").read_text(encoding="utf-8") == integration_before
+        assert (project / ".specify" / "init-options.json").read_text(encoding="utf-8") == init_opts_before
+
+    def test_refresh_preset_only_reconciliation_recreates_missing_copilot_agents_dir(
+        self, tmp_path: Path, tasks_preset_src: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import shutil
+
+        from specify_cli.presets import PresetManager
+
+        project = _init_project(tmp_path, "claude")
+        for args in (
+            [
+                "integration",
+                "install",
+                "copilot",
+                "--force",
+                "--script",
+                "sh",
+                "--integration-options",
+                "--commands",
+            ],
+            ["preset", "add", "--dev", str(tasks_preset_src)],
+        ):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+
+        # Add a project override and bypass _register_commands so only
+        # reconciliation (register_commands_for_non_skill_agents) can recreate
+        # the missing .github/agents directory.
+        override = project / ".specify" / "templates" / "overrides" / "speckit.tasks.md"
+        override.parent.mkdir(parents=True, exist_ok=True)
+        override.write_text(
+            "---\ndescription: Project override tasks\n---\nProject override body\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(PresetManager, "_register_commands", lambda self, manifest, preset_dir: {})
+
+        agents_dir = project / ".github" / "agents"
+        shutil.rmtree(agents_dir)
+        assert not agents_dir.exists()
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 0, result.output
+        assert "Refreshed extensions and presets for copilot" in strip_ansi(result.output)
+
+        agent_file = agents_dir / "speckit.tasks.agent.md"
+        prompt_file = project / ".github" / "prompts" / "speckit.tasks.prompt.md"
+        assert agent_file.is_file()
+        assert prompt_file.is_file()
+        assert "Project override body" in agent_file.read_text(encoding="utf-8")
+
+    def test_refresh_preset_only_rejects_missing_copilot_agents_under_linked_parent(
+        self, tmp_path: Path, tasks_preset_src: Path
+    ) -> None:
+        import shutil
+
+        project = _init_project(tmp_path, "claude")
+        for args in (
+            [
+                "integration",
+                "install",
+                "copilot",
+                "--force",
+                "--script",
+                "sh",
+                "--integration-options",
+                "--commands",
+            ],
+            ["preset", "add", "--dev", str(tasks_preset_src)],
+        ):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+
+        outside = tmp_path / "outside-github"
+        outside.mkdir()
+        github_dir = project / ".github"
+        shutil.rmtree(github_dir)
+        _symlink_or_skip(github_dir, outside, directory=True)
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert list(outside.iterdir()) == []
