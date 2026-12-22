@@ -105,9 +105,20 @@ if ($PathsOnly) {
         $cur = $StartPath
         $curItem = $StartItem
         # Normalized paths of the hops already visited: cycles must not
-        # spin, and neither must an implausibly deep chain.
+        # spin, and neither must an implausibly deep chain. On Windows,
+        # NTFS/Win32 names are case-insensitive, so "a -> A -> a" is a
+        # real cycle and the set must ignore case; on POSIX, names that
+        # differ only in case are distinct hops, so compare ordinally -
+        # otherwise a dangling non-cyclic chain such as
+        # "001-A -> 001-a -> missing" is mistaken for a cycle, unlike
+        # bash and the Python twin (which compare case-sensitively).
+        $visitedComparer = if ([System.IO.Path]::DirectorySeparatorChar -eq '/') {
+            [System.StringComparer]::Ordinal
+        } else {
+            [System.StringComparer]::OrdinalIgnoreCase
+        }
         $visited = [System.Collections.Generic.HashSet[string]]::new(
-            [System.StringComparer]::OrdinalIgnoreCase)
+            $visitedComparer)
         $maxHops = 40
         while ($true) {
             if (-not $visited.Add([System.IO.Path]::GetFullPath($cur)) -or

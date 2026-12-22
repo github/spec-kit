@@ -411,6 +411,7 @@ requires_posix = pytest.mark.skipif(os.name != "posix", reason="POSIX NAME_MAX s
 
 
 @requires_posix
+@requires_bash  # the body launches the bash port next to the python twin
 def test_multibyte_overlong_leaf_matches_python(project: Path) -> None:
     """A saved leaf of 150 'e-acute' is 300 UTF-8 bytes: over NAME_MAX on
     byte-limited filesystems (ext4, ...), yet only 150 *characters* - exactly
@@ -464,6 +465,7 @@ def test_multibyte_overlong_leaf_is_reported_as_access(
     assert "FEATURE_DIR" not in result.stdout, result.stdout
 
 
+@requires_bash  # the body launches the bash port for every param, twin aside
 @requires_chmod_inaccessibility
 @pytest.mark.parametrize("port", [
     pytest.param("bash", marks=requires_bash),
@@ -700,5 +702,48 @@ def test_symlink_cycle_is_reported_as_access(project: Path, port: str) -> None:
     if port == "bash":
         assert "Too many levels of symbolic links" in stderr, stderr
     assert "not found" not in stderr, stderr
+    assert "Traceback" not in stderr, stderr
+    assert "FEATURE_DIR" not in result.stdout, result.stdout
+
+
+@requires_pwsh
+def test_case_differing_dangling_chain_is_missing_in_pwsh(project: Path) -> None:
+    """A non-cyclic dangling chain "001-A -> 001-a -> missing-directory" is
+    missing, not access (#5667).
+
+    The PowerShell walk used to record visited hops in a case-insensitive
+    set on every platform, so on a case-sensitive filesystem the second hop
+    ("001-a") collided with the first ("001-A") in the visited set and the
+    chain was misread as a cycle (access) - bash and the python twin walk
+    the kernel's case-sensitive names and report missing. On Windows the
+    case-insensitive set stays correct: names that differ only in case are
+    the same file there, so "a -> A -> a" is a real cycle. A
+    case-insensitive filesystem cannot hold both hops as distinct entries
+    at all, so such hosts self-skip, as do hosts that cannot create
+    symlinks."""
+    specs = project / "specs"
+    specs.mkdir()
+    probe = specs / "001-case-probe"
+    probe.mkdir()
+    if (specs / "001-CASE-PROBE").is_dir():
+        pytest.skip(
+            "filesystem is case-insensitive: the two hops cannot be distinct entries"
+        )
+    try:
+        inner = specs / "001-a"
+        inner.symlink_to("missing-directory", target_is_directory=True)
+        outer = specs / "001-A"
+        outer.symlink_to("001-a", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this platform cannot create a symlink here")
+    _point_at(project, "specs/001-A")
+
+    result = _paths_only(project, "pwsh")
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    stderr = result.stderr
+    assert MISSING_POINTER_ERROR in stderr, stderr
+    assert ACCESS_ERROR_PREFIX not in stderr, stderr
+    assert "cyclic" not in stderr, stderr
     assert "Traceback" not in stderr, stderr
     assert "FEATURE_DIR" not in result.stdout, result.stdout
