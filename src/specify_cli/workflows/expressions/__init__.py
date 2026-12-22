@@ -18,7 +18,7 @@ tests import — working unchanged.
 
 from __future__ import annotations
 
-from .api import evaluate_condition, evaluate_expression
+from .api import ExpressionEvaluationError, evaluate_condition, evaluate_expression
 from .diagnostics import (
     condition_has_malformed_expression_block,
     condition_is_interpolated_to_text,
@@ -48,6 +48,7 @@ from .filters import (
 from .template import _strip_stray_delimiters
 
 __all__ = [
+    "ExpressionEvaluationError",
     "condition_has_malformed_expression_block",
     "condition_is_interpolated_to_text",
     "condition_is_never_evaluated",
