@@ -100,6 +100,7 @@ agent's chat window in your IDE. Each page links to the agent's installation doc
 | [Auggie CLI](auggie.md) | `auggie` |
 | [Claude Code](claude.md) | `claude` |
 | [Cline](cline.md) | `cline` |
+| [Code Puppy](code-puppy.md) | `code-puppy` |
 | [CodeBuddy CLI](codebuddy.md) | `codebuddy` |
 | [Codex CLI](codex.md) | `codex` |
 | [Command Code](command-code.md) | `command-code` |

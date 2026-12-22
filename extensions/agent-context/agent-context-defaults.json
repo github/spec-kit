@@ -8,6 +8,7 @@
     "bob": "AGENTS.md",
     "claude": "CLAUDE.md",
     "cline": ".clinerules/specify-rules.md",
+    "code-puppy": "AGENTS.md",
     "codebuddy": "CODEBUDDY.md",
     "codex": "AGENTS.md",
     "copilot": ".github/copilot-instructions.md",

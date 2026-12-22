@@ -765,8 +765,8 @@ def test_init_here_rolls_back_a_failed_setup_for_every_builtin(
         assert customized.read_text(encoding="utf-8") == "# user customization\n"
 
 
-# Bob's and Copilot's default layouts never call list_command_templates().
-@pytest.mark.parametrize("key", [key for key in _builtin_keys() if key not in {"bob", "copilot"}])
+# Bob's, Code Puppy's, and Copilot's default layouts never call list_command_templates().
+@pytest.mark.parametrize("key", [key for key in _builtin_keys() if key not in {"bob", "code-puppy", "copilot"}])
 def test_init_here_rollback_removes_a_commands_dir_created_before_the_first_write(
     tmp_path, monkeypatch, key, _isolate_home,
 ):

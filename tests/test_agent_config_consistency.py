@@ -19,6 +19,7 @@ ISSUE_TEMPLATE_AGENT_KEYS = [
     "auggie",
     "claude",
     "cline",
+    "code-puppy",
     "codebuddy",
     "codex",
     "command-code",
