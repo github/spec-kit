@@ -283,7 +283,7 @@ function Read-GitConfigValue {
     $escapedKey = [regex]::Escape($Key)
     foreach ($line in Get-Content -LiteralPath $configFile -Encoding UTF8) {
         if ($line -match "^\s*$escapedKey\s*:\s*(.*)$") {
-            $val = ($matches[1] -replace '\s+#.*$', '').Trim()
+            $val = ($matches[1] -replace '(^|\s+)#.*$', '').Trim()
             $val = $val -replace '^["'']', '' -replace '["'']$', ''
             return $val
         }

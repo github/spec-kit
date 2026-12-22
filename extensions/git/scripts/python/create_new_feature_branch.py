@@ -392,7 +392,7 @@ def read_git_config_value(config_file: Path, key: str) -> str:
     for line in lines:
         if re.match(rf"^\s*{re.escape(key)}:", line):
             value = re.sub(rf"^\s*{re.escape(key)}:\s*", "", line)
-            value = re.sub(r"\s+#.*$", "", value)
+            value = re.sub(r"(^|\s+)#.*$", "", value)
             value = value.strip()
             value = re.sub(r'^"|"$', "", value)
             value = re.sub(r"^'|'$", "", value)
