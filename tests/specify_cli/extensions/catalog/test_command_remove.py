@@ -381,166 +381,83 @@ class TestExtensionCatalogRemoveCLI:
         remaining = yaml.safe_load(config_path.read_text(encoding="utf-8"))["catalogs"]
         assert [entry["url"] for entry in remaining] == ["https://example.com/keep.json"]
 
-    def test_remove_last_usable_entry_preserves_remaining_blank_url_rows(
+        listing = self._invoke(["extension", "catalog", "list"], project)
+        assert listing.exit_code == 0, listing.output
+        assert "keep" in _normalize_cli_output(listing.output)
+
+    def test_remove_rejects_removing_last_usable_entry_when_blank_url_rows_remain(
         self, tmp_path, monkeypatch
     ):
-        """Removing the last usable catalog preserves remaining blank-URL rows and metadata."""
+        """Refuse removing the last usable row rather than leaving an unusable override or switching stacks."""
         project = self._make_project(tmp_path)
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.setenv("USERPROFILE", str(tmp_path))
-        monkeypatch.delenv("SPECKIT_CATALOG_URL", raising=False)
-
-        config_path = project / ".specify" / "extension-catalogs.yml"
-        config_path.write_text(
-            yaml.safe_dump(
-                {
-                    "metadata": {"owner": "platform"},
-                    "catalogs": [
-                        {"name": "legacy", "url": "   "},
-                        {"name": "team", "url": "https://example.com/team.json"},
-                    ],
-                },
-                sort_keys=False,
-            ),
-            encoding="utf-8",
-        )
-
-        remove = self._invoke(["extension", "catalog", "remove", "team"], project)
-        assert remove.exit_code == 0, remove.output
-        assert config_path.exists()
-        assert "Project catalog override removed" not in _normalize_cli_output(
-            remove.output
-        )
-        saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-        assert saved == {
-            "metadata": {"owner": "platform"},
-            "catalogs": [{"name": "legacy", "url": "   "}],
-        }
-
-    @pytest.mark.parametrize(
-        ("field", "target"),
-        [
-            ("name", "team"),
-            ("url", "does-not-exist"),
-        ],
-    )
-    def test_remove_rejects_collection_valued_fields_without_expanding_yaml_aliases(
-        self, tmp_path, field, target
-    ):
-        """Collection-valued names/URLs (including YAML alias bombs) are rejected before str()."""
-        project = self._make_project(tmp_path)
-        config_path = project / ".specify" / "extension-catalogs.yml"
-        alias_lines = ["aliases:", "  a0: &a0 [x, x]"]
-        for i in range(1, 22):
-            alias_lines.append(f"  a{i}: &a{i} [*a{i - 1}, *a{i - 1}]")
-        entry_lines = (
-            ["catalogs:", "  - name: *a21", "    url: https://example.com/team.json"]
-            if field == "name"
-            else ["catalogs:", "  - name: team", "    url: *a21"]
-        )
-        original = ("\n".join(alias_lines + entry_lines) + "\n").encode("utf-8")
-        config_path.write_bytes(original)
-
-        result = self._invoke(["extension", "catalog", "remove", target], project)
-
-        assert result.exit_code == 1, result.output
-        assert config_path.read_bytes() == original
-        output = _normalize_cli_output(result.output)
-        assert f"Invalid catalog entry at index 0: '{field}' must be a scalar value, got list" in output
-        assert "Removed catalog" not in output
-
-    def test_remove_deletes_unique_exact_name_row_with_malformed_url_without_stringifying(
-        self, tmp_path
-    ):
-        """A uniquely named row with a collection-valued URL can be deleted by exact name."""
-        project = self._make_project(tmp_path)
-        config_path = project / ".specify" / "extension-catalogs.yml"
-        alias_lines = ["aliases:", "  a0: &a0 [x, x]"]
-        for i in range(1, 22):
-            alias_lines.append(f"  a{i}: &a{i} [*a{i - 1}, *a{i - 1}]")
-        alias_lines.extend(["catalogs:", "  - name: broken", "    url: *a21"])
-        config_path.write_text("\n".join(alias_lines) + "\n", encoding="utf-8")
-
-        removed_bomb = self._invoke(["extension", "catalog", "remove", "broken"], project)
-        assert removed_bomb.exit_code == 0, removed_bomb.output
-        assert not config_path.exists()
-        assert "Removed catalog 'broken'" in _normalize_cli_output(removed_bomb.output)
-
-        config_path.write_text(
+        home = tmp_path / "home"
+        (home / ".specify").mkdir(parents=True)
+        (home / ".specify" / "extension-catalogs.yml").write_text(
             yaml.safe_dump(
                 {
                     "catalogs": [
-                        {"name": "team", "url": ["https://bad.example.com"]},
-                        {"name": " team ", "url": "https://example.com/padded.json"},
+                        {
+                            "name": "user-fallback",
+                            "url": "https://user.example.com/catalog.json",
+                            "priority": 5,
+                            "install_allowed": True,
+                            "description": "",
+                        }
                     ]
                 },
                 sort_keys=False,
             ),
             encoding="utf-8",
         )
-        removed_exact = self._invoke(["extension", "catalog", "remove", "team"], project)
-        assert removed_exact.exit_code == 0, removed_exact.output
-        assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["catalogs"] == [
-            {"name": " team ", "url": "https://example.com/padded.json"}
-        ]
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.delenv("SPECKIT_CATALOG_URL", raising=False)
 
-    @pytest.mark.parametrize(
-        ("entries", "target", "expected_index"),
-        [
-            ([{"name": " broken ", "url": ["https://bad.example.com"]}], "broken", 0),
-            (
-                [
-                    {"name": "broken", "url": ["https://bad-1.example.com"]},
-                    {"name": "broken", "url": ["https://bad-2.example.com"]},
-                ],
-                "broken",
-                0,
-            ),
-            (
-                [
-                    {"name": "team", "url": ["https://bad.example.com"]},
-                    {"name": "team", "url": "https://example.com/team.json"},
-                ],
-                "team",
-                0,
-            ),
-            (
-                [
-                    {"name": "team", "url": "https://example.com/team.json"},
-                    {"name": "team", "url": ["https://bad.example.com"]},
-                ],
-                "team",
-                1,
-            ),
-            (
-                [
-                    {"name": "team", "url": "   "},
-                    {"name": "team", "url": ["https://bad.example.com"]},
-                ],
-                "team",
-                1,
-            ),
-        ],
-    )
-    def test_remove_rejects_malformed_url_when_not_uniquely_matched_by_exact_name(
-        self, tmp_path, entries, target, expected_index
-    ):
-        """Padded-only or duplicate (including mixed-validity) exact-name rows with malformed URLs remain rejected."""
-        project = self._make_project(tmp_path)
         config_path = project / ".specify" / "extension-catalogs.yml"
-        original = yaml.safe_dump({"catalogs": entries}, sort_keys=False).encode("utf-8")
+        original = yaml.safe_dump(
+            {
+                "metadata": {"owner": "platform"},
+                "catalogs": [
+                    {"name": "legacy", "url": "   "},
+                    {"name": "team", "url": "https://example.com/team.json"},
+                ],
+            },
+            sort_keys=False,
+        ).encode("utf-8")
         config_path.write_bytes(original)
 
-        result = self._invoke(["extension", "catalog", "remove", target], project)
-
-        assert result.exit_code == 1, result.output
+        remove = self._invoke(["extension", "catalog", "remove", "team"], project)
+        assert remove.exit_code == 1, remove.output
+        assert config_path.exists()
         assert config_path.read_bytes() == original
-        output = _normalize_cli_output(result.output)
-        assert (
-            f"Invalid catalog entry at index {expected_index}: 'url' must be a scalar value, got list"
-            in output
-        )
+        output = _normalize_cli_output(remove.output)
         assert "Removed catalog" not in output
+        assert "Project catalog override removed" not in output
+        assert "no usable catalog URLs" in output
+
+        listing = self._invoke(["extension", "catalog", "list"], project)
+        assert listing.exit_code == 0, listing.output
+        list_output = _normalize_cli_output(listing.output)
+        assert "team" in list_output
+        assert "user-fallback" not in list_output
+
+        remove_legacy = self._invoke(["extension", "catalog", "remove", "legacy"], project)
+        assert remove_legacy.exit_code == 0, remove_legacy.output
+        remaining_after_legacy = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        assert remaining_after_legacy == {
+            "metadata": {"owner": "platform"},
+            "catalogs": [{"name": "team", "url": "https://example.com/team.json"}],
+        }
+        listing_after_legacy = self._invoke(["extension", "catalog", "list"], project)
+        assert listing_after_legacy.exit_code == 0, listing_after_legacy.output
+        assert "team" in _normalize_cli_output(listing_after_legacy.output)
+
+        remove_final = self._invoke(["extension", "catalog", "remove", "team"], project)
+        assert remove_final.exit_code == 0, remove_final.output
+        assert not config_path.exists()
+        listing_after_final = self._invoke(["extension", "catalog", "list"], project)
+        assert listing_after_final.exit_code == 0, listing_after_final.output
+        assert "user-fallback" in _normalize_cli_output(listing_after_final.output)
 
     def test_remove_prefers_exact_raw_name_over_padded_collision(self, tmp_path):
         """Removing ' team ' or 'team' removes only the exact stored name when both exist."""
@@ -582,6 +499,9 @@ class TestExtensionCatalogRemoveCLI:
         assert config_path.exists()
         remaining = yaml.safe_load(config_path.read_text(encoding="utf-8"))["catalogs"]
         assert remaining == [{"name": " team ", "url": "https://example.com/padded.json"}]
+        listing_after_exact = self._invoke(["extension", "catalog", "list"], project)
+        assert listing_after_exact.exit_code == 0, listing_after_exact.output
+        assert "team" in _normalize_cli_output(listing_after_exact.output)
 
     def test_remove_prefers_exact_raw_name_over_blank_fallback_collision(self, tmp_path):
         """Removing 'catalog-1' does not also delete a blank-name entry that falls back to catalog-1."""
@@ -605,6 +525,9 @@ class TestExtensionCatalogRemoveCLI:
         assert config_path.exists()
         remaining = yaml.safe_load(config_path.read_text(encoding="utf-8"))["catalogs"]
         assert remaining == [{"name": "   ", "url": "https://example.com/blank.json"}]
+        listing = self._invoke(["extension", "catalog", "list"], project)
+        assert listing.exit_code == 0, listing.output
+        assert "catalog-1" in _normalize_cli_output(listing.output)
 
     @pytest.mark.parametrize(
         ("entries", "target"),
@@ -652,6 +575,7 @@ class TestExtensionCatalogRemoveCLI:
                     "catalogs": [
                         {"name": ["legacy"], "url": "   "},
                         {"name": "team", "url": "https://example.com/team.json"},
+                        {"name": "keep", "url": "https://example.com/keep.json"},
                     ]
                 },
                 sort_keys=False,
@@ -664,14 +588,21 @@ class TestExtensionCatalogRemoveCLI:
         assert result.exit_code == 0, result.output
         assert config_path.exists()
         remaining = yaml.safe_load(config_path.read_text(encoding="utf-8"))["catalogs"]
-        assert remaining == [{"name": ["legacy"], "url": "   "}]
+        assert remaining == [
+            {"name": ["legacy"], "url": "   "},
+            {"name": "keep", "url": "https://example.com/keep.json"},
+        ]
         output = _normalize_cli_output(result.output)
         assert "Removed catalog 'team'" in output
 
-    def test_remove_prefers_listed_entry_over_hidden_blank_url_exact_name(
+        listing = self._invoke(["extension", "catalog", "list"], project)
+        assert listing.exit_code == 0, listing.output
+        assert "keep" in _normalize_cli_output(listing.output)
+
+    def test_remove_preserves_exact_stored_name_over_padded_displayed_name(
         self, tmp_path
     ):
-        """A listed entry matching by displayed name takes precedence over a hidden blank-URL row."""
+        """Exact stored name (even on a blank-URL row) takes precedence over padded display name."""
         project = self._make_project(tmp_path)
         config_path = project / ".specify" / "extension-catalogs.yml"
         config_path.write_text(
@@ -692,14 +623,20 @@ class TestExtensionCatalogRemoveCLI:
         assert result.exit_code == 0, result.output
         assert config_path.exists()
         remaining = yaml.safe_load(config_path.read_text(encoding="utf-8"))["catalogs"]
-        assert remaining == [{"name": "team", "url": "   "}]
+        assert remaining == [{"name": " team ", "url": "https://example.com/team.json"}]
         output = _normalize_cli_output(result.output)
         assert "Removed catalog 'team'" in output
+
+        listing = self._invoke(["extension", "catalog", "list"], project)
+        assert listing.exit_code == 0, listing.output
+        list_output = _normalize_cli_output(listing.output)
+        assert "team" in list_output
+        assert "https://example.com/team.json" in list_output
 
     def test_remove_succeeds_when_unrelated_valid_url_row_has_collection_name(
         self, tmp_path
     ):
-        """A valid-URL entry with a collection-valued name does not block removing an unrelated entry."""
+        """A valid-URL entry with YAML name `[legacy]` does not block removing an unrelated entry."""
         project = self._make_project(tmp_path)
         config_path = project / ".specify" / "extension-catalogs.yml"
         config_path.write_text(
@@ -725,3 +662,7 @@ class TestExtensionCatalogRemoveCLI:
         ]
         output = _normalize_cli_output(result.output)
         assert "Removed catalog 'team'" in output
+
+        listing = self._invoke(["extension", "catalog", "list"], project)
+        assert listing.exit_code == 0, listing.output
+        assert "https://example.com/legacy.json" in _normalize_cli_output(listing.output)

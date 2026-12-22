@@ -74,11 +74,7 @@ def catalog_add(
     }
 
     # Check for duplicate name
-    try:
-        existing_names = displayed_catalog_names(catalogs, usable_only=True)
-    except ValueError as error:
-        _commands.console.print(f"[red]Error:[/red] {_escape_markup(str(error))}")
-        raise typer.Exit(1)
+    existing_names = displayed_catalog_names(catalogs, usable_only=True)
 
     matched_existing = next(
         (
