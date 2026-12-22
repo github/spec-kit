@@ -4,6 +4,7 @@ Provides:
 - ``resolve_events`` — layered event resolution (CLI flag → YAML override → extension-declared → built-in).
 - ``collect_extension_events`` — scan installed extension.yml files for ``events:``.
 - ``install_integration_events`` / ``remove_integration_events`` — entry points called from ``IntegrationBase.setup()`` / ``teardown()``.
+- ``hook_interpreter_available`` — whether the interpreter a generated hook command would use resolves on this machine (#5619).
 
 The singular CLI namespace intentionally maps to the plural Python package.
 ``specify_cli.events`` is an established domain API and monkeypatch boundary,
@@ -35,6 +36,7 @@ from ..integrations._file_changes import unlink as _unlink_file, write_text as _
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from ..file_helper import FileHelper
     from ..integrations.base import IntegrationBase
     from ..integrations.manifest import IntegrationManifest
 
@@ -1202,6 +1204,444 @@ def _resolve_interpreter_for_target(target_os: str) -> str:
     return "python3"
 
 
+def _path_is_file(path: Path) -> bool:
+    """Return True when *path* names an existing regular file.
+
+    Probed through FileHelper: the migration guard forbids direct
+    ``Path.exists``/``stat`` calls in this module. The helper is rooted
+    at the path's parent as a separate, explicit boundary with an
+    external leaf allowed, so a venv interpreter that is a symlink to
+    a system interpreter still counts. The shared probe itself stays
+    contained for every other caller.
+    Any policy or OS failure counts as absent.
+    """
+    from ..file_helper import FileHelper, FileHelperError
+
+    try:
+        with FileHelper(path.parent, allow_symlinks=True) as files:
+            return files.file_exists(path.name, allow_external_leaf=True)
+    except (OSError, FileHelperError):
+        return False
+
+
+def _path_is_executable(path: Path) -> bool:
+    """Return True when *path* names an existing executable regular file.
+
+    Probed through FileHelper, like _path_is_file: the migration guard
+    forbids direct ``os.access``/``stat`` calls in this module. The
+    check does not execute the file, so it is safe for a
+    project-controlled venv interpreter. As in _path_is_file, the
+    parent-rooted helper with an external leaf is the explicit
+    boundary, so a symlink to a system interpreter still counts.
+    Any policy or OS failure counts as not executable.
+    """
+    from ..file_helper import FileHelper, FileHelperError
+
+    try:
+        with FileHelper(path.parent, allow_symlinks=True) as files:
+            return files.file_is_executable(path.name, allow_external_leaf=True)
+    except (OSError, FileHelperError):
+        return False
+
+
+def _found_in_current_directory(found: str) -> bool:
+    """Return True when *found* names a file in the working directory.
+
+    On Windows ``shutil.which`` searches the current directory as well
+    as ``PATH``, so a bare name can resolve to a repository-local
+    executable. Such a match is project controlled, not a trusted PATH
+    interpreter, and must never be probed. The comparison is lexical
+    (``abspath`` does no I/O) and case-insensitive on Windows via
+    ``normcase``.
+    """
+    found_dir = os.path.dirname(os.path.abspath(found))
+    return os.path.normcase(found_dir) == os.path.normcase(os.getcwd())
+
+
+def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
+    """Return True when *interpreter* resolves to a runnable Python (#5619).
+
+    *interpreter* is the string a generated hook command would use, so it
+    is resolved the same way the hook command does: a bare name is looked
+    up on ``PATH`` (on Windows, a found name must also pass the Store
+    stub probe, matching ``resolve_python_interpreter``); a
+    project-relative path is resolved against *project_root*; an absolute
+    path must exist. A path that names a file with no execute bit does
+    not count on POSIX: the hook could not run it. An empty string is
+    unavailable.
+    """
+    if not interpreter:
+        return False
+    candidate = Path(interpreter)
+    if candidate.is_absolute():
+        return _path_is_file(candidate) and _path_is_executable(candidate)
+    if "/" in interpreter or "\\" in interpreter:
+        resolved = project_root / interpreter
+        return _path_is_file(resolved) and _path_is_executable(resolved)
+    found = shutil.which(interpreter)
+    if found is None:
+        return False
+    if sys.platform == "win32":
+        from ..integrations.base import IntegrationBase
+
+        if _found_in_current_directory(found):
+            return False
+        return IntegrationBase._interpreter_runs(found)
+    return True
+
+
+def _venv_site_packages(
+    candidate: Path, project_root: Path, files: FileHelper
+) -> list[Path]:
+    """Return a venv interpreter's site-packages dirs without executing it.
+
+    Reads ``.venv/pyvenv.cfg`` project-relative through *files*, the
+    ``project_files(project_root)`` owner, so the project's
+    ``allow_symlinks`` policy applies (``version``, ``home``,
+    ``include-system-site-packages``), and derives the layout: POSIX
+    venvs use ``lib/pythonX.Y/site-packages``, Windows venvs use
+    ``Lib/site-packages``. A venv that shares the base interpreter's
+    packages also contributes the base site-packages. A missing or
+    unreadable config, or an unknown layout, yields no paths, so the
+    caller treats the venv as unverifiable instead of executing it.
+    Under the default deny policy a linked ``.venv`` directory or a
+    linked ``pyvenv.cfg`` is unverifiable, so the caller warns instead
+    of trusting config the venv controls; a project that allows
+    symlinks accepts the contained link.
+    """
+    from ..file_helper import FileHelperError
+
+    venv_root = candidate.parent.parent
+    if not venv_root.is_relative_to(project_root):
+        return []
+    venv_rel = venv_root.relative_to(project_root)
+    try:
+        config = files.read_text(venv_rel / "pyvenv.cfg")
+    except (OSError, FileHelperError, UnicodeDecodeError):
+        return []
+    if "\0" in config:
+        # A NUL byte would survive into a derived path and raise
+        # ValueError when probed; treat the config as unverifiable.
+        return []
+    version = ""
+    home = ""
+    system_site = False
+    for line in config.splitlines():
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip().lower()
+        value = value.strip().strip("\"").strip("'")
+        if key == "version":
+            version = value
+        elif key == "home":
+            home = value
+        elif key == "include-system-site-packages":
+            system_site = value.lower() == "true"
+    paths: list[Path] = []
+    if candidate.parent.name == "Scripts":
+        # Windows layout: version-independent.
+        paths.append(venv_root / "Lib" / "site-packages")
+    elif version:
+        major_minor = ".".join(version.split(".")[:2])
+        paths.append(venv_root / "lib" / f"python{major_minor}" / "site-packages")
+    else:
+        # Unknown version: enumerate lib/python*/site-packages.
+        try:
+            lib = files.iterdir(venv_rel / "lib")
+        except (OSError, FileHelperError):
+            lib = ()
+        for entry in lib:
+            if entry.name.startswith("python"):
+                paths.append(entry / "site-packages")
+    if system_site and home:
+        if candidate.parent.name == "Scripts":
+            # Windows: `home` is the base install directory itself
+            # (e.g. C:\Python311), so its site-packages live under
+            # `home`, not under its parent.
+            paths.append(Path(home) / "Lib" / "site-packages")
+        elif version:
+            major_minor = ".".join(version.split(".")[:2])
+            paths.append(
+                Path(home).parent / "lib" / f"python{major_minor}" / "site-packages"
+            )
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for path in paths:
+        if path not in seen:
+            seen.add(path)
+            unique.append(path)
+    return unique
+
+
+def _venv_has_editable_specify_cli(files: FileHelper, site_packages: Path) -> bool:
+    """Return True when site-packages holds an editable install of specify_cli.
+
+    Static filename check only: a setuptools editable install leaves
+    ``__editable__.specify_cli-<ver>.pth`` and a matching finder module,
+    so the install is recognised without executing the venv (no probe
+    runs at all: the static check below never launches the interpreter,
+    so the .pth finder that makes it importable is never exercised).
+    Only the exact Spec Kit ``.pth`` marker counts: another
+    distribution's marker (``__editable__.other_specify_cli_tool-...``)
+    or a lone finder module with no ``.pth`` does not prove this
+    distribution is installed. A missing or unreadable directory
+    simply counts as no marker. Contained links are judged by the
+    owner's policy, so a linked marker counts only when the project
+    allows symlinks. The marker must be a regular file: ``iterdir`` also returns directories, and Python
+    cannot process a directory as a ``.pth`` file. *files* is the
+    helper that owns *site_packages* (the project helper for a
+    venv-local path, a separate helper for a system root), so a
+    linked ancestor is judged by that boundary's policy instead of
+    being trusted as a root alias.
+    """
+    from ..file_helper import FileHelperError
+
+    try:
+        entries = files.iterdir(
+            site_packages,
+            select=lambda name: (
+                re.fullmatch(r"__editable__\.specify_cli-.+\.pth", name) is not None
+            ),
+        )
+    except (OSError, FileHelperError):
+        return False
+    for entry in entries:
+        try:
+            if files.file_exists(entry):
+                return True
+        except (OSError, FileHelperError):
+            continue
+    return False
+
+
+def _venv_site_packages_have_specify_cli(
+    files: FileHelper, site_packages: Path
+) -> bool:
+    """Return True when site-packages statically hold a specify_cli package.
+
+    Static filename check only: a regular install leaves a
+    ``specify_cli`` package directory (or single-file module) in
+    site-packages, so importability is verifiable without executing the
+    venv interpreter. A missing or unreadable directory counts as no
+    package. Contained links are judged by the owner's policy, so a
+    linked package counts only when the project allows symlinks. As
+    with the editable probe, *files* owns *site_packages*, so a linked
+    ancestor is not trusted as a root.
+    """
+    from ..file_helper import FileHelperError
+
+    try:
+        return files.file_exists(
+            site_packages / "specify_cli" / "__init__.py"
+        ) or files.file_exists(site_packages / "specify_cli.py")
+    except (OSError, FileHelperError):
+        return False
+
+
+def _venv_interpreter_imports_specify_cli(project_root: Path) -> bool:
+    """Return True when the project venv verifiably imports specify_cli.
+
+    Mirrors the OpenCode TS plugin's load-time selection
+    (``canImportSpecifyCli``): a venv interpreter is only selected when it
+    can import specify_cli, so a venv that exists but lacks Spec Kit does
+    not count as an interpreter the OpenCode hooks can use. Both
+    candidates are tried in order, matching the plugin: a leftover
+    interpreter that cannot run or import Spec Kit must not hide a
+    working second candidate.
+
+    This check never executes the venv interpreter (maintainer review
+    on #5714): even an isolated ``-I -S`` import runs package code,
+    which is the trust surface the advisory check must not cross. A
+    venv counts only on static evidence — a setuptools editable
+    install recognised from its ``__editable__`` marker files, or a
+    specify_cli package present in the venv's site-packages — and only
+    when the candidate is an existing executable file: a venv whose
+    interpreter cannot run must still warn, even when its markers are
+    present (Copilot review 7 on #5714). Anything else is unverified
+    and does not count. A venv that only exposes specify_cli through a
+    plain path ``.pth`` entry is not counted: resolving path entries
+    would reintroduce the startup-code surface this check avoids.
+    """
+    from .._file_policy import project_files
+    from ..file_helper import FileHelper, FileHelperError
+
+    # One project_files owner for the whole check: rebuilding a
+    # default-deny helper here would lose the project's allow_symlinks
+    # setting (design/file-helper.md, policy handoff). An unreadable or
+    # invalid policy leaves the venv unverifiable, so the caller warns.
+    try:
+        owner = project_files(project_root)
+    except (OSError, FileHelperError, ValueError):
+        return False
+    with owner as files:
+        for candidate in (
+            project_root / ".venv" / "bin" / "python",
+            project_root / ".venv" / "Scripts" / "python.exe",
+        ):
+            site_packages = _venv_site_packages(candidate, project_root, files)
+            # A missing or unrunnable candidate is skipped without
+            # executing anything: its markers must not count, and there
+            # is no interpreter to verify.
+            if not _path_is_file(candidate) or not _path_is_executable(candidate):
+                continue
+            for path in site_packages:
+                # A venv-local path is probed through the project owner,
+                # project-relative, so a linked directory or ``lib``
+                # ancestor is judged by the project policy instead of
+                # trusted as a root alias. An explicit system-package
+                # root (include-system-site-packages) is a separate
+                # boundary and gets its own helper.
+                try:
+                    if path.is_relative_to(project_root):
+                        base = path.relative_to(project_root)
+                        if _venv_has_editable_specify_cli(files, base):
+                            return True
+                        if _venv_site_packages_have_specify_cli(files, base):
+                            return True
+                    else:
+                        with FileHelper(path) as system_files:
+                            if _venv_has_editable_specify_cli(
+                                system_files, Path(".")
+                            ):
+                                return True
+                            if _venv_site_packages_have_specify_cli(
+                                system_files, Path(".")
+                            ):
+                                return True
+                except (OSError, FileHelperError):
+                    continue
+    return False
+
+
+def _warn_if_format_interpreter_missing(
+    integration: IntegrationBase, project_root: Path
+) -> None:
+    """Warn when a format's own hook interpreter is missing (#5714).
+
+    Most formats embed the host-resolved interpreter, so the host check
+    already covers them. Two formats select their interpreter differently:
+    Copilot embeds a bare per-target name (``python3`` for its bash hook,
+    ``python`` for PowerShell) and OpenCode resolves its interpreter at
+    plugin load, preferring a venv interpreter that can import
+    specify_cli. Check only the variant that can run on this host, so a
+    config generated here for another OS is not warned about.
+    """
+    fmt = getattr(integration, "events_format", None)
+    if fmt == "copilot-json":
+        # Only the variant matching this host can run here; the other
+        # variant is for a machine this config may be used on instead.
+        name = "python" if sys.platform == "win32" else "python3"
+        variant = "powershell" if sys.platform == "win32" else "bash"
+        if not hook_interpreter_available(name, project_root):
+            print(
+                f"⚠️  Copilot's {variant} hook embeds {name!r}, which could not "
+                f"be resolved on this machine, so the event hooks installed "
+                f"for copilot may fail silently. Put a Python interpreter on "
+                f"PATH and rerun `specify integration upgrade copilot`.",
+                file=sys.stderr,
+            )
+    elif fmt == "ts-plugin":
+        # Mirror the plugin's load-time selection: a venv interpreter that
+        # can import specify_cli, else the platform PATH name.
+        if _venv_interpreter_imports_specify_cli(project_root):
+            return
+        name = "python" if sys.platform == "win32" else "python3"
+        if not hook_interpreter_available(name, project_root):
+            print(
+                f"⚠️  OpenCode's plugin resolves its hook interpreter at load "
+                f"and falls back to {name!r}, which could not be resolved on "
+                f"this machine, so the event hooks installed for opencode "
+                f"may fail silently. Put a Python interpreter on PATH, or "
+                f"create a project .venv with Spec Kit installed in it and "
+                f"rerun `specify integration upgrade opencode`.",
+                file=sys.stderr,
+            )
+
+
+def _warn_if_hook_interpreter_missing(
+    integration: IntegrationBase, project_root: Path
+) -> None:
+    """Warn when the generated hook commands have no interpreter to run.
+
+    The warning is advisory: install still succeeds, because the hooks
+    may run on another machine (e.g. a config generated here and used on
+    Windows). It names the interpreter and the remedy so the failure
+    does not stay silent until the agent's hook runner drops it. Formats
+    whose hooks embed a different interpreter than the host-resolved one
+    (Copilot, OpenCode) never reach this check: they are routed to their
+    own check first, whose warning names the remedy that actually fixes
+    them (#5714).
+    """
+    # Copilot and OpenCode hooks do not use the host-resolved interpreter
+    # (Copilot embeds a bare per-target name; OpenCode resolves its
+    # interpreter at plugin load), so the host warning is a false warning
+    # for them — including its .venv remedy, which cannot fix either
+    # format's hooks — whenever the host interpreter is unusable or only
+    # an ephemeral absolute fallback exists (Copilot review 9 on #5714).
+    if getattr(integration, "events_format", None) in ("copilot-json", "ts-plugin"):
+        _warn_if_format_interpreter_missing(integration, project_root)
+        return
+    interpreter = _resolve_interpreter(project_root)
+    if hook_interpreter_available(interpreter, project_root):
+        # ``resolve_python_interpreter`` falls back to the running
+        # interpreter when no venv interpreter and no bare name is on
+        # PATH; the generated command then embeds an absolute path that
+        # may belong to an ephemeral environment (a one-time ``uvx``
+        # run), so warn. An empty ``.venv`` directory does not change
+        # the selected interpreter, so it does not suppress the warning.
+        # Check the bare names with the helper, not ``shutil.which``:
+        # a Windows Store stub is found by ``which`` but fails the
+        # helper's run probe, and must not suppress the warning.
+        if not (
+            Path(interpreter).is_absolute()
+            and not hook_interpreter_available("python3", project_root)
+            and not hook_interpreter_available("python", project_root)
+        ):
+            return
+        # The fallback does run here, so do not say it could not be
+        # resolved: say why it may stop working instead.
+        # Plain quotes, not !r: repr doubles every backslash in a
+        # Windows path, so the warning would name a path that does
+        # not exist as printed.
+        print(
+            f"⚠️  Hook interpreter '{interpreter}' is the Python running "
+            f"Spec Kit right now; no python3 or python is on PATH and there "
+            f"is no project .venv. If this is a temporary environment (for "
+            f"example a one-time uvx run), the event hooks installed for "
+            f"{integration.key} may fail silently once it is gone. Put a "
+            f"Python interpreter on PATH, or create a project .venv and "
+            f"rerun `specify integration upgrade {integration.key}`.",
+            file=sys.stderr,
+        )
+        return
+    if interpreter.startswith(".venv/"):
+        # The resolver selects an existing .venv interpreter on
+        # existence alone, so a non-executable one keeps being
+        # selected: putting Python on PATH and rerunning the upgrade
+        # would leave the hooks broken. Name the remedy that works.
+        print(
+            f"⚠️  Hook interpreter '{interpreter}' is selected from the "
+            f"project .venv but cannot run on this machine, so the event "
+            f"hooks installed for {integration.key} may fail silently. "
+            f"Make it executable or recreate the .venv (or remove it so "
+            f"a PATH interpreter is selected instead), then rerun "
+            f"`specify integration upgrade {integration.key}`. Putting "
+            f"Python on PATH alone will not help while the .venv "
+            f"interpreter is selected.",
+            file=sys.stderr,
+        )
+        return
+    print(
+        f"⚠️  Hook interpreter {interpreter!r} could not be resolved on "
+        f"this machine, so the event hooks installed for "
+        f"{integration.key} may fail silently. Put a Python interpreter on "
+        f"PATH, or create a project .venv and rerun "
+        f"`specify integration upgrade {integration.key}`.",
+        file=sys.stderr,
+    )
+
+
 def _native_timeout(integration: IntegrationBase, timeout_seconds: Any) -> int:
     """Return the timeout in the unit the integration's native config expects.
 
@@ -1402,6 +1842,11 @@ def install_integration_events(
         return []
 
     created: list[Path] = []
+
+    # #5619: warn when the hook commands written below would have no
+    # interpreter to run on this machine. Advisory only — install
+    # continues, since the hooks may run elsewhere.
+    _warn_if_hook_interpreter_missing(integration, project_root)
 
     # 1. Generate events.py dispatcher script (#12: validate destination first)
     dispatcher_dir = project_root / EVENTS_DISPATCHER_DIR
