@@ -119,6 +119,7 @@ if (Test-Path -LiteralPath $configFile) {
     # Parse YAML to find auto_commit section
     $inAutoCommit = $false
     $inEvent = $false
+    $eventIndent = 0
     $defaultEnabled = $false
 
     foreach ($line in Get-Content -LiteralPath $configFile -Encoding UTF8) {
@@ -144,13 +145,16 @@ if (Test-Path -LiteralPath $configFile) {
             # Detect our event subsection
             if ($line -match "^\s+${EventName}:") {
                 $inEvent = $true
+                $eventIndent = $line.Length - $line.TrimStart().Length
                 continue
             }
 
             # Inside our event subsection
             if ($inEvent) {
-                # Exit on next sibling key (2-space indent, not 4+)
-                if ($line -match '^\s{2}[a-z]' -and $line -notmatch '^\s{4}') {
+                # Exit on the next key indented no deeper than the event name
+                # (a sibling event), whatever indent width the file uses.
+                $lineIndent = $line.Length - $line.TrimStart().Length
+                if ($lineIndent -le $eventIndent -and $line -match '^\s*[a-z]') {
                     $inEvent = $false
                     continue
                 }

@@ -200,7 +200,7 @@ class TestGitExtensionManifest:
 
         m = ExtensionManifest(EXT_DIR / "extension.yml")
         assert m.id == "git"
-        assert m.version == "1.0.11"
+        assert m.version == "1.0.12"
 
     def test_manifest_commands(self):
         """Manifest declares expected commands."""
@@ -1908,6 +1908,39 @@ class TestAutoCommitPowerShell:
             cwd=project, capture_output=True, text=True,
         )
         assert "ps commit" in log.stdout
+
+    @pytest.mark.parametrize(
+        ("specify_enabled", "plan_enabled", "expected_message"),
+        [("true", "false", "spec done"), ("false", "true", "seed")],
+    )
+    def test_four_space_event_ends_at_sibling(
+        self,
+        tmp_path: Path,
+        specify_enabled: str,
+        plan_enabled: str,
+        expected_message: str,
+    ):
+        """A 4-space event section ends at the next sibling event."""
+        project = _setup_project(tmp_path)
+        _write_config(project, (
+            "auto_commit:\n"
+            "    after_specify:\n"
+            f"        enabled: {specify_enabled}\n"
+            '        message: "spec done"\n'
+            "    after_plan:\n"
+            f"        enabled: {plan_enabled}\n"
+            '        message: "plan done"\n'
+        ))
+        (project / "new-file.txt").write_text("content")
+
+        result = _run_pwsh("auto-commit.ps1", project, "after_specify")
+        assert result.returncode == 0
+
+        log = subprocess.run(
+            ["git", "log", "-1", "--format=%s"],
+            cwd=project, capture_output=True, text=True,
+        )
+        assert log.stdout.strip() == expected_message
 
     def test_success_message_uses_ok_prefix(self, tmp_path: Path):
         """auto-commit.ps1 success message uses [OK] (not Unicode)."""

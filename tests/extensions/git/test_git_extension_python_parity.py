@@ -831,6 +831,52 @@ class TestAutoCommitParity:
         assert p.stderr.strip() == b.stderr.strip()
         assert self._last_message(bash_proj) == self._last_message(py_proj) == "spec done"
 
+    @pytest.mark.parametrize("indent", ["  ", "    "])
+    def test_enabled_event_ends_at_sibling_for_any_indent_width(
+        self, tmp_path: Path, indent: str
+    ):
+        """An event section ends at the next sibling event whatever the indent
+        width, so a later event's keys cannot override it."""
+        bash_proj, py_proj = _twin_projects(tmp_path)
+        config = (
+            "auto_commit:\n"
+            f"{indent}default: false\n"
+            f"{indent}after_specify:\n"
+            f"{indent * 2}enabled: true\n"
+            f'{indent * 2}message: "spec done"\n'
+            f"{indent}after_plan:\n"
+            f"{indent * 2}enabled: false\n"
+            f'{indent * 2}message: "plan done"\n'
+        )
+        for proj in (bash_proj, py_proj):
+            _write_config(proj, config)
+            self._dirty(proj)
+        b = _run_bash("auto-commit.sh", bash_proj, "after_specify")
+        p = _run_py("auto-commit", py_proj, "after_specify")
+        _assert_parity(b, p)
+        assert self._last_message(bash_proj) == self._last_message(py_proj) == "spec done"
+
+    @pytest.mark.parametrize("indent", ["  ", "    "])
+    def test_disabled_event_ignores_sibling_keys_for_any_indent_width(
+        self, tmp_path: Path, indent: str
+    ):
+        """A later sibling event's enabled: true must not enable this event."""
+        bash_proj, py_proj = _twin_projects(tmp_path)
+        config = (
+            "auto_commit:\n"
+            f"{indent}after_specify:\n"
+            f"{indent * 2}enabled: false\n"
+            f"{indent}after_plan:\n"
+            f"{indent * 2}enabled: true\n"
+        )
+        for proj in (bash_proj, py_proj):
+            _write_config(proj, config)
+            self._dirty(proj)
+        b = _run_bash("auto-commit.sh", bash_proj, "after_specify")
+        p = _run_py("auto-commit", py_proj, "after_specify")
+        _assert_parity(b, p)
+        assert self._last_message(bash_proj) == self._last_message(py_proj) == "seed"
+
     def test_custom_message_with_trailing_whitespace_after_quote(self, tmp_path: Path):
         """Trailing whitespace after a closing quote must not leave the quote
         dangling in the commit message. A raw close-quote strip anchored to

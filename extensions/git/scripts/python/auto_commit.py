@@ -69,6 +69,11 @@ def _strip_quotes(value: str) -> str:
     return re.sub(r"[\"']*$", "", value)
 
 
+def _indent_width(line: str) -> int:
+    """Count the leading whitespace characters of a config line."""
+    return len(line) - len(line.lstrip())
+
+
 def _parse_auto_commit_config(
     config_file: Path, event_name: str
 ) -> tuple[bool, str]:
@@ -82,6 +87,7 @@ def _parse_auto_commit_config(
     default_enabled = False
     in_auto_commit = False
     in_event = False
+    event_indent = 0
 
     try:
         content = config_file.read_text(encoding="utf-8")
@@ -112,11 +118,13 @@ def _parse_auto_commit_config(
 
         if re.match(rf"^\s+{re.escape(event_name)}:", line):
             in_event = True
+            event_indent = _indent_width(line)
             continue
 
         if in_event:
-            # Exit on next sibling key (same indent level as event name)
-            if re.match(r"^\s{2}[a-z]", line) and not re.match(r"^\s{4}", line):
+            # Exit on the next key indented no deeper than the event name
+            # (a sibling event), whatever indent width the file uses.
+            if _indent_width(line) <= event_indent and re.match(r"^\s*[a-z]", line):
                 in_event = False
                 continue
             if re.match(r"^\s+enabled:", line):
