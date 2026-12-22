@@ -85,8 +85,10 @@ def catalog_remove(
         info for index, info in enumerate(inspected) if index not in remove_indices
     ]
 
+    had_usable = any(info.is_listed for info in inspected)
+    has_remaining_usable = any(info.is_listed for info in remaining_inspected)
     if remaining_catalogs:
-        if not any(info.is_listed for info in remaining_inspected):
+        if had_usable and not has_remaining_usable:
             config_label = _escape_markup(
                 str(_commands._display_project_path(project_root, config_path))
             )

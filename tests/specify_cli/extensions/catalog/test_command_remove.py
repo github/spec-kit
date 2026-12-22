@@ -459,6 +459,45 @@ class TestExtensionCatalogRemoveCLI:
         assert listing_after_final.exit_code == 0, listing_after_final.output
         assert "user-fallback" in _normalize_cli_output(listing_after_final.output)
 
+    def test_remove_allows_successive_cleanup_of_already_unusable_blank_url_config(
+        self, tmp_path, monkeypatch
+    ):
+        """An already-unusable config with only blank-URL rows can still be cleaned up one by one."""
+        project = self._make_project(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.delenv("SPECKIT_CATALOG_URL", raising=False)
+
+        config_path = project / ".specify" / "extension-catalogs.yml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        {"name": "first", "url": "   "},
+                        {"name": "second", "url": ""},
+                    ]
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        remove_first = self._invoke(["extension", "catalog", "remove", "first"], project)
+        assert remove_first.exit_code == 0, remove_first.output
+        assert yaml.safe_load(config_path.read_text(encoding="utf-8")) == {
+            "catalogs": [{"name": "second", "url": ""}]
+        }
+
+        remove_second = self._invoke(["extension", "catalog", "remove", "second"], project)
+        assert remove_second.exit_code == 0, remove_second.output
+        assert not config_path.exists()
+
+        listing = self._invoke(["extension", "catalog", "list"], project)
+        assert listing.exit_code == 0, listing.output
+        assert "Using built-in default catalog stack" in _normalize_cli_output(
+            listing.output
+        )
+
     def test_remove_prefers_exact_raw_name_over_padded_collision(self, tmp_path):
         """Removing ' team ' or 'team' removes only the exact stored name when both exist."""
         project = self._make_project(tmp_path)
