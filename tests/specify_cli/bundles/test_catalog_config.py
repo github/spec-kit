@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -228,6 +229,70 @@ def test_remove_source_accepts_relative_local_path(tmp_path: Path, monkeypatch):
     # And it is actually gone now.
     with pytest.raises(BundlerError, match="No project-scoped catalog source"):
         cc.remove_source(project, "sub/cat.json")
+
+
+@pytest.mark.parametrize(
+    "match_kind",
+    [
+        "cross-field",
+        "cross-field-reversed",
+        "duplicate-id",
+        "duplicate-url",
+        "identical-entries",
+        "canonical-url",
+    ],
+)
+def test_remove_source_rejects_ambiguous_entries(tmp_path: Path, monkeypatch, match_kind: str):
+    project = tmp_path / "proj"
+    (project / ".specify").mkdir(parents=True)
+    monkeypatch.chdir(project)
+    target = "https://example.com/private-catalog.json"
+    entries = [
+        {"id": target, "url": "https://example.com/other.json"},
+        {"id": "second", "url": target},
+    ]
+    if match_kind == "cross-field-reversed":
+        entries.reverse()
+    elif match_kind == "duplicate-id":
+        entries[1] = {"id": target, "url": "https://example.com/second.json"}
+    elif match_kind == "duplicate-url":
+        entries[0] = {"id": "first", "url": target}
+    elif match_kind == "identical-entries":
+        entries = [{"id": target, "url": target}] * 2
+    elif match_kind == "canonical-url":
+        target = "./private-catalog.json"
+        entries = [
+            {"id": source_id, "url": str(project / "private-catalog.json")}
+            for source_id in ("first", "second")
+        ]
+    # Legacy/raw entries can contain duplicates that add_source would reject.
+    cc._write(project, entries)
+    original = cc._config_path(project).read_bytes()
+
+    with patch.object(cc, "_write", wraps=cc._write) as write:
+        with pytest.raises(BundlerError, match="Ambiguous") as exc:
+            cc.remove_source(project, target)
+        write.assert_not_called()
+
+    assert target not in str(exc.value)
+    assert cc._config_path(project).read_bytes() == original
+
+
+@pytest.mark.parametrize("selector", ["id", "url", "both"])
+def test_remove_source_accepts_one_matching_raw_entry(tmp_path: Path, selector: str):
+    project = tmp_path / "proj"
+    (project / ".specify").mkdir(parents=True)
+    target = "https://example.com/catalog.json"
+    entry = {"id": "first", "url": "https://example.com/other.json", "priority": "invalid"}
+    if selector in ("id", "both"):
+        entry["id"] = target
+    if selector in ("url", "both"):
+        entry["url"] = target
+    survivor = {"id": "unrelated", "url": "legacy://catalog", "metadata": "preserve"}
+    cc._write(project, [entry, survivor])
+
+    assert cc.remove_source(project, target) == target
+    assert cc._read(project) == [survivor]
 
 
 def test_remove_deletes_a_project_source_overriding_a_builtin_id(tmp_path: Path):
