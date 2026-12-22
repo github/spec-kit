@@ -8,7 +8,9 @@ import json
 import os
 import re
 import shlex
+import socket
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -263,6 +265,45 @@ def _has_spec_prefix_conflict(
     return _spec_prefix_exists(specs_dir, feature_num)
 
 
+def _owner_exited(pid: int) -> bool:
+    if not 0 < pid <= 0x7FFFFFFF:
+        return False
+    if os.name == "nt":
+        # os.kill(pid, 0) would *terminate* a process on Windows.
+        import _winapi
+
+        try:
+            handle = _winapi.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        except OSError as exc:
+            return exc.winerror == 87  # ERROR_INVALID_PARAMETER: no such PID
+        _winapi.CloseHandle(handle)
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        pass
+    return False
+
+
+def _recover_reservation(reservation: Path, owner_prefix: str) -> bool:
+    # Never remove an unmarked, remote or ambiguous reservation. Only the
+    # contender that removes this unique, dead owner's marker may release it.
+    try:
+        entries = list(reservation.iterdir())
+        if len(entries) != 1 or entries[0].is_symlink():
+            return False
+        match = re.fullmatch(re.escape(owner_prefix) + r"([0-9]{1,10})\.[a-z0-9_]{8}", entries[0].name)
+        if not match or not _owner_exited(int(match[1])):
+            return False
+        entries[0].rmdir()
+        reservation.rmdir()
+        return True
+    except OSError:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     argv0 = sys.argv[0]
     args = _parse_args(list(argv if argv is not None else sys.argv[1:]), argv0)
@@ -388,48 +429,105 @@ def main(argv: list[str] | None = None) -> int:
     spec_file = feature_dir / "spec.md"
 
     if not args.dry_run:
-        if feature_dir.is_dir() and not args.allow_existing:
-            if args.use_timestamp:
-                print(
-                    f"Error: Feature directory '{feature_dir}' already exists. "
-                    "Rerun to get a new timestamp or use a different --short-name.",
-                    file=sys.stderr,
-                )
-            else:
-                print(
-                    f"Error: Feature directory '{feature_dir}' already exists. "
-                    "Please use a different feature name or specify a different "
-                    "number with --number.",
-                    file=sys.stderr,
-                )
-            return 1
-
+        # A resolution error must not roll back a directory already observed
+        # by a concurrent --allow-existing-branch caller.
         template_content = None
-        needs_spec = not spec_file.is_file()
-        if needs_spec:
+        if not (args.allow_existing and spec_file.is_file()):
             try:
-                template_content = resolve_template_content(
-                    "spec-template", repo_root
-                )
+                template_content = resolve_template_content("spec-template", repo_root)
             except TemplateResolutionError as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 return 1
 
-        feature_dir.mkdir(parents=True, exist_ok=True)
+        owner_prefix = f"python-{socket.gethostname()}-"
+        while True:
+            if args.allow_existing and feature_dir.is_dir():
+                break
+            reservation = specs_dir / f".{feature_num}-reservation"
+            owner = None
+            conflict = False
+            if not args.use_timestamp:
+                try:
+                    reservation.mkdir()
+                except FileExistsError:
+                    if not reservation.is_dir() or reservation.is_symlink():
+                        if not reservation.exists() and not reservation.is_symlink():
+                            continue  # The other creator has already released it.
+                        print(f"Error: Cannot reserve feature number {feature_num}", file=sys.stderr)
+                        return 1
+                    if _recover_reservation(reservation, owner_prefix):
+                        continue
+                    conflict = True
+                else:
+                    try:
+                        owner = Path(tempfile.mkdtemp(prefix=f"{owner_prefix}{os.getpid()}.", dir=reservation))
+                    except OSError:
+                        reservation.rmdir()
+                        raise
+            try:
+                if owner is not None:
+                    conflict = _has_spec_prefix_conflict(
+                        specs_dir, feature_num, feature_dir, allow_existing=args.allow_existing
+                    )
+                if not conflict:
+                    try:
+                        feature_dir.mkdir()
+                    except FileExistsError:
+                        if not feature_dir.is_dir():
+                            print(f"Error: Feature path '{feature_dir}' is not a directory", file=sys.stderr)
+                            return 1
+                        if args.allow_existing:
+                            break
+                        if args.use_timestamp:
+                            print(
+                                f"Error: Feature directory '{feature_dir}' already exists. "
+                                "Rerun to get a new timestamp or use a different --short-name.",
+                                file=sys.stderr,
+                            )
+                            return 1
+                    else:
+                        break
+            finally:
+                if owner is not None:
+                    owner.rmdir()
+                    reservation.rmdir()
 
-        if needs_spec:
+            number = max(number, _get_highest_from_specs(specs_dir)) + 1
+            if number > _MAX_FEATURE_NUMBER:
+                print(
+                    f"Error: feature number must be between 0 and "
+                    f"{_MAX_FEATURE_NUMBER}, got '{number}'",
+                    file=sys.stderr,
+                )
+                return 1
+            feature_num = f"{number:03d}"
+            branch_name = _fit_branch_name(feature_num, branch_suffix)
+            feature_dir = specs_dir / branch_name
+            spec_file = feature_dir / "spec.md"
+
+        if not spec_file.is_file():
             if template_content is not None:
                 # Fill the literal [DATE] placeholder with today's local date (#4335).
                 template_content = template_content.replace(
                     "[DATE]", datetime.date.today().isoformat()
                 )
-                spec_file.write_bytes(template_content.encode("utf-8"))
             else:
                 print(
                     "Warning: Spec template not found; created empty spec file",
                     file=sys.stderr,
                 )
-                spec_file.touch()
+                template_content = ""
+            # Link only a complete, closed file. Unlike replace(), link()
+            # cannot clobber another creator's spec or subsequent user edits.
+            with tempfile.TemporaryDirectory(dir=feature_dir, prefix=".spec-") as stage:
+                staged_spec = Path(stage) / "spec.md"
+                staged_spec.write_bytes(template_content.encode("utf-8"))
+                try:
+                    os.link(staged_spec, spec_file)
+                except FileExistsError:
+                    if not spec_file.is_file():
+                        print(f"Error: Invalid spec file '{spec_file}'", file=sys.stderr)
+                        return 1
 
         # Persist to .specify/feature.json so downstream commands can find the
         # feature, unless the orchestrator opted out via SPECIFY_FEATURE_NO_PERSIST (#4129).
