@@ -126,8 +126,12 @@ specify workflow run speckit -i spec="Build a kanban board with drag-and-drop ta
 
 ## Test locally
 
+If you saved the example above as `workflow.yml`, pass its required `spec`
+input when you run the file. For your own workflow, use the names declared
+in its [`inputs` mapping](api.md#input-types).
+
 ```bash
-specify workflow run ./workflow.yml --input key=value
+specify workflow run ./workflow.yml --input spec="Build a kanban board"
 specify workflow status <run_id>
 specify workflow resume <run_id>
 specify workflow add ./my-workflow --dev

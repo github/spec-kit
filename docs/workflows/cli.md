@@ -14,10 +14,14 @@ specify workflow run <source>
 | `--json`            | Emit the run outcome as a single JSON object             |
 
 Runs an installed, enabled workflow ID or a local YAML file. Install a catalog
-workflow or URL with `specify workflow add` before running it by ID. Inputs
-declared by the workflow can be provided via `--input` or prompted interactively.
+workflow or URL with `specify workflow add` before running it by ID.
 
-Example:
+Pass each required input that has no default with `--input key=value`.
+Even in an interactive terminal, the CLI exits with code 1 before saving a run
+if one is missing. [Review gates](../workflow-steps/types.md#gate-steps) can
+still prompt for a decision during execution.
+
+The bundled `speckit` workflow requires `spec`.
 
 ```bash
 specify workflow run speckit -i spec="Build a kanban board with drag-and-drop task management"
