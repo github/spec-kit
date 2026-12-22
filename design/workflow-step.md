@@ -48,6 +48,8 @@ Per-step `strict: true` rejects expression markers in `run` during validation
 and execution. Its optional `env` mapping evaluates string templates separately,
 requires NUL-free string results encodable for the process environment on
 POSIX, and overrides only the child environment.
+The shell step drops inherited `SPECKIT_ADDITIONAL_CONTEXT`, but an explicit
+`env:` binding can set it.
 `SPECKIT_WORKFLOW_DIR` remains engine-owned. This prevents workflow expression
 values from becoming shell source in strict mode; it is not a sandbox or a
 guarantee that an authored script handles environment data safely.

@@ -156,6 +156,51 @@ def strip_ansi(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Derived agent cache isolation — restores caches after registry mutations
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _isolate_agent_config_caches():
+    """Keep AGENT_CONFIG and CommandRegistrar.AGENT_CONFIGS synced after teardown.
+
+    Must NOT request ``monkeypatch`` and must stay defined before the
+    ``monkeypatch``-using autouse fixtures below so pytest sets it up before
+    each test's ``monkeypatch`` fixture and tears it down *after* ``monkeypatch``
+    has restored ``INTEGRATION_REGISTRY``.
+    """
+    from specify_cli._agent_config import AGENT_CONFIG
+    from specify_cli.agents import CommandRegistrar
+    from specify_cli.integrations import INTEGRATION_REGISTRY
+    from specify_cli.integrations.installer import _refresh_configs
+
+    before_agent = {key: dict(value) for key, value in AGENT_CONFIG.items()}
+    before_registrar = {
+        key: dict(value) for key, value in CommandRegistrar.AGENT_CONFIGS.items()
+    }
+    try:
+        yield
+    finally:
+        expected_agent_keys = {
+            key
+            for key, integration in INTEGRATION_REGISTRY.items()
+            if integration.config
+        }
+        expected_registrar_keys = {
+            key
+            for key, integration in INTEGRATION_REGISTRY.items()
+            if key != "generic" and integration.registrar_config
+        }
+        if (
+            AGENT_CONFIG != before_agent
+            or CommandRegistrar.AGENT_CONFIGS != before_registrar
+            or set(AGENT_CONFIG) != expected_agent_keys
+            or set(CommandRegistrar.AGENT_CONFIGS) != expected_registrar_keys
+        ):
+            _refresh_configs()
+
+
+# ---------------------------------------------------------------------------
 # Auth config isolation — prevents tests from reading ~/.specify/auth.json
 # ---------------------------------------------------------------------------
 
