@@ -76,6 +76,20 @@
         "issues",
         "integration"
       ]
+    },
+    "spec-size": {
+      "name": "Spec Size",
+      "id": "spec-size",
+      "version": "1.0.0",
+      "description": "Suggest reviewable specification slices and ask for a decision before the core specify workflow.",
+      "author": "Microsoft Digital",
+      "repository": "https://github.com/github/spec-kit",
+      "bundled": true,
+      "tags": [
+        "process",
+        "sizing",
+        "reviewability"
+      ]
     }
   }
 }
