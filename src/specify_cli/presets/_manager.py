@@ -778,7 +778,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
                         name = tmpl.get("name")
                         if isinstance(name, str):
                             removed_cmd_names.add(name)
-                        for alias in tmpl.get("aliases", []):
+                        for alias in (tmpl.get("aliases") or []):
                             if isinstance(alias, str):
                                 removed_cmd_names.add(alias)
             except PresetValidationError:

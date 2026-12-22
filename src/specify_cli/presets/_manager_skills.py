@@ -495,8 +495,21 @@ class _PresetSkillMethods:
         """
         registrar = self._command_registrar()
         owned: Set[str] = set()
+        aliases_by_pack = {}
         for cmd_name, pack_id in owners.items():
-            for skill_name in self._skill_names_for_command(cmd_name):
+            if pack_id not in aliases_by_pack:
+                try:
+                    manifest = PresetManifest(self.presets_dir / pack_id / "preset.yml")
+                except (OSError, PresetValidationError):
+                    continue
+                aliases_by_pack[pack_id] = {
+                    t["name"]: (t.get("aliases") or []) for t in manifest.templates if t.get("type") == "command"
+                }
+            names = list(self._skill_names_for_command(cmd_name))
+            for alias in aliases_by_pack[pack_id].get(cmd_name, []):
+                alias_name, _ = self._skill_names_for_command(alias)
+                names.append(alias_name)
+            for skill_name in names:
                 if not self._validate_skill_subdir(
                     skills_dir / skill_name, create=False, skills_root=skills_dir
                 ):
@@ -562,14 +575,23 @@ class _PresetSkillMethods:
                 continuing="Continuing without skill registration.",
             )
             return None
-        if skills_dir is None:
-            return None
-
         selected_ai = opts.get("ai") if isinstance(opts, dict) else None
         if not isinstance(selected_ai, str) or not selected_ai:
             return skills_dir
 
+        if skills_dir is None:
+            # Native skill agents can have an installed skills directory
+            # even when the optional skills mirror is disabled. Observe the
+            # same project-local detection marker as command registration.
+            config = self._command_registrar().AGENT_CONFIGS.get(selected_ai, {})
+            detect_dir = config.get("detect_dir")
+            if config.get("extension") != "/SKILL.md" or (
+                detect_dir and not (self.project_root / detect_dir).is_dir()
+            ):
+                return None
         agent_skills_dir = self._resolve_agent_skills_dir(selected_ai)
+        if skills_dir is None and not agent_skills_dir.is_dir():
+            return None
         if agent_skills_dir == skills_dir:
             return skills_dir
 
@@ -587,6 +609,7 @@ class _PresetSkillMethods:
             _ensure_safe_shared_directory(
                 validation_root,
                 agent_skills_dir,
+                create=skills_dir is not None,
                 context="preset skills directory",
             )
         except (ValueError, OSError) as exc:
@@ -659,7 +682,7 @@ class _PresetSkillMethods:
         prefix = get_invocation_prefix(selected_ai, separator == "-")
         return IntegrationBase.resolve_command_refs(body, separator, prefix)
 
-    def _build_extension_skill_restore_index(self) -> Dict[str, Dict[str, Any]]:
+    def _build_extension_skill_restore_index(self, *, include_disabled: bool = False) -> Dict[str, Dict[str, Any]]:
         """Index extension-backed skill restore data by skill directory name."""
         from ..extensions import ExtensionManifest, ValidationError
 
@@ -667,7 +690,7 @@ class _PresetSkillMethods:
         extensions_dir = self.project_root / ".specify" / "extensions"
         restore_index: Dict[str, Dict[str, Any]] = {}
 
-        for _priority, ext_id, _metadata in resolver._get_all_extensions_by_priority():
+        for _priority, ext_id, _metadata in resolver._get_all_extensions_by_priority(include_disabled=include_disabled):
             ext_dir = extensions_dir / ext_id
             manifest_path = ext_dir / "extension.yml"
             if not manifest_path.is_file():
@@ -712,6 +735,11 @@ class _PresetSkillMethods:
                 restore_index.setdefault(modern_skill_name, restore_info)
                 if legacy_skill_name != modern_skill_name:
                     restore_index.setdefault(legacy_skill_name, restore_info)
+
+                for alias in (cmd_info.get("aliases") or []):
+                    if isinstance(alias, str):
+                        alias_name, _ = self._skill_names_for_command(alias)
+                        restore_index.setdefault(alias_name, {**restore_info, "command_name": alias})
 
         return restore_index
 
@@ -837,6 +865,20 @@ class _PresetSkillMethods:
                 missing_skill_dir = skills_dir / skill_name
                 if not missing_skill_dir.exists():
                     target_skill_names.append(skill_name)
+            # Command mode caches its own rendering under .composed. For
+            # copy-mode skills, compose from the sources so paths in the
+            # extension base still refer to the files copied beside SKILL.md.
+            content, base_aliases, resources = resolver.resolve_copy_mode_skill(cmd_name, preset_dir)
+            copy_mode = content is not None
+            copy_targets = {skill_name}
+            if copy_mode and agent_config.get("extension") == "/SKILL.md":
+                with FileHelper(skills_dir) as files:
+                    for alias in (cmd_tmpl.get("aliases") or []):
+                        if alias in base_aliases:
+                            alias_name, _ = self._skill_names_for_command(alias)
+                            if alias_name not in copy_targets and files.directory_exists(alias_name):
+                                target_skill_names.append(alias_name)
+                                copy_targets.add(alias_name)
             if only_skill_names is not None:
                 target_skill_names = [
                     name for name in target_skill_names if name in only_skill_names
@@ -844,8 +886,9 @@ class _PresetSkillMethods:
             if not target_skill_names:
                 continue
 
-            # Parse the command file
-            content = source_file.read_text(encoding="utf-8")
+            if content is None:
+                with FileHelper(preset_dir) as files:
+                    content = files.read_text(source_file.relative_to(preset_dir))
             frontmatter, body = registrar.parse_frontmatter(content)
 
             # A composition-strategy command (wrap/prepend/append) needs a
@@ -867,28 +910,16 @@ class _PresetSkillMethods:
             if (
                 effective_strategy != "replace"
                 and not composed_file.exists()
+                and not copy_mode
                 and resolver.resolve_content(cmd_name, "command") is None
             ):
                 continue
 
-            if frontmatter.get("strategy") == "wrap":
-                body, core_frontmatter = _substitute_core_template(body, cmd_name, self.project_root, registrar)
-                frontmatter = dict(frontmatter)
-                for key in ("scripts", "agent_scripts", "argument-hint"):
-                    if key not in frontmatter and key in core_frontmatter:
-                        frontmatter[key] = core_frontmatter[key]
-
-            original_desc = frontmatter.get("description", "")
-            enhanced_desc = original_desc or SKILL_DESCRIPTIONS.get(
-                short_name,
-                f"Spec-kit workflow command: {short_name}",
-            )
-            frontmatter = dict(frontmatter)
-            frontmatter["description"] = enhanced_desc
-            body = registrar.resolve_skill_placeholders(
-                selected_ai, frontmatter, body, self.project_root
-            )
-            body = self._resolve_skill_command_refs(body, registrar, selected_ai, self.project_root)
+            default_template = (frontmatter, body)
+            legacy_content = None
+            if copy_mode and legacy_skill_name in target_skill_names:
+                # Extensions copy resources only to the modern skill directory.
+                legacy_content = resolver.resolve_content(cmd_name, "command")
 
             for target_skill_name in target_skill_names:
                 skill_subdir = skills_dir / target_skill_name
@@ -903,6 +934,44 @@ class _PresetSkillMethods:
                     skill_subdir, create=True, skills_root=skills_dir
                 ):
                     continue
+                copy_target = copy_mode and target_skill_name in copy_targets
+                if copy_target:
+                    with FileHelper(skill_subdir) as files:
+                        copy_target = all(files.regular_file_exists(resource) for resource in resources)
+                if copy_mode and not copy_target:
+                    if legacy_content is None:
+                        legacy_content = resolver.resolve_content(cmd_name, "command")
+                    if legacy_content is None:
+                        continue
+                    frontmatter, body = registrar.parse_frontmatter(legacy_content)
+                else:
+                    frontmatter, body = default_template
+                if frontmatter.get("strategy") == "wrap":
+                    body, core_frontmatter = _substitute_core_template(body, cmd_name, self.project_root, registrar)
+                    frontmatter = dict(frontmatter)
+                    for key in ("scripts", "agent_scripts", "argument-hint"):
+                        if key not in frontmatter and key in core_frontmatter:
+                            frontmatter[key] = core_frontmatter[key]
+
+                if agent_config.get("extension") == "/SKILL.md" and integration is not None:
+                    frontmatter = registrar.prepare_registered_frontmatter(
+                        frontmatter, agent_config, cmd_name, copy_mode=copy_target
+                    )
+                    frontmatter, body = integration.process_registered_command(
+                        frontmatter, body, source_id=manifest.id
+                    )
+                original_desc = frontmatter.get("description", "")
+                enhanced_desc = original_desc or SKILL_DESCRIPTIONS.get(
+                    short_name,
+                    f"Spec-kit workflow command: {short_name}",
+                )
+                frontmatter = dict(frontmatter)
+                frontmatter["description"] = enhanced_desc
+                body = registrar.resolve_skill_placeholders(
+                    selected_ai, frontmatter, body, self.project_root, rewrite_paths=not copy_target
+                )
+                body = self._resolve_skill_command_refs(body, registrar, selected_ai, self.project_root)
+
                 frontmatter_data = registrar.build_skill_frontmatter(
                     selected_ai,
                     target_skill_name,
@@ -1112,8 +1181,7 @@ class _PresetSkillMethods:
             return None
         return skills_dir
 
-    @staticmethod
-    def _is_safe_registry_skill_name(name: Any) -> bool:
+    def _is_safe_registry_skill_name(self, name: Any) -> bool:
         """Validate a registry-provided skill name is a single safe path component.
 
         ``registered_skills`` entries are persisted registry data, not
@@ -1137,7 +1205,13 @@ class _PresetSkillMethods:
         if candidate.is_absolute():
             return False
         if len(candidate.parts) != 1:
-            return False
+            # Nested resource aliases are created only for an installed extension.
+            # Accept its exact generated spelling, never arbitrary registry paths.
+            return (
+                name.startswith("speckit-") and candidate.as_posix() == name
+                and ".." not in candidate.parts and "\\" not in name
+                and name in self._build_extension_skill_restore_index(include_disabled=True)
+            )
         if candidate.name != name:
             return False
         return True

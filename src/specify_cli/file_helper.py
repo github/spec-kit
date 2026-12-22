@@ -414,6 +414,13 @@ class FileHelper:
         if not stat.S_ISDIR(path.stat().st_mode):
             raise NotADirectoryError(path)
 
+    def regular_file_exists(self, path: Path | str) -> bool:
+        """Check for a regular file under the configured containment policy."""
+        try:
+            return stat.S_ISREG(self.stat(path).st_mode)
+        except FileNotFoundError:
+            return False
+
     def _windows_parent(self, stack: ExitStack, directory: Path) -> int:
         """Pin each resolved directory from the root using parent-relative handles."""
         parent = stack.enter_context(_windows_handle(
