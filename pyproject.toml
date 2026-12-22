@@ -8,6 +8,7 @@ dependencies = [
     "typer>=0.24.0",
     "click>=8.2.1",
     "rich",
+    "markdown-it-py>=3,<5",
     "readchar",
     "pyyaml>=6.0",
     "packaging>=23.0",
