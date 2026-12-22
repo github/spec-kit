@@ -15,7 +15,6 @@ import pytest
 from scripts.python import common as python_common
 from tests.conftest import HAS_BASH, requires_bash
 from tests.parity_helpers import (
-    HAS_POWERSHELL,
     _bash_posix_path,
     bash_cmd,
     clean_env,
@@ -30,40 +29,58 @@ from tests.parity_helpers import (
     ps_legacy_stdout_cmd,
     py_cmd,
     run,
-    WINDOWS_POWERSHELL,
 )
+from tests.powershell_helpers import HAS_PWSH, script_invocation
 
 SCRIPT = "resolve-template"
 TEMPLATE = "constitution-template"
 
 
-@pytest.mark.skipif(not WINDOWS_POWERSHELL, reason="Native Windows PowerShell requires Windows")
-def test_native_section_runtime_is_windows_powershell_51():
-    result = subprocess.run(
-        [WINDOWS_POWERSHELL, "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"],
-        capture_output=True, text=True, check=True, timeout=30,
+@requires_bash
+@pytest.mark.parametrize("layer", ["presets", "extensions"])
+def test_bash_honors_registry_priority_with_native_python(tmp_path, layer):
+    repo = make_repo(tmp_path)
+    install_scripts(repo, SCRIPT)
+    registry = repo / ".specify" / layer
+    for layer_id in ("z-preferred", "a-fallback"):
+        templates = registry / layer_id / "templates"
+        templates.mkdir(parents=True)
+        (templates / f"{TEMPLATE}.md").write_bytes(f"{layer_id}\n".encode("ascii"))
+    (registry / ".registry").write_text(
+        json.dumps({layer: {"a-fallback": {"priority": 2}, "z-preferred": {"priority": 1}}}),
+        encoding="utf-8",
     )
-    assert result.stdout.strip().startswith("5.1.")
+
+    env = dict(clean_env(), SPECKIT_PYTHON_EXECUTABLE=_bash_posix_path(Path(sys.executable)))
+    result = run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, env, timeout=30)
+
+    assert result.returncode == 0, result.stderr
+    assert json_stdout(result)["TEMPLATE_CONTENT"] == "z-preferred\n"
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="PowerShell unavailable")
+def _legacy_argument_cmd(repo: Path, name: str) -> list[str]:
+    exe = ps_cmd(repo, SCRIPT)[0]
+    script = repo / ".specify/scripts/powershell/resolve-template.ps1"
+    return [
+        exe, "-NoProfile", "-Command",
+        "$PSNativeCommandArgumentPassing = 'Legacy'; "
+        f"{script_invocation(script, name, '-Json')}; exit $LASTEXITCODE",
+    ]
+
+
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
 def test_powershell_section_legacy_native_argument_passing(tmp_path):
     repo = make_repo(tmp_path)
     install_scripts(repo, SCRIPT)
     name, _ = install_section_stack(repo, "## Café\nold", "new", "café")
-    command = ps_cmd(repo, SCRIPT, name, "-Json")
-    script = str(repo / ".specify/scripts/powershell/resolve-template.ps1").replace("'", "''")
-    command = [
-        command[0], "-NoProfile", "-Command",
-        f"$PSNativeCommandArgumentPassing = 'Legacy'; & '{script}' '{name}' -Json",
-    ]
+    command = _legacy_argument_cmd(repo, name)
     env = dict(clean_env(), SPECKIT_PYTHON_EXECUTABLE=sys.executable)
     result = run(command, repo, env, timeout=30)
     assert result.returncode == 0, result.stderr
     assert json_stdout(result)["TEMPLATE_CONTENT"] == "## Café\nnew"
 
 
-@pytest.mark.parametrize("route", ["domain", "python", "bash", "powershell", "windows-powershell"])
+@pytest.mark.parametrize("route", ["domain", "python", "bash", "powershell", "powershell-legacy-args"])
 @pytest.mark.parametrize(
     "base,selector,replacement,expected,error",
     [
@@ -94,6 +111,17 @@ def test_powershell_section_legacy_native_argument_passing(tmp_path):
             id="html_comment_duplicate_anchor",
         ),
         ("---\ndescription: |\n  ## Target\n---\n## Target\nold", "target", "new", "---\ndescription: |\n  ## Target\n---\n## Target\nnew", None),
+        pytest.param(
+            "--- \ndescription: |\n  ## Target\n---\n# Visible\nbody",
+            "target", "new\n", None, "SECTION_NOT_FOUND",
+            id="frontmatter-opening-trailing-space",
+        ),
+        pytest.param(
+            "--- \ndescription: |\n  ## Target\n---\n# Visible\n## Target\nold\n",
+            "target", "new\n",
+            "--- \ndescription: |\n  ## Target\n---\n# Visible\n## Target\nnew\n", None,
+            id="frontmatter-opening-trailing-space-visible-heading",
+        ),
         pytest.param(
             "\ufeff---\ndescription: |\n  ## Target\n---\n# Visible\nbody",
             "target", "new", None, "SECTION_NOT_FOUND", id="bom-before-frontmatter",
@@ -128,14 +156,13 @@ def test_section_replacement_shared_matrix(
             pytest.skip("Bash unavailable")
         env["SPECKIT_PYTHON_EXECUTABLE"] = _bash_posix_path(Path(sys.executable))
         command = bash_cmd(repo, SCRIPT, name, "--json")
-    elif route in ("powershell", "windows-powershell"):
-        if not HAS_POWERSHELL:
+    elif route in ("powershell", "powershell-legacy-args"):
+        if not HAS_PWSH:
             pytest.skip("PowerShell unavailable")
-        if route == "windows-powershell" and not WINDOWS_POWERSHELL:
-            pytest.skip("Native Windows PowerShell 5.1 evidence requires Windows")
-        command = ps_cmd(repo, SCRIPT, name, "-Json")
-        if route == "windows-powershell":
-            command[0] = WINDOWS_POWERSHELL
+        command = (
+            _legacy_argument_cmd(repo, name) if route == "powershell-legacy-args"
+            else ps_cmd(repo, SCRIPT, name, "-Json")
+        )
     else:
         command = py_cmd(repo, SCRIPT, name, "--json")
     result = run(command, repo, env, timeout=30)
@@ -199,12 +226,9 @@ def test_hidden_invalid_section_does_not_block_runtime_override(tmp_path, winner
             bash_cmd(repo, SCRIPT, name, "--json"),
             dict(env, SPECKIT_PYTHON_EXECUTABLE=_bash_posix_path(Path(sys.executable))),
         ))
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         commands.append((ps_cmd(repo, SCRIPT, name, "-Json"), env))
-        if WINDOWS_POWERSHELL:
-            native = ps_cmd(repo, SCRIPT, name, "-Json")
-            native[0] = WINDOWS_POWERSHELL
-            commands.append((native, env))
+        commands.append((_legacy_argument_cmd(repo, name), env))
     for command, command_env in commands:
         result = run(command, repo, command_env, timeout=30)
         assert result.returncode == 0, result.stderr
@@ -259,12 +283,9 @@ def test_section_layers_respect_composition_order(tmp_path, duplicate):
             bash_cmd(repo, SCRIPT, name, "--json"),
             dict(env, SPECKIT_PYTHON_EXECUTABLE=_bash_posix_path(Path(sys.executable))),
         ))
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         commands.append((ps_cmd(repo, SCRIPT, name, "-Json"), env))
-        if WINDOWS_POWERSHELL:
-            native = ps_cmd(repo, SCRIPT, name, "-Json")
-            native[0] = WINDOWS_POWERSHELL
-            commands.append((native, env))
+        commands.append((_legacy_argument_cmd(repo, name), env))
     for command, command_env in commands:
         result = run(command, repo, command_env, timeout=30)
         if duplicate:
@@ -317,12 +338,9 @@ def test_all_routes_reject_invalid_section_declarations(tmp_path, invalid):
             bash_cmd(repo, SCRIPT, name, "--json"),
             dict(env, SPECKIT_PYTHON_EXECUTABLE=_bash_posix_path(Path(sys.executable))),
         ))
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         commands.append((ps_cmd(repo, SCRIPT, name, "-Json"), env))
-        if WINDOWS_POWERSHELL:
-            native = ps_cmd(repo, SCRIPT, name, "-Json")
-            native[0] = WINDOWS_POWERSHELL
-            commands.append((native, env))
+        commands.append((_legacy_argument_cmd(repo, name), env))
     for command, command_env in commands:
         result = run(command, repo, command_env, timeout=30)
         assert result.returncode != 0
@@ -395,7 +413,7 @@ def test_all_variants_resolve_templates_in_bracketed_project(
     if HAS_BASH:
         bash_env = dict(env, SPECKIT_PYTHON_EXECUTABLE=_bash_posix_path(Path(sys.executable)))
         commands.append((bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), bash_env))
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         commands.append((ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), env))
     for command, command_env in commands:
         result = run(command, repo, command_env)
@@ -406,7 +424,7 @@ def test_all_variants_resolve_templates_in_bracketed_project(
             assert json_stdout(result)["TEMPLATE_CONTENT"] == expected
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="PowerShell not available")
+@pytest.mark.skipif(not HAS_PWSH, reason="PowerShell not available")
 def test_powershell_bracketed_manifest_reports_missing_python(tmp_path: Path) -> None:
     repo = make_repo(tmp_path, "project [v1]")
     install_scripts(repo, SCRIPT)
@@ -442,7 +460,7 @@ def test_python_json_preserves_constitution_on_legacy_stdout(tmp_path: Path) -> 
     assert template.read_bytes() == expected.encode("utf-8")
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_powershell_json_preserves_constitution_on_legacy_stdout(tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     install_scripts(repo, SCRIPT)
@@ -473,7 +491,7 @@ def test_all_variants_emit_composed_template_content(tmp_path: Path) -> None:
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode == 0 for result in results)
@@ -514,7 +532,7 @@ def test_all_variants_preserve_composition_parity(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode == 0 for result in results)
@@ -545,7 +563,7 @@ def test_all_variants_treat_core_token_in_core_content_as_literal(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, timeout=30),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, timeout=30),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo, timeout=30))
 
     assert all(result.returncode == 0 for result in results)
@@ -601,7 +619,7 @@ def test_all_variants_read_utf8_registry_under_ascii_locale(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, env),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, env),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo, env))
 
     assert all(result.returncode == 0 for result in results)
@@ -628,7 +646,7 @@ def test_all_variants_reject_unresolvable_template(
         run(bash_cmd(repo, SCRIPT, template_name, "--json"), repo),
         run(py_cmd(repo, SCRIPT, template_name, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, template_name, "-Json"), repo))
 
     assert all(result.returncode == 1 for result in results)
@@ -654,7 +672,7 @@ def test_all_variants_ignore_traversing_preset_registry_ids(tmp_path: Path) -> N
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode == 1 for result in results)
@@ -677,7 +695,7 @@ def test_all_variants_support_root_level_preset_convention(tmp_path: Path) -> No
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode == 0 for result in results)
@@ -715,7 +733,7 @@ def test_all_variants_honor_extension_registry_state_and_priority(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode == 0 for result in results)
@@ -746,7 +764,7 @@ def test_all_variants_support_root_level_extension_convention(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode == 0 for result in results)
@@ -777,7 +795,7 @@ def test_all_variants_treat_extension_registry_ids_case_sensitively(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode == 0 for result in results)
@@ -812,7 +830,7 @@ def test_all_variants_fail_for_malformed_extension_registry(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode != 0 for result in results)
@@ -843,7 +861,7 @@ def test_all_variants_fail_when_registry_is_a_directory(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode != 0 for result in results)
@@ -870,7 +888,7 @@ def test_all_variants_fail_when_registry_is_broken_symlink(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode != 0 for result in results)
@@ -916,7 +934,7 @@ def test_all_variants_ignore_malformed_layers_below_replace_base(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode == 0 for result in results)
@@ -1005,7 +1023,7 @@ def test_all_variants_normalize_and_tiebreak_preset_priorities(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode == 0 for result in results)
@@ -1047,7 +1065,7 @@ def test_all_variants_fail_when_wrap_placeholder_is_missing(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode != 0 for result in results)
@@ -1072,7 +1090,7 @@ def test_all_variants_fail_when_yaml_parser_is_unavailable(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, env),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, env),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(
             run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo, env)
         )
@@ -1106,7 +1124,7 @@ def test_all_variants_honor_speckit_python_override_when_yaml_missing(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, baseline_env),
         run([str(no_yaml_exe), str(py_script), TEMPLATE, "--json"], repo, baseline_env),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         baseline_results.append(
             run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo, baseline_env)
         )
@@ -1118,7 +1136,7 @@ def test_all_variants_honor_speckit_python_override_when_yaml_missing(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, override_env),
         run([str(no_yaml_exe), str(py_script), TEMPLATE, "--json"], repo, override_env),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         override_results.append(
             run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo, override_env)
         )
@@ -1161,7 +1179,7 @@ def test_all_variants_fall_back_when_speckit_python_lacks_pyyaml(
     results = [
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, env),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo, env))
 
     assert all(result.returncode == 0 for result in results)
@@ -1198,7 +1216,7 @@ def test_all_variants_prefer_speckit_python_executable_when_both_set(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, env),
         run([str(no_yaml_exe), str(py_script), TEMPLATE, "--json"], repo, env),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo, env))
 
     assert all(result.returncode == 0 for result in results)
@@ -1932,27 +1950,14 @@ def test_all_variants_fail_for_malformed_preset_manifest(
         run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
         run(py_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), repo))
 
     assert all(result.returncode != 0 for result in results)
     assert all(result.stdout == "" for result in results)
 
 
-def _powershell_executables() -> list[str]:
-    executables: list[str] = []
-    if HAS_POWERSHELL:
-        first = ps_cmd(Path("."), SCRIPT)[0]
-        executables.append(first)
-    if WINDOWS_POWERSHELL and all(
-        os.path.normcase(WINDOWS_POWERSHELL) != os.path.normcase(shutil.which(exe) or exe)
-        for exe in executables
-    ):
-        executables.append(WINDOWS_POWERSHELL)
-    return executables
-
-
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="PowerShell unavailable")
+@pytest.mark.skipif(not HAS_PWSH, reason="PowerShell unavailable")
 @pytest.mark.parametrize(
     "relative_file",
     ["templates/café.md", "templates/custom-功能.md"],
@@ -2014,15 +2019,13 @@ def test_powershell_resolves_non_ascii_manifest_template_path(
     assert py_result.returncode == 0, py_result.stderr
     assert json_stdout(py_result)["TEMPLATE_CONTENT"] == "# Preset\n"
 
-    for ps_exe in _powershell_executables():
-        command = ps_cmd(repo, SCRIPT, TEMPLATE, "-Json")
-        command[0] = ps_exe
+    for command in (ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), _legacy_argument_cmd(repo, TEMPLATE)):
         ps_result = run(command, repo, env)
         assert ps_result.returncode == 0, ps_result.stderr
         assert json_stdout(ps_result)["TEMPLATE_CONTENT"] == "# Preset\n"
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="PowerShell unavailable")
+@pytest.mark.skipif(not HAS_PWSH, reason="PowerShell unavailable")
 def test_powershell_reports_missing_pyyaml_and_invalid_manifest_path(
     tmp_path: Path,
 ) -> None:
@@ -2049,9 +2052,7 @@ def test_powershell_reports_missing_pyyaml_and_invalid_manifest_path(
         PATH=f"{no_yaml_exe.parent}{os.pathsep}{base_env.get('PATH', '')}",
     )
 
-    for ps_exe in _powershell_executables():
-        command = ps_cmd(repo, SCRIPT, TEMPLATE, "-Json")
-        command[0] = ps_exe
+    for command in (ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), _legacy_argument_cmd(repo, TEMPLATE)):
         missing_yaml = run(command, repo, no_yaml_env)
         assert missing_yaml.returncode != 0
         assert missing_yaml.stdout == ""
@@ -2064,9 +2065,7 @@ def test_powershell_reports_missing_pyyaml_and_invalid_manifest_path(
     manifest.write_text("not_a_mapping\n", encoding="utf-8")
     valid_py_env = dict(base_env, SPECKIT_PYTHON_EXECUTABLE=sys.executable)
 
-    for ps_exe in _powershell_executables():
-        command = ps_cmd(repo, SCRIPT, TEMPLATE, "-Json")
-        command[0] = ps_exe
+    for command in (ps_cmd(repo, SCRIPT, TEMPLATE, "-Json"), _legacy_argument_cmd(repo, TEMPLATE)):
         invalid_manifest = run(command, repo, valid_py_env)
         assert invalid_manifest.returncode != 0
         assert invalid_manifest.stdout == ""

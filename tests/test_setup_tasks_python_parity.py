@@ -8,7 +8,7 @@ import pytest
 
 from tests.conftest import HAS_BASH, requires_bash
 from tests.parity_helpers import (
-    HAS_POWERSHELL,
+    PROJECT_ROOT,
     _bash_posix_path,
     bash_cmd,
     break_wrap_layer,
@@ -24,6 +24,7 @@ from tests.parity_helpers import (
     run,
     write_feature_json,
 )
+from tests.powershell_helpers import HAS_PWSH
 
 SCRIPT = "setup-tasks"
 
@@ -69,7 +70,7 @@ def test_all_variants_setup_tasks_in_bracketed_project(
     commands = [("python", py_cmd(repo, SCRIPT, "--json"))]
     if HAS_BASH:
         commands.append(("bash", bash_cmd(repo, SCRIPT, "--json")))
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         commands.append(("powershell", ps_cmd(repo, SCRIPT, "-Json")))
     for variant, command in commands:
         result = run(command, repo, env)
@@ -124,11 +125,25 @@ def test_installed_python_json_preserves_stock_tasks_template(
     assert payload["AVAILABLE_DOCS"] == []
 
 
-def _setup_repo(tmp_path: Path) -> Path:
+@pytest.mark.parametrize("feature_directory", ["specs/001-my-feature", "docs/features/001-my-feature"])
+def test_stock_tasks_template_links_to_feature_directory(tmp_path: Path, feature_directory: str) -> None:
+    repo = _setup_repo(tmp_path, feature_directory)
+    template = PROJECT_ROOT / "templates" / "tasks-template.md"
+    (repo / ".specify/templates/tasks-template.md").write_bytes(template.read_bytes())
+
+    result = run(py_cmd(repo, SCRIPT, "--json"), repo)
+
+    assert result.returncode == 0, result.stderr
+    payload = json_stdout(result)
+    assert Path(payload["FEATURE_DIR"]) == (repo / feature_directory).resolve()
+    assert "**Input**: [Design documents](./)" in payload["TASKS_TEMPLATE_CONTENT"].splitlines()
+
+
+def _setup_repo(tmp_path: Path, feature_directory: str = "specs/001-my-feature") -> Path:
     repo = make_repo(tmp_path)
     install_scripts(repo, SCRIPT)
-    write_feature_json(repo)
-    feature = repo / "specs" / "001-my-feature"
+    write_feature_json(repo, feature_directory)
+    feature = repo / feature_directory
     feature.mkdir(parents=True)
     (feature / "plan.md").write_text("# plan\n", encoding="utf-8")
     (feature / "spec.md").write_text("# spec\n", encoding="utf-8")
@@ -143,7 +158,7 @@ def repo(tmp_path: Path) -> Path:
     return _setup_repo(tmp_path)
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_powershell_json_preserves_non_ascii_template_on_legacy_stdout(repo: Path) -> None:
     template = repo / ".specify" / "templates" / "tasks-template.md"
     expected = "# Tasks 🎯\n\nПравила: 功能 → звіт.\n"
@@ -211,7 +226,7 @@ def test_all_variants_return_composed_tasks_template(repo: Path) -> None:
         run(bash_cmd(repo, SCRIPT, "--json"), repo),
         run(py_cmd(repo, SCRIPT, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, "-Json"), repo))
 
     assert all(result.returncode == 0 for result in results)
@@ -230,7 +245,7 @@ def test_all_variants_fail_for_broken_tasks_composition(repo: Path) -> None:
         run(bash_cmd(repo, SCRIPT, "--json"), repo),
         run(py_cmd(repo, SCRIPT, "--json"), repo),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repo, SCRIPT, "-Json"), repo))
 
     assert all(result.returncode != 0 for result in results)
@@ -268,7 +283,7 @@ def test_python_unknown_option_matches_bash(repo: Path) -> None:
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_powershell_unknown_option_matches_siblings(repo: Path) -> None:
     bash = run(bash_cmd(repo, SCRIPT, "--bogus"), repo)
     ps = run(ps_cmd(repo, SCRIPT, "--bogus"), repo)
@@ -290,7 +305,7 @@ def test_help_beats_unknown_option_matches_bash(repo: Path) -> None:
     assert "Usage" in py.stdout and "Usage" in bash.stdout
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_powershell_help_beats_unknown_option(repo: Path) -> None:
     """-Help must win over unknown-argument validation like the siblings."""
     ps = run(ps_cmd(repo, SCRIPT, "-Help", "--bogus"), repo)
@@ -301,7 +316,7 @@ def test_powershell_help_beats_unknown_option(repo: Path) -> None:
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 @pytest.mark.parametrize(
     "context", ["missing", "invalid_json", "invalid_utf8", "invalid_init_dir"]
 )
@@ -330,7 +345,7 @@ def test_all_variants_feature_context_error_matches(
     assert bash.stderr == ps.stderr == py.stderr
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_python_json_output_matches_powershell(repo: Path) -> None:
     feature = repo / "specs" / "001-my-feature"
     (feature / "research.md").write_text("# research\n", encoding="utf-8")
@@ -344,7 +359,7 @@ def test_python_json_output_matches_powershell(repo: Path) -> None:
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_missing_template_error_matches_all_variants(repo: Path) -> None:
     (repo / ".specify" / "templates" / "tasks-template.md").unlink()
 

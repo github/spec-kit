@@ -393,6 +393,13 @@ json_escape() {
     # LC_ALL=C ensures ${#s} counts bytes and ${s:$i:1} yields single bytes,
     # so multi-byte UTF-8 sequences (first byte >= 0xC0) pass through intact.
     local LC_ALL=C
+    # Fast path: with no control bytes left there is nothing to escape, so
+    # skip the byte-by-byte loop, which is slow on large values such as
+    # template content. [[:cntrl:]] also matches DEL, which takes the loop.
+    if [[ "$s" != *[[:cntrl:]]* ]]; then
+        printf '%s' "$s"
+        return
+    fi
     local i char code
     for (( i=0; i<${#s}; i++ )); do
         char="${s:$i:1}"
@@ -482,7 +489,8 @@ for path in root.iterdir():
     if path.is_dir() and re.fullmatch(r'[a-z0-9-]+', path.name) and path.name not in registered:
         ranked.append((10, path.name))
 for _, ext_id in sorted(ranked):
-    print(ext_id)
+    # Bash reads LF-delimited IDs, including when Python runs on Windows.
+    sys.stdout.buffer.write((ext_id + '\n').encode('ascii'))
 " 2>"$py_stderr"); then
             rm -f "$py_stderr"
             printf '%s\n' "$sorted_ids"
@@ -558,7 +566,7 @@ try:
             return 10
     for pid, meta in sorted(presets.items(), key=lambda x: (priority(x[1]), x[0])):
         if isinstance(meta, dict) and bool(meta.get('enabled', True)) and re.fullmatch(r'[a-z0-9-]+', pid):
-            print(pid)
+            sys.stdout.buffer.write((pid + '\n').encode('ascii'))
 except Exception:
     sys.exit(1)
 " 2>/dev/null); then
@@ -682,7 +690,7 @@ try:
             return 10
     for pid, meta in sorted(presets.items(), key=lambda x: (priority(x[1]), x[0])):
         if isinstance(meta, dict) and bool(meta.get('enabled', True)) and re.fullmatch(r'[a-z0-9-]+', pid):
-            print(pid)
+            sys.stdout.buffer.write((pid + '\n').encode('ascii'))
 except Exception:
     sys.exit(1)
 " 2>/dev/null); then

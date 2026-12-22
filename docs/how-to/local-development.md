@@ -9,6 +9,8 @@ Spec Kit checkouts. Environment activation is not required.
 
 Install [Python 3.11+](https://www.python.org/downloads/),
 [uv](https://docs.astral.sh/uv/), and [Git](https://git-scm.com/downloads/).
+Install [PowerShell 7+](../installation.md#installing-powershell-7-or-later) to run the
+PowerShell examples or test the PowerShell script variant.
 Clone your fork and work on a feature branch following the
 [branch naming guidance](https://github.com/github/spec-kit/blob/main/CONTRIBUTING.md#branch-naming).
 Run the following setup from that checkout's repository root.
@@ -21,7 +23,7 @@ uv pip install --python .venv/bin/python -e .
 .venv/bin/specify --help
 ```
 
-On Windows PowerShell:
+On Windows (PowerShell 7+):
 
 ```powershell
 uv sync --extra test
@@ -45,7 +47,7 @@ On macOS or Linux:
 .venv/bin/python -m pytest tests/test_agent_config_consistency.py -q
 ```
 
-On Windows PowerShell:
+On Windows:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/test_agent_config_consistency.py -q
@@ -67,8 +69,8 @@ uvx ruff@0.15.0 check src tests
 Ruff runs as an isolated lint tool; run the Spec Kit CLI and pytest only
 through the checkout's `.venv`. See the
 [contributor testing guidance](https://github.com/github/spec-kit/blob/main/CONTRIBUTING.md#testing-deterministic-behavior)
-for positive and negative coverage, regression evidence, Windows PowerShell
-5.1 compatibility, and additional checks.
+for positive and negative coverage, regression evidence, PowerShell 7+
+compatibility, and additional checks.
 
 ## 3. Test the CLI in a Separate Project
 
@@ -82,7 +84,7 @@ On macOS or Linux, from the Spec Kit repository root:
 .venv/bin/specify init /tmp/spec-kit-test --integration <key> --script sh
 ```
 
-On Windows PowerShell, from the Spec Kit repository root:
+On Windows, from the Spec Kit repository root:
 
 ```powershell
 .\.venv\Scripts\specify.exe init "$env:TEMP\spec-kit-test" --integration <key> --script ps
@@ -107,7 +109,7 @@ On macOS or Linux:
 "/path/to/spec-kit/.venv/bin/specify" extension add git
 ```
 
-On Windows PowerShell:
+On Windows:
 
 ```powershell
 & "C:\path\to\spec-kit\.venv\Scripts\specify.exe" --help

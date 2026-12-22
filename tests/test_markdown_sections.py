@@ -58,6 +58,42 @@ def test_preserves_everything_outside_body(
     ) == expected
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("opening", ["--- ", "---\t"])
+def test_front_matter_start_with_trailing_whitespace_hides_yaml_headings(
+    opening: str, newline: str,
+) -> None:
+    content = newline.join([
+        opening, "description: |", "  ## Target", "---", "# Visible", "body",
+    ])
+    with pytest.raises(SectionReplacementError) as caught:
+        replace_section(
+            content, "new\n", "target",
+            preset="team", contribution="body.md", artifact="spec-template",
+        )
+    details = caught.value.details
+    assert details["code"] == "SECTION_NOT_FOUND"
+    assert details["match_count"] == 0
+    assert details["candidates"] == []
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("opening", ["--- ", "---\t"])
+def test_front_matter_start_with_trailing_whitespace_keeps_visible_heading(
+    opening: str, newline: str,
+) -> None:
+    head = newline.join([
+        opening, "description: |", "  ## Target", "---", "# Visible", "## Target",
+    ])
+    tail = newline.join(["## Next", "keep", ""])
+    content = head + newline + "old" + newline + tail
+    expected = head + newline + "new\n" + tail
+    assert replace_section(
+        content, "new\n", "target",
+        preset="team", contribution="body.md", artifact="spec-template",
+    ) == expected
+
+
 @pytest.mark.parametrize("closing", ["---", "--- ", "---\t"])
 def test_front_matter_end_with_trailing_whitespace(closing: str) -> None:
     front = "---\ndescription: |\n  ## Target\n" + closing + "\n"
@@ -88,6 +124,7 @@ def test_front_matter_end_rejects_non_delimiter_lines(closing: str) -> None:
     [
         ("## Target", "new body\n", "## Target\nnew body\n"),
         ("# Doc\r\n## Target", "new body\r\n", "# Doc\r\n## Target\r\nnew body\r\n"),
+        ("# Doc\r## Target", "new body", "# Doc\r## Target\rnew body"),
         ("## Target", "\nnew body\n", "## Target\nnew body\n"),
         ("## Target", "\r\nnew body\r\n", "## Target\r\nnew body\r\n"),
         ("## Target", "", "## Target"),
