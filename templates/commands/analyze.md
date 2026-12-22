@@ -68,6 +68,7 @@ Run `{SCRIPT}` once from repo root with `SPECIFY_FEATURE_NO_PERSIST=1` set for t
 - SPEC = FEATURE_DIR/spec.md
 - PLAN = FEATURE_DIR/plan.md
 - TASKS = FEATURE_DIR/tasks.md
+- DONE = FEATURE_DIR/tasks-done.md (optional, read-only)
 - DATA_MODEL = FEATURE_DIR/data-model.md (optional)
 
 Abort with an error message if any required file is missing (instruct the user to run missing prerequisite command).
@@ -99,6 +100,12 @@ Load only the minimal necessary context from each artifact:
 - Phase grouping
 - Parallel markers [P]
 - Referenced file paths
+
+**From tasks-done.md (if present):**
+
+- Check for this exact regular file beside `tasks.md` even if it is not in AVAILABLE_DOCS. Do not follow links or glob for other `tasks-*.md` files.
+- Treat completed (`[X]` or `[x]`) task lines and their phase headings as part of the same task list for all analysis, including dependencies, requirement coverage and field citations. Retain the source file and line for each task; skip archive commentary and fenced examples.
+- Report unchecked archive entries and duplicate task IDs with their locations. Exclude unchecked or conflicting archived entries; keep the active entry if one exists. Count each task ID once in Total Tasks.
 
 **From data-model.md (if present):**
 

@@ -34,6 +34,28 @@ Because completed tasks are marked `[X]` in `tasks.md`, the next
 `/speckit.implement` invocation picks up where you left off. This keeps each run
 well within context limits.
 
+### Keep completed tasks out of routine implementation runs
+
+If most of `tasks.md` is finished, move completed task lines under their
+original phase headings into `tasks-done.md` in the same feature directory.
+Keep the IDs, descriptions, requirement references and file paths intact.
+Keep `tasks.md` itself and all open tasks there, even if the open list is
+empty. Move tasks rather than copying them: IDs must be unique across
+both files.
+
+`/speckit.implement` still works from `tasks.md` alone. `/speckit.analyze`
+also counts archived tasks for coverage. `/speckit.converge` checks their
+paths and intent against the current code, not just the checkboxes. It
+numbers new work after the highest ID and phase in either file but appends
+only to `tasks.md`. For example, if `T084` in phase 6 is the last task and
+you archive it, the next convergence phase is 7 and starts at `T085`.
+
+The archive is optional and read-only. Only `tasks-done.md` is recognized,
+not backups such as `tasks-old.md`. Fix unchecked archive entries or ID
+conflicts before converging. Before regenerating the list with
+`/speckit.tasks`, bring the tasks back together and retire the archive:
+generation does not reserve archived IDs.
+
 ## Option 2: Instruct the Agent to Use Sub-Agents
 
 If your coding agent supports sub-agents (for example, GitHub Copilot CLI or the
