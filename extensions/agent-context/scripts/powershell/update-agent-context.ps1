@@ -460,6 +460,7 @@ if ($PlanPath) {
 $lines += $MarkerEnd
 $Section = ($lines -join "`n") + "`n"
 
+$hadMarkerErrors = $false
 foreach ($ContextFile in $ContextFiles) {
     $CtxPath = Join-Path $ProjectRoot $ContextFile
     $CtxDir  = Split-Path -Parent $CtxPath
@@ -476,21 +477,31 @@ foreach ($ContextFile in $ContextFiles) {
             $content = [System.Text.Encoding]::UTF8.GetString($rawBytes)
         }
 
-        $s = $content.IndexOf($MarkerStart)
-        $e = if ($s -ge 0) { $content.IndexOf($MarkerEnd, $s) } else { $content.IndexOf($MarkerEnd) }
+        # Only a standalone marker line delimits generated content.
+        $content = $content.Replace("`r`n", "`n").Replace("`r", "`n")
+        $startPattern = '(?m)^[ \t]*' + [regex]::Escape($MarkerStart) + '[ \t]*(?:\n|\z)'
+        $endPattern = '(?m)^[ \t]*' + [regex]::Escape($MarkerEnd) + '[ \t]*(?:\n|\z)'
+        $starts = [regex]::Matches($content, $startPattern)
+        $ends = [regex]::Matches($content, $endPattern)
 
-        if ($s -ge 0 -and $e -ge 0 -and $e -gt $s) {
-            $endOfMarker = $e + $MarkerEnd.Length
-            if ($endOfMarker -lt $content.Length -and $content[$endOfMarker] -eq "`r") { $endOfMarker++ }
-            if ($endOfMarker -lt $content.Length -and $content[$endOfMarker] -eq "`n") { $endOfMarker++ }
-            $newContent = $content.Substring(0, $s) + $Section + $content.Substring($endOfMarker)
-        } elseif ($s -ge 0) {
-            $newContent = $content.Substring(0, $s) + $Section
-        } elseif ($e -ge 0) {
-            $endOfMarker = $e + $MarkerEnd.Length
-            if ($endOfMarker -lt $content.Length -and $content[$endOfMarker] -eq "`r") { $endOfMarker++ }
-            if ($endOfMarker -lt $content.Length -and $content[$endOfMarker] -eq "`n") { $endOfMarker++ }
-            $newContent = $Section + $content.Substring($endOfMarker)
+        $reason = if ($starts.Count -gt 1 -or $ends.Count -gt 1) {
+            "duplicate markers"
+        } elseif ($starts.Count -and $ends.Count) {
+            if ($starts[0].Index + $starts[0].Length -gt $ends[0].Index) { "out-of-order markers" }
+        } elseif ($starts.Count) {
+            "unmatched start marker"
+        } elseif ($ends.Count) {
+            "unmatched end marker"
+        }
+
+        if ($reason) {
+            [Console]::Error.WriteLine("agent-context: skipping $ContextFile ($reason).")
+            $hadMarkerErrors = $true
+            continue
+        }
+        if ($starts.Count) {
+            $newContent = $content.Substring(0, $starts[0].Index) + $Section +
+                $content.Substring($ends[0].Index + $ends[0].Length)
         } else {
             if ($content -and -not $content.EndsWith("`n")) { $content += "`n" }
             if ($content) { $newContent = $content + "`n" + $Section } else { $newContent = $Section }
@@ -507,3 +518,4 @@ foreach ($ContextFile in $ContextFiles) {
 
     Write-Host "agent-context: updated $ContextFile"
 }
+if ($hadMarkerErrors) { exit 1 }

@@ -365,16 +365,18 @@ trap 'rm -f "$TMP_SECTION"' EXIT
   echo "$MARKER_END"
 } > "$TMP_SECTION"
 
+exit_status=0
 for CONTEXT_FILE in "${CONTEXT_FILES[@]}"; do
   CTX_PATH="$PROJECT_ROOT/$CONTEXT_FILE"
   mkdir -p "$(dirname "$CTX_PATH")"
 
-  "$_python" - "$CTX_PATH" "$MARKER_START" "$MARKER_END" "$TMP_SECTION" <<'PY'
+  status=0
+  "$_python" - "$CTX_PATH" "$MARKER_START" "$MARKER_END" "$TMP_SECTION" "$CONTEXT_FILE" <<'PY' || status=$?
 import os
 import re
 import sys
 
-ctx_path, start, end, section_path = sys.argv[1:5]
+ctx_path, start, end, section_path, context_file = sys.argv[1:6]
 with open(section_path, "r", encoding="utf-8") as fh:
     section = fh.read().rstrip("\n") + "\n"
 
@@ -425,24 +427,23 @@ def ensure_mdc_frontmatter(content):
 if os.path.exists(ctx_path):
     with open(ctx_path, "r", encoding="utf-8-sig") as fh:
         content = fh.read()
-    s = content.find(start)
-    e = content.find(end, s if s != -1 else 0)
-    if s != -1 and e != -1 and e > s:
-        end_of_marker = e + len(end)
-        if end_of_marker < len(content) and content[end_of_marker] == "\r":
-            end_of_marker += 1
-        if end_of_marker < len(content) and content[end_of_marker] == "\n":
-            end_of_marker += 1
-        new_content = content[:s] + section + content[end_of_marker:]
-    elif s != -1:
-        new_content = content[:s] + section
-    elif e != -1:
-        end_of_marker = e + len(end)
-        if end_of_marker < len(content) and content[end_of_marker] == "\r":
-            end_of_marker += 1
-        if end_of_marker < len(content) and content[end_of_marker] == "\n":
-            end_of_marker += 1
-        new_content = section + content[end_of_marker:]
+    # Only a standalone marker line delimits generated content.
+    marker_pattern = r"^[ \t]*{}[ \t]*(?:\n|\Z)"
+    starts = list(re.finditer(marker_pattern.format(re.escape(start)), content, re.MULTILINE))
+    ends = list(re.finditer(marker_pattern.format(re.escape(end)), content, re.MULTILINE))
+    reason = None
+    if len(starts) > 1 or len(ends) > 1:
+        reason = "duplicate markers"
+    elif starts and ends and starts[0].end() > ends[0].start():
+        reason = "out-of-order markers"
+    elif bool(starts) != bool(ends):
+        reason = "unmatched start marker" if starts else "unmatched end marker"
+
+    if reason:
+        print(f"agent-context: skipping {context_file} ({reason}).", file=sys.stderr)
+        sys.exit(2)
+    if starts:
+        new_content = content[:starts[0].start()] + section + content[ends[0].end():]
     else:
         if content and not content.endswith("\n"):
             content += "\n"
@@ -455,7 +456,13 @@ if ctx_path.casefold().endswith(".mdc"):
     new_content = ensure_mdc_frontmatter(new_content)
 with open(ctx_path, "wb") as fh:
     fh.write(new_content.encode("utf-8"))
+print(f"agent-context: updated {context_file}")
 PY
-
-  echo "agent-context: updated $CONTEXT_FILE"
+  # Only marker errors are recoverable for the next file.
+  if (( status == 2 )); then
+    exit_status=1
+  elif (( status != 0 )); then
+    exit "$status"
+  fi
 done
+exit "$exit_status"
