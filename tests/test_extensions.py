@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 from tests.http_helpers import route_opener_open_through_urlopen  # noqa: F401
+from tests.specify_cli.integrations._helpers import _integration_mode_cases
 from specify_cli import extensions as _ext_module
 from specify_cli.extensions import (
     CatalogEntry,
@@ -5211,6 +5212,87 @@ Run {SCRIPT}
 
         assert not (skill_subdir / "SKILL.md").exists(), "SKILL.md should be removed"
         assert not skill_subdir.exists(), "Empty parent subdirectory should be removed"
+
+
+class TestPlannedRegisterAgentOutputs:
+    """Contract tests for ``ExtensionManager.planned_register_agent_outputs()``."""
+
+    @pytest.mark.parametrize(("key", "options"), _integration_mode_cases())
+    def test_reregistration_overwrites_only_planned_files(
+        self, tmp_path, monkeypatch, key, options
+    ):
+        """Every command file re-registration writes is planned, and no other existing file changes."""
+        from specify_cli.agents import CommandRegistrar as AgentRegistrar
+        from specify_cli.integrations import get_integration
+        from tests.specify_cli.integrations._helpers import _init_project
+
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+        project = _init_project(tmp_path, key, options)
+        state = json.loads((project / ".specify/integration.json").read_text(encoding="utf-8"))
+        parsed = state.get("integration_settings", {}).get(key, {}).get("parsed_options")
+        ext_dir = tmp_path / "plan-ext"
+        (ext_dir / "commands").mkdir(parents=True)
+        (ext_dir / "commands" / "run.md").write_text(
+            "---\ndescription: Run\n---\n\nplan-ext run body\n", encoding="utf-8"
+        )
+        (ext_dir / "extension.yml").write_text(yaml.safe_dump({
+            "schema_version": "1.0",
+            "extension": {
+                "id": "plan-ext", "name": "Plan Ext", "version": "1.0.0", "description": "Test",
+            },
+            "requires": {"speckit_version": ">=0.1.0"},
+            "provides": {"commands": [{
+                "name": "speckit.plan-ext.run",
+                "file": "commands/run.md",
+                "aliases": ["speckit.plan-ext.go"],
+            }]},
+        }), encoding="utf-8")
+        manager = ExtensionManager(project)
+        manager.install_from_directory(ext_dir, "0.1.0")
+
+        def outputs():
+            return {
+                path: path.read_bytes()
+                for path in tmp_path.rglob("*")
+                if path.is_file()
+                and not path.is_relative_to(project / ".specify")
+                and not path.is_relative_to(ext_dir)
+            }
+
+        before = outputs()
+        skills_mode = get_integration(key).is_skills_mode(parsed, project)
+        planned = set(manager.planned_register_agent_outputs(key, skills_mode=skills_mode))
+        assert outputs() == before, "planning must not change any file"
+
+        # Stand in for user edits in every existing file outside the plan.
+        marker = b"user edit\n"
+        for path in before:
+            if path not in planned:
+                path.write_bytes(marker)
+        written = []
+        write_output = AgentRegistrar._write_registered_output
+        write_prompt = AgentRegistrar.write_copilot_prompt
+
+        def record_output(dest_file, *args, **kwargs):
+            written.append(dest_file)
+            return write_output(dest_file, *args, **kwargs)
+
+        def record_prompt(project_root, cmd_name):
+            written.append(project_root / ".github" / "prompts" / f"{cmd_name}.prompt.md")
+            return write_prompt(project_root, cmd_name)
+
+        monkeypatch.setattr(AgentRegistrar, "_write_registered_output", staticmethod(record_output))
+        monkeypatch.setattr(AgentRegistrar, "write_copilot_prompt", staticmethod(record_prompt))
+        manager.register_enabled_extensions_for_agent(key)
+
+        agent_config = AgentRegistrar.AGENT_CONFIGS.get(key) or {}
+        writes_commands = agent_config.get("extension") == "/SKILL.md" or not skills_mode
+        # generic only replaces outputs it still owns, and every one now holds the marker.
+        assert written or key == "generic" or not writes_commands
+        assert set(written) <= planned
+        assert {
+            path for path in before if path not in planned and path.read_bytes() != marker
+        } == set()
 
 
 # ===== Utility Function Tests =====

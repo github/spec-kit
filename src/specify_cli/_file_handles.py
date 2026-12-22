@@ -16,6 +16,16 @@ from typing import Literal, NamedTuple
 _IdentityKind = Literal["fileid128", "legacy64"]
 
 
+def real_path(path: Path) -> Path:
+    """Return the path a write through *path* reaches, following every link.
+
+    For comparing paths only; it neither reads nor writes through them.
+    Missing components are kept lexically, so ``link/missing/..`` resolves
+    to the directory a later ``mkdir(parents=True)`` and write would use.
+    """
+    return Path(os.path.realpath(path))
+
+
 def rename_noreplace(source: Path, destination: Path) -> None:
     """Rename on the same filesystem without ever replacing the destination."""
     if os.name == "nt":

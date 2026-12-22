@@ -4104,6 +4104,39 @@ class ExtensionManager:
 
         return removed
 
+    def planned_register_agent_outputs(
+        self, agent_name: str, *, skills_mode: bool
+    ) -> List[Path]:
+        """Return the command files ``register_enabled_extensions_for_agent()`` may overwrite.
+
+        ``integration switch`` calls this before teardown, while
+        ``agent_name`` is not the active integration yet, so the caller
+        passes its skills mode. Covers every enabled extension's commands and
+        aliases (plus Copilot prompts) with the registrar's naming. A
+        command-backed agent in skills mode registers no command files, and
+        the skills pass never replaces an existing ``SKILL.md`` without
+        ``force``; generic replaces only outputs whose bytes the extension
+        still owns (``_generic_owned_output()``). Side-effect-free.
+        """
+        if not agent_name or agent_name == "generic":
+            return []
+        from ..agents import CommandRegistrar as _AgentRegistrar
+
+        registrar = _AgentRegistrar(self.project_root)
+        agent_config = registrar.AGENT_CONFIGS.get(agent_name)
+        if agent_config is None or (
+            skills_mode and agent_config.get("extension") != "/SKILL.md"
+        ):
+            return []
+        commands: List[Dict[str, Any]] = []
+        for ext_id, metadata in self.registry.list().items():
+            if not metadata.get("enabled", True):
+                continue
+            manifest = self.get_extension(ext_id)
+            if manifest is not None:
+                commands.extend(manifest.commands)
+        return registrar.planned_command_outputs(agent_name, commands, self.project_root)
+
     def register_enabled_extensions_for_agent(
         self, agent_name: str, *, force: bool = False, overwrite_modified: bool = False,
     ) -> None:

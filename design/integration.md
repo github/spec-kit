@@ -484,6 +484,32 @@ write shared templates, scripts or integration files. Override it to reject a
 setup that would fail partway, raising `ValueError` or `OSError`; the CLI then
 exits with the message and changes nothing. The default accepts every setup.
 
+`integration switch` calls
+`planned_setup_outputs(project_root, parsed_options=None, **opts)` before
+teardown to find the core command paths the target's `setup()` will write, and
+refuses without `--force` when any of them would overwrite a modified tracked
+file. The default covers command files under `commands_dest()` and skills under
+`skills_dest()` (or `_get_skills_dir()` for command integrations in skills
+mode). Override it when `setup()` writes core outputs elsewhere or adds
+companion files, returning the `Path` objects `setup()` will write. If it
+raises `ValueError` or `OSError`, an unforced switch stops before teardown with
+that message. The switch also counts the event files the target's `setup()`
+rewrites in full (`planned_event_outputs()`: the shared `.specify/events.py`
+dispatcher and OpenCode's plugin). Files it merges into (the native event
+config, Copilot's `.vscode/settings.json`) keep user entries and don't count.
+Paths are compared after following symlinks; hard links aren't matched, as in
+[FileHelper](file-helper.md). It counts the files enabled presets and
+extensions register for the target after `setup()` too
+(`PresetManager.planned_register_agent_outputs()` and
+`ExtensionManager.planned_register_agent_outputs()`, both built on
+`CommandRegistrar.planned_command_outputs()`): custom preset commands, command
+aliases with their Copilot prompts, the legacy `speckit.<command>` skill
+directories preset skill registration also rewrites, and the
+`.composed/<command>.md` files preset composition rewrites in place. Files the
+old agent's preset cleanup unlinks don't count while their `SKILL.md`
+frontmatter still names a preset as `metadata.source`, so a preset skill the
+user replaced keeps the guard.
+
 Event cleanup releases only the departing integration's dispatcher claim.
 It deletes `.specify/events.py` only when that integration's current or prior
 manifest records a produced copy and no other installed integration references
