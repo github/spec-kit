@@ -1,5 +1,10 @@
 # Scoped FileHelper and project policy
 
+`canonical_output_key` compares generated outputs through symlinked parent
+directories while leaving the output leaf unresolved (including dev-mode
+links). It is an ownership comparison only; callers still perform their
+normal policy preflight before reading, writing or deleting a file.
+
 `specify_cli.file_helper.FileHelper` owns filesystem operations under one
 explicitly established root. Project-command boundaries now validate persisted
 policy, and init-options bootstrap I/O uses the helper. Other existing command
@@ -264,6 +269,9 @@ descriptor-relative or change their documented concurrency limitations.
   followed. Missing entries raise `FileNotFoundError`. It is a
   point-in-time query, not an anchor: callers that act on the result must
   re-check identity on the descriptor they act through.
+- `resolved_path(path)` returns an existing path after the same scoped link
+  policy walk. It is a point-in-time comparison path for ownership checks, not
+  authorization for later I/O; callers must preflight their actual operation.
 - `create_bytes(path, content, mode=0o644)` / `create_text(...)` exclusively
   create files with existing parents. A no-follow `lstat` preflight rejects
   existing leaves, including dangling links, before opening the destination.

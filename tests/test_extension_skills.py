@@ -3208,6 +3208,19 @@ class TestExtensionSkillUnregistration:
         assert found == [fallback_skill.resolve()]
         assert not configured_dir.exists()
 
+    def test_owned_skill_discovery_preserves_mixed_case_project_path(self, tmp_path):
+        project = tmp_path / "MixedCaseProject"
+        project.mkdir()
+        skill = project / ".agents" / "skills" / "speckit-alpha-hello"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\nmetadata:\n  source: extension:alpha\n---\nalpha"
+        )
+        found = ExtensionManager(project)._find_extension_skill_dirs(
+            [skill.name], "alpha", create_skills_dir=False
+        )
+        assert found == [skill.resolve()]
+
     def test_read_only_discovery_includes_fallback_when_target_is_symlinked(
         self, project_dir
     ):

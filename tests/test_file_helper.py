@@ -26,6 +26,22 @@ from specify_cli.file_helper import (
 )
 
 
+def test_canonical_output_key_follows_parent_but_not_leaf(tmp_path):
+    actual = tmp_path / "actual"
+    actual.mkdir()
+    linked = tmp_path / "linked"
+    try:
+        linked.symlink_to(actual, target_is_directory=True)
+        (actual / "leaf").symlink_to(actual / "target")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    key = file_helper.canonical_output_key
+    assert key(linked / "leaf") == key(actual / "leaf")
+    assert key(linked / "leaf") != key(actual / "target")
+    assert key(linked / "missing" / "leaf") == key(actual / "missing" / "leaf")
+    assert key(actual / "Shared.Sync") == key(actual / "shared.sync")
+
+
 @pytest.fixture
 def root(tmp_path):
     path = tmp_path / "project"

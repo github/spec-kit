@@ -34,6 +34,17 @@ _DELETE_DIRECTORY_CACHE_SIZE = 8
 _POSIX_OPEN = os.open
 
 
+def canonical_output_key(path: Path) -> Path:
+    """Identify an output through linked parents without following its leaf.
+
+    This is only a comparison key for ownership checks. It does not authorize
+    a write or replace the scoped preflight for the eventual file operation.
+    """
+    # Case folding is conservative on case-sensitive hosts and also matches
+    # the destination identity on Windows and case-insensitive POSIX volumes.
+    return Path(os.path.realpath(path.parent).casefold()) / path.name.casefold()
+
+
 def _full_fsync(fd: int) -> None:
     """Flush to stable storage; macOS ``fsync`` alone leaves data in the drive cache."""
     os.fsync(fd)
@@ -403,6 +414,14 @@ class FileHelper:
             return self._walk(
                 parts, allow_missing=allow_missing, follow_leaf=follow_leaf, directories=directories
             )
+
+    def resolved_path(self, path: Path | str) -> Path:
+        """Return an existing path after applying this helper's link policy.
+
+        This is a point-in-time ownership comparison, not authorization for a
+        later filesystem operation. Callers must still preflight that operation.
+        """
+        return self._path(path)
 
     @staticmethod
     def _require_file(path: Path) -> None:

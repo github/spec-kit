@@ -9,6 +9,7 @@ Tests cover:
 - Catalog stack (multi-catalog support)
 """
 
+import hashlib
 import io
 import pytest
 import json
@@ -3248,6 +3249,447 @@ class TestExtensionManager:
 
         with pytest.raises(ValidationError, match="already provided by extension 'ext-one'"):
             manager.install_from_directory(second_dir, "0.1.0", register_commands=False)
+
+    @pytest.fixture
+    def extension_source(self, temp_dir):
+        def extension_source(ext_id, alias):
+            source = temp_dir / ext_id
+            (source / "commands").mkdir(parents=True)
+            (source / "commands" / "hello.md").write_text(
+                f"---\ndescription: {ext_id}\n---\n\nHello from {ext_id}\n"
+            )
+            (source / "extension.yml").write_text(yaml.safe_dump({
+                "schema_version": "1.0",
+                "extension": {"id": ext_id, "name": ext_id, "version": "1.0.0", "description": "Test"},
+                "requires": {"speckit_version": ">=0.1.0"},
+                "provides": {"commands": [{
+                    "name": f"speckit.{ext_id}.hello", "file": "commands/hello.md",
+                    "aliases": [alias],
+                }]},
+            }))
+            return source
+
+        return extension_source
+
+    @pytest.mark.parametrize(("first", "second", "output"), [
+        ("shared.sync", "shared-sync", "speckit-shared-sync"),
+        ("speckit-shared-sync", "speckit.speckit-shared-sync", "speckit-speckit-shared-sync"),
+    ])
+    def test_install_warns_and_skips_alias_with_same_skill_output_name(
+        self, extension_source, project_dir, first, second, output
+    ):
+        """A second extension must not overwrite an installed alias skill (#5081)."""
+        (project_dir / ".specify" / "init-options.json").write_text(
+            json.dumps({"ai": "claude", "ai_skills": True, "script": "py"})
+        )
+        (project_dir / ".claude" / "skills").mkdir(parents=True)
+
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_source("alpha", first), "0.1.0")
+        skill = project_dir / ".claude" / "skills" / output / "SKILL.md"
+        original = skill.read_bytes()
+        assert b"alpha" in original
+
+        source = extension_source("beta", second)
+        for force in (False, True):
+            with pytest.warns(UserWarning, match="Skipping.*alpha") as warnings:
+                manager.install_from_directory(source, "0.1.0", force=force)
+            assert second in str(warnings[0].message)
+            assert manager.registry.is_installed("beta")
+            assert skill.read_bytes() == original
+        # Simulate a project installed before collision checks were introduced.
+        metadata = manager.registry.get("beta")
+        registered = metadata["registered_commands"]
+        registered["claude"].append(second)
+        manager.registry.update("beta", {"registered_commands": registered})
+        unshared = project_dir / ".claude" / "skills" / "speckit-beta-hello" / "SKILL.md"
+        assert unshared.is_file()
+        assert manager.remove("beta")
+        assert not unshared.exists()
+        assert manager.registry.is_installed("alpha")
+        assert skill.read_bytes() == original
+
+    def test_install_keeps_alias_when_primary_skill_is_claimed(self, project_dir, extension_source):
+        (project_dir / ".specify" / "init-options.json").write_text(
+            json.dumps({"ai": "codex", "ai_skills": True, "script": "py"})
+        )
+        skills = project_dir / ".agents" / "skills"
+        skills.mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_source("alpha", "beta.hello"), "0.1.0")
+        primary = skills / "speckit-beta-hello" / "SKILL.md"
+        original = primary.read_bytes()
+        with pytest.warns(UserWarning, match="Skipping.*beta.hello.*alpha"):
+            manager.install_from_directory(extension_source("beta", "beta-alt"), "0.1.0")
+        assert primary.read_bytes() == original
+        assert b"beta" in (skills / "speckit-beta-alt" / "SKILL.md").read_bytes()
+        assert manager.registry.get("beta")["registered_commands"]["codex"] == ["beta-alt"]
+
+    def test_disabled_amp_skill_blocks_codex_alias(self, project_dir, extension_source):
+        options = project_dir / ".specify" / "init-options.json"
+        options.write_text(json.dumps({"ai": "amp", "ai_skills": True, "script": "py"}))
+        skills = project_dir / ".agents" / "skills"
+        skills.mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_source("alpha", "alpha-alt"), "0.1.0")
+        assert "speckit-alpha-hello" in manager.registry.get("alpha")["registered_skills"]
+        skill = skills / "speckit-alpha-hello" / "SKILL.md"
+        original = skill.read_bytes()
+        manager.registry.update("alpha", {"enabled": False})
+        options.write_text(json.dumps({"ai": "codex", "ai_skills": True, "script": "py"}))
+        with pytest.warns(UserWarning, match="Skipping.*alpha-hello.*alpha"):
+            manager.install_from_directory(extension_source("beta", "alpha-hello"), "0.1.0")
+        assert skill.read_bytes() == original
+        assert (skills / "speckit-beta-hello" / "SKILL.md").is_file()
+        assert manager.remove("beta")
+        assert skill.read_bytes() == original
+
+    @pytest.mark.parametrize("agent", ["codex", "claude"])
+    def test_registered_skill_claim_survives_changed_marker(self, project_dir, extension_source, agent):
+        manager = ExtensionManager(project_dir)
+        skills = project_dir / ".agents" / "skills"
+        skills.mkdir(parents=True)
+        if agent == "claude":
+            claude = project_dir / ".claude"
+            claude.mkdir()
+            try:
+                (claude / "skills").symlink_to(skills, target_is_directory=True)
+            except OSError:
+                pytest.skip("directory symlinks unavailable")
+        skill = skills / "speckit-alpha-hello" / "SKILL.md"
+        skill.parent.mkdir()
+        skill.write_text("edited marker")
+        manager.registry.add("alpha", {"registered_skills": ["speckit-alpha-hello"]})
+        source = extension_source("beta", "alpha-hello")
+        with pytest.warns(UserWarning, match="Skipping.*alpha-hello.*alpha"):
+            CommandRegistrar(project_dir).register_commands_for_agent(
+                agent, ExtensionManifest(source / "extension.yml"), source, project_dir
+            )
+        assert skill.read_text() == "edited marker"
+
+    def test_recorded_resource_blocks_nested_alias(self, project_dir, extension_source):
+        manager = ExtensionManager(project_dir)
+        skill = project_dir / ".agents" / "skills" / "speckit-alpha-hello" / "child" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("alpha resource")
+        manager.registry.add("alpha", {"registered_skills": ["speckit-alpha-hello"],
+            "skill_resource_hashes": {"project": {
+            skill.relative_to(project_dir).as_posix(): hashlib.sha256(skill.read_bytes()).hexdigest()
+        }}})
+        source = extension_source("beta", "alpha.hello/child")
+        with pytest.warns(UserWarning, match="Skipping.*alpha.hello/child.*alpha"):
+            CommandRegistrar(project_dir).register_commands_for_agent(
+                "codex", ExtensionManifest(source / "extension.yml"), source, project_dir
+            )
+        assert skill.read_text() == "alpha resource"
+
+    def test_unrelated_resource_record_cannot_claim_command_output(self, project_dir, extension_source):
+        manager = ExtensionManager(project_dir)
+        command = project_dir / ".forge" / "commands" / "speckit-shared-sync.md"
+        command.parent.mkdir(parents=True)
+        command.write_text("unrelated")
+        manager.registry.add("alpha", {
+            "registered_skills": ["speckit-alpha-hello"],
+            "skill_resource_hashes": {"project": {command.relative_to(project_dir).as_posix(): "digest"}},
+        })
+        source = extension_source("beta", "shared.sync")
+        registered = CommandRegistrar(project_dir).register_commands_for_agent(
+            "forge", ExtensionManifest(source / "extension.yml"), source, project_dir
+        )
+        assert "shared.sync" in registered
+        assert "Hello from beta" in command.read_text()
+
+    def test_forced_resource_copy_preserves_nested_skill(self, project_dir, extension_source):
+        options = project_dir / ".specify" / "init-options.json"
+        options.write_text(json.dumps({"ai": "codex", "ai_skills": True, "script": "py"}))
+        manager = ExtensionManager(project_dir)
+        child = project_dir / ".agents" / "skills" / "speckit-beta-hello" / "child" / "SKILL.md"
+        child.parent.mkdir(parents=True)
+        child.write_text("alpha")
+        manager.registry.add("alpha", {"registered_commands": {"zed": ["beta.hello/child"]}})
+        source = extension_source("beta", "beta-alt")
+        data = yaml.safe_load((source / "extension.yml").read_text())
+        data["provides"]["commands"][0]["resources"] = ["child/SKILL.md"]
+        (source / "extension.yml").write_text(yaml.safe_dump(data))
+        (source / "child").mkdir()
+        (source / "child" / "SKILL.md").write_text("beta")
+        with pytest.warns(UserWarning, match="Skipped resource.*alpha"):
+            manager.install_from_directory(source, "0.1.0", force=True)
+        assert child.read_text() == "alpha"
+        assert manager.remove("beta")
+        assert child.read_text() == "alpha"
+
+    def test_case_variant_forge_alias_preserves_recorded_output(self, project_dir, extension_source):
+        manager = ExtensionManager(project_dir)
+        command = project_dir / ".forge" / "commands" / "Shared.Sync.md"
+        command.parent.mkdir(parents=True)
+        command.write_text("alpha")
+        manager.registry.add("alpha", {"registered_commands": {"forge": ["Shared.Sync"]}})
+        source = extension_source("beta", "shared.sync")
+        with pytest.warns(UserWarning, match="Skipping.*shared.sync.*alpha"):
+            CommandRegistrar(project_dir).register_commands_for_agent(
+                "forge", ExtensionManifest(source / "extension.yml"), source, project_dir
+            )
+        assert command.read_text() == "alpha"
+
+    def test_forced_skill_refresh_preserves_native_alias(self, project_dir, extension_source):
+        options = project_dir / ".specify" / "init-options.json"
+        options.write_text(json.dumps({"ai": "codex", "ai_skills": True, "script": "py"}))
+        skills = project_dir / ".agents" / "skills"
+        skills.mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_source("alpha", "beta.hello"), "0.1.0")
+        skill = skills / "speckit-beta-hello" / "SKILL.md"
+        original = skill.read_bytes()
+        options.write_text(json.dumps({"ai": "amp", "ai_skills": True, "script": "py"}))
+        source = extension_source("beta", "beta-alt")
+        manifest = ExtensionManifest(source / "extension.yml")
+        with pytest.warns(UserWarning, match="Skipping.*beta.hello.*alpha"):
+            assert manager._register_extension_skills(manifest, source, force=True) == []
+        assert skill.read_bytes() == original
+
+    def test_agent_cleanup_preserves_other_agent_shared_registration(self, project_dir):
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("alpha", {"registered_commands": {"zed": ["shared.sync"]}})
+        manager.registry.add(
+            "beta", {"registered_commands": {"codex": ["shared-sync", "beta-only"]}}
+        )
+        skills = project_dir / ".agents" / "skills"
+        shared = skills / "speckit-shared-sync" / "SKILL.md"
+        unshared = skills / "speckit-beta-only" / "SKILL.md"
+        for file in (shared, unshared):
+            file.parent.mkdir(parents=True)
+            file.write_text("keep")
+        manager.unregister_agent_artifacts("codex", commands_only=True)
+        assert shared.read_text() == "keep"
+        assert not unshared.exists()
+
+    def test_inactive_generic_output_survives_forge_alias(self, project_dir, extension_source):
+        manager = ExtensionManager(project_dir)
+        command = project_dir / ".forge" / "commands" / "speckit-shared-sync.md"
+        command.parent.mkdir(parents=True)
+        command.write_bytes(b"edited generic")
+        manager.registry.add("alpha", {
+            "registered_commands": {"generic": ["speckit-shared-sync"]},
+            "generic_artifact_hashes": {
+                command.relative_to(project_dir).as_posix(): hashlib.sha256(b"generic").hexdigest(),
+            },
+        })
+        source = extension_source("beta", "shared.sync")
+        registrar = CommandRegistrar(project_dir)
+        with pytest.warns(UserWarning, match="Skipping.*shared.sync.*alpha"):
+            registered = registrar.register_commands_for_agent(
+                "forge", ExtensionManifest(source / "extension.yml"), source, project_dir
+            )
+        assert registered == ["speckit.beta.hello"]
+        assert command.read_bytes() == b"edited generic"
+        registrar.unregister_commands(
+            {"forge": [*registered, "shared.sync"]}, project_dir, extension_id="beta"
+        )
+        assert command.read_bytes() == b"edited generic"
+        assert not (command.parent / "speckit-beta-hello.md").exists()
+
+    def test_inactive_generic_dev_link_survives_forge_alias(self, project_dir, extension_source):
+        manager = ExtensionManager(project_dir)
+        cache = project_dir / ".specify" / "extensions" / "alpha" / "rendered.md"
+        cache.parent.mkdir(parents=True)
+        cache.write_text("alpha")
+        command = project_dir / ".forge" / "commands" / "speckit-shared-sync.md"
+        command.parent.mkdir(parents=True)
+        try:
+            command.symlink_to(cache)
+        except OSError:
+            pytest.skip("file symlinks unavailable")
+        manager.registry.add("alpha", {
+            "generic_artifact_hashes": {command.relative_to(project_dir).as_posix(): "edited"},
+        })
+        source = extension_source("beta", "shared.sync")
+        registrar = CommandRegistrar(project_dir)
+        with pytest.warns(UserWarning, match="Skipping.*shared.sync.*alpha"):
+            registered = registrar.register_commands_for_agent(
+                "forge", ExtensionManifest(source / "extension.yml"), source, project_dir
+            )
+        assert "shared.sync" not in registered
+        assert command.is_symlink()
+        assert command.read_text() == "alpha"
+
+    def test_supplemental_skill_claims_only_existing_root(self, project_dir, extension_source):
+        skills = project_dir / ".agents" / "skills" / "speckit-shared-sync"
+        skills.mkdir(parents=True)
+        (skills / "SKILL.md").write_text("edited marker")
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("alpha", {"registered_skills": ["speckit-shared-sync"]})
+        source = extension_source("beta", "shared.sync")
+        registrar = CommandRegistrar(project_dir)
+        registered = registrar.register_commands_for_agent(
+            "claude", ExtensionManifest(source / "extension.yml"), source, project_dir
+        )
+        assert "shared.sync" in registered
+        assert (project_dir / ".claude" / "skills" / "speckit-shared-sync" / "SKILL.md").is_file()
+        with pytest.warns(UserWarning, match="Skipping.*shared.sync.*alpha"):
+            other = registrar.register_commands_for_agent(
+                "codex", ExtensionManifest(source / "extension.yml"), source, project_dir
+            )
+        assert "shared.sync" not in other
+        assert (skills / "SKILL.md").read_text() == "edited marker"
+
+    @pytest.mark.parametrize("fail_after_registration", [False, True])
+    def test_force_update_keeps_newly_colliding_owner(
+        self, project_dir, extension_source, monkeypatch, fail_after_registration
+    ):
+        import copy
+
+        options = project_dir / ".specify" / "init-options.json"
+        options.write_text(json.dumps({"ai": "claude", "ai_skills": True, "script": "py"}))
+        (project_dir / ".claude" / "skills").mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_source("alpha", "shared.sync"), "0.1.0")
+        source = extension_source("beta", "beta-old")
+        manager.install_from_directory(source, "0.1.0")
+        shared = project_dir / ".claude" / "skills" / "speckit-shared-sync" / "SKILL.md"
+        original = shared.read_bytes()
+        owner_metadata = copy.deepcopy(manager.registry.get("alpha"))
+        manifest = yaml.safe_load((source / "extension.yml").read_text())
+        manifest["provides"]["commands"][0]["aliases"] = ["shared-sync", "beta-old"]
+        (source / "extension.yml").write_text(yaml.safe_dump(manifest))
+        if fail_after_registration:
+            def fail_hooks(*args, **kwargs):
+                raise RuntimeError("failed after registration")
+            monkeypatch.setattr("specify_cli.extensions.HookExecutor.register_hooks", fail_hooks)
+            with pytest.raises(RuntimeError, match="failed after registration"):
+                with pytest.warns(UserWarning, match="Skipping.*shared-sync.*alpha"):
+                    manager.install_from_directory(source, "0.1.0", force=True)
+        else:
+            with pytest.warns(UserWarning, match="Skipping.*shared-sync.*alpha"):
+                manager.install_from_directory(source, "0.1.0", force=True)
+            assert "shared-sync" not in manager.registry.get("beta")["registered_commands"]["claude"]
+        assert shared.read_bytes() == original
+        assert manager.registry.get("alpha") == owner_metadata
+
+    def test_shared_copilot_companion_survives_cleanup(self, project_dir):
+        manager = ExtensionManager(project_dir)
+        name = "Shared.Sync" if os.name == "nt" else "shared.sync"
+        manager.registry.add("alpha", {"registered_commands": {"copilot": [name]}})
+        outputs = [
+            project_dir / ".github" / "agents" / "shared.sync.agent.md",
+            project_dir / ".github" / "prompts" / "shared.sync.prompt.md",
+        ]
+        for output in outputs:
+            output.parent.mkdir(parents=True)
+            output.write_bytes(b"keep")
+        separate = outputs[1].with_name("beta.prompt.md")
+        separate.write_bytes(b"remove")
+        CommandRegistrar(project_dir).unregister_commands(
+            {"copilot": ["shared.sync", "beta"]}, project_dir, extension_id="beta"
+        )
+        assert all(output.read_bytes() == b"keep" for output in outputs)
+        assert not separate.exists()
+
+    @pytest.mark.parametrize("cleanup", ["remove", "agent", "supplemental"])
+    def test_shared_skill_resources_survive_cleanup(self, project_dir, cleanup):
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("alpha", {"registered_commands": {"zed": ["shared.sync"]}})
+        skills = project_dir / ".agents" / "skills"
+        names = ["speckit-shared-sync", "speckit-beta-only"]
+        hashes = {}
+        for name in names:
+            directory = skills / name
+            directory.mkdir(parents=True)
+            (directory / "SKILL.md").write_text("---\nmetadata:\n  source: extension:beta\n---\nskill")
+            resource = directory / "data.txt"
+            resource.write_bytes(b"data")
+            hashes[resource.relative_to(project_dir).as_posix()] = hashlib.sha256(b"data").hexdigest()
+        metadata = {"skill_resource_hashes": {"project": hashes}}
+        if cleanup == "supplemental":
+            metadata["registered_skills"] = names
+        else:
+            metadata["registered_commands"] = {"codex": ["shared-sync", "beta-only"]}
+        manager.registry.add("beta", metadata)
+        if cleanup == "agent":
+            manager.unregister_agent_artifacts("codex", commands_only=True)
+        else:
+            assert manager.remove("beta")
+        assert (skills / names[0] / "SKILL.md").is_file()
+        assert (skills / names[0] / "data.txt").read_bytes() == b"data"
+        assert not (skills / names[1]).exists()
+
+    def test_cleanup_preserves_shared_commands_in_both_opencode_roots(self, project_dir):
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("alpha", {"registered_commands": {"opencode": ["shared"]}})
+        roots = [project_dir / ".opencode" / name for name in ("commands", "command")]
+        for root in roots:
+            root.mkdir(parents=True)
+            (root / "shared.md").write_text("keep")
+            (root / "beta-only.md").write_text("remove")
+        CommandRegistrar(project_dir).unregister_commands(
+            {"opencode": ["shared", "beta-only"]}, project_dir, extension_id="beta"
+        )
+        for root in roots:
+            assert (root / "shared.md").read_text() == "keep"
+            assert not (root / "beta-only.md").exists()
+
+    def test_linked_skills_root_preserves_other_extension_output(
+        self, project_dir, extension_source
+    ):
+        """Two agent roots pointing to one directory share output ownership."""
+        skills = project_dir / ".agents" / "skills"
+        skills.mkdir(parents=True)
+        claude = project_dir / ".claude"
+        claude.mkdir()
+        try:
+            (claude / "skills").symlink_to(skills, target_is_directory=True)
+        except OSError:
+            pytest.skip("directory symlinks unavailable")
+        shared = skills / "speckit-shared-sync" / "SKILL.md"
+        shared.parent.mkdir()
+        shared.write_text("alpha")
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("alpha", {
+            "registered_commands": {"codex": ["shared.sync"]}
+        })
+        source = extension_source("beta", "shared-sync")
+        registrar = CommandRegistrar(project_dir)
+        with pytest.warns(UserWarning, match="Skipping.*shared-sync.*alpha"):
+            registered = registrar.register_commands_for_agent(
+                "claude", ExtensionManifest(source / "extension.yml"), source,
+                project_dir,
+            )
+        assert shared.read_text() == "alpha"
+        assert "shared-sync" not in registered
+        registrar.unregister_commands(
+            {"claude": ["shared-sync", *registered]}, project_dir, extension_id="beta"
+        )
+        assert shared.read_text() == "alpha"
+
+    def test_supplemental_cleanup_keeps_nested_native_skill(self, project_dir):
+        """Removing a parent skill cannot recursively remove another owner's child."""
+        manager = ExtensionManager(project_dir)
+        manager.registry.add("alpha", {
+            "registered_commands": {"zed": ["beta.hello/child"]}
+        })
+        parent = project_dir / ".agents" / "skills" / "speckit-beta-hello"
+        parent.mkdir(parents=True)
+        marker = parent / "SKILL.md"
+        marker.write_text("---\nmetadata:\n  source: extension:beta\n---\nbeta")
+        resource = parent / "data.txt"
+        resource.write_bytes(b"beta")
+        child = parent / "child" / "SKILL.md"
+        child.parent.mkdir()
+        child.write_text("alpha")
+        child_resource = child.parent / "data.txt"
+        child_resource.write_bytes(b"shared")
+        manager.registry.add("beta", {
+            "registered_skills": ["speckit-beta-hello"],
+            "skill_resource_hashes": {"project": {
+                resource.relative_to(project_dir).as_posix(): hashlib.sha256(b"beta").hexdigest(),
+                child_resource.relative_to(project_dir).as_posix(): hashlib.sha256(b"shared").hexdigest(),
+            }},
+        })
+        assert manager.remove("beta")
+        assert child.read_text() == "alpha"
+        assert child_resource.read_bytes() == b"shared"
+        assert not marker.exists()
+        assert not resource.exists()
 
     def test_install_rejects_alias_shadowing_core_command(self, temp_dir, project_dir):
         """An alias equal to a core command's qualified name must not install.
