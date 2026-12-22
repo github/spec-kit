@@ -210,6 +210,42 @@ def _corrected_command_name(name, ext_id):
     return None
 
 
+def _is_block_scalar(value):
+    """True for a YAML block-scalar header (``|``, ``>-``, ``|2`` ...)."""
+    return (
+        re.match(r"^[|>](?:[+-]?[0-9]?|[0-9][+-]?)\\s*(?:#.*)?$", value)
+        is not None
+    )
+
+
+def _open_quote_after(text, quote=None):
+    """Return the quote still open at the end of *text*, else None.
+
+    With ``quote=None`` *text* is a scalar value and only a leading
+    quote opens one; otherwise *text* is a continuation line inside
+    that quote. chr(92) is a backslash, spelled out because a literal
+    backslash would collapse inside this template string.
+    """
+    i = 0
+    if quote is None:
+        if text[:1] not in ("'", '"'):
+            return None
+        quote = text[0]
+        i = 1
+    while i < len(text):
+        ch = text[i]
+        if quote == '"' and ch == chr(92):
+            i += 2
+            continue
+        if ch == quote:
+            if quote == "'" and text[i + 1:i + 2] == "'":
+                i += 2
+                continue
+            return None
+        i += 1
+    return quote
+
+
 def _find_command_template(command_name, project_root):
     """Locate the command's .md template. Returns (path, ext_id|None)."""
     exts_dir = project_root / ".specify" / "extensions"
@@ -237,60 +273,127 @@ def _find_command_template(command_name, project_root):
                     yml_text = ext_yml.read_text(encoding="utf-8")
                     cur_name = None
                     cur_file = None
-                    # Indent of the dash that started the entry being read;
-                    # a deeper-indented dash belongs to a nested list.
+                    # Indent of the dash that started the entry being
+                    # read; a deeper-indented dash belongs to a nested
+                    # list. The entry's direct keys share one indent
+                    # (key_indent); anything deeper is nested content,
+                    # never the entry's own name/file. key_indent -1
+                    # marks an entry that is not a mapping at all.
                     entry_indent = None
+                    key_indent = None
+                    # Parent indent while inside a block scalar
+                    # (``description: |``) and the quote character
+                    # while inside a multi-line quoted scalar: their
+                    # contents can look like ``file:`` keys, and
+                    # consuming one would run a decoy handler instead
+                    # of the real guard, so they are skipped whole.
+                    block_indent = None
+                    open_quote = None
                     in_provides = False
                     in_commands = False
                     for line in yml_text.splitlines():
                         stripped = line.strip()
+                        indent = len(line) - len(line.lstrip())
+                        if in_commands and block_indent is not None:
+                            if not stripped or indent > block_indent:
+                                continue
+                            block_indent = None
+                        if in_commands and open_quote is not None:
+                            open_quote = _open_quote_after(line, open_quote)
+                            continue
+                        if not stripped or stripped.startswith("#"):
+                            continue
                         if stripped == "provides:":
                             in_provides = True
                             continue
                         if in_provides and stripped == "commands:":
                             in_commands = True
                             continue
-                        if in_commands and stripped and not line[0].isspace():
+                        if in_commands and not line[0].isspace():
                             in_provides = False
                             in_commands = False
                             continue
-                        if in_commands:
-                            # A new list item starts a new command entry:
-                            # drop any half-filled pair from the previous
-                            # entry so a name can never pair with the next
-                            # entry's file. Only a dash at (or above) the
-                            # entry's own indent starts a new entry: a
-                            # deeper-indented dash belongs to a nested list
-                            # (e.g. a block-style ``aliases:`` list) and
-                            # must not reset the entry being read.
-                            if stripped.startswith("- ") or stripped == "-":
-                                indent = len(line) - len(line.lstrip())
-                                if entry_indent is None or indent <= entry_indent:
-                                    cur_name = None
-                                    cur_file = None
-                                    entry_indent = indent
-                            # Match real ``name:``/``file:`` keys only: a
-                            # substring match mistakes ``file:`` inside a
-                            # description value (or ``file:`` inside
-                            # ``profile:``) for the entry's file, so a
-                            # guard can resolve to the wrong handler.
-                            name_match = re.match(r"^(?:-\\s+)?name\\s*:\\s*(.*)$", stripped)
-                            if name_match:
-                                cur_name = _strip_yaml_comment(
-                                    name_match.group(1).strip()
-                                ).strip('"').strip("'")
-                            file_match = re.match(r"^(?:-\\s+)?file\\s*:\\s*(.*)$", stripped)
-                            if file_match:
-                                cur_file = _strip_yaml_comment(
-                                    file_match.group(1).strip()
-                                ).strip('"').strip("'")
-                            if cur_name and cur_file:
-                                if cur_name == command_name or _corrected_command_name(cur_name, ext_dir.name) == command_name:
-                                    candidate = ext_dir / cur_file
-                                    if candidate.exists():
-                                        return candidate, ext_dir.name
-                                cur_name = None
-                                cur_file = None
+                        if not in_commands:
+                            continue
+                        # A new list item starts a new command entry:
+                        # drop any half-filled pair from the previous
+                        # entry so a name can never pair with the next
+                        # entry's file. Only a dash at (or above) the
+                        # entry's own indent starts a new entry: a
+                        # deeper-indented dash belongs to a nested list
+                        # (e.g. a block-style ``aliases:`` list) and
+                        # must not reset the entry being read.
+                        if stripped.startswith("- ") or stripped == "-":
+                            if entry_indent is not None and indent > entry_indent:
+                                if key_indent is None:
+                                    # The entry's value is a nested
+                                    # list, not a mapping: its keys
+                                    # are not command keys.
+                                    key_indent = -1
+                                continue
+                            cur_name = None
+                            cur_file = None
+                            entry_indent = indent
+                            rest = stripped[1:].lstrip()
+                            if not rest or rest.startswith("#"):
+                                # Keys follow on their own lines; the
+                                # first one sets the direct-key indent.
+                                key_indent = None
+                                continue
+                            key_indent = line.index(rest, indent + 1)
+                            content = rest
+                        else:
+                            if key_indent is None:
+                                key_indent = indent
+                            if indent != key_indent:
+                                continue
+                            content = stripped
+                        # Only a direct key of the entry reaches here.
+                        key_match = re.match(
+                            r"^(?:([A-Za-z_][A-Za-z0-9_-]*)"
+                            r"|\\\"([^\\\"]+)\\\"|'([^']+)')\\s*:\\s*(.*)$",
+                            content,
+                        )
+                        if not key_match:
+                            # A bare scalar entry (``- |``, ``- text``)
+                            # has no command keys; skip its contents
+                            # and ignore the rest of the entry.
+                            if _is_block_scalar(content):
+                                block_indent = entry_indent
+                            else:
+                                open_quote = _open_quote_after(content)
+                            key_indent = -1
+                            continue
+                        key = (
+                            key_match.group(1)
+                            or key_match.group(2)
+                            or key_match.group(3)
+                        )
+                        value = key_match.group(4).strip()
+                        if _is_block_scalar(value):
+                            block_indent = key_indent
+                        else:
+                            open_quote = _open_quote_after(value)
+                        # Match real ``name:``/``file:`` keys only: a
+                        # substring match mistakes ``file:`` inside a
+                        # description value (or ``file:`` inside
+                        # ``profile:``) for the entry's file, so a
+                        # guard can resolve to the wrong handler.
+                        if key == "name":
+                            cur_name = _strip_yaml_comment(value).strip(
+                                '"'
+                            ).strip("'")
+                        elif key == "file":
+                            cur_file = _strip_yaml_comment(value).strip(
+                                '"'
+                            ).strip("'")
+                        if cur_name and cur_file:
+                            if cur_name == command_name or _corrected_command_name(cur_name, ext_dir.name) == command_name:
+                                candidate = ext_dir / cur_file
+                                if candidate.exists():
+                                    return candidate, ext_dir.name
+                            cur_name = None
+                            cur_file = None
                 except Exception:
                     pass
 

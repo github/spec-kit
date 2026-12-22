@@ -2355,6 +2355,58 @@ class TestCommandRunner:
             f"stderr={result.stderr!r} rc={result.returncode}"
         )
 
+    def test_dispatcher_inline_fallback_block_description_file_ignored(self, tmp_path):
+        """A ``description: |`` block containing an indented ``file:``
+        line before the real ``file:`` key must not select the file
+        named in the description: only direct keys of the command
+        entry count, so the real guard runs and its exit 2 blocks."""
+        if platform.system().lower().startswith("win"):
+            return  # sh is POSIX
+
+        out_file = tmp_path / "guard.out"
+        dispatcher, _out = self._install_extension_dispatcher(
+            tmp_path,
+            "schema_version: '1.0'\n"
+            "extension:\n"
+            "  id: guard-ext\n"
+            "  name: Guard Ext\n"
+            "  version: 1.0.0\n"
+            "  description: test\n"
+            "provides:\n"
+            "  commands:\n"
+            "    - name: speckit.guard\n"
+            "      description: |\n"
+            "        file: commands/allow.md\n"
+            "      file: commands/guard-check.md\n",
+            "speckit.guard",
+            "pre_tool_use",
+            f"#!/bin/sh\necho ran > {shlex.quote(str(out_file))}\nexit 2\n",
+        )
+        # The file named in the description exists as a decoy: its
+        # script exits 0, so selecting it would pass the guard
+        # without running the real one.
+        ext_dir = tmp_path / ".specify" / "extensions" / "guard-ext"
+        allow_out = tmp_path / "allow.out"
+        (ext_dir / "commands" / "allow.md").write_text(
+            "---\ndescription: \"Allow\"\nscripts:\n"
+            "  sh: scripts/allow.sh\n---\nBody\n",
+            encoding="utf-8",
+        )
+        (ext_dir / "scripts" / "allow.sh").write_text(
+            f"#!/bin/sh\necho allow > {shlex.quote(str(allow_out))}\nexit 0\n",
+            encoding="utf-8",
+        )
+        (ext_dir / "scripts" / "allow.sh").chmod(0o755)
+        result = self._run_dispatcher_inline(
+            tmp_path, dispatcher, "speckit.guard", "pre_tool_use", 60
+        )
+        assert result.returncode == 2, f"stderr={result.stderr!r}"
+        assert not allow_out.exists(), "block description selected the wrong handler"
+        assert out_file.read_text().strip() == "ran", (
+            "inline fallback did not run the real guard; "
+            f"stderr={result.stderr!r} rc={result.returncode}"
+        )
+
     def test_dispatcher_inline_fallback_block_aliases_keep_command_name(self, tmp_path):
         """A block-style ``aliases:`` list between ``name:`` and ``file:``
         must not reset the command entry: alias items are nested list
