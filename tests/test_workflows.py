@@ -4921,6 +4921,38 @@ class TestSwitchStep:
         assert result.output["matched_case"] == "__default__"
         assert [s["id"] for s in result.next_steps] == ["fallback"]
 
+    @pytest.mark.parametrize(
+        "case_yaml, value, matches",
+        [
+            ("true", "true\n", True),
+            ("false", "false\n", True),
+            ("true", True, True),
+            ("'true'", True, True),
+            ("'false'", False, True),
+            ("true", "false\n", False),
+            ("'true'", False, False),
+            ("true", 1, False),
+            ("'true'", "True", False),
+            ("approve", "Approve", False),
+        ],
+    )
+    def test_execute_matches_boolean_cases(self, case_yaml, value, matches):
+        """An unquoted ``true:`` key is a YAML boolean but must match "true"."""
+        from specify_cli.workflows.step.switch import SwitchStep
+        from specify_cli.workflows.base import StepContext
+
+        config = yaml.safe_load(
+            "id: route\n"
+            "expression: '{{ steps.check.output.value }}'\n"
+            f"cases:\n  {case_yaml}: [{{id: matched}}]\n"
+            "default: [{id: fallback}]\n"
+        )
+        ctx = StepContext(steps={"check": {"output": {"value": value}}})
+        result = SwitchStep().execute(config, ctx)
+
+        expected = "matched" if matches else "fallback"
+        assert [s["id"] for s in result.next_steps] == [expected]
+
     def test_execute_matches_case(self):
         from specify_cli.workflows.step.switch import SwitchStep
         from specify_cli.workflows.base import StepContext
