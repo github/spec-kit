@@ -20,54 +20,89 @@ param(
     [string]$PlanPath
 )
 
-function Add-MdcFrontmatter {
+function Find-YamlPython {
+    $ErrorActionPreference = 'Continue'
+    $pythonCandidates = @()
+    if ($env:SPECKIT_PYTHON) {
+        $pythonCandidates += $env:SPECKIT_PYTHON
+    }
+    $pythonCandidates += @('python3', 'python')
+    foreach ($candidate in $pythonCandidates) {
+        if (Get-Command $candidate -ErrorAction SilentlyContinue) {
+            # Verify it is Python 3 with PyYAML available.
+            $null = & $candidate -c "import sys; sys.path = [p for p in sys.path if p]; import yaml; sys.exit(0 if sys.version_info[0] == 3 else 1)" 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                return $candidate
+            }
+        }
+    }
+    return $null
+}
+
+function Repair-MdcFrontmatter {
     <#
-        Ensure .mdc content has YAML frontmatter with alwaysApply: true.
+        Return the .mdc content with alwaysApply: true in its existing YAML
+        frontmatter.
 
         Cursor only auto-loads .mdc rule files that carry frontmatter with
-        alwaysApply: true. Prepend it when missing, or repair the value while
-        preserving any existing frontmatter comments/formatting.
+        alwaysApply: true. The Python port of this script parses the
+        frontmatter with PyYAML in a temporary copy of the content. On any
+        failure, the content comes back unchanged with a warning.
     #>
-    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Content)
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Content,
+        [AllowNull()][string]$Python
+    )
 
-    $leading = ''
-    $stripped = $Content
-    $m = [regex]::Match($Content, '^\s*')
-    if ($m.Success) {
-        $leading = $m.Value
-        $stripped = $Content.Substring($m.Length)
-    }
-
-    if (-not $stripped.StartsWith('---')) {
-        return "---`nalwaysApply: true`n---`n`n" + $Content
-    }
-
-    $fm = [regex]::Match($stripped, '^(---[ \t]*\r?\n)(.*?)(\r?\n---[ \t]*)(\r?\n|$)(.*)', [System.Text.RegularExpressions.RegexOptions]::Singleline)
-    if (-not $fm.Success) {
-        return "---`nalwaysApply: true`n---`n`n" + $Content
-    }
-
-    $opening = $fm.Groups[1].Value
-    $fmText  = $fm.Groups[2].Value
-    $closing = $fm.Groups[3].Value
-    $sep     = $fm.Groups[4].Value
-    $rest    = $fm.Groups[5].Value
-    $newline = if ($opening.Contains("`r`n")) { "`r`n" } else { "`n" }
-
-    if ([regex]::IsMatch($fmText, '(?m)^[ \t]*alwaysApply[ \t]*:[ \t]*true[ \t]*(?:#.*)?$')) {
+    if (-not $Python) {
+        [Console]::Error.WriteLine('agent-context: Python 3 with PyYAML is required to set alwaysApply: true in the .mdc frontmatter; leaving it unchanged.')
         return $Content
     }
 
-    if ([regex]::IsMatch($fmText, '(?m)^[ \t]*alwaysApply[ \t]*:')) {
-        $alwaysApplyRegex = [regex]'(?m)^([ \t]*)alwaysApply[ \t]*:.*?([ \t]*(?:#.*)?)$'
-        $fmText = $alwaysApplyRegex.Replace($fmText, '${1}alwaysApply: true${2}', 1)
-    } elseif ($fmText.Trim()) {
-        $fmText = $fmText + $newline + 'alwaysApply: true'
-    } else {
-        $fmText = 'alwaysApply: true'
-    }
+    $warning = 'agent-context: unable to set alwaysApply: true in the .mdc frontmatter; leaving it unchanged.'
+    $port = Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'python') 'update_agent_context.py'
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $pyScript = $null
+    $mdcCopy = $null
+    try {
+        $pyScript = [System.IO.Path]::GetTempFileName()
+        $mdcCopy = [System.IO.Path]::GetTempFileName()
+        [System.IO.File]::WriteAllText($mdcCopy, $Content, $utf8)
+        Set-Content -LiteralPath $pyScript -Encoding UTF8 -Value @'
+import sys
 
-    return "$leading$opening$fmText$closing$sep$rest"
+if not getattr(sys.flags, "safe_path", False):
+    del sys.path[0]
+
+import importlib.util
+
+spec = importlib.util.spec_from_file_location("update_agent_context", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+with open(sys.argv[2], "r", encoding="utf-8", newline="") as fh:
+    content = fh.read()
+new_content = module.ensure_mdc_frontmatter(content)
+if new_content != content:
+    with open(sys.argv[2], "wb") as fh:
+        fh.write(new_content.encode("utf-8"))
+'@
+        $ErrorActionPreference = 'Continue'
+        $null = & $Python -B $pyScript $port $mdcCopy
+        if ($LASTEXITCODE -ne 0) {
+            [Console]::Error.WriteLine($warning)
+            return $Content
+        }
+        return [System.IO.File]::ReadAllText($mdcCopy, $utf8)
+    } catch {
+        [Console]::Error.WriteLine($warning)
+        return $Content
+    } finally {
+        foreach ($tempFile in @($pyScript, $mdcCopy)) {
+            if ($tempFile) {
+                Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
 }
 
 function Get-ConfigValue {
@@ -200,22 +235,7 @@ if ($null -eq $Options) {
 
 if ($null -eq $Options) {
     # ConvertFrom-Yaml/Json unavailable or failed; fall back to Python+PyYAML.
-    $pythonCmd = $null
-    $pythonCandidates = @()
-    if ($env:SPECKIT_PYTHON) {
-        $pythonCandidates += $env:SPECKIT_PYTHON
-    }
-    $pythonCandidates += @('python3', 'python')
-    foreach ($candidate in $pythonCandidates) {
-        if (Get-Command $candidate -ErrorAction SilentlyContinue) {
-            # Verify it is Python 3 with PyYAML available.
-            $null = & $candidate -c "import sys; import yaml; sys.exit(0 if sys.version_info[0] == 3 else 1)" 2>$null
-            if ($LASTEXITCODE -eq 0) {
-                $pythonCmd = $candidate
-                break
-            }
-        }
-    }
+    $pythonCmd = Find-YamlPython
 
     if ($pythonCmd) {
         $pyScript = $null
@@ -501,7 +521,15 @@ foreach ($ContextFile in $ContextFiles) {
 
     $newContent = $newContent.Replace("`r`n", "`n").Replace("`r", "`n")
     if ($ContextFile -match '\.mdc$') {
-        $newContent = Add-MdcFrontmatter -Content $newContent
+        $hasFrontmatter = [regex]::IsMatch($newContent, '^\s*---[ \t]*\r?\n.*?\r?\n---[ \t]*(\r?\n|$)', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+        if ($hasFrontmatter) {
+            if (-not $pythonCmd) {
+                $pythonCmd = Find-YamlPython
+            }
+            $newContent = Repair-MdcFrontmatter -Content $newContent -Python $pythonCmd
+        } else {
+            $newContent = "---`nalwaysApply: true`n---`n`n" + $newContent
+        }
     }
     [System.IO.File]::WriteAllText($CtxPath, $newContent, (New-Object System.Text.UTF8Encoding($false)))
 

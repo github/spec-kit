@@ -287,6 +287,626 @@ def test_python_mdc_frontmatter_repair_matching_bash(tmp_path: Path) -> None:
         assert "alwaysApply: true" in content, name
 
 
+@requires_posix_bash
+@pytest.mark.parametrize(
+    ("existing", "expected_frontmatter"),
+    [
+        (
+            "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\n---\n\n# Rules\n",
+            "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\n"
+            "alwaysApply: true\n---\n",
+        ),
+        (
+            "---\ndescription: |\n  Disabled example:\n    alwaysApply: false\n"
+            "alwaysApply: false\n---\n\n# Rules\n",
+            "---\ndescription: |\n  Disabled example:\n    alwaysApply: false\n"
+            "alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n  description: Rules\n  alwaysApply: true\n---\n\n# Rules\n",
+            "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n  description: Rules\n  alwaysApply: false\n---\n\n# Rules\n",
+            "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n  description: Rules\n---\n\n# Rules\n",
+            "---\n  description: Rules\n  alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n  description: |\n    Cursor reads this key:\n      alwaysApply: true\n"
+            "---\n\n# Rules\n",
+            "---\n  description: |\n    Cursor reads this key:\n      alwaysApply: true\n"
+            "  alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n&rules\n  description: Rules\n  alwaysApply: false\n---\n\n# Rules\n",
+            "---\n&rules\n  description: Rules\n  alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n!!map\n  description: Rules\n  alwaysApply: true\n---\n\n# Rules\n",
+            "---\n!!map\n  description: Rules\n  alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n&description description: |\n  Rules\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\n&description description: |\n  Rules\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n!!str description: |\n  Rules\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\n!!str description: |\n  Rules\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n# example |\n  description: Rules\n  alwaysApply: false\n---\n\n# Rules\n",
+            "---\n# example |\n  description: Rules\n  alwaysApply: true\n---\n",
+        ),
+        (
+            '---\n? "custom\n  key: value"\n: Rules\n---\n\n# Rules\n',
+            '---\n? "custom\n  key: value"\n: Rules\nalwaysApply: true\n---\n',
+        ),
+        (
+            '---\n{\n  description: "foo | #baz",\n    alwaysApply: false\n}\n---\n\n# Rules\n',
+            '---\n{\n  description: "foo | #baz",\n    alwaysApply: true\n}\n---\n',
+        ),
+        (
+            "---\ndescription:\n  |\n    alwaysApply: true\nalwaysApply: false\n"
+            "---\n\n# Rules\n",
+            "---\ndescription:\n  |\n    alwaysApply: true\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\ndescription:\n  >-\n    alwaysApply: false\nalwaysApply: false\n"
+            "---\n\n# Rules\n",
+            "---\ndescription:\n  >-\n    alwaysApply: false\nalwaysApply: true\n---\n",
+        ),
+        (
+            '---\n{\n  description: "foo: | #baz",\n    alwaysApply: false\n}\n'
+            "---\n\n# Rules\n",
+            '---\n{\n  description: "foo: | #baz",\n    alwaysApply: true\n}\n---\n',
+        ),
+        (
+            '---\n{\n  description: "foo\n  bar: |\n    ",\n    alwaysApply: false\n}\n'
+            "---\n\n# Rules\n",
+            '---\n{\n  description: "foo\n  bar: |\n    ",\n    alwaysApply: true\n}\n'
+            "---\n",
+        ),
+        (
+            '---\n{\n  description: "foo: | #baz"\n}\n---\n\n# Rules\n',
+            '---\n{alwaysApply: true,\n  description: "foo: | #baz"\n}\n---\n',
+        ),
+        (
+            "---\nalwaysApply: !!str true\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nenabled: &flag false\nalwaysApply: *flag\n---\n\n# Rules\n",
+            "---\nenabled: &flag false\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n{enabled: &flag false, alwaysApply: *flag}\n---\n\n# Rules\n",
+            "---\n{enabled: &flag false, alwaysApply: true}\n---\n",
+        ),
+        (
+            "---\nenabled: &flag false\nalwaysApply: *flag\nother: *flag\n---\n\n# Rules\n",
+            "---\nenabled: &flag false\nalwaysApply: true\nother: *flag\n---\n",
+        ),
+        (
+            "---\n"
+            + "l0: &l0 [x, x]\n"
+            + "".join(f"l{i}: &l{i} [*l{i - 1}, *l{i - 1}]\n" for i in range(1, 40))
+            + "alwaysApply: false\n---\n\n# Rules\n",
+            "---\n"
+            + "l0: &l0 [x, x]\n"
+            + "".join(f"l{i}: &l{i} [*l{i - 1}, *l{i - 1}]\n" for i in range(1, 40))
+            + "alwaysApply: true\n---\n",
+        ),
+        (
+            "---\na: &a [*a]\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\na: &a [*a]\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\na: .nan\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\na: .nan\nalwaysApply: true\n---\n",
+        ),
+        (
+            '---\n"<<": 1\nalwaysApply: false\n---\n\n# Rules\n',
+            '---\n"<<": 1\nalwaysApply: true\n---\n',
+        ),
+        (
+            "---\n?\n  description\n: Rules\n---\n\n# Rules\n",
+            "---\n?\n  description\n: Rules\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n  ?\n    description\n  : Rules\n---\n\n# Rules\n",
+            "---\n  ?\n    description\n  : Rules\n  alwaysApply: true\n---\n",
+        ),
+        (
+            "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nbase: &b {x: 1}\nrule:\n  <<: *b\n---\n\n# Rules\n",
+            "---\nbase: &b {x: 1}\nrule:\n  <<: *b\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n<<: {alwaysApply: false}\ndescription: Rules\n---\n\n# Rules\n",
+            "---\n<<: {alwaysApply: false}\ndescription: Rules\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nbase: &b {x: 1}\n? !!merge x\n: *b\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\nbase: &b {x: 1}\n? !!merge x\n: *b\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n"
+            + "m0: &m0 {x: 1}\n"
+            + "".join(
+                f"m{i}: &m{i} {{<<: [*m{i - 1}, *m{i - 1}]}}\n" for i in range(1, 40)
+            )
+            + "alwaysApply: false\n---\n\n# Rules\n",
+            "---\n"
+            + "m0: &m0 {x: 1}\n"
+            + "".join(
+                f"m{i}: &m{i} {{<<: [*m{i - 1}, *m{i - 1}]}}\n" for i in range(1, 40)
+            )
+            + "alwaysApply: true\n---\n",
+        ),
+        (
+            "---\nb: &b {x: 1}\na: [{<<: *b}]\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\nb: &b {x: 1}\na: [{<<: *b}]\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nrule: {<<: 1}\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\nrule: {<<: 1}\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n!!merge alwaysApply: {alwaysApply: false}\n---\n\n# Rules\n",
+            "---\n!!merge alwaysApply: {alwaysApply: false}\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\n=: 1\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\n=: 1\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\ndescription: TypeScript rules\nglobs: *.ts,*.tsx\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\ndescription: TypeScript rules\nglobs: *.ts,*.tsx\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nglobs: **/*.ts\n---\n\n# Rules\n",
+            "---\nglobs: **/*.ts\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\ndescription: Use this: always\nalwaysApply: false # note\n---\n\n# Rules\n",
+            "---\ndescription: Use this: always\nalwaysApply: true # note\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n",
+        ),
+        (
+            "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\nglobs: *.ts\n"
+            "---\n\n# Rules\n",
+            "---\ndescription: |\n  Cursor reads this key:\n    alwaysApply: true\nglobs: *.ts\n"
+            "alwaysApply: true\n---\n",
+        ),
+        (
+            '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false\n"\n---\n\n# Rules\n',
+            '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n"\n---\n',
+        ),
+        (
+            "---\ndescription: [Rules\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\ndescription: [Rules\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\tfalse\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\na: " + "[" * 1000 + "]" * 1000 + "\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\n\"alwaysApply\": false\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\n\"alwaysApply\": true\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply:false\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\nglobs: *.ts\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\nglobs: *.ts\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply: 'false'\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nrule: [a,\nalwaysApply: false\n]\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nrule: [a,\nalwaysApply: true\n]\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply:true\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\n'alwaysApply': false\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\n'alwaysApply': true\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply: \"false\" # note\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true # note\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply: # note\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true # note\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply:\n  # note\nother: 1\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true\n  # note\nother: 1\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply: 'false # note' # keep\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n",
+        ),
+        (
+            "---\nglobs: *.ts\nalwaysApply: \"false # note\" # keep\n---\n\n# Rules\n",
+            "---\nglobs: *.ts\nalwaysApply: true # keep\n---\n",
+        ),
+        (
+            "---\nenabled: &flag false\nalwaysApply: # keep\n  *flag\n---\n\n# Rules\n",
+            "---\nenabled: &flag false\nalwaysApply: # keep\n  true\n---\n",
+        ),
+        (
+            "---\nalwaysApply: |\n  false\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\nalwaysApply: | # keep\n  false\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # keep\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\ndescription: Rules\nalwaysApply: |\n  false\n---\n\n# Rules\n",
+            "---\ndescription: Rules\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\ndescription: Rules\nalwaysApply: | # keep\n  false\n---\n\n# Rules\n",
+            "---\ndescription: Rules\nalwaysApply: true # keep\n---\n",
+        ),
+        (
+            "---\nalwaysApply: >- # keep\n  false\n\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # keep\n\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\nalwaysApply: |+ # keep\n  false\n\n\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # keep\n\n\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\nalwaysApply: [false]\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\nalwaysApply: {}\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\ndescription: \"\\U99999999\"\nalwaysApply: false\n---\n\n# Rules\n",
+            "---\ndescription: \"\\U99999999\"\nalwaysApply: true\n---\n",
+        ),
+        (
+            "---\nalwaysApply: !!str # tag\n  | # keep\n  false\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # tag # keep\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\ndescription: Rules\nalwaysApply:\n  - false\n# note\n---\n\n# Rules\n",
+            "---\ndescription: Rules\nalwaysApply:\n  true\n# note\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\n  - false\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply:\n  true\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\n  a: 1\ndescription: Rules\n---\n\n# Rules\n",
+            "---\nalwaysApply:\n  true\ndescription: Rules\n---\n",
+        ),
+        (
+            "---\n!!map # {x\n{description: Rules}\n---\n\n# Rules\n",
+            "---\n!!map # {x\n{alwaysApply: true, description: Rules}\n---\n",
+        ),
+        (
+            "---\n{# note\n}\n---\n\n# Rules\n",
+            "---\n{alwaysApply: true # note\n}\n---\n",
+        ),
+        (
+            "---\nalwaysApply: false\n!!merge alwaysApply: {x: 1}\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\n!!merge alwaysApply: {x: 1}\n---\n",
+        ),
+        (
+            "---\nalwaysApply: &x\n  - *x\nother: 2\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\nother: 2\n---\n",
+        ),
+        (
+            "---\nbase: &x 1\nalwaysApply:\n  - *x\n# note\n---\n\n# Rules\n",
+            "---\nbase: &x 1\nalwaysApply:\n  true\n# note\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\n  a: &x 1\n  b: *x\nother: 2\n---\n\n# Rules\n",
+            "---\nalwaysApply:\n  true\nother: 2\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\n  ? a\n# note\nother: 2\n---\n\n# Rules\n",
+            "---\nalwaysApply:\n  true\n# note\nother: 2\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\n  a:\n    - b\n# note\nother: 2\n---\n\n# Rules\n",
+            "---\nalwaysApply:\n  true\n# note\nother: 2\n---\n",
+        ),
+        (
+            "---\nalwaysApply:\n  - |\n    x\n\n# note\nother: 2\n---\n\n# Rules\n",
+            "---\nalwaysApply:\n  true\n\n# note\nother: 2\n---\n",
+        ),
+        (
+            "---\nalwaysApply: !!seq # tag\n  - false\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # tag\nother: 1\n---\n",
+        ),
+        (
+            "---\nalwaysApply: !!map # tag\n  a: 1\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # tag\nother: 1\n---\n",
+        ),
+        (
+            "---\nalwaysApply: &s\n  # note\n  - false\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\n  # note\nother: 1\n---\n",
+        ),
+        (
+            "---\nalwaysApply: !!str # keep\n  false\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # keep\nother: 1\n---\n",
+        ),
+        (
+            "---\nalwaysApply: !!seq # keep\n  [false]\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # keep\nother: 1\n---\n",
+        ),
+        (
+            "---\n!!value alwaysApply: false\n---\n\n# Rules\n",
+            "---\n!!value alwaysApply: true\n---\n",
+        ),
+        (
+            "---\n{alwaysApply: !!str # keep\n  false, other: 1}\n---\n\n# Rules\n",
+            "---\n{alwaysApply: true # keep\n, other: 1}\n---\n",
+        ),
+        (
+            "---\n{alwaysApply: !!seq # keep\n  [false], other: 1}\n---\n\n# Rules\n",
+            "---\n{alwaysApply: true # keep\n, other: 1}\n---\n",
+        ),
+        (
+            "---\n{other: 1, alwaysApply: !!str # keep\n  false}\n---\n\n# Rules\n",
+            "---\n{other: 1, alwaysApply: true # keep\n}\n---\n",
+        ),
+        (
+            "---\n{alwaysApply: !!str # keep\n  false   \n, other: 1}\n---\n\n# Rules\n",
+            "---\n{alwaysApply: true # keep   \n, other: 1}\n---\n",
+        ),
+        (
+            "---\nalwaysApply: !!str \xa0# c\n  false\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true\nother: 1\n---\n",
+        ),
+        (
+            "---\nalwaysApply: !!str # keep\u2028  false\nother: 1\n---\n\n# Rules\n",
+            "---\nalwaysApply: true # keep\nother: 1\n---\n",
+        ),
+        (
+            "---\n{alwaysApply: !!str # keep\u2028  false, other: 1}\n---\n\n# Rules\n",
+            "---\n{alwaysApply: true # keep\n, other: 1}\n---\n",
+        ),
+    ],
+    ids=[
+        "indented-true-only",
+        "indented-and-top-level-false",
+        "indented-root-true",
+        "indented-root-false",
+        "indented-root-missing",
+        "indented-root-and-block-scalar",
+        "anchored-root-false",
+        "tagged-root-true",
+        "anchored-first-key-false",
+        "tagged-first-key-false",
+        "comment-with-indicator-false",
+        "multiline-quoted-key-missing",
+        "flow-mapping-quoted-indicator-false",
+        "standalone-literal-header-true-inside",
+        "standalone-folded-header-false-inside",
+        "flow-mapping-quoted-header-false",
+        "flow-mapping-multiline-quoted-false",
+        "flow-mapping-missing",
+        "string-tagged-true",
+        "alias-value-false",
+        "flow-alias-value-false",
+        "alias-shared-false",
+        "nested-aliases",
+        "recursive-alias",
+        "nan-value",
+        "quoted-merge-key",
+        "explicit-key-missing",
+        "indented-explicit-key-missing",
+        "merge-key",
+        "merge-key-missing",
+        "root-merge-key",
+        "explicit-merge-tag",
+        "nested-merge-keys",
+        "merge-key-in-sequence",
+        "merge-key-scalar-value",
+        "merge-tag-on-always-apply-key",
+        "value-key",
+        "invalid-yaml-glob-false",
+        "invalid-yaml-glob-missing",
+        "invalid-yaml-colon-in-value",
+        "invalid-yaml-true",
+        "invalid-yaml-indented-true-only",
+        "invalid-yaml-line-in-quoted-value",
+        "invalid-yaml",
+        "tab-after-colon",
+        "deep-nesting",
+        "invalid-yaml-quoted-key",
+        "invalid-yaml-no-space-after-colon",
+        "invalid-yaml-empty-value",
+        "invalid-yaml-quoted-value",
+        "invalid-yaml-line-in-flow-sequence",
+        "invalid-yaml-no-space-true",
+        "invalid-yaml-single-quoted-key",
+        "invalid-yaml-quoted-value-comment",
+        "invalid-yaml-empty-value-comment",
+        "invalid-yaml-comment-line-after-empty-value",
+        "invalid-yaml-quoted-value-hash",
+        "invalid-yaml-double-quoted-value-hash",
+        "alias-value-after-comment",
+        "block-scalar-value-before-key",
+        "block-scalar-value-comment-before-key",
+        "block-scalar-value-last",
+        "block-scalar-value-comment-last",
+        "folded-scalar-value-before-key",
+        "keep-scalar-value-before-key",
+        "sequence-value",
+        "mapping-value",
+        "invalid-yaml-unicode-escape",
+        "tagged-block-scalar-header-comment",
+        "block-sequence-value-last-comment",
+        "block-sequence-value-before-key",
+        "block-mapping-value",
+        "tagged-flow-mapping-comment-missing",
+        "empty-flow-mapping-comment",
+        "merge-tag-after-flag",
+        "recursive-block-sequence-value",
+        "block-sequence-alias-last-comment",
+        "block-mapping-inner-alias-before-key",
+        "block-mapping-key-without-value-comment",
+        "nested-block-collection-comment",
+        "block-sequence-scalar-last-comment",
+        "tagged-block-sequence-comment",
+        "tagged-block-mapping-comment",
+        "anchored-block-sequence-comment-line",
+        "tagged-scalar-value-comment",
+        "tagged-flow-sequence-comment",
+        "value-tag-on-always-apply-key",
+        "flow-root-tagged-scalar-comment",
+        "flow-root-tagged-flow-sequence-comment",
+        "flow-root-tagged-scalar-comment-last",
+        "flow-root-value-trailing-spaces",
+        "nbsp-before-hash-after-tag",
+        "line-separator-after-tag-comment",
+        "flow-root-line-separator-after-tag-comment",
+    ],
+)
+def test_python_mdc_frontmatter_repairs_only_root_key_matching_bash(
+    tmp_path: Path, existing: str, expected_frontmatter: str
+) -> None:
+    mdc = ".cursor/rules/specify-rules.mdc"
+    repo_a, repo_b = twin_projects(tmp_path, context_file=mdc)
+    for repo in (repo_a, repo_b):
+        add_plan(repo)
+        target = repo / mdc
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(existing, encoding="utf-8")
+
+    bash = run_bash(repo_a)
+    py = run_python(repo_b)
+
+    assert_parity(bash, py, repo_a, repo_b)
+    assert "agent-context: unable to set alwaysApply: true" not in py.stderr
+    content = (repo_b / mdc).read_text(encoding="utf-8")
+    assert content == (repo_a / mdc).read_text(encoding="utf-8")
+    assert content.startswith(expected_frontmatter)
+
+
+@requires_posix_bash
+@pytest.mark.parametrize(
+    "frontmatter",
+    [
+        "---\nRules for Cursor\n---\n",
+        "---\n- alwaysApply: false\n---\n",
+        "---\n{description: Rules, alwaysApply}\n---\n",
+        "---\n{alwaysApply, description: Rules}\n---\n",
+        "---\ndescription: Rules\n? alwaysApply\n---\n",
+        "---\nf: &f false\n&k alwaysApply: *f\n*k : *f\nalwaysApply: false\n---\n",
+        "---\na: !!int abc\nalwaysApply: false\n---\n",
+        "---\na: !!bool maybe\nalwaysApply: false\n---\n",
+        "---\na: !!timestamp abc\nalwaysApply: false\n---\n",
+        "---\na: !!float ''\nalwaysApply: false\n---\n",
+        "---\na: " + ":".join(["1"] * 200) + ".5\nalwaysApply: false\n---\n",
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false"\n---\n',
+        "---\nglobs: *.ts\nrule: {a: 1,\nalwaysApply: false}\n---\n",
+        "---\n  globs: *.ts\n  alwaysApply: false\n---\n",
+        "---\n- *.ts\n---\n",
+        "---\nglobs: *.ts\nalwaysApply:\n  true\n---\n",
+        "---\nglobs: *.ts\nalwaysApply: false#c\n---\n",
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: false\n  end"\n---\n',
+        '---\nglobs: *.ts\ndescription: "Example:\nalwaysApply: true\n  end"\nalwaysApply: false\n---\n',
+        "---\nglobs: *.ts\nalwaysApply: true\n  more\n---\n",
+        "---\nglobs: *.ts\nalwaysApply: |\n  false\n---\n",
+        "---\nglobs: *.ts\nalwaysApply:\n- a\n---\n",
+        "---\nglobs: *.ts\nalwaysApply: &a\nother: *a\n---\n",
+        "---\nglobs: *.ts\nalwaysApply: no way\n---\n",
+        "---\nglobs: *.ts\nalwaysApply:\n\n# note\n  true\n---\n",
+        "---\n{globs: *.ts, alwaysApply: false}\n---\n",
+        "---\n-\n- *.ts\n---\n",
+        "---\n---\n\n- *.ts files\n\n---\n",
+        "---\n---\n\n# Rule\n\n```yaml\nalwaysApply: false\n```\n\n---\n",
+        "---\nglobs: *.ts\nalwaysApply: false\n   more\n---\n",
+        "---\nglobs: *.ts\nalwaysApply: false\nalwaysApply: false\n---\n",
+        '---\nglobs: *.ts\nalwaysApply: false\ndescription: "Example:\nalwaysApply: false\n"\n---\n',
+    ],
+    ids=[
+        "scalar-root",
+        "sequence-root",
+        "flow-key-without-colon",
+        "flow-key-without-colon-before-key",
+        "explicit-key-without-value",
+        "alias-key",
+        "invalid-int-tag",
+        "invalid-bool-tag",
+        "invalid-timestamp-tag",
+        "empty-float-tag",
+        "float-overflow",
+        "invalid-yaml-quote-closes-on-line",
+        "invalid-yaml-brace-closes-on-line",
+        "invalid-yaml-indented-root",
+        "invalid-yaml-sequence-root",
+        "invalid-yaml-value-on-next-line",
+        "invalid-yaml-hash-without-space",
+        "invalid-yaml-indented-line-after-key",
+        "invalid-yaml-true-in-quoted-value",
+        "invalid-yaml-true-with-indented-line",
+        "invalid-yaml-block-scalar-value",
+        "invalid-yaml-empty-value-before-sequence",
+        "invalid-yaml-anchor-only-value",
+        "invalid-yaml-multi-word-value",
+        "invalid-yaml-comment-before-indented-value",
+        "invalid-yaml-flow-root",
+        "invalid-yaml-bare-dash-root",
+        "invalid-yaml-empty-frontmatter-body-rule",
+        "invalid-yaml-fenced-key-after-empty-frontmatter",
+        "invalid-yaml-unicode-space-line-after-key",
+        "invalid-yaml-duplicate-lines",
+        "invalid-yaml-root-and-quoted-value-lines",
+    ],
+)
+def test_python_mdc_frontmatter_leaves_unrepairable_matching_bash(
+    tmp_path: Path, frontmatter: str
+) -> None:
+    mdc = ".cursor/rules/specify-rules.mdc"
+    repo_a, repo_b = twin_projects(tmp_path, context_file=mdc)
+    for repo in (repo_a, repo_b):
+        add_plan(repo)
+        target = repo / mdc
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(frontmatter + "\n# Rules\n", encoding="utf-8")
+
+    bash = run_bash(repo_a)
+    py = run_python(repo_b)
+
+    assert_parity(bash, py, repo_a, repo_b)
+    assert "agent-context: unable to set alwaysApply: true" in py.stderr
+    content = (repo_b / mdc).read_text(encoding="utf-8")
+    assert content == (repo_a / mdc).read_text(encoding="utf-8")
+    assert content.startswith(frontmatter + "\n# Rules\n")
+
+
 # ── Plan-path resolution ─────────────────────────────────────────────────────
 
 
