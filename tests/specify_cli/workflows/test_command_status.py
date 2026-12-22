@@ -93,6 +93,21 @@ steps:
         assert payload["current_step_id"] == step_id
         assert payload["steps"][step_id] == "paused"
 
+    @pytest.mark.parametrize("json_output", [False, True])
+    def test_status_rejects_explicit_empty_run_id(self, project_dir, json_output):
+        args = ["workflow", "status", ""]
+        if json_output:
+            args.append("--json")
+
+        result = self._invoke(project_dir, args)
+
+        assert result.exit_code == 1, result.output
+        if json_output:
+            assert result.stdout == ""
+            assert "Invalid run_id ''" in result.stderr
+        else:
+            assert "Invalid run_id ''" in result.stdout
+
     def test_status_json_single_and_list(self, project_dir):
         wf = self._write_wf(project_dir, self._WF, "gated2")
         run = json.loads(
