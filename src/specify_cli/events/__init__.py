@@ -1485,7 +1485,7 @@ def install_integration_events(
                     }
                 )
             copilot_hooks[native] = entries
-        # S5: only track when the merge wrote (skips on JSONC/malformed).
+        # S5: only track when the merge wrote (skips on JSONC/malformed/bad version).
         if _merge_copilot_json(config_path, copilot_hooks):
             rel = str(config_path.relative_to(project_root))
             manifest.record_existing(rel, ownership="partial")
@@ -1562,9 +1562,14 @@ def install_integration_events(
                 )
             cursor_hooks[native] = entries
         # #7: Cursor's .cursor/hooks.json schema requires top-level
-        # "version": 1; ensure it (preserving a user's value if present).
-        # S5: only track when the merge wrote (skips on JSONC/malformed).
-        if _merge_json_fragment(config_path, cursor_hooks, version=1):
+        # "version": 1; ensure it when absent and skip merging if an existing
+        # version is unsupported.
+        # S5: only track when the merge wrote (skips on JSONC/malformed/bad version).
+        if _merge_json_fragment(
+            config_path,
+            cursor_hooks,
+            version=expected_native_event_version(fmt),
+        ):
             rel = str(config_path.relative_to(project_root))
             manifest.record_existing(rel, ownership="partial")
             created.append(config_path)
@@ -2276,20 +2281,103 @@ def _remove_toml_entries(dst: Path) -> bool:
     return False
 
 
+# Supported top-level ``version`` values for versioned native event JSON
+# formats. Formats absent from this map (e.g. ``json-nested``,
+# ``json-root-nested``, ``ts-plugin``, ``toml``, ``toml-vibe``) do not enforce
+# a top-level hook-config schema version here.
+_NATIVE_EVENT_SCHEMA_VERSIONS: dict[str, int] = {
+    "copilot-json": 1,
+    "json-flat": 1,
+}
+
+
+def expected_native_event_version(events_format: str | None) -> int | None:
+    """Return the required top-level ``version`` for *events_format*, or None."""
+    if not events_format:
+        return None
+    return _NATIVE_EVENT_SCHEMA_VERSIONS.get(events_format)
+
+
+def validate_native_event_version(
+    data: dict[str, Any],
+    *,
+    expected_version: int | None,
+    path: Path | None = None,
+    allow_missing: bool = False,
+) -> str | None:
+    """Validate the top-level ``version`` of a native hook JSON config.
+
+    Returns ``None`` when valid (or when *expected_version* is ``None``), or an
+    actionable error message describing the mismatch. Booleans and floats are
+    rejected even when equal to *expected_version* (e.g. ``True`` or ``1.0``).
+    """
+    if expected_version is None:
+        return None
+    target = f" in {path}" if path is not None else ""
+    if "version" not in data:
+        if allow_missing:
+            return None
+        return (
+            f"Missing top-level 'version'{target}; "
+            f"expected integer {expected_version}."
+        )
+    actual = data["version"]
+    if (
+        isinstance(actual, int)
+        and not isinstance(actual, bool)
+        and actual == expected_version
+    ):
+        return None
+    return (
+        f"Unsupported top-level 'version' {actual!r}{target}; "
+        f"expected integer {expected_version}."
+    )
+
+
+def _check_merge_version(
+    dst: Path,
+    existing: dict[str, Any],
+    expected_version: int | None,
+) -> bool:
+    """Validate *existing*'s ``version`` before merging; warn and return False if invalid."""
+    if expected_version is None:
+        return True
+    error = validate_native_event_version(
+        existing,
+        expected_version=expected_version,
+        path=dst,
+        allow_missing=True,
+    )
+    if error is None:
+        return True
+    logger.warning(
+        "%s Skipping event-config merge to preserve user content; "
+        "update 'version' to %d or fix the file and re-run.",
+        error,
+        expected_version,
+    )
+    return False
+
+
 def _merge_copilot_json(dst: Path, new_hooks: dict[str, list]) -> bool:
     """Merge Specify-owned hooks into Copilot's dedicated hooks JSON (#8).
 
     A pre-existing user-authored ``.github/hooks/speckit.json`` is merged
-    (owned entries replaced via markers) rather than overwritten, and a
-    parse failure aborts instead of resetting user content (#22). Returns
-    False when skipped so callers avoid tracking the untouched file (S5).
+    (owned entries replaced via markers) rather than overwritten. Parse
+    failures (#22) and unsupported top-level ``version`` values (#5727) abort
+    with a warning without modifying the file, returning False so callers
+    avoid tracking the untouched file (S5).
     """
     existing = _load_user_json(dst)
     if existing is None:
         return False
     if not isinstance(existing, dict):
         existing = {}
-    existing.setdefault("version", 1)
+    expected_version = expected_native_event_version("copilot-json")
+    if not _check_merge_version(dst, existing, expected_version):
+        return False
+    if expected_version is not None:
+        existing.setdefault("version", expected_version)
     existing_hooks = existing.get("hooks", {})
     if not isinstance(existing_hooks, dict):
         existing_hooks = {}
@@ -2364,8 +2452,9 @@ def _merge_json_fragment(dst: Path, new_hooks: dict, *, version: int | None = No
     the untouched file (S5: otherwise manifest.uninstall() later deletes the
     user's JSONC/malformed file).
 
-    When *version* is given, the top-level ``version`` field is ensured
-    (preserving a user's value if present) so formats that require it — e.g.
+    When *version* is given, the top-level ``version`` field is validated
+    against *version* when present (aborting with a warning if unsupported,
+    #5727) and set to *version* when absent so formats that require it — e.g.
     Cursor's ``.cursor/hooks.json`` schema (``version: 1``) — stay valid on a
     freshly generated file (#7).
     """
@@ -2375,6 +2464,8 @@ def _merge_json_fragment(dst: Path, new_hooks: dict, *, version: int | None = No
     if not isinstance(existing, dict):
         existing = {}
 
+    if not _check_merge_version(dst, existing, version):
+        return False
     if version is not None:
         existing.setdefault("version", version)
 
