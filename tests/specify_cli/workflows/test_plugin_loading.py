@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import sys
+from importlib.util import cache_from_source
+from pathlib import Path
 
 import pytest
 import yaml
@@ -245,14 +248,22 @@ class TestLoadingBoundaries:
 
 
 class TestLoadFailures:
-    """An OSError while loading plugins is rendered, never a raw traceback."""
+    """Expected plugin errors retain their existing rendering."""
 
-    @pytest.fixture(params=["functions", "steps"])
+    @pytest.fixture(params=[
+        ("functions", "os"), ("steps", "os"),
+        ("functions", "function"), ("steps", "function"),
+    ])
     def failing_loader(self, request, monkeypatch):
-        def boom(root):
-            raise OSError("permission denied")
+        from specify_cli.workflows.function import WorkflowFunctionError
 
-        if request.param == "functions":
+        phase, error_type = request.param
+
+        def boom(root):
+            error = OSError if error_type == "os" else WorkflowFunctionError
+            raise error("permission denied")
+
+        if phase == "functions":
             from specify_cli.workflows import function
 
             monkeypatch.setattr(function, "load_workflow_functions", boom)
@@ -260,7 +271,7 @@ class TestLoadFailures:
             from specify_cli import workflows
 
             monkeypatch.setattr(workflows, "load_custom_steps", boom)
-        return request.param
+        return phase
 
     @pytest.fixture
     def wf(self, project_dir):
@@ -294,3 +305,195 @@ class TestLoadFailures:
 
     def test_a_healthy_load_is_unaffected(self, cli, wf):
         assert cli("run", str(wf), "--json").exit_code == 0
+
+
+@pytest.fixture(params=["steps", "functions"])
+def loader_boundary(request, monkeypatch):
+    from specify_cli import workflows
+    from specify_cli.workflows import function
+
+    monkeypatch.setattr(workflows, "load_custom_steps", lambda root: None)
+    monkeypatch.setattr(function, "load_workflow_functions", lambda root: None)
+    return ((workflows, "load_custom_steps") if request.param == "steps"
+            else (function, "load_workflow_functions"))
+
+
+@pytest.mark.parametrize("kind", ["graph", "errno", "message", "ambient", "base"])
+def test_unrelated_loader_exceptions_preserved(loader_boundary, monkeypatch, tmp_path, kind):
+    from specify_cli.workflows._commands import _load_project_workflow_plugins_or_exit
+
+    class StopLoading(BaseException):
+        pass
+
+    error = StopLoading("stop") if kind == "base" else RuntimeError("ordinary failure")
+    if kind == "graph":
+        error.__cause__ = OSError(errno.EACCES, "unrelated")
+        error.__context__ = TypeError("local context")
+        error.__context__.__cause__ = error  # Cycle and both graph links survive.
+    if kind == "errno":
+        error = ValueError("unrelated errno")
+        error.__cause__ = OSError(errno.EINVAL, "invalid argument")
+    if kind == "base":
+        error.__cause__ = OSError(errno.EMFILE, "descriptor limit")
+    if kind == "message":
+        error = TypeError("EMFILE: Too many open files")
+    captured = []
+
+    def boom(root):
+        try:
+            raise error
+        except BaseException as exc:
+            captured.append((exc.__cause__, exc.__context__, exc.__suppress_context__, exc.__traceback__))
+            raise
+
+    monkeypatch.setattr(*loader_boundary, boom)
+    def invoke():
+        with pytest.raises(type(error)) as caught:
+            _load_project_workflow_plugins_or_exit(tmp_path, json_output=True)
+        assert caught.value is error
+
+    if kind == "ambient":
+        try:
+            raise OSError(errno.EMFILE, "ambient caller")
+        except OSError:
+            invoke()
+    else:
+        invoke()
+    cause, context, suppressed, original_tb = captured[0]
+    assert (error.__cause__, error.__context__, error.__suppress_context__) == (cause, context, suppressed)
+    if kind == "graph":
+        assert context.__cause__ is error
+        assert cause.errno == errno.EACCES
+    frames = []
+    tb = error.__traceback__
+    while tb is not None:
+        frames.append(tb)
+        tb = tb.tb_next
+    assert original_tb in frames
+    assert sum(t.tb_frame.f_code is _load_project_workflow_plugins_or_exit.__code__ for t in frames) == 1
+
+
+def test_explicit_caller_cause_is_rendered(loader_boundary, monkeypatch, tmp_path, capsys):
+    import typer
+    from specify_cli.workflows._commands import _load_project_workflow_plugins_or_exit
+
+    error = RuntimeError("explicit [bold]caller[/bold]")
+
+    def boom(root):
+        raise error from sys.exception()
+
+    monkeypatch.setattr(*loader_boundary, boom)
+    try:
+        raise OSError(errno.ENFILE, "ambient caller")
+    except OSError as caller:
+        with pytest.raises(typer.Exit) as caught:
+            _load_project_workflow_plugins_or_exit(tmp_path, json_output=True)
+        assert error.__cause__ is caller
+        assert error.__context__ is caller
+        assert error.__suppress_context__ is True
+    assert caught.value.exit_code == 1
+    assert caught.value.__cause__ is error
+    assert json.loads(capsys.readouterr().out)["error"] == str(error)
+
+
+def _storage_snapshot(root: Path, *, imported_package: Path) -> dict[str, bytes | None]:
+    """Observe storage except the explicitly imported package's bytecode cache."""
+    cache_root = imported_package / "__pycache__"
+    return {
+        str(path.relative_to(root)): path.read_bytes() if path.is_file() else None
+        for path in root.rglob("*")
+        if path != cache_root and cache_root not in path.parents
+    }
+
+
+def test_storage_snapshot_ignores_imported_package_cache(tmp_path):
+    root = tmp_path / "workflows"
+    package = root / "steps" / "broken"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_bytes(b"source")
+    cache = package / "__pycache__"
+    assert not cache.exists()
+    before = _storage_snapshot(root, imported_package=package)
+
+    cache.mkdir()
+    assert _storage_snapshot(root, imported_package=package) == before
+    (cache / "sentinel.pyc").write_bytes(b"bytecode")
+    (cache / "nested").mkdir()
+    (cache / "nested" / "sentinel").write_bytes(b"nested cache")
+    assert _storage_snapshot(root, imported_package=package) == before
+
+
+@pytest.mark.parametrize("relative, mutation", [
+    ("registry.json", "create"),
+    ("registry.json", "change"),
+    ("registry.json", "delete"),
+    ("runs/sentinel/state.json", "create"),
+    ("runs/sentinel/state.json", "change"),
+    ("runs/sentinel/state.json", "delete"),
+    ("steps/broken/step.yml", "change"),
+    ("steps/broken/__init__.py", "change"),
+    ("steps/broken/helpers.py", "change"),
+    ("runs/sentinel/__pycache__/state.json", "create"),
+    ("steps/unrelated/__pycache__/sentinel.pyc", "create"),
+    ("steps/broken/unrelated.pyc", "create"),
+    ("runs/empty-sentinel", "rmdir"),
+])
+def test_storage_snapshot_detects_meaningful_mutation(tmp_path, relative, mutation):
+    root = tmp_path / "workflows"
+    package = root / "steps" / "broken"
+    package.mkdir(parents=True)
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if mutation == "rmdir":
+        target.mkdir()
+    elif mutation != "create":
+        target.write_bytes(b"before")
+    before = _storage_snapshot(root, imported_package=package)
+    assert _storage_snapshot(root, imported_package=package) == before
+
+    if mutation == "rmdir":
+        assert before[str(target.relative_to(root))] is None
+        target.rmdir()
+    elif mutation == "delete":
+        target.unlink()
+    else:
+        target.write_bytes(b"after!")
+    assert _storage_snapshot(root, imported_package=package) != before
+
+
+@pytest.mark.parametrize("command, phase", [("add", "import"), ("update", "discovery")])
+def test_add_update_wrapped_exhaustion_preserves_storage(
+    cli, project_dir, step_package, command, phase
+):
+    message = "wrapped [bold]limit[/bold]"
+    step_package(phase, f"try:\n    raise OSError(errno.EMFILE, 'limit')\n"
+                       f"except OSError as exc:\n    raise TypeError({message!r}) from exc")
+    root = project_dir / ".specify" / "workflows"
+    package = root / "steps" / "broken"
+    cache = package / "__pycache__"
+    expected_caches = [Path(cache_from_source(str(package / name)))
+                       for name in ("__init__.py", "helpers.py")]
+    assert not cache.exists()
+    assert all(not path.exists() for path in expected_caches)
+
+    before = _storage_snapshot(root, imported_package=package)
+    result = cli(command, *([str(project_dir)] if command == "add" else []))
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert message in result.stdout
+    assert cache.is_dir()
+    assert all(path.read_bytes() for path in expected_caches)
+    assert _storage_snapshot(root, imported_package=package) == before
+
+
+@pytest.mark.parametrize("phase", ["import", "discovery"])
+def test_ordinary_step_failure_still_allows_healthy_run(step_package, exhaustion_workflow, phase):
+    from specify_cli.workflows import STEP_REGISTRY
+
+    step_package(phase, "raise TypeError('ordinary failure')", fallback=phase == "discovery")
+    wf = exhaustion_workflow
+    result = wf.invoke("run", str(wf.write()), "--json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["status"] == "completed"
+    assert wf.marker.exists()
+    assert ("broken" in STEP_REGISTRY) == (phase == "discovery")

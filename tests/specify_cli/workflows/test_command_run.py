@@ -15,6 +15,24 @@ import yaml
 from tests.specify_cli.workflows.helpers import force_gate_stdin as _force_gate_stdin
 
 
+def test_wrapped_descriptor_exhaustion(
+    wrapped_descriptor_case, exhaustion_workflow, monkeypatch
+):
+    from unittest.mock import Mock
+    from specify_cli.workflows.engine import WorkflowEngine
+
+    case, wf = wrapped_descriptor_case, exhaustion_workflow
+    path = wf.write()
+    before = wf.snapshot()
+    case.install()
+    execute = Mock(side_effect=AssertionError("execution reached"))
+    monkeypatch.setattr(WorkflowEngine, "execute", execute)
+    result = wf.invoke("run", str(path), *(["--json"] if case.json_mode else []))
+    execute.assert_not_called()
+    assert wf.snapshot() == before == {}
+    wf.assert_failure(result, case)
+
+
 @pytest.mark.parametrize("json_output", [False, True])
 @pytest.mark.parametrize(
     ("script", "variants", "integration", "exit_code", "notice_expected"),

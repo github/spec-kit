@@ -12,6 +12,8 @@ Provides:
 
 from __future__ import annotations
 
+import errno
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -131,6 +133,29 @@ def _unload_custom_steps() -> None:
     _CUSTOM_STEP_MODULES.clear()
 
 
+def _descriptor_exhausted(error: BaseException, caller_exception: BaseException | None) -> bool:
+    """Recognize exhaustion without following implicit links into the caller.
+
+    Both links are relevant, including suppressed plugin-local context that
+    may record an earlier recovered exhaustion. Explicit causes into the
+    caller's exception remain deliberate links and are followed.
+    """
+    pending = [error]
+    seen: set[int] = set()
+    while pending:
+        exc = pending.pop()
+        if id(exc) in seen:
+            continue
+        seen.add(id(exc))
+        if isinstance(exc, OSError) and exc.errno in (errno.EMFILE, errno.ENFILE):
+            return True
+        if exc.__cause__ is not None:
+            pending.append(exc.__cause__)
+        if exc.__context__ is not None and exc.__context__ is not caller_exception:
+            pending.append(exc.__context__)
+    return False
+
+
 def load_custom_steps(project_root: Path) -> list[str]:
     """Load community-installed custom step types into STEP_REGISTRY.
 
@@ -139,11 +164,14 @@ def load_custom_steps(project_root: Path) -> list[str]:
     field) and ``__init__.py`` (a ``StepBase`` subclass).
 
     Returns a list of type_keys that were successfully loaded.
-    Silently skips packages that fail to import or validate.
+    Silently skips ordinary import or validation failures. Descriptor exhaustion
+    in the bounded exception graph propagates as the original exception; see
+    ``_descriptor_exhausted`` for the caller boundary and context policy.
     """
     import hashlib as _hashlib
     import re as _re
 
+    caller_exception = sys.exception()
     _unload_custom_steps()
     steps_dir = Path(project_root) / ".specify" / "workflows" / "steps"
 
@@ -219,7 +247,9 @@ def load_custom_steps(project_root: Path) -> list[str]:
                         ):
                             step_class = attr
                             break
-                    except TypeError:
+                    except TypeError as exc:
+                        if _descriptor_exhausted(exc, caller_exception):
+                            raise
                         continue
 
                 if step_class is None:
@@ -238,7 +268,9 @@ def load_custom_steps(project_root: Path) -> list[str]:
                 # behind.
                 if not registered:
                     _drop_modules({module_name})
-        except Exception:  # noqa: BLE001, S112
+        except Exception as exc:  # noqa: BLE001, S112
+            if _descriptor_exhausted(exc, caller_exception):
+                raise
             # Silently skip broken step packages at load time
             continue
 
