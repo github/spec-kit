@@ -207,3 +207,18 @@ def test_ps_absolute_feature_dir_outside_project_root(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr + result.stdout
     ctx = (project / "CLAUDE.md").read_text(encoding="utf-8")
     assert external.resolve().as_posix() + "/plan.md" in ctx
+
+
+@pytest.mark.skipif(not PWSH, reason="no PowerShell available")
+def test_ps_feature_json_ignores_directory_named_plan_md(tmp_path: Path) -> None:
+    """A directory named plan.md is not a plan; fall back to a real file."""
+    _setup_project(tmp_path)
+    (tmp_path / "specs" / "001-active" / "plan.md").mkdir(parents=True)
+    _make_plan(tmp_path, "specs/002-fallback")
+    _write_feature_json(tmp_path, "specs/001-active")
+
+    result = _run_powershell_agent_context_script(tmp_path)
+    assert result.returncode == 0, result.stderr + result.stdout
+    ctx = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "at specs/002-fallback/plan.md" in ctx
+    assert "001-active/plan.md" not in ctx
