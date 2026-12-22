@@ -680,9 +680,8 @@ steps:
         assert payload.get("error")
 
     def test_run_json_step_exception_reports_failed_run(self, project_dir):
-        # A step that raises (here `from_json` on invalid JSON) also fails the
-        # run: the engine persists `failed` and the error before re-raising, so
-        # stdout must carry that run's payload rather than nothing at all.
+        # Expression errors fail their owning step and are persisted with
+        # step/field context, using the ordinary failed-run JSON response.
         wf = self._write_wf(project_dir, self._WF_RAISE, "raise")
         result = self._invoke(project_dir, ["workflow", "run", str(wf), "--json"])
         assert result.exit_code == 1
@@ -690,7 +689,9 @@ steps:
         assert payload["workflow_id"] == "json-raise"
         assert payload["status"] == "failed"
         assert payload["current_step_id"] == "parse"
-        assert payload["error"].startswith("from_json: invalid JSON")
+        assert payload["error"].startswith("If step 'parse': condition ")
+        assert "{{ inputs.payload | from_json | length }}" in payload["error"]
+        assert "from_json: invalid JSON" in payload["error"]
         assert result.stderr == ""
         state_file = (
             project_dir / ".specify" / "workflows" / "runs"
@@ -699,6 +700,7 @@ steps:
         state = json.loads(state_file.read_text(encoding="utf-8"))
         assert state["status"] == "failed"
         assert state["error"] == payload["error"]
+        assert state["step_results"]["parse"]["status"] == "failed"
 
     def test_run_json_non_value_error_reports_failed_run(
         self, project_dir, monkeypatch
@@ -722,7 +724,10 @@ steps:
         wf = self._write_wf(project_dir, self._WF_RAISE, "raise-text")
         result = self._invoke(project_dir, ["workflow", "run", str(wf)])
         assert result.exit_code == 1
-        assert "Workflow failed:" in result.stdout
+        assert "Workflow failed:" not in result.stdout
+        assert "Status: failed" in result.stdout
+        assert "Run ID:" in result.stdout
+        assert "If step 'parse': condition" in result.stdout
         assert "from_json: invalid JSON" in result.stdout
 
     def test_run_json_missing_required_input_is_not_a_run_outcome(

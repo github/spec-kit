@@ -57,6 +57,11 @@ Numeric literals accept scientific notation such as `1e3` and `-2E-3`.
 A list from a named value can be indexed repeatedly, including with negative
 indices, as in `{{ inputs.matrix[0][-1] }}`. A chain raises `IndexError` for an
 out-of-range index and `TypeError` for indexing a non-list value.
+In an `if` or `while` condition, a `do-while` postcondition, or a `switch`
+expression, these errors and expression `ValueError`s fail the step with its ID,
+field, and full expression in the error message. Normal `continue_on_error`
+handling applies. Resuming a failed loop postcondition retries that check without
+repeating its completed body.
 
 ## Filters
 
