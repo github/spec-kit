@@ -9,7 +9,7 @@ import os
 import shutil
 import stat
 import tempfile
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
@@ -25,7 +25,11 @@ from ..integration_state import (
     try_read_integration_json,
 )
 from . import BUILTIN_INTEGRATION_KEYS, INTEGRATION_REGISTRY, installer
-from ._file_changes import directory_creation_observer, file_change_observer
+from ._file_changes import (
+    directory_creation_observer,
+    directory_creation_validator,
+    file_change_observer,
+)
 
 _init_directory: ContextVar[tuple[Path, bool, list[Path]] | None] = ContextVar(
     "external_integration_init_directory", default=None
@@ -33,6 +37,9 @@ _init_directory: ContextVar[tuple[Path, bool, list[Path]] | None] = ContextVar(
 _init_root: ContextVar[Path | None] = ContextVar("external_integration_init_root", default=None)
 _success_messages: ContextVar[list[str] | None] = ContextVar(
     "external_integration_success_messages", default=None
+)
+_active_file_journal: ContextVar[_FileJournal | None] = ContextVar(
+    "active_integration_file_journal", default=None
 )
 _MAX_BACKUP_BYTES = 128 * 1024 * 1024
 _MAX_BACKUP_ENTRIES = 4096
@@ -440,6 +447,7 @@ def _transaction(
 def _journalled(
     root: Path, paths: list[Path], home_scopes: list[Path], outcome: dict[str, bool],
     initial: dict[Path, tuple[int, ...]] | None = None,
+    recovery_conflicts: list[Path] | None = None,
 ):
     """Restore every observed write if the body raises.
 
@@ -452,10 +460,11 @@ def _journalled(
     backup = Path(tempfile.mkdtemp(prefix="speckit-integration-rollback-"))
     try:
         journal = _FileJournal(root, paths, backup, initial, tuple(home_scopes))
+        journal_token = _active_file_journal.set(journal)
         token = file_change_observer.set(journal.observe)
         directory_token = directory_creation_observer.set(journal.directory_created)
         try:
-            yield
+            yield journal
         except BaseException as operation_error:
             # Keep the snapshots unless restoring them completes cleanly.
             outcome["retained"] = True
@@ -466,6 +475,8 @@ def _journalled(
                 directory_creation_observer.reset(directory_token)
                 directory_token = None
                 conflicts = _restore_snapshots(root, journal)
+                if recovery_conflicts is not None:
+                    recovery_conflicts.extend(conflicts)
                 outcome["retained"] = bool(conflicts)
                 if conflicts:
                     console.print(
@@ -484,6 +495,7 @@ def _journalled(
                 ) from operation_error
             raise
         finally:
+            _active_file_journal.reset(journal_token)
             if token is not None:
                 file_change_observer.reset(token)
             if directory_token is not None:
@@ -516,6 +528,79 @@ def _journalled(
             # second pass removes what the first had to leave.
             if os.path.lexists(backup):
                 shutil.rmtree(backup, onerror=writable_and_retry)
+
+
+@contextmanager
+def extension_registration_journal(root: Path, home_scopes: list[Path], *, outcome=None, conflicts=None):
+    """Roll back the writes made while publishing an extension's outputs."""
+    from ..extensions import ExtensionError
+    from ..file_helper import FileHelper
+
+    active = _active_file_journal.get()
+    if active is None and lifecycle_owns_rollback():
+        yield
+        return
+
+    if active is not None:
+        transaction = nullcontext(active)
+        project_path = Path.absolute
+    else:
+        with FileHelper(root) as project_files:
+            project = project_files.root
+            canonical = project_files.canonical_root
+        home = Path.home().absolute()
+        canonical_home = home
+        if home_scopes:
+            with FileHelper(home) as home_files:
+                canonical_home = home_files.canonical_root
+
+        def home_path(path: Path) -> Path:
+            if path.is_relative_to(canonical_home):
+                return home / path.relative_to(canonical_home)
+            return path
+
+        def project_path(path: Path) -> Path:
+            absolute = path.absolute()
+            if absolute.is_relative_to(project):
+                return canonical / absolute.relative_to(project)
+            if absolute.is_relative_to(canonical):
+                return absolute
+            return home_path(absolute)
+
+        scopes = [home_path(scope) for scope in home_scopes]
+        transaction = _journalled(
+            canonical, [], scopes, outcome if outcome is not None else {"retained": False},
+            initial={}, recovery_conflicts=conflicts,
+        )
+
+    with transaction as journal:
+        observe = file_change_observer.get()
+        created = directory_creation_observer.get()
+        assert observe is not None and created is not None
+
+        def observe_output(path: Path, before: bool, removal: bool) -> None:
+            try:
+                observe(project_path(path), before, removal)
+            except installer.IntegrationInstallError as exc:
+                # Registration skips invalid commands. A journal refusal must
+                # instead fail the installation before committing the registry.
+                raise ExtensionError(f"Cannot register extension output: {exc}") from exc
+
+        def validate_output_directory(path: Path) -> None:
+            try:
+                journal.safe_path(project_path(path), allow_leaf_symlink=False)
+            except installer.IntegrationInstallError as exc:
+                raise ExtensionError(f"Cannot register extension output: {exc}") from exc
+
+        writes = file_change_observer.set(observe_output)
+        directories = directory_creation_observer.set(lambda path: created(project_path(path)))
+        validation = directory_creation_validator.set(validate_output_directory)
+        try:
+            yield
+        finally:
+            directory_creation_validator.reset(validation)
+            directory_creation_observer.reset(directories)
+            file_change_observer.reset(writes)
 
 
 @contextmanager
