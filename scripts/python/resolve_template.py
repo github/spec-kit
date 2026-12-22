@@ -49,6 +49,7 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "TEMPLATE_NAME": args.template_name,
                     "TEMPLATE_CONTENT": content,
+                    "PROJECT_ROOT": str(repo_root),
                 },
                 # ASCII escapes keep the JSON intact on a legacy Windows stdout code page.
                 ensure_ascii=True,

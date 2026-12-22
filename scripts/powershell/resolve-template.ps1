@@ -32,6 +32,7 @@ if ($Json) {
     [PSCustomObject]@{
         TEMPLATE_NAME = $TemplateName
         TEMPLATE_CONTENT = $templateContent
+        PROJECT_ROOT = $repoRoot
     } | ConvertTo-AsciiJson
 } else {
     [Console]::Out.Write($templateContent)

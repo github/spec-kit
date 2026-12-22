@@ -344,6 +344,21 @@ def json_stdout(result: subprocess.CompletedProcess[str]) -> object:
     return json.loads(result.stdout)
 
 
+def without_project_root(payload: dict) -> dict:
+    """Check resolve-template's ``PROJECT_ROOT`` is absolute, then drop it.
+
+    Lets content/encoding tests keep comparing the full payload without
+    hard-coding a platform-specific root; the value itself is covered by
+    ``test_resolve_template_project_root.py``.
+    """
+    payload = dict(payload)
+    root = payload.pop("PROJECT_ROOT")
+    # Git Bash on Windows reports POSIX-style roots (``/c/...``), which
+    # ``os.path.isabs`` rejects on Python 3.13+.
+    assert os.path.isabs(root) or root.startswith("/"), root
+    return payload
+
+
 def write_feature_json(
     repo: Path, feature_directory: str = "specs/001-my-feature"
 ) -> None:
