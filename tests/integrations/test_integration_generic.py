@@ -205,7 +205,7 @@ def test_generic_extension_rejects_modified_artifact_on_disable(
     finally:
         os.chdir(old_cwd)
     assert result.exit_code == 1
-    assert "modified or is not owned" in result.output
+    assert "modified or is not owned" in " ".join(result.output.split())
     assert artifact.read_text(encoding="utf-8") == "user edit"
     assert manager.registry.get("sample")["enabled"] is True
 
@@ -1722,7 +1722,7 @@ def test_generic_disable_refuses_untracked_current_output(
         os.chdir(old_cwd)
 
     assert result.exit_code == 1
-    assert "not owned" in result.output
+    assert "not owned" in " ".join(result.output.split())
     assert artifact.read_bytes() == original
     assert ExtensionManager(project).registry.get("sample")["enabled"] is True
 
@@ -1762,7 +1762,7 @@ def test_generic_disable_rejects_retargeted_old_symlink_after_move(
         os.chdir(old_cwd)
 
     assert result.exit_code == 1
-    assert "not owned" in result.output
+    assert "not owned" in " ".join(result.output.split())
     assert artifact.is_symlink()
     assert user_file.read_bytes() == artifact.read_bytes()
     assert ExtensionManager(project).registry.get("sample")["enabled"] is True

@@ -422,6 +422,8 @@ class TestWorkflowStepRemoveMarkupEscaping:
         )
 
         assert result.exit_code == 1, result.output
-        output = _flat(result.output)
-        assert f"{_MARKUP_STEP_ID}: simulated [bold]delete[/bold] failure" in output
+        # Rich can fold the path inside a word, but wraps the cause between words.
+        path, _, cause = result.output.rpartition(":")
+        assert _flat(path).endswith(_MARKUP_STEP_ID)
+        assert " ".join(cause.split()) == "simulated [bold]delete[/bold] failure"
         assert step_dir.is_dir()
