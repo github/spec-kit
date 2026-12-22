@@ -209,7 +209,10 @@ class GateStep(StepBase):
                 if bound_verdict_input is not None:
                     context.inputs[bound_verdict_input] = ""
                 return StepResult(status=StepStatus.PAUSED, output=output)
-            # on_reject == "skip" → completed, downstream steps decide
+            # on_reject == "skip" → completed, downstream steps decide.
+            # Consume the verdict so a later loop iteration asks again.
+            if bound_verdict_input is not None:
+                context.inputs[bound_verdict_input] = ""
             return StepResult(status=StepStatus.COMPLETED, output=output)
 
         return StepResult(status=StepStatus.COMPLETED, output=output)
