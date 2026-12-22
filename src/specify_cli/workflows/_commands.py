@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 import typer
 import yaml
 from rich.markup import escape as _escape_markup
+from rich.text import Text
 
 from .._console import console, err_console
 from .._download_security import (
@@ -188,7 +189,7 @@ def _parse_input_values(
     for kv in input_values or []:
         if "=" not in kv:
             _error_console(json_output).print(
-                f"[red]Error:[/red] Invalid input format: {kv!r} (expected key=value)"
+                Text.assemble(("Error:", "red"), f" Invalid input format: {kv!r} (expected key=value)")
             )
             raise typer.Exit(1)
         key, _, value = kv.partition("=")

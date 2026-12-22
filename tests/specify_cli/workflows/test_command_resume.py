@@ -194,7 +194,8 @@ steps:
         from specify_cli.workflows.engine import WorkflowEngine
         return WorkflowEngine(project_dir)
 
-    def test_cli_resume_input_invalid_format_errors(self, project_dir):
+    @pytest.mark.parametrize("invalid_input", ["bogus", "[staging]", "[/tmp/data]", ":smile:", r"C:\[Test]"])
+    def test_cli_resume_input_invalid_format_errors(self, project_dir, invalid_input):
         from typer.testing import CliRunner
         from unittest.mock import patch
         from specify_cli import app
@@ -206,10 +207,11 @@ steps:
         runner = CliRunner()
         with patch.object(Path, "cwd", return_value=project_dir):
             result = runner.invoke(
-                app, ["workflow", "resume", state.run_id, "--input", "bogus"]
+                app, ["workflow", "resume", state.run_id, "--input", invalid_input],
+                catch_exceptions=False,
             )
         assert result.exit_code == 1
-        assert "Invalid input format" in result.stdout
+        assert f"Invalid input format: {invalid_input!r} (expected key=value)" in result.stdout
 
 
 
