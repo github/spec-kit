@@ -23,15 +23,20 @@ def workflow_run(
     from .engine import WorkflowEngine
 
     source_path = cli.Path(source).expanduser()
-    is_file_source = (
-        source_path.suffix.lower() in (".yml", ".yaml") and source_path.is_file()
-    )
+    is_file_source = source_path.suffix.lower() in (".yml", ".yaml")
 
     if is_file_source:
         # When running a YAML file directly, use cwd as project root without
         # requiring a .specify/ project directory — unless SPECIFY_INIT_DIR
         # explicitly names a project, in which case the strict override applies.
         override = cli._resolve_init_dir_override()
+        if not source_path.is_file():
+            cli._error_console(json_output).print(
+                f"[red]Error:[/red] Workflow file not found: {cli._escape_markup(source)}",
+                emoji=False,
+            )
+            raise cli.typer.Exit(1)
+
         project_root = override if override is not None else cli.Path.cwd()
         from .._project import (
             ProjectResolutionError,
