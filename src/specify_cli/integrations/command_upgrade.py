@@ -95,8 +95,8 @@ def integration_upgrade(
     raw_options, parsed_options = _resolve_integration_options(
         integration, current, key, integration_options
     )
-    _preflight_setup_or_exit(
-        integration, project_root, parsed_options, selected_script, "upgrade"
+    events_map = _preflight_setup_or_exit(
+        integration, project_root, parsed_options, selected_script, "upgrade", force=force
     )
 
     legacy_command_root_upgrade_pending = _legacy_command_root_upgrade_pending(
@@ -235,13 +235,6 @@ def integration_upgrade(
         console.print(f"Upgrading integration: [cyan]{key}[/cyan]")
         new_manifest = IntegrationManifest(key, project_root, version=_get_speckit_version())
 
-        from ..events import resolve_events
-        events_map = resolve_events(
-            key,
-            integration.config,
-            project_root,
-            parsed_options,
-        )
         try:
             integration.setup(
                 project_root,

@@ -17,6 +17,32 @@ specify init my-project --integration copilot
 For an existing Spec Kit project, use `specify integration install copilot`.
 See [integration management](cli.md) for activation, upgrades, and removal.
 
+## Additional Context and Folder Trust
+
+Copilot CLI loads repository hooks in `-p` mode only in a trusted folder.
+Trust the folder through Copilot's trust prompt or `trustedFolders` in
+`~/.copilot/config.json`, or pass `--trust-folder` on a manual Copilot CLI
+run. For Spec Kit workflow runs—where Copilot workflow steps reject per-step
+`integration_args`—set `SPECKIT_INTEGRATION_COPILOT_EXTRA_ARGS="--trust-folder"`
+to forward `--trust-folder` via [workflow CLI dispatch](cli.md#workflow-cli-dispatch).
+`COPILOT_ALLOW_ALL=true` also trusts the folder but approves all tools. In an
+untrusted folder Copilot skips hooks, drops additional context, and still exits
+successfully. Spec Kit does not add trust flags automatically.
+
+Spec Kit does not write hooks through a symlinked `.github/hooks` directory or
+a symlinked `.specify/events.py` dispatcher. When Copilot hooks are configured,
+`init`, `integration install`, `switch`, and `upgrade` refuse before changing
+project files. Use `--integration-options="--events false"` to
+opt out of `additional_context` delivery and extension event hooks. This allows
+a symlinked `.github/hooks` directory only when no existing `speckit.json`
+target exists there to inspect (regardless of ownership), and allows a
+symlinked `.specify/events.py` only when cleanup would skip it (for example,
+when it is unowned or another installed integration still references it).
+
+If `.github/hooks/speckit.json` cannot be read as a JSON object, upgrade
+preserves it rather than overwriting it. Fix the file or move it aside, then
+run `specify integration upgrade copilot` to restore context delivery.
+
 ## Default Skills Layout
 
 Skills are installed as `.github/skills/speckit-<command>/SKILL.md`.
@@ -102,7 +128,9 @@ a newly created settings file is manifest-tracked.
 
 ## Runtime Events and Workflow Permissions
 
-Native events use `.github/hooks/speckit.json`.
+With events enabled, Copilot projects get `.specify/events.py` and
+`.github/hooks/speckit.json` by default, including a built-in `session_start`
+handler for additional context.
 `--integration-options="--events false"` disables Spec Kit event handlers.
 See [runtime events](cli.md#runtime-events).
 
