@@ -411,6 +411,7 @@ class _PresetSkillMethods:
                     written = self._register_skills(
                         filtered_manifest, pack_dir,
                         target_dir=skills_dir, target_agent=dir_agent or "",
+                        only_skill_names=dir_managed_names,
                     )
                 if target_agent is None:
                     written_names = {
@@ -512,6 +513,32 @@ class _PresetSkillMethods:
                 if isinstance(metadata, dict) and metadata.get("source") == f"preset:{pack_id}":
                     owned.add(skill_name)
         return owned
+
+    def _restorable_skill_names(self, skills_dir: Path, names: Set[str]) -> Set[str]:
+        """Return the skills in ``skills_dir`` that a preset may render again.
+
+        A missing ``SKILL.md`` can be restored. One that exists is left alone
+        unless its source marker still names a preset, so a skill a user
+        wrote in its place is never overwritten.
+        """
+        registrar = self._command_registrar()
+        restorable: Set[str] = set()
+        for skill_name in names:
+            try:
+                # Named from the helper's root, which may be relative.
+                with FileHelper(skills_dir) as files:
+                    content = files.read_text(Path(skill_name) / "SKILL.md")
+            except FileNotFoundError:
+                restorable.add(skill_name)
+                continue
+            except (OSError, ValueError):
+                # Unreadable, not a regular file, not UTF-8 or unsafe.
+                continue
+            metadata = registrar.parse_frontmatter(content)[0].get("metadata")
+            source = metadata.get("source") if isinstance(metadata, dict) else None
+            if isinstance(source, str) and source.startswith("preset:"):
+                restorable.add(skill_name)
+        return restorable
 
     def _resolve_agent_skills_dir(self, agent_name: str) -> Path:
         """Resolve the real skill output directory for an integration."""
