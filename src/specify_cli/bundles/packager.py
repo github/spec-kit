@@ -58,6 +58,12 @@ def build_bundle(
                 "and README.md must be regular files so they are included in "
                 "the artifact."
             )
+        # A directory also passes the existence checks above, but it is not a
+        # usable manifest or README and would leave the artifact without one.
+        if not required.is_file():
+            raise BundlerError(
+                f"'{required.name}' must be a regular file in '{bundle_dir}'."
+            )
 
     manifest = BundleManifest.from_file(manifest_path)
     report = validate_manifest(manifest)
