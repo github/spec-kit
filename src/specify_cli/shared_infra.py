@@ -114,6 +114,38 @@ class SymlinkedSharedPathError(ValueError):
     """
 
 
+# FILE_ATTRIBUTE_REPARSE_POINT: set on symlinks, junctions, and other
+# Windows reparse points.
+_REPARSE_POINT_ATTRIBUTE = 0x400
+
+
+def _is_reparse_point(path: Path) -> bool:
+    """True for a Windows junction or other reparse point at ``path``.
+
+    ``Path.is_symlink()`` is False for a directory junction, and
+    ``resolve()`` follows it, so a junction pointing elsewhere inside the
+    trusted root passes a containment check while still redirecting
+    writes. ``os.path.isjunction`` exists on Python 3.12+; on 3.11 the
+    reparse-point file attribute is the signal. Always False off Windows,
+    where reparse points do not exist.
+    """
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None and isjunction(path):
+        return True
+    if os.name != "nt":
+        return False
+    try:
+        attributes = os.lstat(path).st_file_attributes
+    except (AttributeError, OSError):
+        return False
+    return bool(attributes & _REPARSE_POINT_ATTRIBUTE)
+
+
+def _is_redirected(path: Path) -> bool:
+    """True when writing through ``path`` would land somewhere else."""
+    return path.is_symlink() or _is_reparse_point(path)
+
+
 def load_speckit_manifest(
     project_path: Path,
     *,
@@ -199,7 +231,7 @@ def _ensure_safe_shared_directory(
     for part in rel.parts:
         current = current / part
         label = _shared_destination_label(project_path, current)
-        if current.is_symlink():
+        if _is_redirected(current):
             raise SymlinkedSharedPathError(f"Refusing to use symlinked {context}: {label}")
         if current.exists():
             if not current.is_dir():
@@ -213,7 +245,7 @@ def _ensure_safe_shared_directory(
             raise ValueError(f"{context.capitalize()} does not exist: {label}")
         current.mkdir()
         directory_created(current)
-        if current.is_symlink():
+        if _is_redirected(current):
             raise SymlinkedSharedPathError(f"Refusing to use symlinked {context}: {label}")
         try:
             current.resolve().relative_to(root)
@@ -230,7 +262,7 @@ def _validate_safe_shared_directory(project_path: Path, directory: Path) -> None
     for part in rel.parts:
         current = current / part
         label = _shared_destination_label(project_path, current)
-        if current.is_symlink():
+        if _is_redirected(current):
             raise SymlinkedSharedPathError(f"Refusing to use symlinked shared infrastructure directory: {label}")
         if not current.exists():
             continue
@@ -310,7 +342,7 @@ def _ensure_safe_shared_destination(
     else:
         _validate_safe_shared_directory(project_path, dest.parent)
     label = _shared_destination_label(project_path, dest)
-    if dest.is_symlink():
+    if _is_redirected(dest):
         raise SymlinkedSharedPathError(f"Refusing to overwrite symlinked shared infrastructure path: {label}")
 
     if dest.exists():
