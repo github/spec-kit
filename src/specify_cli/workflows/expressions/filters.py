@@ -120,6 +120,8 @@ def _filter_from_json(value: Any) -> Any:
         )
     try:
         return json.loads(value, parse_constant=_reject_json_constant)
+    except RecursionError as exc:
+        raise ValueError("from_json: JSON nesting is too deep") from exc
     except json.JSONDecodeError as exc:
         raise ValueError(f"from_json: invalid JSON: {exc}") from exc
 
@@ -238,6 +240,8 @@ def _filter_to_json(value: Any) -> str:
     try:
         text = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
         return text.encode("utf-8", "backslashreplace").decode("utf-8")
+    except RecursionError as exc:
+        raise ValueError("to_json: JSON nesting is too deep") from exc
     except (TypeError, ValueError) as exc:
         raise ValueError(f"to_json: value is not JSON-serializable: {exc}") from exc
 
