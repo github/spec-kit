@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from specify_cli._console import is_interactive_terminal
 from specify_cli.workflows.base import StepBase, StepContext, StepResult, StepStatus
 from specify_cli.workflows.expressions import evaluate_expression
 
@@ -178,7 +179,7 @@ class GateStep(StepBase):
 
         if choice is None:
             # Non-interactive: pause for later resume (the file is not read here)
-            if not sys.stdin.isatty():
+            if not is_interactive_terminal(sys.stdin):
                 return StepResult(status=StepStatus.PAUSED, output=output)
 
             # Interactive: prompt the user. ``show_file`` contents are folded
