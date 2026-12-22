@@ -129,6 +129,12 @@ def test_powershell_section_legacy_native_argument_passing(tmp_path):
         ("# Missing\n", "target", "", None, "SECTION_NOT_FOUND"),
         ("## Target\n### TARGET!\n", "target", "", None, "SECTION_AMBIGUOUS"),
         ("## Target\n## ___Target___\n", "target", "", None, "SECTION_AMBIGUOUS"),
+        ("## `API`_Guide_\n## APIGuide\n", "apiguide", "", None, "SECTION_AMBIGUOUS"),
+        ("## `API`_ and _Notes_\n## api_-and-notes\n", "api_-and-notes", "", None, "SECTION_AMBIGUOUS"),
+        (
+            "## _Release __preview_ notes__\n## Release preview notes\n",
+            "release-preview-notes", "", None, "SECTION_AMBIGUOUS",
+        ),
         ("~~~\n## Target\n", "target", "", None, "SECTION_NOT_FOUND"),
         ("## Target\nold", None, "", None, "selector"),
         ("## Target\nold", "", "", None, "selector"),

@@ -90,6 +90,23 @@ def _link_labels(text: str) -> str:
     return "".join(parts)
 
 
+def _strip_underscore_emphasis(text: str) -> str:
+    """Pair complete underscore runs without consuming literal suffixes."""
+    parts = re.split(r"(_+)", text)
+    openers: dict[str, list[int]] = {}
+    for i in range(1, len(parts), 2):
+        marker = parts[i]
+        before = parts[i - 1][-1:]
+        after = parts[i + 1][:1]
+        if before and not before.isspace() and not after.isalnum() and openers.get(marker):
+            # In `API`_v2 _Guide_, only the nearest opener belongs to the pair.
+            start = openers[marker].pop()
+            parts[start] = parts[i] = ""
+        elif after and not after.isspace() and not before.isalnum():
+            openers.setdefault(marker, []).append(i)
+    return "".join(parts)
+
+
 def _anchor(text: str) -> str:
     text = _link_labels(text)
     # Stripping markup cannot create a token with more NULs than the input contains.
@@ -98,17 +115,14 @@ def _anchor(text: str) -> str:
 
     def protect_code(match: re.Match[str]) -> str:
         code_contents.append(match[2])
-        return f"{prefix}{len(code_contents) - 1}Z"
+        # End with punctuation like the closing backtick so adjacent _emphasis_ can open.
+        return f"{prefix}{len(code_contents) - 1}:"
 
     text = _CODE_SPAN.sub(protect_code, text)
     text = re.sub(r"(\*{1,2}|~~)(.*?)\1", r"\2", text)
-    while True:
-        normalized = re.sub(r"(?<!\w)(_+)(?!_)(.*?)(?<!_)\1(?!\w)", r"\2", text)
-        if normalized == text:
-            break
-        text = normalized
+    text = _strip_underscore_emphasis(text)
     text = re.sub(
-        re.escape(prefix) + r"(\d+)Z",
+        re.escape(prefix) + r"(\d+):",
         lambda match: code_contents[int(match[1])],
         text,
     )
