@@ -460,6 +460,7 @@ if ($PlanPath) {
 $lines += $MarkerEnd
 $Section = ($lines -join "`n") + "`n"
 
+$hadMarkerErrors = $false
 foreach ($ContextFile in $ContextFiles) {
     $CtxPath = Join-Path $ProjectRoot $ContextFile
     $CtxDir  = Split-Path -Parent $CtxPath
@@ -479,18 +480,28 @@ foreach ($ContextFile in $ContextFiles) {
         # Only a standalone marker line delimits generated content.
         $content = $content.Replace("`r`n", "`n").Replace("`r", "`n")
         $startPattern = '(?m)^[ \t]*' + [regex]::Escape($MarkerStart) + '[ \t]*(?:\n|\z)'
-        $endPattern = [regex]::new('(?m)^[ \t]*' + [regex]::Escape($MarkerEnd) + '[ \t]*(?:\n|\z)')
-        $startMatch = [regex]::Match($content, $startPattern)
-        $endOffset = if ($startMatch.Success) { $startMatch.Index + $startMatch.Length } else { 0 }
-        $endMatch = $endPattern.Match($content, $endOffset)
+        $endPattern = '(?m)^[ \t]*' + [regex]::Escape($MarkerEnd) + '[ \t]*(?:\n|\z)'
+        $starts = [regex]::Matches($content, $startPattern)
+        $ends = [regex]::Matches($content, $endPattern)
 
-        if ($startMatch.Success -and $endMatch.Success) {
-            $newContent = $content.Substring(0, $startMatch.Index) + $Section +
-                $content.Substring($endMatch.Index + $endMatch.Length)
-        } elseif ($startMatch.Success -or $endMatch.Success) {
-            $unmatched = if ($startMatch.Success) { "start" } else { "end" }
-            [Console]::Error.WriteLine("agent-context: skipping $ContextFile (unmatched $unmatched marker).")
+        $reason = if ($starts.Count -gt 1 -or $ends.Count -gt 1) {
+            "duplicate markers"
+        } elseif ($starts.Count -and $ends.Count) {
+            if ($starts[0].Index + $starts[0].Length -gt $ends[0].Index) { "out-of-order markers" }
+        } elseif ($starts.Count) {
+            "unmatched start marker"
+        } elseif ($ends.Count) {
+            "unmatched end marker"
+        }
+
+        if ($reason) {
+            [Console]::Error.WriteLine("agent-context: skipping $ContextFile ($reason).")
+            $hadMarkerErrors = $true
             continue
+        }
+        if ($starts.Count) {
+            $newContent = $content.Substring(0, $starts[0].Index) + $Section +
+                $content.Substring($ends[0].Index + $ends[0].Length)
         } else {
             if ($content -and -not $content.EndsWith("`n")) { $content += "`n" }
             if ($content) { $newContent = $content + "`n" + $Section } else { $newContent = $Section }
@@ -507,3 +518,4 @@ foreach ($ContextFile in $ContextFiles) {
 
     Write-Host "agent-context: updated $ContextFile"
 }
+if ($hadMarkerErrors) { exit 1 }

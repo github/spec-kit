@@ -267,19 +267,22 @@ def ensure_mdc_frontmatter(content: str) -> str:
 def _upsert_section(
     ctx_path: str, marker_start: str, marker_end: str, section: str
 ) -> str | None:
-    """Update the managed section or return the kind of unmatched marker."""
+    """Update the managed section or return the reason it was skipped."""
     if os.path.exists(ctx_path):
         with open(ctx_path, "r", encoding="utf-8-sig") as fh:
             content = fh.read()
         # Only a standalone marker line delimits generated content.
         marker_pattern = r"^[ \t]*{}[ \t]*(?:\n|\Z)"
-        start_match = re.search(marker_pattern.format(re.escape(marker_start)), content, re.MULTILINE)
-        end_pattern = re.compile(marker_pattern.format(re.escape(marker_end)), re.MULTILINE)
-        end_match = end_pattern.search(content, start_match.end() if start_match else 0)
-        if start_match and end_match:
-            new_content = content[:start_match.start()] + section + content[end_match.end():]
-        elif start_match or end_match:
-            return "start" if start_match else "end"
+        starts = list(re.finditer(marker_pattern.format(re.escape(marker_start)), content, re.MULTILINE))
+        ends = list(re.finditer(marker_pattern.format(re.escape(marker_end)), content, re.MULTILINE))
+        if len(starts) > 1 or len(ends) > 1:
+            return "duplicate markers"
+        if starts and ends:
+            if starts[0].end() > ends[0].start():
+                return "out-of-order markers"
+            new_content = content[:starts[0].start()] + section + content[ends[0].end():]
+        elif starts or ends:
+            return "unmatched start marker" if starts else "unmatched end marker"
         else:
             if content and not content.endswith("\n"):
                 content += "\n"
@@ -355,16 +358,18 @@ def main(argv: list[str] | None = None) -> int:
 
     section = _build_section(marker_start, marker_end, plan_path)
 
+    exit_status = 0
     for context_file in context_files:
         ctx_path = os.path.join(project_root, context_file)
         os.makedirs(os.path.dirname(ctx_path) or ".", exist_ok=True)
-        unmatched = _upsert_section(ctx_path, marker_start, marker_end, section)
-        if unmatched:
-            _err(f"agent-context: skipping {context_file} (unmatched {unmatched} marker).")
+        reason = _upsert_section(ctx_path, marker_start, marker_end, section)
+        if reason:
+            _err(f"agent-context: skipping {context_file} ({reason}).")
+            exit_status = 1
         else:
             print(f"agent-context: updated {context_file}")
 
-    return 0
+    return exit_status
 
 
 if __name__ == "__main__":

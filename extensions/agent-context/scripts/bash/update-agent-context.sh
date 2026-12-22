@@ -365,11 +365,13 @@ trap 'rm -f "$TMP_SECTION"' EXIT
   echo "$MARKER_END"
 } > "$TMP_SECTION"
 
+exit_status=0
 for CONTEXT_FILE in "${CONTEXT_FILES[@]}"; do
   CTX_PATH="$PROJECT_ROOT/$CONTEXT_FILE"
   mkdir -p "$(dirname "$CTX_PATH")"
 
-  "$_python" - "$CTX_PATH" "$MARKER_START" "$MARKER_END" "$TMP_SECTION" "$CONTEXT_FILE" <<'PY'
+  status=0
+  "$_python" - "$CTX_PATH" "$MARKER_START" "$MARKER_END" "$TMP_SECTION" "$CONTEXT_FILE" <<'PY' || status=$?
 import os
 import re
 import sys
@@ -427,15 +429,21 @@ if os.path.exists(ctx_path):
         content = fh.read()
     # Only a standalone marker line delimits generated content.
     marker_pattern = r"^[ \t]*{}[ \t]*(?:\n|\Z)"
-    start_match = re.search(marker_pattern.format(re.escape(start)), content, re.MULTILINE)
-    end_pattern = re.compile(marker_pattern.format(re.escape(end)), re.MULTILINE)
-    end_match = end_pattern.search(content, start_match.end() if start_match else 0)
-    if start_match and end_match:
-        new_content = content[:start_match.start()] + section + content[end_match.end():]
-    elif start_match or end_match:
-        unmatched = "start" if start_match else "end"
-        print(f"agent-context: skipping {context_file} (unmatched {unmatched} marker).", file=sys.stderr)
-        sys.exit(0)
+    starts = list(re.finditer(marker_pattern.format(re.escape(start)), content, re.MULTILINE))
+    ends = list(re.finditer(marker_pattern.format(re.escape(end)), content, re.MULTILINE))
+    reason = None
+    if len(starts) > 1 or len(ends) > 1:
+        reason = "duplicate markers"
+    elif starts and ends and starts[0].end() > ends[0].start():
+        reason = "out-of-order markers"
+    elif bool(starts) != bool(ends):
+        reason = "unmatched start marker" if starts else "unmatched end marker"
+
+    if reason:
+        print(f"agent-context: skipping {context_file} ({reason}).", file=sys.stderr)
+        sys.exit(2)
+    if starts:
+        new_content = content[:starts[0].start()] + section + content[ends[0].end():]
     else:
         if content and not content.endswith("\n"):
             content += "\n"
@@ -450,4 +458,11 @@ with open(ctx_path, "wb") as fh:
     fh.write(new_content.encode("utf-8"))
 print(f"agent-context: updated {context_file}")
 PY
+  # Only marker errors are recoverable for the next file.
+  if (( status == 2 )); then
+    exit_status=1
+  elif (( status != 0 )); then
+    exit "$status"
+  fi
 done
+exit "$exit_status"

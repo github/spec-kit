@@ -219,9 +219,19 @@ def test_marker_mentions_preserve_user_content(
 
 
 @pytest.mark.parametrize("run_script", CONTEXT_SCRIPT_PORTS)
-@pytest.mark.parametrize("unmatched", ["start", "end"])
-def test_unmatched_marker_preserves_context_bytes(
-    tmp_path: Path, run_script, unmatched: str
+@pytest.mark.parametrize(
+    ("markers", "reason"),
+    [
+        ("{start}\nThis document mentions `{end}` in prose.", "unmatched start marker"),
+        ("This document mentions `{start}` in prose.\n{end}", "unmatched end marker"),
+        ("{start}\nKeep this.\n{start}\n{end}", "duplicate markers"),
+        ("{start}\n{end}\nKeep this.\n{end}", "duplicate markers"),
+        ("{start}\n{end}\n{start}\n{end}", "duplicate markers"),
+        ("{end}\nKeep this.\n{start}", "out-of-order markers"),
+    ],
+)
+def test_invalid_markers_preserve_context_bytes(
+    tmp_path: Path, run_script, markers: str, reason: str
 ) -> None:
     start, end = "<!-- context [start] -->", "<!-- context [end] -->"
     repo = make_project(
@@ -231,11 +241,7 @@ def test_unmatched_marker_preserves_context_bytes(
     )
     add_plan(repo)
     context_file = repo / "AGENTS.md"
-    marker_lines = (
-        f"{start}\r\nThis document mentions `{end}` in prose."
-        if unmatched == "start"
-        else f"This document mentions `{start}` in prose.\r\n{end}"
-    )
+    marker_lines = markers.format(start=start, end=end).replace("\n", "\r\n")
     content = (
         "\ufeff# Project notes\r\nKeep the repository instructions.\r\n"
         f"{marker_lines}\r\nTrailing notes."
@@ -244,9 +250,9 @@ def test_unmatched_marker_preserves_context_bytes(
 
     result = run_script(repo)
 
-    assert result.returncode == 0, result.stderr
     assert context_file.read_bytes() == content
-    assert f"agent-context: skipping AGENTS.md (unmatched {unmatched} marker)." in result.stderr
+    assert result.returncode != 0
+    assert f"agent-context: skipping AGENTS.md ({reason})." in result.stderr
     assert "agent-context: updated AGENTS.md" not in result.stdout
     assert "agent-context: updated CLAUDE.md" in result.stdout
     assert "at specs/001-demo/plan.md" in (repo / "CLAUDE.md").read_text(
