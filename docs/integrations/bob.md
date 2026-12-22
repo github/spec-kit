@@ -20,10 +20,12 @@ See [integration management](cli.md) for activation, upgrades, and removal.
 ## Default Skills Layout
 
 Skills are installed as `.bob/skills/speckit-<command>/SKILL.md`.
-Bob's skills are intent-activated: ask Bob to use the `speckit-specify` skill,
-or `speckit-bug-assess` for the installed bug extension. Spec Kit renders
-`/speckit-<command>` references for skills-mode command dispatch, but that does
-not mean each skill is a separately registered IDE slash command.
+In the Bob IDE, type `/` and select a skill, then add your request after it, for
+example `/speckit-specify Build a to-do list page`. Extension skills use the same
+form, such as `/speckit-bug-assess` for the installed bug extension. Bob can also
+activate a skill on its own when your request matches the skill's description.
+
+By default, Bob asks for permission before it activates a skill.
 
 ## Legacy Commands and Migration
 
@@ -54,6 +56,9 @@ Workflow dispatch additionally requires the `bob` CLI, even though IDE setup
 does not. It uses `bob run --trust --accept-license` with a positional prompt,
 selecting `-f pretty` for streamed output or `-f json` for captured output.
 The trust and license flags apply to this non-interactive invocation.
+
+Set `BOB_API_KEY` before running a workflow. `bob run` does not reuse an
+interactive Bob sign-in and exits with an authentication error without the key.
 
 The adapter does not forward the workflow `model` setting; Bob selects its
 model through `session.model` in its own settings.
