@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from specify_cli.workflows.base import StepBase, StepContext, StepResult, StepStatus
+from specify_cli.workflows.composition import require_json
 from specify_cli.workflows.expressions import evaluate_expression
 
 
@@ -19,6 +20,22 @@ class FanOutStep(StepBase):
     """
 
     type_key = "fan-out"
+
+    @staticmethod
+    def _items_error(config: dict[str, Any], items: Any) -> str | None:
+        prefix = f"Fan-out step {config.get('id', '?')!r}: 'items'"
+        if not isinstance(items, list):
+            return (
+                f"{prefix} must resolve to a list, got {type(items).__name__} "
+                f"from {config.get('items', '[]')!r}."
+            )
+        # The engine freezes the list in state.json before dispatching any
+        # items. A resumed item must see the same values as a live one.
+        try:
+            require_json(items)
+        except ValueError as exc:
+            return f"{prefix} cannot be saved for resume. {exc}"
+        return None
 
     def execute(self, config: dict[str, Any], context: StepContext) -> StepResult:
         items_expr = config.get("items", "[]")
@@ -51,17 +68,10 @@ class FanOutStep(StepBase):
                 },
             )
 
-        if not isinstance(items, list):
-            # A non-list here is a wiring error (the expression did not
-            # resolve to a collection); silently fanning out over zero
-            # items hides it. An explicit empty list remains valid input.
+        if error := self._items_error(config, items):
             return StepResult(
                 status=StepStatus.FAILED,
-                error=(
-                    f"Fan-out step {config.get('id', '?')!r}: 'items' must "
-                    f"resolve to a list, got {type(items).__name__} from "
-                    f"{items_expr!r}."
-                ),
+                error=error,
                 output={
                     "items": [],
                     "max_concurrency": max_concurrency,
@@ -87,6 +97,9 @@ class FanOutStep(StepBase):
                 f"Fan-out step {config.get('id', '?')!r} is missing "
                 f"'items' field."
             )
+        elif isinstance(config["items"], list):
+            if error := self._items_error(config, config["items"]):
+                errors.append(error)
         if "step" not in config:
             errors.append(
                 f"Fan-out step {config.get('id', '?')!r} is missing "

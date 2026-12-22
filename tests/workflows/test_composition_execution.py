@@ -3249,6 +3249,50 @@ def test_resumed_fan_out_item_sees_its_uninterrupted_context(
         assert view == seen[False][item], f"item {item} context differs on resume"
 
 
+@pytest.mark.parametrize("item", [{"day": date(2026, 1, 1)}, {1: "one"}])
+def test_fan_out_rejects_items_that_cannot_round_trip_through_json(tmp_path, probe, item):
+    workflow = definition("daily", [{
+        "id": "dates",
+        "type": "fan-out",
+        "items": [item],
+        "step": {"id": "report", "type": "probe"},
+    }])
+    errors = validate_workflow(workflow)
+    assert any("dates" in error and "items" in error and "JSON" in error for error in errors)
+
+
+def test_fan_out_unquoted_date_fails_before_dispatch_and_persists(tmp_path, probe):
+    workflow = WorkflowDefinition.from_string("""
+workflow: {id: daily, name: Daily}
+steps:
+  - id: dates
+    type: fan-out
+    items: [2026-01-01]
+    step: {id: report, type: probe}
+""")
+    # Direct callers of execute() need not run validation first.
+    state = WorkflowEngine(tmp_path).execute(workflow)
+    saved = RunState.load(state.run_id, tmp_path)
+    assert saved.status == RunStatus.FAILED
+    assert "items" in saved.error and "date" in saved.error
+    assert saved.step_results["dates"]["output"]["items"] == []
+    assert probe["report"] == 0
+
+
+def test_fan_out_quoted_date_survives_checkpoint(tmp_path, probe):
+    workflow = definition("daily", [{
+        "id": "dates",
+        "type": "fan-out",
+        "items": [{"day": "2026-01-01"}],
+        "step": {"id": "report", "type": "probe", "value": "{{ item.day }}"},
+    }])
+    assert validate_workflow(workflow) == []
+    state = WorkflowEngine(tmp_path).execute(workflow)
+    saved = RunState.load(state.run_id, tmp_path)
+    assert saved.status == RunStatus.COMPLETED
+    assert saved.step_results["dates"]["output"]["results"] == [{"value": "2026-01-01"}]
+
+
 def test_resumed_fan_out_items_do_not_see_partial_results(tmp_path, monkeypatch):
     seen = []
 
