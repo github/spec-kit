@@ -34,7 +34,7 @@ from specify_cli.integrations.manifest import IntegrationManifest
         (
             "forge",
             {},
-            ".forge/commands/speckit.specify.md",
+            ".forge/commands/speckit-specify.md",
             "/speckit-specify",
             "/speckit-plan",
             None,

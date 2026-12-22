@@ -1,5 +1,7 @@
 """Tests for ForgeIntegration."""
 
+import pytest
+
 from specify_cli.integrations import get_integration
 from specify_cli.integrations.manifest import IntegrationManifest
 from specify_cli.integrations.forge import format_forge_command_name
@@ -58,7 +60,7 @@ class TestForgeIntegration:
 
     def test_command_filename_md(self):
         forge = get_integration("forge")
-        assert forge.command_filename("plan") == "speckit.plan.md"
+        assert forge.command_filename("plan") == "speckit-plan.md"
 
     def test_setup_creates_md_files(self, tmp_path):
         from specify_cli.integrations.forge import ForgeIntegration
@@ -133,9 +135,9 @@ class TestForgeIntegration:
         assert len(expected_commands) > 0, "No command templates found"
 
         # Check generated files match templates
-        command_files = sorted(commands_dir.glob("speckit.*.md"))
+        command_files = sorted(commands_dir.glob("speckit-*.md"))
         assert len(command_files) == len(expected_commands)
-        actual_commands = {f.name.removeprefix("speckit.").removesuffix(".md") for f in command_files}
+        actual_commands = {f.name.removeprefix("speckit-").removesuffix(".md") for f in command_files}
         assert actual_commands == expected_commands
 
     def test_templates_are_processed(self, tmp_path):
@@ -145,7 +147,7 @@ class TestForgeIntegration:
         m = IntegrationManifest("forge", tmp_path)
         forge.setup(tmp_path, m)
         commands_dir = tmp_path / ".forge" / "commands"
-        for cmd_file in commands_dir.glob("speckit.*.md"):
+        for cmd_file in commands_dir.glob("speckit-*.md"):
             content = cmd_file.read_text(encoding="utf-8")
             # Check standard replacements
             assert "{SCRIPT}" not in content, f"{cmd_file.name} has unprocessed {{SCRIPT}}"
@@ -169,7 +171,7 @@ class TestForgeIntegration:
         forge = ForgeIntegration()
         m = IntegrationManifest("forge", tmp_path)
         forge.setup(tmp_path, m)
-        plan_file = tmp_path / ".forge" / "commands" / "speckit.plan.md"
+        plan_file = tmp_path / ".forge" / "commands" / "speckit-plan.md"
         assert plan_file.exists()
         content = plan_file.read_text(encoding="utf-8")
         assert "__CONTEXT_FILE__" not in content
@@ -184,7 +186,7 @@ class TestForgeIntegration:
         commands_dir = tmp_path / ".forge" / "commands"
 
         registrar = CommandRegistrar()
-        for cmd_file in commands_dir.glob("speckit.*.md"):
+        for cmd_file in commands_dir.glob("speckit-*.md"):
             content = cmd_file.read_text(encoding="utf-8")
             frontmatter, _ = registrar.parse_frontmatter(content)
 
@@ -209,7 +211,7 @@ class TestForgeIntegration:
         commands_dir = tmp_path / ".forge" / "commands"
 
         # Check all generated command files
-        for cmd_file in commands_dir.glob("speckit.*.md"):
+        for cmd_file in commands_dir.glob("speckit-*.md"):
             content = cmd_file.read_text(encoding="utf-8")
             # $ARGUMENTS should be replaced with {{parameters}}
             assert "$ARGUMENTS" not in content, (
@@ -219,7 +221,7 @@ class TestForgeIntegration:
             # We'll check the checklist file specifically as it has a User Input section
 
         # Verify checklist specifically has {{parameters}} in the User Input section
-        checklist = commands_dir / "speckit.checklist.md"
+        checklist = commands_dir / "speckit-checklist.md"
         if checklist.exists():
             content = checklist.read_text(encoding="utf-8")
             assert "{{parameters}}" in content, (
@@ -237,7 +239,7 @@ class TestForgeIntegration:
 
         files_with_refs = []
         files_with_dot_refs = []
-        for cmd_file in commands_dir.glob("speckit.*.md"):
+        for cmd_file in commands_dir.glob("speckit-*.md"):
             content = cmd_file.read_text(encoding="utf-8")
             if re.search(r"/speckit-[a-z]", content):
                 files_with_refs.append(cmd_file.name)
@@ -264,7 +266,7 @@ class TestForgeIntegration:
 
         # Check that name fields use hyphenated format
         registrar = CommandRegistrar()
-        for cmd_file in commands_dir.glob("speckit.*.md"):
+        for cmd_file in commands_dir.glob("speckit-*.md"):
             content = cmd_file.read_text(encoding="utf-8")
             # Extract the name field from frontmatter using the parser
             frontmatter, _ = registrar.parse_frontmatter(content)
@@ -593,3 +595,159 @@ class TestForgeCommandRegistrar:
             "Found '/speckit.specify' (dot notation) in generated Forge git.feature command body. "
             "Forge requires hyphen notation for ZSH compatibility."
         )
+
+
+class TestForgePresetCommands:
+    """Presets and core setup must agree on Forge command filenames."""
+
+    def test_preset_replaces_core_commands_and_removal_restores_them(self, tmp_path):
+        from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
+
+        project = _init_project(tmp_path, "forge")
+        commands_dir = project / ".forge" / "commands"
+        installed = {path.name for path in commands_dir.iterdir()}
+        plan = commands_dir / "speckit-plan.md"
+        core_body = plan.read_text(encoding="utf-8").split("## User Input", 1)[1].strip()
+
+        result = _run_in_project(project, ["preset", "add", "lean"])
+        assert result.exit_code == 0, result.output
+        assert {path.name for path in commands_dir.iterdir()} == installed
+        assert core_body not in plan.read_text(encoding="utf-8")
+
+        result = _run_in_project(project, ["preset", "remove", "lean"])
+        assert result.exit_code == 0, result.output
+        assert {path.name for path in commands_dir.iterdir()} == installed
+        assert core_body in plan.read_text(encoding="utf-8")
+
+
+class TestForgeDottedFilenameMigration:
+    """Projects set up while core commands were named ``speckit.<command>.md``."""
+
+    @pytest.fixture
+    def project(self, tmp_path, monkeypatch):
+        return self._legacy(tmp_path / "proj", monkeypatch)
+
+    @classmethod
+    def _legacy(cls, project, monkeypatch, script="sh"):
+        from specify_cli.integrations.base import MarkdownIntegration
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        project.mkdir(exist_ok=True)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                ForgeIntegration, "command_filename", MarkdownIntegration.command_filename
+            )
+            cls._run(
+                project, "init", "--here", "--force", "--integration", "forge",
+                "--script", script, "--ignore-agent-tools",
+            )
+        assert (project / ".forge/commands/speckit.plan.md").is_file()
+        return project
+
+    @staticmethod
+    def _run(project, *args, exit_code=0):
+        from tests.specify_cli.integrations._helpers import _run_in_project
+
+        result = _run_in_project(project, list(args))
+        assert result.exit_code == exit_code, result.output
+        return result.output
+
+    @staticmethod
+    def _files(project):
+        return {path: path.read_bytes() for path in project.rglob("*") if path.is_file()}
+
+    @pytest.mark.parametrize(
+        "steps",
+        [
+            [],
+            [("preset", "add", "lean")],
+            [("preset", "add", "lean"), ("preset", "remove", "lean")],
+            [
+                ("preset", "add", "lean"),
+                ("integration", "install", "claude", "--script", "sh", "--force"),
+                ("integration", "use", "claude"),
+            ],
+        ],
+        ids=["core", "preset", "removed-preset", "not-default"],
+    )
+    def test_upgrade_replaces_dotted_command_files(self, project, steps):
+        """Generated files never need --force, including a preset's."""
+        commands_dir = project / ".forge" / "commands"
+        dotted = {path.name for path in commands_dir.iterdir()}
+        for step in steps:
+            self._run(project, *step)
+
+        self._run(project, "integration", "upgrade", "forge", "--script", "sh")
+
+        assert {path.name for path in commands_dir.iterdir()} == {
+            name.replace("speckit.", "speckit-", 1) for name in dotted
+        }
+
+    @pytest.mark.parametrize("preset", [False, True], ids=["custom", "edited-preset"])
+    def test_upgrade_keeps_files_it_did_not_generate(self, project, preset):
+        plan = project / ".forge" / "commands" / "speckit-plan.md"
+        if preset:
+            self._run(project, "preset", "add", "lean")
+        with plan.open("ab") as file:
+            file.write(b"Team rule\n")
+        before = self._files(project)
+
+        output = self._run(
+            project, "integration", "upgrade", "forge", "--script", "sh", exit_code=1
+        )
+
+        assert ".forge/commands/speckit-plan.md" in output
+        assert "speckit-tasks.md" not in output
+        assert self._files(project) == before
+        self._run(project, "integration", "upgrade", "forge", "--script", "sh", "--force")
+        assert b"Team rule" not in plan.read_bytes()
+
+    def test_reinit_stops_until_the_project_is_upgraded(self, project):
+        commands_dir = project / ".forge" / "commands"
+        reinit = (
+            "init", "--here", "--force", "--non-interactive", "--integration", "forge",
+            "--script", "sh", "--ignore-agent-tools",
+        )
+        before = self._files(project)
+
+        output = self._run(project, *reinit, exit_code=1)
+
+        assert "specify integration upgrade forge" in " ".join(output.split())
+        assert self._files(project) == before
+        self._run(project, "integration", "upgrade", "forge", "--script", "sh")
+        self._run(project, *reinit)
+        assert not list(commands_dir.glob("speckit.*"))
+        self._run(project, "integration", "uninstall", "forge")
+        assert not commands_dir.exists() or not list(commands_dir.iterdir())
+
+    def test_upgrade_renders_with_the_project_interpreter(self, tmp_path, monkeypatch):
+        """Commands restored after a preset is removed name the project's .venv."""
+        python = tmp_path / "proj" / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_bytes(b"")
+        project = self._legacy(tmp_path / "proj", monkeypatch, script="py")
+        self._run(project, "preset", "add", "lean")
+        self._run(project, "preset", "remove", "lean")
+        assert b".venv/bin/python" in (project / ".forge/commands/speckit-plan.md").read_bytes()
+
+        self._run(project, "integration", "upgrade", "forge", "--script", "py")
+
+        assert not list((project / ".forge" / "commands").glob("speckit.*"))
+
+    def test_check_writes_nothing_through_linked_presets(self, project, tmp_path):
+        """Rendering for the check must not record Forge in a preset's registry entry."""
+        self._run(project, "integration", "install", "claude", "--script", "sh", "--force")
+        self._run(project, "integration", "use", "claude")
+        self._run(project, "preset", "add", "lean")
+        (project / ".forge" / "commands" / "speckit-plan.md").write_bytes(b"Team plan\n")
+        presets, shared = project / ".specify" / "presets", tmp_path / "shared-presets"
+        presets.rename(shared)
+        try:
+            presets.symlink_to(shared, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlinks are unavailable")
+        before = {path: path.read_bytes() for path in shared.rglob("*") if path.is_file()}
+
+        self._run(project, "integration", "upgrade", "forge", "--script", "sh", exit_code=1)
+
+        assert {path: path.read_bytes() for path in shared.rglob("*") if path.is_file()} == before
