@@ -12,7 +12,7 @@ from rich.markup import escape as _escape_markup
 
 from .. import _commands
 from . import catalog_app
-from ._helpers import load_catalog_command_config
+from ._helpers import inspect_catalog_entries, load_catalog_command_config
 
 
 @catalog_app.command("remove")
@@ -45,19 +45,60 @@ def catalog_remove(
                 f"expected a mapping, got {type(entry).__name__}"
             )
             raise typer.Exit(1)
-    safe_name = _escape_markup(name)
-    original_count = len(catalogs)
-    catalogs = [
-        catalog
-        for catalog in catalogs
-        if catalog.get("name") != name
-    ]
+    inspected = inspect_catalog_entries(catalogs)
 
-    if len(catalogs) == original_count:
+    target = name.strip()
+    exact_indices = [
+        index for index, catalog in enumerate(catalogs) if catalog.get("name") == name
+    ]
+    if exact_indices:
+        remove_indices = set(exact_indices)
+        safe_name = _escape_markup(name)
+    else:
+        listed_display = [
+            index
+            for index, info in enumerate(inspected)
+            if target and info.is_listed and info.display_name == target
+        ]
+        display_indices = listed_display or [
+            index
+            for index, info in enumerate(inspected)
+            if target and not info.is_listed and info.display_name == target
+        ]
+        safe_name = _escape_markup(target or name)
+        if len(display_indices) > 1:
+            _commands.console.print(
+                f"[red]Error:[/red] Multiple catalog entries match '{safe_name}'. "
+                "Specify the exact stored name or edit .specify/extension-catalogs.yml."
+            )
+            raise typer.Exit(1)
+        remove_indices = set(display_indices)
+
+    if not remove_indices:
         _commands.console.print(f"[red]Error:[/red] Catalog '{safe_name}' not found.")
         raise typer.Exit(1)
 
-    if catalogs:
+    remaining_catalogs = [
+        catalog for index, catalog in enumerate(catalogs) if index not in remove_indices
+    ]
+    remaining_inspected = [
+        info for index, info in enumerate(inspected) if index not in remove_indices
+    ]
+
+    had_usable = any(info.is_listed for info in inspected)
+    has_remaining_usable = any(info.is_listed for info in remaining_inspected)
+    if remaining_catalogs:
+        if had_usable and not has_remaining_usable:
+            config_label = _escape_markup(
+                str(_commands._display_project_path(project_root, config_path))
+            )
+            _commands.console.print(
+                f"[red]Error:[/red] Cannot remove '{safe_name}': removing it would "
+                f"leave {config_label} with no usable catalog URLs. Remove the "
+                "remaining entries without URLs or edit .specify/extension-catalogs.yml."
+            )
+            raise typer.Exit(1)
+        catalogs = remaining_catalogs
         config["catalogs"] = catalogs
         config_path.write_text(
             _commands.yaml.safe_dump(
@@ -69,6 +110,7 @@ def catalog_remove(
             encoding="utf-8",
         )
     else:
+        catalogs = remaining_catalogs
         # The catalog loader rejects an existing config with no entries, so
         # delete the file instead of writing ``catalogs: []``.
         try:
