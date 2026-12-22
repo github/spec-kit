@@ -201,7 +201,7 @@ Shows all active catalogs in the stack with their priorities and install permiss
 ### Add a Catalog
 
 ```bash
-specify extension catalog add <url>
+specify extension catalog add <url> --name <name>
 ```
 
 | Option                               | Description                                        |
