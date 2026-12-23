@@ -15,7 +15,7 @@ from .._init_options import (
     resolve_active_agent_for_registration,
 )
 from ..extensions import ExtensionRegistry
-from ..integrations._file_changes import write_text as _write_text
+from ..integrations._file_changes import make_directories, write_text as _write_text
 from ..integrations._refresh import refresh_active, report_registration_error, warn_or_report
 from ._manifest import PresetManifest
 from ._resolver import PresetResolver
@@ -149,7 +149,7 @@ class _PresetCommandMethods:
                     if composed is not None:
                         if composed_dir is None:
                             composed_dir = preset_dir / ".composed"
-                            composed_dir.mkdir(parents=True, exist_ok=True)
+                            make_directories(composed_dir)
                         composed_file = composed_dir / f"{cmd['name']}.md"
                         _write_text(composed_file, composed, encoding="utf-8")
                         commands_to_register.append({
@@ -1158,7 +1158,7 @@ class _PresetCommandMethods:
                     for tmpl in manifest.templates:
                         if tmpl.get("name") == cmd_name and tmpl.get("type") == "command":
                             composed_dir = pack_dir / ".composed"
-                            composed_dir.mkdir(parents=True, exist_ok=True)
+                            make_directories(composed_dir)
                             composed_file = composed_dir / f"{cmd_name}.md"
                             _write_text(composed_file, composed, encoding="utf-8")
                             written = self._register_for_non_skill_agents(
@@ -1178,7 +1178,7 @@ class _PresetCommandMethods:
                     # No preset owns this composed command — write to a
                     # shared .composed dir and register from the top layer.
                     shared_composed = self.presets_dir / ".composed"
-                    shared_composed.mkdir(parents=True, exist_ok=True)
+                    make_directories(shared_composed)
                     composed_file = shared_composed / f"{cmd_name}.md"
                     _write_text(composed_file, composed, encoding="utf-8")
                     source = layers[0]["source"]

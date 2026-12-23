@@ -25,7 +25,7 @@ def integration_refresh(
     from ._refresh import track_refresh
 
     # Commit successful registrations before returning a partial failure to the CLI.
-    with track_refresh() as result:
+    with track_refresh(key) as result:
         _refresh(key)
     if result.failed:
         console.print(f"[red]Refresh incomplete for {key}. See warnings above.[/red]")
@@ -39,7 +39,9 @@ def integration_refresh(
 def _refresh(key: str) -> None:
     from . import get_integration
     from .. import _require_specify_project
-    from ._refresh import refresh_files
+    from ._outputs import recording_outputs
+    from ._refresh import refresh_files, trust_generated
+    from ..extensions._skill_outputs import registry_output_hashes
 
     project_root = _require_specify_project()
     current = _read_integration_json(project_root)
@@ -66,6 +68,7 @@ def _refresh(key: str) -> None:
     with (
         project_files(project_root) as files,
         refresh_files(files),
+        recording_outputs(project_root),
         integration.scoped_rendering_options(parsed_options, project_root=project_root),
         scoped_active_integration_options(
             project_root,
@@ -74,6 +77,7 @@ def _refresh(key: str) -> None:
             script_type=selected_script,
         ),
     ):
+        trust_generated(set(), registry_output_hashes(project_root))
         _reregister_integration_artifacts(
             project_root,
             key,

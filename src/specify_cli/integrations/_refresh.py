@@ -6,23 +6,35 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..file_helper import FileHelper, FileHelperError
+from ..file_helper import FileHelper, FileHelperError, SymlinkDeniedError, UnsupportedPathError
+from ._outputs import digest, output_key, recorded_hash
+
+
+class PreservedEditError(OSError):
+    """An existing file is not provably generated, so refresh must keep it."""
 
 
 @dataclass
 class RefreshResult:
     failed: bool = False
+    agent: str | None = None
     files: FileHelper | None = None
     protected: set[Path] = field(default_factory=set)
     protected_ids: set[tuple[int, int]] = field(default_factory=set)
+    # Output keys: proven by the integration manifest, proven by extension
+    # registry hashes, already checked in this refresh, and already reported.
+    manifest_outputs: set[str] = field(default_factory=set)
+    registry_hashes: dict[str, str] = field(default_factory=dict)
+    replaceable: set[str] = field(default_factory=set)
+    reported: set[Path] = field(default_factory=set)
 
 
 _current: ContextVar[RefreshResult | None] = ContextVar("integration_refresh", default=None)
 
 
 @contextmanager
-def track_refresh():
-    result = RefreshResult()
+def track_refresh(agent: str | None = None):
+    result = RefreshResult(agent=agent)
     token = _current.set(result)
     try:
         yield result
@@ -62,6 +74,14 @@ def protect_edits(root: Path, paths: set[str]) -> None:
                 result.protected_ids.add(resolved_id)
 
 
+def trust_generated(manifest_outputs: set[str], registry_hashes: dict[str, str]) -> None:
+    """Add proofs of generated output that predate the registered-output record."""
+    result = _current.get()
+    if result is not None:
+        result.manifest_outputs |= manifest_outputs
+        result.registry_hashes |= registry_hashes
+
+
 @contextmanager
 def refresh_files(files: FileHelper):
     result = _current.get()
@@ -79,10 +99,72 @@ def refresh_files(files: FileHelper):
 def _check_protected(result: RefreshResult, path: Path) -> None:
     if path in result.protected:
         result.failed = True
-        raise OSError(f"Preserving local edits in {path}")
+        raise PreservedEditError(f"Preserving local edits in {path}")
 
 
-def check_refresh_destination(path: Path, *, removal: bool = False) -> None:
+def _check_generated(
+    result: RefreshResult, files: FileHelper, path: Path, content: bytes | None = None,
+) -> None:
+    """Refuse to replace or remove an existing output unless it is provably generated.
+
+    Links are not judged here: replacing one leaves its target alone, and
+    writing through one is checked as a redirect.
+    """
+    assert result.files is not None
+    root = result.files.root
+    key = output_key(root, path)
+    if key is None or key in result.replaceable:
+        return
+    try:
+        lexical = files.change_destination(path, removal=True)
+        with FileHelper(files.canonical_root) as strict:
+            current = strict.read_bytes(lexical)
+    except FileNotFoundError:
+        # Whatever this refresh creates here is its own to rewrite or undo.
+        result.replaceable.add(key)
+        return
+    except (SymlinkDeniedError, IsADirectoryError, UnsupportedPathError):
+        return  # A link, or not a regular file, which the operation itself reports.
+    actual = digest(current)
+    if not (
+        key in result.manifest_outputs
+        or actual in (recorded_hash(root, key), result.registry_hashes.get(key))
+        # Text-mode writes use the platform's line endings.
+        or content is not None
+        and current.replace(b"\r\n", b"\n") == content.replace(b"\r\n", b"\n")
+    ):
+        result.failed = True
+        raise PreservedEditError(
+            f"Preserving local edits in {path}; it does not match the generated output on "
+            f"record. Back up or remove it and rerun the command to regenerate it"
+        )
+    result.replaceable.add(key)
+
+
+def preserves_edit(path: Path, content: str | None = None) -> bool:
+    """Report an existing output that refresh must keep, so callers can skip it.
+
+    Always False outside an explicit refresh. Pass the new *content* so that an
+    unrecorded file that already equals it is adopted instead of reported.
+    """
+    result = _current.get()
+    if result is None:
+        return False
+    try:
+        check_refresh_destination(
+            path, removal=True, content=None if content is None else content.encode("utf-8")
+        )
+    except PreservedEditError as exc:
+        if path not in result.reported:
+            result.reported.add(path)
+            report_registration_error(result.agent or "", exc)
+        return True
+    return False
+
+
+def check_refresh_destination(
+    path: Path, *, removal: bool = False, content: bytes | None = None,
+) -> None:
     result = _current.get()
     if result is None:
         return
@@ -94,24 +176,19 @@ def check_refresh_destination(path: Path, *, removal: bool = False) -> None:
         if path.is_absolute() and not (
             path.is_relative_to(files.root) or path.is_relative_to(files.canonical_root)
         ):
-            _check_home_destination(path, removal=removal)
+            # Links are always refused here: the project's ``allow_symlinks``
+            # setting covers its own tree, not the user's home directory.
+            with FileHelper(Path.home()) as home:
+                home.change_destination(path, removal=removal)
+                _check_generated(result, home, path, content)
             return
         target = files.change_destination(path, removal=removal)
         relative = path.relative_to(files.root) if path.is_relative_to(files.root) else path
         _validate_destination(result, files.canonical_root, relative, target)
+        _check_generated(result, files, path, content)
     except (ValueError, OSError):
         result.failed = True
         raise
-
-
-def _check_home_destination(path: Path, *, removal: bool) -> None:
-    """Check a home-scoped output, such as a Hermes skill, below the user's home.
-
-    Links are always refused: the project's ``allow_symlinks`` setting covers
-    its own tree, not the user's home directory.
-    """
-    with FileHelper(Path.home()) as home:
-        home.change_destination(path, removal=removal)
 
 
 def _validate_destination(result: RefreshResult, root: Path, relative: Path, destination: Path) -> None:
@@ -124,7 +201,7 @@ def _validate_destination(result: RefreshResult, root: Path, relative: Path, des
         identity = result.files.file_identity(destination)
         if identity in result.protected_ids:
             result.failed = True
-            raise OSError(f"Preserving local edits in {destination}")
+            raise PreservedEditError(f"Preserving local edits in {destination}")
     if destination == root / relative:
         return
 
@@ -174,10 +251,42 @@ def _validate_destination(result: RefreshResult, root: Path, relative: Path, des
     if relative_dest.parts and os.path.normcase(relative_dest.parts[0]) == ".specify":
         result.failed = True
         raise OSError(f"Refusing to redirect a file change to {destination} inside .specify")
-    for key in installed_integration_keys(_read_integration_json(root)):
+    installed = installed_integration_keys(_read_integration_json(root))
+    for key in installed:
         if get_integration(key) is None:
             continue
         _check_manifest(key)
+
+    # Manifests do not list extension and preset outputs.
+    if recorded_hash(root, rel) is not None:
+        result.failed = True
+        raise OSError(
+            f"Refusing to redirect a file change to {destination}, a registered agent output"
+        )
+    own = _output_roots(root, result.agent) if result.agent else set()
+    for key in installed:
+        if any(relative_dest.is_relative_to(path) for path in _output_roots(root, key) - own):
+            result.failed = True
+            raise OSError(
+                f"Refusing to redirect a file change to {destination} in the output of {key}"
+            )
+
+
+def _output_roots(root: Path, agent: str) -> set[Path]:
+    """Return the project-relative directories that an integration writes agent files to."""
+    from .. import _get_skills_dir
+    from ..agents import CommandRegistrar
+
+    registrar = CommandRegistrar()
+    registrar._ensure_configs()
+    config = registrar.AGENT_CONFIGS.get(agent)
+    if not config:
+        return set()
+    paths = {root / config["dir"], _get_skills_dir(root, agent)}
+    return {
+        path.relative_to(root) for path in paths
+        if path != root and path.is_relative_to(root)
+    }
 
 
 def prompt_destination_guard(root: Path, prompt_rel: Path):

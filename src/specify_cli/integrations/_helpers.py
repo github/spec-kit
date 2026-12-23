@@ -665,9 +665,18 @@ def _reregister_integration_artifacts(
             project_root, agent_key
         )
         if manifest is not None:
-            from ._refresh import protect_edits
+            from ._outputs import read_output
+            from ._refresh import protect_edits, refresh_active, trust_generated
 
+            if refresh_active():
+                # A recovered hash was observed, not produced by Spec Kit, so
+                # a match does not prove that the file is generated.
+                unmodified_files -= {
+                    rel for rel in manifest.recovered_files
+                    if read_output(manifest.project_root, manifest.project_root / rel) is not None
+                }
             protect_edits(manifest.project_root, set(manifest.files) - unmodified_files)
+            trust_generated(unmodified_files, {})
         _register_extensions_for_agent(
             project_root,
             agent_key,

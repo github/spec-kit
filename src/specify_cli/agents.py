@@ -25,8 +25,9 @@ from ._toml_string import has_illegal_toml_control as _has_illegal_toml_control
 from ._utils import relative_extension_path_violation
 from .integrations._file_changes import make_directories, preflight_file_write
 from .integrations._refresh import (
-    prompt_destination_guard, refresh_active, report_registration_error, warn_or_report,
+    preserves_edit, prompt_destination_guard, refresh_active, report_registration_error, warn_or_report,
 )
+from .integrations._outputs import undo_failed_write
 from .integrations._registration import project_registration
 
 
@@ -836,24 +837,33 @@ class CommandRegistrar:
         copilot_outputs: list[tuple[str, str, Path, str]] = []
 
         def write_output(output_name: str, dest_file: Path, output: str) -> None:
-            make_directories(dest_file.parent)
-            self._write_registered_output(
-                dest_file,
-                output,
-                source_dir,
-                agent_name,
-                output_name,
-                agent_config["extension"],
-                link_outputs,
-                agent_config,
-            )
+            with undo_failed_write(project_root, dest_file):
+                make_directories(dest_file.parent)
+                self._write_registered_output(
+                    dest_file,
+                    output,
+                    source_dir,
+                    agent_name,
+                    output_name,
+                    agent_config["extension"],
+                    link_outputs,
+                    agent_config,
+                )
 
-        def register_output(name: str, output_name: str, dest_file: Path, output: str) -> None:
+        def register_output(name: str, output_name: str, dest_file: Path, output: str) -> bool:
+            if preserves_edit(dest_file, output):
+                return False
             if agent_name == "copilot":
+                if preserves_edit(
+                    project_root / self._copilot_prompt_path(project_root, name),
+                    self._copilot_prompt_content(name),
+                ):
+                    return False
                 copilot_outputs.append((name, output_name, dest_file, output))
             else:
                 write_output(output_name, dest_file, output)
                 registered.append(name)
+            return True
 
         # Resolve the command-reference separator for the file THIS registrar
         # is about to write.  The separator must match the *output layout* the
@@ -1061,8 +1071,8 @@ class CommandRegistrar:
             if agent_name == "generic" and (dest_file.exists() or dest_file.is_symlink()):
                 if not self._generic_owned_output(dest_file, source_id, project_root):
                     continue
-            register_output(cmd_name, output_name, dest_file, output)
-            if copy_mode:
+            published = register_output(cmd_name, output_name, dest_file, output)
+            if copy_mode and published:
                 from .extensions._skill_resources import deliver_skill_resources
 
                 assert resource_hashes is not None
@@ -1145,8 +1155,8 @@ class CommandRegistrar:
                 if agent_name == "generic" and (alias_file.exists() or alias_file.is_symlink()):
                     if not self._generic_owned_output(alias_file, source_id, project_root):
                         continue
-                register_output(alias, alias_output_name, alias_file, alias_output)
-                if copy_mode:
+                published = register_output(alias, alias_output_name, alias_file, alias_output)
+                if copy_mode and published:
                     assert resource_hashes is not None
                     deliver_skill_resources(
                         project_root, extension_id, commands_dir, alias_output_name, source_dir,
@@ -1228,6 +1238,10 @@ class CommandRegistrar:
         after_file_change(dest_file)
 
     @staticmethod
+    def _copilot_prompt_content(cmd_name: str) -> str:
+        return f"---\nagent: {cmd_name}\n---\n"
+
+    @staticmethod
     def _copilot_prompt_path(project_root: Path, cmd_name: str) -> Path:
         name_reason = relative_extension_path_violation(cmd_name)
         if name_reason:
@@ -1271,7 +1285,7 @@ class CommandRegistrar:
             with changing_file(prompt_file):
                 owner.mkdir(prompt_rel.parent, parents=True, exist_ok=True)
                 owner.write_text(
-                    prompt_rel, f"---\nagent: {cmd_name}\n---\n",
+                    prompt_rel, CommandRegistrar._copilot_prompt_content(cmd_name),
                     validate_destination=prompt_destination_guard(owner.canonical_root, prompt_rel),
                 )
 
@@ -1707,6 +1721,8 @@ class CommandRegistrar:
                             self._ensure_inside(cmd_file, target_dir)
                         except ValueError:
                             continue
+                        if preserves_edit(cmd_file):
+                            continue
                         if cmd_file.exists() or cmd_file.is_symlink():
                             from .integrations._file_changes import after_file_change, before_file_change
 
@@ -1728,6 +1744,8 @@ class CommandRegistrar:
                     prompt_file = (
                         project_root / ".github" / "prompts" / f"{cmd_name}.prompt.md"
                     )
+                    if preserves_edit(prompt_file):
+                        continue
                     if prompt_file.exists():
                         from .integrations._file_changes import after_file_change, before_file_change
 

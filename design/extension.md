@@ -240,7 +240,9 @@ agent outputs. Selecting, switching, upgrading, or removing integrations
 reconciles enabled extension outputs for the affected active agent through the
 integration lifecycle. Those post-commit reconciliation steps are
 best-effort and surface warnings rather than rolling back a successful
-integration operation.
+integration operation. `integration refresh <key>` runs the same registration
+for any installed integration without selecting it, keeps completed outputs,
+and exits with status 1 if any output was skipped or failed.
 
 ### Update
 
@@ -287,12 +289,59 @@ renders primary names and aliases, so integrations whose native command format
 is `SKILL.md` create separate primary and alias skill directories. Non-generic
 native registration writes its selected destination and may replace an
 existing file; the generic integration applies its ownership checks first.
+An explicit refresh never replaces a file that it cannot prove was generated;
+see [Registered-output record](#registered-output-record).
 
 Command-backed integrations configured to use skills take a separate
 supplemental path. That path renders only primary commands as
 `speckit-<extension>-<command>/SKILL.md`. A normal install skips an existing
-unverified skill file or directory, while an expected development symlink or a
-forced integration refresh may be replaced.
+unverified skill file or directory, while an expected development symlink may
+be replaced, as may any skill when an integration switch or upgrade forces
+registration. An explicit refresh replaces only proven output, and leaves a
+skill that a preset currently supplies to the preset phase.
+
+If writing a command or skill fails, its previous content or link is restored,
+or the partial file and the directories created for it are removed. Outputs
+completed earlier stay registered, so a retry can continue from them.
+
+### Registered-output record
+
+Integration manifests do not list extension and preset outputs. While
+registration runs, every agent file it writes is recorded with its SHA-256 in
+`.specify/integrations/registered-outputs.json`:
+
+```json
+{"version": 1, "outputs": {".claude/skills/speckit-demo/SKILL.md": "<sha256>"}}
+```
+
+Keys are project-relative, or start with `~/` for home-scoped integrations.
+Spec Kit's own files below `.specify/` are not outputs. The record covers
+commands, skills, aliases, Copilot prompts, resource copies, and development
+links, whether an extension, a preset, or a project override supplied them.
+Entries for files that no longer exist are dropped on the next save. A
+rolled-back `extension update` restores the record along with the files.
+
+`integration refresh` replaces or removes an existing regular file only if one
+of these proves that it is generated:
+
+1. its hash matches the record;
+2. the target integration's manifest tracks it with a matching hash that was
+   not merely recovered;
+3. its hash matches `generic_artifact_hashes` or `skill_resource_hashes` in the
+   extension registry; or
+4. it already equals the new output, ignoring line-ending differences.
+
+Any other file is preserved, reported once, and makes the refresh exit with
+status 1. The extension, preset, and reconciliation phases share this check, so
+a file preserved by one phase is not overwritten by a later one. Commands whose
+files are preserved stay registered, so removing the extension still finds
+them. Outputs written before the record existed and changed since then cannot
+be verified and are preserved; removing such a file lets refresh regenerate it.
+
+A missing or malformed record proves nothing. It is project-controlled data and
+grants no authority to remove or execute anything: it only distinguishes edited
+files from generated ones. Other commands maintain the record but keep their
+existing overwrite rules.
 
 ### Skill resource lifecycle
 

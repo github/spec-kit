@@ -14,7 +14,7 @@ from .._invocation_style import get_invocation_prefix
 from .._utils import dump_frontmatter
 from ..file_helper import FileHelper
 from ..integrations._file_changes import unlink_in_directory
-from ..integrations._refresh import report_registration_error, warn_or_report
+from ..integrations._refresh import preserves_edit, report_registration_error, warn_or_report
 from ..integrations.base import IntegrationBase
 from ..integrations._registration import project_registration
 from ._manager_commands import _substitute_core_template
@@ -338,6 +338,8 @@ class _PresetSkillMethods:
                                     skill_content
                                 )
                             )
+                        if preserves_edit(skill_subdir / "SKILL.md", skill_content):
+                            continue
                         _write_shared_text(
                             skills_dir,
                             skill_subdir / "SKILL.md",
@@ -457,7 +459,7 @@ class _PresetSkillMethods:
                     stale_dir = active_skills_dir / stale_skill
                     if self._validate_skill_subdir(
                         stale_dir, create=False, skills_root=active_skills_dir
-                    ):
+                    ) and not preserves_edit(stale_dir / "SKILL.md"):
                         # Only the generated file: anything else the user
                         # keeps in the directory stays.
                         unlink_in_directory(
@@ -717,35 +719,6 @@ class _PresetSkillMethods:
 
         return restore_index
 
-    def _record_restored_extension_skill(
-        self,
-        extension_id: str,
-        skills_dir: Path,
-        skill_file: Path,
-        agent_name: Optional[str],
-        registrar: "CommandRegistrar",
-    ) -> None:
-        """Record restored bytes so a later refresh knows that they are generated."""
-        from ..extensions import ExtensionRegistry
-        from ..extensions._skill_outputs import (
-            record_skill_output,
-            recorded_skill_outputs,
-            tracks_skill_outputs,
-        )
-
-        config = registrar.AGENT_CONFIGS.get(agent_name) if agent_name else None
-        if not tracks_skill_outputs(agent_name, config):
-            return
-        registry = ExtensionRegistry(self.project_root / ".specify" / "extensions")
-        metadata = registry.get(extension_id)
-        if metadata is None:
-            return
-        previous = recorded_skill_outputs(metadata)
-        hashes = dict(previous)
-        record_skill_output(self.project_root, skills_dir, skill_file, hashes)
-        if hashes != previous:
-            registry.update(extension_id, {"skill_output_hashes": hashes})
-
     @project_registration
     def _register_skills(
         self,
@@ -963,6 +936,8 @@ class _PresetSkillMethods:
                     )
 
                 skill_file = skill_subdir / "SKILL.md"
+                if preserves_edit(skill_file, skill_content):
+                    continue
                 _write_shared_text(
                     skills_dir, skill_file, skill_content
                 )
@@ -1418,7 +1393,7 @@ class _PresetSkillMethods:
             override_source = override_sources.get(skill_name)
             if override_source:
                 owned_sources.add(override_source)
-            if source in owned_sources:
+            if source in owned_sources and not preserves_edit(skill_file):
                 from ..integrations._file_changes import unlink_in_directory
 
                 unlink_in_directory(
@@ -1545,6 +1520,8 @@ class _PresetSkillMethods:
                 continue
             if not skill_file.is_file():
                 # Only manage directories that contain the expected skill entrypoint.
+                continue
+            if preserves_edit(skill_file):
                 continue
             if pack_id is not None:
                 try:
@@ -1719,10 +1696,6 @@ class _PresetSkillMethods:
                         skill_content
                     )
                 _write_shared_text(skills_dir, skill_file, skill_content)
-                self._record_restored_extension_skill(
-                    extension_restore["extension_id"], skills_dir, skill_file,
-                    selected_ai, registrar,
-                )
                 if resources:
                     import copy
                     from ..extensions import ExtensionRegistry
