@@ -155,6 +155,8 @@ use its [equivalent invocation syntax](https://github.github.io/spec-kit/integra
 Review the reports in `.specify/bugs/login-crash/`. The final verdict is
 `verified`, `partial`, or `failed`; only `verified` confirms a successful fix.
 
+You can [configure separate directories for bug reports and feature specs](docs/guides/bugfix.md#choose-where-to-store-reports-and-feature-specs) in `.specify/spec-directories.json`.
+
 [Bug-fixing walkthrough](https://github.github.io/spec-kit/guides/bugfix.html) ·
 [Command reference](https://github.github.io/spec-kit/reference/agentic-bugfix.html)
 
