@@ -355,7 +355,8 @@ descriptor-relative or change their documented concurrency limitations.
   no-follow preflight and anchored parent as `create_private_bytes`. POSIX
   creates it with `0o700` relative to the anchored parent and applies the same
   refusals as `create_private_bytes` (group or other mode bits, another owner,
-  inherited macOS allow entries), removing the still-empty directory only while
+  inherited macOS allow entries, a Linux NFSv4 ACL that opens it to others,
+  read through `/proc/self/fd` as its descriptor is `O_PATH`), removing the still-empty directory only while
   it has the created identity. `mkdir` returns no handle on what it made, so a
   directory someone renamed onto the name before the first check would pass
   those checks. POSIX therefore first refuses, with `PermissionError` and
@@ -373,8 +374,8 @@ descriptor-relative or change their documented concurrency limitations.
   it is reached by descriptor from the established root, so renaming a
   directory above it does not change what the creation, checks and cleanup
   act on. A parent created under umask `002` (mode `0775`) is refused.
-  NFSv4-style ACLs on other systems are not inspected, so there only the owner
-  and mode rule out a rename. Windows creates it with a security descriptor
+  A parent's NFSv4-style ACL on other systems is not inspected, so there only the
+  owner and mode rule out a rename. Windows creates it with a security descriptor
   naming the current user as owner and a protected DACL whose single entry
   grants that user full access and is inherited by every file and directory
   later created inside, so entries need no special creation call to stay

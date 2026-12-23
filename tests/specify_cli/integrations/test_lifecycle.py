@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json  # noqa: F401
 import os  # noqa: F401
 import shutil  # noqa: F401
@@ -1750,6 +1751,8 @@ def test_builtin_journal_charges_a_pinned_snapshot_s_attributes_as_they_are_read
         return names if isinstance(subject, int) or Path(subject) == target else []
 
     def getxattr(subject, name, **kwargs):
+        if name == "system.nfs4_acl":  # Asked about the private snapshot directory.
+            raise OSError(errno.ENODATA, "no attribute")
         read.append(name)
         return b"x" * 1024
 

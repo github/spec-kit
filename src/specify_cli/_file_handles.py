@@ -557,17 +557,24 @@ def _has_replacement_allow_entry(fd: int) -> bool:
 
 _NFS4_ACCESS_ALLOWED = 0
 _NFS4_INHERIT_ONLY = 0x8
-# Read, write or append data, or change the ACL or owner to gain that.
-_NFS4_CONTENT_RIGHTS = 0x1 | 0x2 | 0x4 | 0x40000 | 0x80000
+# Read, write or append data (on a directory: list it or add entries), delete a
+# directory's entries, or change the ACL or owner to gain that.
+_NFS4_CONTENT_RIGHTS = 0x1 | 0x2 | 0x4 | 0x40 | 0x40000 | 0x80000
 
 
 def _nfs4_acl_shares_content(fd: int) -> bool:
-    """Whether a Linux NFSv4 mount reports an ACL opening the file to non-owners.
+    """Whether a Linux NFSv4 mount reports an ACL opening the entry to non-owners.
 
     The mode need not show an inherited entry that names a user or group.
     """
     try:
-        acl = os.getxattr(fd, "system.nfs4_acl")
+        try:
+            acl = os.getxattr(fd, "system.nfs4_acl")
+        except OSError as error:
+            if error.errno != errno.EBADF:
+                raise
+            # An ``O_PATH`` descriptor; its ``/proc`` entry names the same object.
+            acl = os.getxattr(f"/proc/self/fd/{fd}", "system.nfs4_acl")
     except OSError as error:
         # Not an NFSv4 mount, or its server does not support ACLs.
         if error.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):

@@ -4,6 +4,7 @@ import errno
 import os
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -103,6 +104,32 @@ def test_create_private_directory_leaves_a_directory_swapped_in_after_creation(t
     # The directory now at the name is not the one created, so it is left.
     assert (tmp_path / "private").is_dir() and (tmp_path / "moved").is_dir()
     assert any("another process replaced" in note for note in raised.value.__notes__)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX creation path")
+@pytest.mark.parametrize("mask, refused", [(0x1, True), (0x40, True), (0x120080, False)])
+def test_create_private_directory_reads_an_nfs4_acl_through_a_path_only_descriptor(
+    tmp_path, monkeypatch, mask, refused
+):
+    # Fakes a Linux NFSv4 mount, where ``fgetxattr`` rejects an ``O_PATH`` descriptor.
+    who = b"bob@example.com"
+    asked = []
+
+    def getxattr(target, name):
+        asked.append(target)
+        if isinstance(target, int):
+            raise OSError(errno.EBADF, "Bad file descriptor")
+        return struct.pack(">5I", 1, 0, 0, mask, len(who)) + who + b"\0"
+
+    monkeypatch.setattr(os, "getxattr", getxattr, raising=False)
+    with FileHelper(tmp_path) as files:
+        if refused:
+            with pytest.raises(PermissionError, match="NFSv4 ACL allows others access"):
+                files.create_private_directory("private")
+        else:
+            files.create_private_directory("private")
+    assert (tmp_path / "private").exists() is not refused
+    assert asked == [asked[0], f"/proc/self/fd/{asked[0]}"]
 
 
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.name == "nt", reason="POSIX modes")
