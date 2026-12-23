@@ -259,6 +259,8 @@ Hook object:
 
 See the [hook configuration contract](api.md#hook-configuration) for all fields
 and the distinction between the Python API and command-template behavior.
+For hooks that read feature files, see how to
+[find the active feature directory](api.md#find-the-active-feature-directory).
 
 #### `events`
 
