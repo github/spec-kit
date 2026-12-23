@@ -108,21 +108,22 @@ class StepTracker:
 
     def render(self):
         tree = Tree(f"[cyan]{self.title}[/cyan]", guide_style="grey50")
+        filled, hollow = ("*", "o") if console.options.ascii_only else ("●", "○")
         for step in self.steps:
             label = step["label"]
             detail_text = step["detail"].strip() if step["detail"] else ""
 
             status = step["status"]
             if status == "done":
-                symbol = "[green]●[/green]"
+                symbol = f"[green]{filled}[/green]"
             elif status == "pending":
-                symbol = "[green dim]○[/green dim]"
+                symbol = f"[green dim]{hollow}[/green dim]"
             elif status == "running":
-                symbol = "[cyan]○[/cyan]"
+                symbol = f"[cyan]{hollow}[/cyan]"
             elif status == "error":
-                symbol = "[red]●[/red]"
+                symbol = f"[red]{filled}[/red]"
             elif status == "skipped":
-                symbol = "[yellow]○[/yellow]"
+                symbol = f"[yellow]{hollow}[/yellow]"
             else:
                 symbol = " "
 
