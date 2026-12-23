@@ -117,18 +117,27 @@ stdout. `<name>` is matched as without `--json`: the extension ID first, then a
 unique display name, ignoring case. The object has the same `id`, `name`,
 `description`, `version`, `author`, `priority`, `enabled`, and `source` keys as
 the matching `specify extension list --json` item. In place of the `provides`
-counts it has `commands`, `templates`, `scripts`, and `hooks` arrays. Command,
-template, and script entries have `name`, `description` (`""` when absent),
-`source` (`{"layer": "extension", "extensionId": "<id>"}`, the extension that
-provides it; the top-level `source` is where it was installed from), and
-`sourcePath` (the manifest `file`,
-relative to the extension directory); script entries also have `runtimes` when
-the manifest declares them. Extension entries carry no `strategy`, because
-extension-provided files always replace. Each hook entry has `trigger` (the
-hook event, such as `after_tasks`), `targetCommand`, `optional` (default
-`true`), and `priority` (default `10`). When an event declares the same command
-more than once, the last declaration wins, as it does when hooks are
-registered. `--json` cannot be combined with `--versions` (usage error, exit 2).
+counts it has `commands`, `templates`, `scripts`, and `hooks` arrays. Each
+contribution has a deterministic `id`. For contributions available to artifact
+resolution, `id` equals the corresponding `stack[].lookupId` from
+`specify artifact info --json`. Pass it to `specify artifact lookup <id> --json`
+to retrieve the manifest entry.
+
+Command, template, and script entries also have `name`, `description` (`""` when
+absent), `source` (`{"layer": "extension", "extensionId": "<id>"}`, the extension
+that provides it), and `sourcePath` (the manifest `file`, relative to the
+extension directory). The top-level `source` is where the extension was
+installed from. Script entries also have `runtimes` when the manifest declares
+them. Extension entries carry no `strategy`, because extension-provided files
+always replace.
+
+Hook entries also have `trigger` (the hook event, such as `after_tasks`),
+`targetCommand`, `description` (the declared string, with `""` for missing or
+non-string values), `optional` (default `true`), and `priority` (default `10`).
+When an event declares the same command more than once, the last declaration
+wins, as it does when hooks are registered.
+
+`--json` cannot be combined with `--versions` (usage error, exit 2).
 An extension that is not installed, an ambiguous name, or a missing project
 writes one `{"error":"..."}` object to stderr and exits 1; usage errors keep
 their exit code (normally 2), as with `list --json`.

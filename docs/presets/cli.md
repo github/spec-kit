@@ -172,11 +172,16 @@ arrays. Each array preserves manifest declaration order and contains:
 
 | Key | Value |
 | --- | --- |
+| `id` | Deterministic lookup ID for this preset contribution |
 | `name` | Logical contribution name |
 | `description` | Description, or `""` when absent or empty |
 | `source` | `{"layer":"preset","presetId":"<id>"}` identifying the contributing preset |
 | `sourcePath` | Manifest `file` path, relative to the installed preset |
-| `strategy` | `replace`, `prepend`, `append`, or `wrap`; `replace` if omitted |
+| `strategy` | `replace`, `prepend`, `append`, `wrap`, or `replace-section`. Defaults to `replace` |
+
+For contributions available to artifact resolution, `id` equals the
+corresponding `stack[].lookupId` from `specify artifact info --json`. Pass it to
+`specify artifact lookup <id> --json` to retrieve the manifest entry.
 
 `--json` cannot be combined with `--versions` (usage error, exit `2`).
 A preset that is not installed, including one only in a catalog, or a
