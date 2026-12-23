@@ -20,7 +20,7 @@ from weakref import finalize
 
 from specify_cli._file_handles import (
     _WindowsFileIdentity, _has_inherited_allow_entry, _has_replacement_allow_entry,
-    _windows_create_private_directory,
+    _nfs4_acl_shares_content, _windows_create_private_directory,
     _windows_create_private_fd, _windows_remove_directory_if_same,
     _windows_delete, _windows_directory_names, _windows_entry, _windows_file_id,
     _windows_handle, _windows_mode, _windows_overwrite_fd, _windows_readlink,
@@ -377,8 +377,10 @@ def _require_owner_only(fd: int, info: os.stat_result, name: str) -> None:
     different owner means it mapped ownership. On
     macOS, a parent's inheritable ACEs are added to a new file whatever its mode,
     and they cannot be withheld from a directory-relative create, so such a file
-    is refused before any content reaches it. NFSv4-style inherited ACLs on other
-    systems are not inspected.
+    is refused before any content reaches it. So is one whose NFSv4 ACL, as a
+    Linux mount reports it, opens the content to anyone but the owner. ACLs on
+    other POSIX systems, and rules a server applies without reporting them (an SMB
+    share's, for example), are not inspected.
     """
     if stat.S_IMODE(info.st_mode) & 0o077:
         raise PermissionError(
@@ -398,6 +400,28 @@ def _require_owner_only(fd: int, info: os.stat_result, name: str) -> None:
             errno.EACCES,
             f"Refusing {name}: its directory's inheritable ACL entries allow "
             "others access",
+        )
+    # Python only has ``getxattr`` on Linux.
+    if hasattr(os, "getxattr") and _nfs4_acl_shares_content(fd):
+        raise PermissionError(
+            errno.EACCES, f"Refusing {name}: its NFSv4 ACL allows others access",
+        )
+
+
+def _restore_owner_mode(fd: int, info: os.stat_result) -> os.stat_result:
+    """Give the owner back the read and write bits a restrictive umask withheld."""
+    if stat.S_IMODE(info.st_mode) & 0o600 == 0o600 or info.st_uid != os.geteuid():
+        return info
+    os.fchmod(fd, 0o600)
+    return os.fstat(fd)
+
+
+def _require_owner_readable(directory: int, name: str) -> None:
+    """Refuse a new file its owner cannot read back, whatever denies it."""
+    effective = os.access in os.supports_effective_ids
+    if not os.access(name, os.R_OK, dir_fd=directory, effective_ids=effective):
+        raise PermissionError(
+            errno.EACCES, f"Refusing to write {name}: its owner could not read it back",
         )
 
 
@@ -827,7 +851,9 @@ class FileHelper:
         and the read-only attribute, not the DACL. It is advisory: act through a
         descriptor and handle its errors. On POSIX the root is checked by path
         after confirming it is still the established root, so a root swapped for
-        a link in between can be answered for its target.
+        a link in between can be answered for its target. On Windows the root is
+        compared with the identity retained on construction, which still permits
+        renaming it.
         """
         destination = self._path(path)
         if os.name == "nt":
@@ -835,9 +861,10 @@ class FileHelper:
             # The root's own handle refuses a root since replaced by a reparse point.
             with ExitStack() as stack:
                 if destination == self._canonical_root:
-                    stack.enter_context(_windows_handle(
+                    handle = stack.enter_context(_windows_handle(
                         self._canonical_root, directory=True, traverse=True,
                     ))
+                    self._require_established_windows_root(handle)
                 else:
                     self._windows_parent(stack, destination.parent)
                 return os.access(destination, mode)
@@ -858,6 +885,19 @@ class FileHelper:
             # No ``follow_symlinks=False``: the walk already handled a leaf link,
             # and without ``faccessat2`` libc emulates that flag from mode bits.
             return os.access(destination.name, mode, dir_fd=directory)
+
+    def _require_established_windows_root(self, handle: int) -> None:
+        """Refuse a root renamed away and replaced since construction."""
+        reference, identity = self._windows_root_handle, self._windows_root_id
+        if reference is not None and identity is not None:
+            same = (
+                _windows_file_id(handle, kind=identity.kind)
+                == _windows_file_id(reference, kind=identity.kind)
+            )
+        else:
+            same = os.path.samestat(self._root_stat, _windows_stat(handle))
+        if not same:
+            raise FileHelperError(f"Established root changed: {self._canonical_root}")
 
     def stat(self, path: Path | str) -> os.stat_result:
         """Return the metadata of an existing entry, resolving only allowed links.
@@ -1093,10 +1133,17 @@ class FileHelper:
     def create_private_bytes(self, path: Path | str, content: bytes) -> None:
         """Exclusively create a file only the current user can open, flushed to disk.
 
+        Owner-only access is checked before any content is written on Linux, macOS
+        and Windows, as far as the filesystem reports it: rules that a network
+        server applies without reporting them, and ACLs on other POSIX systems,
+        are outside the guarantee. The owner can read the file whatever the umask.
+
         A failure after creation removes the file this call created, best effort:
         the name is unlinked only if it still has the created file's identity, but
         that check is not atomic with the unlink, so a file another process swaps
-        in between the two can be removed instead.
+        in between the two can be removed instead. The exception is a failed final
+        close after the content was written and flushed: it raises, but leaves the
+        file in place and names it in a note, so inspect it before retrying.
         """
         if os.name == "nt" and ":" in Path(path).name:
             # A named NTFS stream shares its base file's security descriptor, so
@@ -1206,7 +1253,8 @@ class FileHelper:
             # close releases ``fd``, so a replacement cannot reuse its number and
             # pass the identity check.
             pin = os.dup(fd)
-            _require_owner_only(fd, created, name)
+            _require_owner_only(fd, _restore_owner_mode(fd, created), name)
+            _require_owner_readable(directory, name)
             _write_all(fd, content)
             _full_fsync(fd)
             closing, fd = fd, -1

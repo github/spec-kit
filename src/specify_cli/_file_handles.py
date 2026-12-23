@@ -555,6 +555,46 @@ def _has_replacement_allow_entry(fd: int) -> bool:
     )
 
 
+_NFS4_ACCESS_ALLOWED = 0
+_NFS4_INHERIT_ONLY = 0x8
+# Read, write or append data, or change the ACL or owner to gain that.
+_NFS4_CONTENT_RIGHTS = 0x1 | 0x2 | 0x4 | 0x40000 | 0x80000
+
+
+def _nfs4_acl_shares_content(fd: int) -> bool:
+    """Whether a Linux NFSv4 mount reports an ACL opening the file to non-owners.
+
+    The mode need not show an inherited entry that names a user or group.
+    """
+    try:
+        acl = os.getxattr(fd, "system.nfs4_acl")
+    except OSError as error:
+        # Not an NFSv4 mount, or its server does not support ACLs.
+        if error.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
+            return False
+        raise
+    # XDR nfsace4<>: a count, then type, flags, mask and a padded principal each.
+    try:
+        (count,), offset = struct.unpack_from(">I", acl), 4
+        for _ in range(count):
+            kind, flags, mask, length = struct.unpack_from(">4I", acl, offset)
+            offset += 16
+            who = acl[offset:offset + length]
+            offset += (length + 3) & ~3
+            if offset > len(acl):
+                raise ValueError("truncated entry")
+            if (
+                kind == _NFS4_ACCESS_ALLOWED
+                and not flags & _NFS4_INHERIT_ONLY
+                and mask & _NFS4_CONTENT_RIGHTS
+                and who != b"OWNER@"
+            ):
+                return True
+    except (struct.error, ValueError) as error:
+        raise OSError(errno.EINVAL, f"Could not read NFSv4 ACL entries: {error}") from error
+    return False
+
+
 @contextmanager
 def windows_read_fd(handle: int) -> Iterator[int]:
     """Read the validated object through an independently owned duplicate."""
@@ -699,7 +739,8 @@ def _windows_create_private_fd(path: Path) -> int:
         except Exception as cleanup_error:
             error.add_note(f"Could not remove empty file {path}: {cleanup_error}")
         finally:
-            kernel.CloseHandle(handle)
+            if not kernel.CloseHandle(handle):
+                error.add_note(f"Could not close {path}: {ctypes.WinError(ctypes.get_last_error())}")
         raise
 
 
