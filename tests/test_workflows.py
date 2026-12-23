@@ -4315,6 +4315,37 @@ steps:
         assert result.status == StepStatus.COMPLETED
         assert result.output["choice"] == "approve"
 
+    def test_interactive_prompt_resolves_relative_show_file_from_project_root(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from specify_cli.workflows.step.gate import GateStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "review.txt").write_text("PROJECT-MARKER\n", encoding="utf-8")
+        caller = tmp_path / "caller"
+        caller.mkdir()
+        (caller / "review.txt").write_text("CALLER-MARKER\n", encoding="utf-8")
+        monkeypatch.chdir(caller)
+
+        _force_gate_stdin(monkeypatch, tty=True)
+        monkeypatch.setattr("builtins.input", lambda _prompt="": "1")
+
+        step = GateStep()
+        config = {
+            "id": "review",
+            "message": "Review the spec.",
+            "show_file": "review.txt",
+            "options": ["approve", "reject"],
+        }
+        result = step.execute(config, StepContext(project_root=str(project)))
+        out = capsys.readouterr().out
+
+        assert "PROJECT-MARKER" in out
+        assert "CALLER-MARKER" not in out
+        assert result.status == StepStatus.COMPLETED
+
     def test_interactive_prompt_rejects_non_decimal_digit(self, monkeypatch, capsys):
         """A Unicode digit int() can't parse — e.g. the superscript '²', which
         str.isdigit() accepts but int() rejects — must be treated as an invalid
