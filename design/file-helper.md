@@ -309,17 +309,24 @@ descriptor-relative or change their documented concurrency limitations.
   current user can open, with existing parents, and flushes it before
   returning. It shares `create_bytes`'s policy walk, no-follow `lstat`
   preflight and anchored parent hierarchy. POSIX creates the leaf with `0o600`
-  relative to the anchored parent. Before any content is written, it refuses
-  (removing the still-empty file, with `PermissionError`) when the file came
+  relative to the anchored parent, and restores owner read and write through
+  the descriptor if a restrictive umask withheld them. Before any content is
+  written, it refuses (removing the still-empty file) when the file came
   out with group or other mode bits, which means the filesystem ignored the
   mode; when it is owned by a uid other than the caller's effective uid, which
   means the filesystem mapped ownership (some network and container mounts);
-  or, on macOS, with inherited ACL allow entries, which a directory-relative
-  create cannot withhold (inherited deny entries are accepted). Linux default ACLs are
-  bounded by the mask the mode sets. NFSv4-style inherited ACLs on other
-  systems are not inspected. It writes and `fsync`s through that one
-  descriptor, adding `F_FULLFSYNC` on macOS where the filesystem supports it,
-  then flushes the parent best effort through a readable descriptor opened
+  on macOS, with inherited ACL allow entries, which a directory-relative
+  create cannot withhold (inherited deny entries are accepted unless they stop
+  the owner reading the file); on a Linux NFSv4 mount, when the ACL it reports
+  (`system.nfs4_acl`) lets anyone but `OWNER@` read, write or append data or
+  change the ACL or owner, or cannot be parsed; or when the owner could not read
+  the file back. Linux default ACLs are bounded by the mask the mode sets.
+  The owner-only guarantee covers what Linux, macOS and Windows report. ACLs
+  on other POSIX systems, and rules a server applies without reporting them (an
+  SMB share mounted on POSIX, for example), are outside it: callers must not
+  rely on this method alone to keep content private there. It writes and
+  `fsync`s through that one descriptor, adding `F_FULLFSYNC` on macOS where the
+  filesystem supports it, then flushes the parent best effort through a readable descriptor opened
   from the anchor (search-only and `O_PATH` anchors reject `fsync`); a
   parent that cannot be flushed does not fail the call. Windows creates the leaf
   with `CREATE_NEW`, no sharing, `FILE_FLAG_OPEN_REPARSE_POINT`, and a security

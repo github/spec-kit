@@ -17,10 +17,10 @@ from typing import TypeVar
 from weakref import finalize
 
 from specify_cli._file_handles import (
-    _WindowsFileIdentity, _has_inherited_allow_entry, _windows_create_private_fd,
-    _windows_delete, _windows_directory_names, _windows_entry, _windows_file_id,
-    _windows_handle, _windows_mode, _windows_overwrite_fd, _windows_readlink,
-    _windows_stat, rename_noreplace, windows_read_fd,
+    _WindowsFileIdentity, _has_inherited_allow_entry, _nfs4_acl_shares_content,
+    _windows_create_private_fd, _windows_delete, _windows_directory_names, _windows_entry,
+    _windows_file_id, _windows_handle, _windows_mode, _windows_overwrite_fd,
+    _windows_readlink, _windows_stat, rename_noreplace, windows_read_fd,
 )
 
 
@@ -81,8 +81,10 @@ def _require_owner_only(fd: int, info: os.stat_result, name: str) -> None:
     different owner means it mapped ownership. On
     macOS, a parent's inheritable ACEs are added to a new file whatever its mode,
     and they cannot be withheld from a directory-relative create, so such a file
-    is refused before any content reaches it. NFSv4-style inherited ACLs on other
-    systems are not inspected.
+    is refused before any content reaches it. So is one whose NFSv4 ACL, as a
+    Linux mount reports it, opens the content to anyone but the owner. ACLs on
+    other POSIX systems, and rules a server applies without reporting them (an SMB
+    share's, for example), are not inspected.
     """
     if stat.S_IMODE(info.st_mode) & 0o077:
         raise PermissionError(
@@ -102,6 +104,28 @@ def _require_owner_only(fd: int, info: os.stat_result, name: str) -> None:
             errno.EACCES,
             f"Refusing to write {name}: its directory's inheritable ACL entries allow "
             "others access",
+        )
+    # Python only has ``getxattr`` on Linux.
+    if hasattr(os, "getxattr") and _nfs4_acl_shares_content(fd):
+        raise PermissionError(
+            errno.EACCES, f"Refusing to write {name}: its NFSv4 ACL allows others access",
+        )
+
+
+def _restore_owner_mode(fd: int, info: os.stat_result) -> os.stat_result:
+    """Give the owner back the read and write bits a restrictive umask withheld."""
+    if stat.S_IMODE(info.st_mode) & 0o600 == 0o600 or info.st_uid != os.geteuid():
+        return info
+    os.fchmod(fd, 0o600)
+    return os.fstat(fd)
+
+
+def _require_owner_readable(directory: int, name: str) -> None:
+    """Refuse a new file its owner cannot read back, whatever denies it."""
+    effective = os.access in os.supports_effective_ids
+    if not os.access(name, os.R_OK, dir_fd=directory, effective_ids=effective):
+        raise PermissionError(
+            errno.EACCES, f"Refusing to write {name}: its owner could not read it back",
         )
 
 
@@ -779,6 +803,11 @@ class FileHelper:
     def create_private_bytes(self, path: Path | str, content: bytes) -> None:
         """Exclusively create a file only the current user can open, flushed to disk.
 
+        Owner-only access is checked before any content is written on Linux, macOS
+        and Windows, as far as the filesystem reports it: rules that a network
+        server applies without reporting them, and ACLs on other POSIX systems,
+        are outside the guarantee. The owner can read the file whatever the umask.
+
         A failure after creation removes the file this call created, best effort:
         the name is unlinked only if it still has the created file's identity, but
         that check is not atomic with the unlink, so a file another process swaps
@@ -816,7 +845,8 @@ class FileHelper:
             # close releases ``fd``, so a replacement cannot reuse its number and
             # pass the identity check.
             pin = os.dup(fd)
-            _require_owner_only(fd, created, name)
+            _require_owner_only(fd, _restore_owner_mode(fd, created), name)
+            _require_owner_readable(directory, name)
             _write_all(fd, content)
             _full_fsync(fd)
             closing, fd = fd, -1
