@@ -13,6 +13,8 @@ from .._installed_list_json import InstalledListJSONCommand, emit_json, emit_jso
 from .._project import resolve_specify_project_root
 from ._commands import preset_app
 
+_DISCOVERY_ONLY_NOTICE = "[yellow]Discovery only; catalog installation is disabled.[/yellow]"
+
 
 @preset_app.command("info", cls=InstalledListJSONCommand)
 def preset_info(
@@ -60,7 +62,7 @@ def preset_info(
                 f"  {_escape_markup(item)}{' (current)' if index == 0 else ''}"
             )
         if not pack_info.get("_install_allowed", True):
-            console.print("[yellow]Discovery only; catalog installation is disabled.[/yellow]")
+            console.print(_DISCOVERY_ONLY_NOTICE)
         return
     # Check if installed locally first
     manager = PresetManager(project_root)
@@ -137,5 +139,8 @@ def preset_info(
     if pack_info.get("license"):
         console.print(f"  License:     {_escape_markup(str(pack_info['license']))}")
     console.print("\n  [yellow]Status: not installed[/yellow]")
-    console.print(f"  Install with: [cyan]specify preset add {safe_preset_id}[/cyan]")
+    if pack_info.get("_install_allowed", True):
+        console.print(f"  Install with: [cyan]specify preset add {safe_preset_id}[/cyan]")
+    else:
+        console.print(f"  {_DISCOVERY_ONLY_NOTICE}")
     console.print()
