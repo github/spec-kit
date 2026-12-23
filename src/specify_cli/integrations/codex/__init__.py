@@ -72,7 +72,8 @@ def _replace_file(
     Until the new bytes are on disk and the backup is gone, a copy of the
     previous ones is kept beside the file as ``<name>.speckit-backup``. The
     backup is created exclusively and readable by the current user only (on
-    Windows, through an access-control list set as it is created): one left
+    Windows, through an access-control list set as it is created), within the
+    limits ``FileHelper.create_private_bytes`` documents: one left
     by an interrupted run stops the rewrite instead of being overwritten. A failure up to and including
     removing the backup restores the previous bytes before it propagates.
     ``on_written`` receives the previous bytes and the identity of the file

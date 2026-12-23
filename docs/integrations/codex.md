@@ -65,15 +65,15 @@ description in Codex's context.
   is updating it.
   Its values are read and written by the YAML 1.2 rules Codex uses, so
   unquoted values such as `On` or `no` stay strings and numbers such as `007`
-  keep their text. One that already sets it to `false` is left untouched, and
+  keep their text. YAML merge keys (`<<`) are kept but not applied, since Codex
+  does not apply them. One that already sets it to `false` is left untouched, and
   so is a tracked file that still holds it. If uninstall cannot remove the
   policy from your own file, it logs a warning naming the file so you can
   remove it by hand. If an existing file cannot be read, is not valid YAML, is
-  not a mapping, repeats a key or has keys that would merge into one (such as
-  `true` and `1`, including keys a `!!merge` brings in), has `!!merge`s that
-  expand to more than 10,000 keys, or has a field Codex
-  would reject (for example `interface` or `dependencies.tools` of the wrong
-  type, or a `dependencies.tools` or `policy.products` set to null, which
+  not a mapping, repeats a key or has keys that would collapse into one (such as
+  `true` and `1`), tags a value `!!bool` that is not a YAML 1.2 boolean (such as
+  `!!bool no`), or has a field Codex would reject (for example `interface` or
+  `dependencies.tools` of the wrong type, or a `dependencies.tools` or `policy.products` set to null, which
   makes Codex ignore the whole file), setup stops with an error naming the
   file and leaves it unchanged; `specify integration install`, `switch` and
   `upgrade` check this before changing anything, so a refused switch keeps

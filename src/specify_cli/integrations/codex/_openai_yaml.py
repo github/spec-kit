@@ -8,7 +8,6 @@ and ``010`` into 8, changing user values on a round trip.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 from typing import Any
 
 import yaml
@@ -17,11 +16,8 @@ _YAML11_ONLY_TAGS = {
     f"tag:yaml.org,2002:{name}"
     for name in ("bool", "int", "float", "timestamp", "value", "merge")
 }
-_MERGE_TAG = "tag:yaml.org,2002:merge"
-# Merging an anchored mapping copies its keys each time, so nested merges grow
-# exponentially and repeated ones add up. A document's merges may produce this
-# many key-value pairs in all, far beyond any real ``openai.yaml``.
-_MAX_MERGED_KEYS = 10_000
+# Key tags with a YAML 1.1 meaning that serde_yaml ignores: it applies no merges.
+_TEXT_KEY_TAGS = {"tag:yaml.org,2002:merge", "tag:yaml.org,2002:value"}
 _YAML12_RESOLVERS = (
     ("tag:yaml.org,2002:bool", r"true|True|TRUE|false|False|FALSE", "tTfF"),
     ("tag:yaml.org,2002:int", r"[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+", "-+0123456789"),
@@ -39,10 +35,7 @@ class Yaml12Loader(yaml.SafeLoader):
 
     def __init__(self, stream: Any) -> None:
         super().__init__(stream)
-        self._own_keys_checked: set[yaml.Node] = set()
         self._prepared: set[yaml.Node] = set()
-        self._merged_sizes: dict[yaml.Node, int] = {}
-        self._merged_total = 0
 
     def construct_document(self, node: yaml.Node) -> Any:
         if isinstance(node, yaml.MappingNode):
@@ -55,30 +48,28 @@ class Yaml12Loader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
     def _prepare_mapping(self, node: yaml.MappingNode) -> None:
-        """Check ``node``'s keys and flatten its merges, once per node."""
+        """Keep ``node``'s merge keys as text and check that its keys are distinct, once."""
         # A dict keeps one of two keys Python treats as equal, such as ``true``
         # and ``1``, or a key given twice; rewriting would drop the other.
-        # serde_yaml rejects a repeated key too. A key an explicit ``!!merge``
-        # brings in may be overridden by the same key, so the mapping's own
-        # keys must be distinct, and once merged keys are added, keys that
-        # are equal must also have the same type.
+        # serde_yaml rejects a repeated key too.
         if node in self._prepared:
             return
         self._prepared.add(node)
-        self._check_own_keys(node)
-        if any(key.tag == _MERGE_TAG for key, _ in node.value):
-            self._merged_total += self._merged_size(node)
-        if self._merged_total > _MAX_MERGED_KEYS:
-            raise yaml.constructor.ConstructorError(
-                None, None,
-                f"found merges that expand to more than {_MAX_MERGED_KEYS} keys",
-                node.start_mark,
-            )
-        self.flatten_mapping(node)  # merged keys first, then the mapping's own
-        self._check_keys(
-            [key for key, _ in node.value],
-            lambda previous, key_node: previous.tag != key_node.tag,
-        )
+        seen: set[Any] = set()
+        for key_node, _ in node.value:
+            if key_node.tag in _TEXT_KEY_TAGS:
+                key_node.tag = _STR_TAG
+            key = self.construct_object(key_node, deep=True)
+            try:
+                if key in seen:
+                    raise yaml.constructor.ConstructorError(
+                        None, None,
+                        "found keys that collide, such as a repeated key or both true and 1",
+                        key_node.start_mark,
+                    )
+                seen.add(key)
+            except TypeError:  # unhashable; the base constructor reports it
+                continue
 
     def _keep_text_spelling(self, root: yaml.MappingNode) -> None:
         """Load Codex's text fields that resolve to booleans as their source text.
@@ -144,138 +135,14 @@ class Yaml12Loader(yaml.SafeLoader):
         self._prepared.add(copy)
         return copy
 
-    def flatten_mapping(self, node: yaml.MappingNode) -> None:
-        """Put the keys ``node`` merges in ahead of its own, as the merge spec orders them.
-
-        Pinned here rather than inherited: PyYAML 6.0.4 keeps only the first
-        pair for each key object while merging, so a merged mapping that
-        overrides a key from its own merge loses the override, unlike Codex.
-        Later pairs win when the mapping is built, so the mapping's own keys
-        override merged ones, and earlier mappings in a merge list override
-        later ones.
-        """
-        merge: list[tuple[yaml.Node, yaml.Node]] = []
-        index = 0
-        while index < len(node.value):
-            key_node, value_node = node.value[index]
-            if key_node.tag != _MERGE_TAG:
-                if key_node.tag == "tag:yaml.org,2002:value":
-                    key_node.tag = "tag:yaml.org,2002:str"
-                index += 1
-                continue
-            del node.value[index]
-            if isinstance(value_node, yaml.MappingNode):
-                self.flatten_mapping(value_node)
-                merge.extend(value_node.value)
-            elif isinstance(value_node, yaml.SequenceNode):
-                merged = []
-                for subnode in value_node.value:
-                    if not isinstance(subnode, yaml.MappingNode):
-                        raise yaml.constructor.ConstructorError(
-                            "while constructing a mapping", node.start_mark,
-                            f"expected a mapping for merging, but found {subnode.id}",
-                            subnode.start_mark,
-                        )
-                    self.flatten_mapping(subnode)
-                    merged.append(subnode.value)
-                for value in reversed(merged):
-                    merge.extend(value)
-            else:
-                raise yaml.constructor.ConstructorError(
-                    "while constructing a mapping", node.start_mark,
-                    f"expected a mapping or list of mappings for merging, but found {value_node.id}",
-                    value_node.start_mark,
-                )
-        if merge:
-            node.value = merge + node.value
-
-    def _check_own_keys(
-        self, node: yaml.MappingNode, merging: frozenset[yaml.Node] = frozenset(),
-    ) -> None:
-        """Raise if ``node``, or a mapping merged into it, repeats a key.
-
-        Runs before ``node`` is flattened, which adds the keys merged into it
-        to its own, and only once per node, since an anchored node merged
-        again later has been flattened by then.
-        """
-        if node in self._own_keys_checked:
-            return
-        self._own_keys_checked.add(node)
-        merging |= {node}
-        merge_keys = [key for key, _ in node.value if key.tag == _MERGE_TAG]
-        if len(merge_keys) > 1:
-            raise _collision(merge_keys[1])
-        self._check_keys(
-            [key for key, _ in node.value if key.tag != _MERGE_TAG],
-            lambda previous, key_node: True,
-        )
-        # A mapping written inline as a merge value is never constructed on
-        # its own, so nothing else checks its keys.
-        for key, value in node.value:
-            if key.tag != _MERGE_TAG:
-                continue
-            for merged in value.value if isinstance(value, yaml.SequenceNode) else [value]:
-                if merged in merging:
-                    # PyYAML would drop it, losing the keys; serde_yaml rejects it.
-                    raise yaml.constructor.ConstructorError(
-                        None, None, "found a mapping that merges itself", key.start_mark,
-                    )
-                if isinstance(merged, yaml.MappingNode):
-                    self._check_own_keys(merged, merging)
-
-    def _merged_size(self, node: yaml.MappingNode) -> int:
-        """How many key-value pairs flattening ``node`` produces, counted before it runs.
-
-        Only called after ``_check_own_keys``, which rejects a mapping that
-        merges itself. A flattened node has no merge keys left, so its count is
-        its length, the same as before it was flattened.
-        """
-        size = self._merged_sizes.get(node)
-        if size is not None:
-            return size
-        size = 0
-        for key, value in node.value:
-            if key.tag != _MERGE_TAG:
-                size += 1
-                continue
-            for merged in value.value if isinstance(value, yaml.SequenceNode) else [value]:
-                if isinstance(merged, yaml.MappingNode):
-                    size += self._merged_size(merged)
-                    if size > _MAX_MERGED_KEYS:
-                        self._merged_sizes[node] = size
-                        return size
-        self._merged_sizes[node] = size
-        return size
-
-    def _check_keys(
-        self,
-        key_nodes: list[yaml.Node],
-        collide: Callable[[yaml.Node, yaml.Node], bool],
-    ) -> None:
-        """Raise if ``collide`` holds for two key nodes whose keys are equal."""
-        seen: dict[Any, yaml.Node] = {}
-        for key_node in key_nodes:
-            key = self.construct_object(key_node, deep=True)
-            try:
-                previous = seen.get(key)
-            except TypeError:  # unhashable; the base constructor reports it
-                continue
-            if previous is not None and collide(previous, key_node):
-                raise _collision(key_node)
-            seen.setdefault(key, key_node)
-
 
 _STR_TAG = "tag:yaml.org,2002:str"
 _BOOL_TAG = "tag:yaml.org,2002:bool"
 
 
 def _mapping_item(node: yaml.MappingNode, key: str) -> tuple[int, yaml.Node | None]:
-    """The index and value of text key ``key`` in a flattened mapping.
-
-    A later pair wins, as on construction.
-    """
-    for index in range(len(node.value) - 1, -1, -1):
-        key_node, value_node = node.value[index]
+    """The index and value of text key ``key`` in a prepared mapping."""
+    for index, (key_node, value_node) in enumerate(node.value):
         if key_node.tag == _STR_TAG and key_node.value == key:
             return index, value_node
     return -1, None
@@ -284,14 +151,6 @@ def _mapping_item(node: yaml.MappingNode, key: str) -> tuple[int, yaml.Node | No
 def _replace_value(node: yaml.MappingNode, index: int, value: yaml.Node) -> None:
     if node.value[index][1] is not value:
         node.value[index] = (node.value[index][0], value)
-
-
-def _collision(key_node: yaml.Node) -> yaml.constructor.ConstructorError:
-    return yaml.constructor.ConstructorError(
-        None, None,
-        "found keys that collide, such as a repeated key or both true and 1",
-        key_node.start_mark,
-    )
 
 
 Yaml12Loader.yaml_implicit_resolvers = {
@@ -309,6 +168,7 @@ for _tag, _pattern, _first in _YAML12_RESOLVERS:
         _cls.add_implicit_resolver(_tag, re.compile(f"^(?:{_pattern})$"), list(_first))
 
 
+_YAML12_BOOL = re.compile(_YAML12_RESOLVERS[0][1])
 _YAML12_INT = re.compile(_YAML12_RESOLVERS[1][1])
 _YAML12_FLOAT = re.compile(_YAML12_RESOLVERS[2][1])
 
@@ -321,6 +181,16 @@ class Int(int):
 
 class Float(float):
     text: str
+
+
+def _construct_bool(loader: Yaml12Loader, node: yaml.ScalarNode) -> bool:
+    text = loader.construct_scalar(node)
+    if not _YAML12_BOOL.fullmatch(text):  # an explicit ``!!bool`` in a YAML 1.1 form
+        raise yaml.constructor.ConstructorError(
+            None, None, f"found {text!r} tagged !!bool, which Codex does not read as a boolean",
+            node.start_mark,
+        )
+    return text.lower() == "true"
 
 
 def _construct_int(loader: Yaml12Loader, node: yaml.ScalarNode) -> int:
@@ -344,6 +214,7 @@ def _construct_float(loader: Yaml12Loader, node: yaml.ScalarNode) -> float:
     return number
 
 
+Yaml12Loader.add_constructor(_BOOL_TAG, _construct_bool)
 Yaml12Loader.add_constructor("tag:yaml.org,2002:int", _construct_int)
 Yaml12Loader.add_constructor("tag:yaml.org,2002:float", _construct_float)
 _Yaml12Dumper.add_representer(

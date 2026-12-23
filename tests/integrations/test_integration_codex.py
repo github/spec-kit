@@ -1042,7 +1042,7 @@ class TestCodexNoModelInvocationOwnership:
             (b"interface: &i\n  default_prompt: TRUE\ncustom: *i\n", {"default_prompt": True}),
             (
                 b"interface: &i\n  default_prompt: TRUE\ncustom:\n  !!merge <<: *i\n",
-                {"default_prompt": True},
+                {"<<": {"default_prompt": True}},
             ),
             (
                 b"dependencies:\n  tools:\n  - &t\n    command: TRUE\ncustom: *t\n",
@@ -1073,16 +1073,32 @@ class TestCodexNoModelInvocationOwnership:
             (data.get("dependencies") or {}).get("tools", [{}])[0].get("command"),
         )
 
-    def test_boolean_merged_into_a_text_field_is_kept_as_text(self, tmp_path):
-        content = (
-            b"base: &b\n  default_prompt: TRUE\n"
-            b"interface:\n  !!merge <<: *b\n  display_name: Plan\n"
-        )
+    @pytest.mark.parametrize("key", ["!!merge <<", "<<"])
+    def test_merge_key_is_kept_unapplied_as_codex_reads_it(self, tmp_path, key):
+        # Codex applies no merges, so this file does not set the policy.
+        merged = {"allow_implicit_invocation": False}
+        content = f"defaults: &d {{allow_implicit_invocation: false}}\npolicy: {{{key}: *d}}\n"
+        path = self._seed(tmp_path, content.encode())
+        manifest = self._setup(tmp_path)
+        assert self._yaml(path) == {"defaults": merged, "policy": {"<<": merged, **self.POLICY}}
+        get_integration("codex").teardown(tmp_path, manifest)
+        assert self._yaml(path) == {"defaults": merged, "policy": {"<<": merged}}
+
+    @pytest.mark.parametrize("word", ["no", "No", "off", "yes", "fAlse"])
+    def test_tagged_yaml11_boolean_aborts_without_overwriting(self, tmp_path, word):
+        content = f"policy: {{allow_implicit_invocation: !!bool {word}}}\n".encode()
         path = self._seed(tmp_path, content)
-        self._setup(tmp_path)
-        data = self._yaml(path)
-        assert data["interface"]["default_prompt"] == "TRUE"
-        assert data["base"]["default_prompt"] is True  # not a Codex text field
+        with pytest.raises(ValueError, match="speckit-plan/agents/openai.yaml.*tagged !!bool"):
+            self._setup(tmp_path)
+        assert path.read_bytes() == content
+        assert self._other_policies(tmp_path) == []
+
+    @pytest.mark.parametrize("word", ["false", "False", "FALSE"])
+    def test_tagged_yaml12_boolean_is_the_users_own_policy(self, tmp_path, word):
+        content = f"policy: {{allow_implicit_invocation: !!bool {word}}}\n".encode()
+        path = self._seed(tmp_path, content)
+        assert self.PLAN_REL not in self._setup(tmp_path).files
+        assert path.read_bytes() == content
 
     def test_int_and_string_keys_with_the_same_text_are_both_kept(self, tmp_path):
         content = b"custom:\n  1: a\n  '1': b\n"
@@ -2056,8 +2072,10 @@ class TestCodexNoModelInvocationOwnership:
             b"custom:\n  true: first\n  1: second\n",
             b"custom:\n  1: first\n  1.0: second\n",
             b"custom:\n  a: first\n  a: second\n",
+            b"custom: {!!merge <<: {x: first}, !!merge <<: {x: second}}\n",
+            b"custom: {!!merge <<: {x: first, x: second}}\n",
         ],
-        ids=["bool-and-int", "int-and-float", "repeated"],
+        ids=["bool-and-int", "int-and-float", "repeated", "repeated-merge-key", "in-merge-value"],
     )
     def test_colliding_keys_abort_without_overwriting(self, tmp_path, content):
         path = self._seed(tmp_path, content)
@@ -2066,94 +2084,17 @@ class TestCodexNoModelInvocationOwnership:
         assert path.read_bytes() == content
         assert self._other_policies(tmp_path) == []
 
-    def test_explicit_merge_override_is_not_a_collision(self, tmp_path):
-        content = b"base: &b {a: 1}\ncustom: {!!merge <<: *b, a: 2}\n"
-        path = self._seed(tmp_path, content)
-        self._setup(tmp_path)
-        assert self._yaml(path)["custom"] == {"a": 2}
-
-    @pytest.mark.parametrize(
-        "content",
-        [
-            b"base: &b {true: first}\ncustom: {!!merge <<: *b, 1: second}\n",
-            b"a: &a {true: first}\nb: &b {1: second}\ncustom: {!!merge <<: [*a, *b]}\n",
-            b"custom: {!!merge <<: {true: first, 1: second}}\n",
-            b"custom: {!!merge <<: {x: first, x: second}}\n",
-            b"custom: {!!merge <<: [{x: first, x: second}]}\n",
-            b"custom: {!!merge <<: {x: first}, !!merge <<: {x: second}}\n",
-        ],
-        ids=["merged-and-own", "two-merged", "inline-merged", "inline-repeated",
-             "inline-repeated-in-list", "repeated-merge-key"],
-    )
-    def test_keys_a_merge_brings_in_that_collide_abort_without_overwriting(
-        self, tmp_path, content
-    ):
-        path = self._seed(tmp_path, content)
-        with pytest.raises(ValueError, match="speckit-plan/agents/openai.yaml.*keys that collide"):
-            self._setup(tmp_path)
-        assert path.read_bytes() == content
-        assert self._other_policies(tmp_path) == []
-
-    @pytest.mark.parametrize(
-        "content",
-        [
-            b"c: &c {k: 1}\nb: &b {!!merge <<: *c, k: 2}\ncustom: {!!merge <<: *b}\n",
-            b"custom: {!!merge <<: &b {!!merge <<: {k: 1}, k: 2}}\nother: {!!merge <<: *b}\n",
-            b"custom: {!!merge <<: &b {!!merge <<: {k: 1}, k: 2}}\nother: *b\n",
-        ],
-        ids=["anchored", "inline-anchored", "inline-anchored-reused"],
-    )
-    def test_merging_a_mapping_that_overrides_its_own_merge_is_not_a_collision(
-        self, tmp_path, content
-    ):
-        import yaml
-        from specify_cli.integrations.codex._openai_yaml import Yaml12Loader
-
-        path = self._seed(tmp_path, content)
-        self._setup(tmp_path)
-        # Read as Codex does: PyYAML 6.0.4's own merge drops the override.
-        assert yaml.load(path.read_text(encoding="utf-8"), Loader=Yaml12Loader)["custom"] == {"k": 2}
-
-    @pytest.mark.parametrize(
-        "content",
-        [b"policy: &p {!!merge <<: *p}\n", b"policy: &p {!!merge <<: [{a: 1}, *p]}\n"],
-        ids=["direct", "in-list"],
-    )
-    def test_mapping_that_merges_itself_aborts_without_overwriting(self, tmp_path, content):
-        path = self._seed(tmp_path, content)
-        with pytest.raises(ValueError, match="speckit-plan/agents/openai.yaml.*merges itself"):
-            self._setup(tmp_path)
-        assert path.read_bytes() == content
-
-    def test_repeated_merges_that_add_up_abort_without_overwriting(self, tmp_path):
-        # Each mapping alone stays under the limit; together they pass it.
-        levels = ["l0: &l0 {k: 1}"] + [
-            f"l{i}: &l{i} {{!!merge <<: [*l{i - 1}, *l{i - 1}]}}" for i in range(1, 12)
-        ]
-        repeats = [f"x{i}: {{!!merge <<: *l11}}" for i in range(10)]
-        content = "\n".join([*levels, *repeats, ""]).encode()
-        path = self._seed(tmp_path, content)
-        with pytest.raises(ValueError, match="speckit-plan/agents/openai.yaml.*expand to more than"):
-            self._setup(tmp_path)
-        assert path.read_bytes() == content
-
-    def test_merges_that_expand_exponentially_abort_without_overwriting(self, tmp_path):
-        # Each level merges the one below twice, doubling its keys: 2**16 here.
+    def test_nested_merge_keys_are_not_expanded(self, tmp_path):
+        # Applied, these would double the keys at every level: 2**16 here.
         levels = ["l0: &l0 {k: 1}"] + [
             f"l{i}: &l{i} {{!!merge <<: [*l{i - 1}, *l{i - 1}]}}" for i in range(1, 17)
         ]
-        content = "\n".join([*levels, "custom: *l16", ""]).encode()
-        path = self._seed(tmp_path, content)
-        with pytest.raises(ValueError, match="speckit-plan/agents/openai.yaml.*expand to more than"):
-            self._setup(tmp_path)
-        assert path.read_bytes() == content
-        assert self._other_policies(tmp_path) == []
-
-    def test_same_key_from_two_merges_is_not_a_collision(self, tmp_path):
-        content = b"a: &a {k: 1}\nb: &b {k: 2}\ncustom: {!!merge <<: [*a, *b]}\n"
-        path = self._seed(tmp_path, content)
+        path = self._seed(tmp_path, "\n".join([*levels, ""]).encode())
         self._setup(tmp_path)
-        assert self._yaml(path)["custom"] == {"k": 1}
+        data = self._yaml(path)
+        assert data["l1"] == {"<<": [{"k": 1}, {"k": 1}]}
+        assert data["policy"] == self.POLICY
+        assert path.stat().st_size < 2048
 
     def test_aliased_policy_is_changed_without_touching_its_anchor(self, tmp_path):
         path = self._seed(tmp_path, b"shared: &p\n  products: [codex]\npolicy: *p\n")
