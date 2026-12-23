@@ -17,7 +17,8 @@ from typing import TypeVar
 from weakref import finalize
 
 from specify_cli._file_handles import (
-    _WindowsFileIdentity, _windows_delete, _windows_directory_names, _windows_entry,
+    _WindowsFileIdentity, _has_inherited_allow_entry, _nfs4_acl_shares_content,
+    _windows_create_private_fd, _windows_delete, _windows_directory_names, _windows_entry,
     _windows_file_id, _windows_handle, _windows_mode, _windows_overwrite_fd,
     _windows_readlink, _windows_stat, rename_noreplace, windows_read_fd,
 )
@@ -32,6 +33,100 @@ _DELETE_DIR_FD_SUPPORTED = (
 _DELETE_DIRECTORY_CACHE_SIZE = 8
 # Wrapping os.open must not change the underlying platform capability.
 _POSIX_OPEN = os.open
+
+
+def _remove_created(
+    directory: int, name: str, created: os.stat_result | None, error: BaseException
+) -> None:
+    """Unlink ``name`` if it still has the created file's identity (best effort).
+
+    A name that now holds a different file is left in place and named in a note
+    on ``error``, so the caller learns that cleanup did not happen.
+    """
+    if created is None:
+        error.add_note(f"Left {name}, which may be empty; delete it before retrying")
+        return
+    try:
+        current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        error.add_note(
+            f"Found nothing at {name} to remove: the partial file was moved or deleted "
+            "by another process and may still exist elsewhere"
+        )
+        return
+    except OSError as cleanup_error:
+        error.add_note(f"Could not remove partial file {name}: {cleanup_error}")
+        return
+    if (current.st_dev, current.st_ino) != (created.st_dev, created.st_ino):
+        error.add_note(
+            f"Left {name}: another writer replaced the partial file, so it was not removed; "
+            "the partial file may still exist under another name"
+        )
+        return
+    try:
+        # Accepted residual race: POSIX has no unlink-if-inode, so a writer that
+        # swaps the leaf between this stat and the unlink loses its file. Both
+        # calls go through the same directory descriptor with nothing between
+        # them, and the caller pins the created inode so its number cannot be
+        # reused by a replacement that would then pass the check above.
+        os.unlink(name, dir_fd=directory)
+    except OSError as cleanup_error:
+        error.add_note(f"Could not remove partial file {name}: {cleanup_error}")
+
+
+def _require_owner_only(fd: int, info: os.stat_result, name: str) -> None:
+    """Refuse a new, still-empty file that someone other than its owner can open.
+
+    Group or other mode bits mean the filesystem ignored the creation mode, and a
+    different owner means it mapped ownership. On
+    macOS, a parent's inheritable ACEs are added to a new file whatever its mode,
+    and they cannot be withheld from a directory-relative create, so such a file
+    is refused before any content reaches it. So is one whose NFSv4 ACL, as a
+    Linux mount reports it, opens the content to anyone but the owner. ACLs on
+    other POSIX systems, and rules a server applies without reporting them (an SMB
+    share's, for example), are not inspected.
+    """
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        raise PermissionError(
+            errno.EACCES,
+            f"Filesystem did not create {name} owner-only "
+            f"(mode {stat.S_IMODE(info.st_mode):o})",
+        )
+    # A mapped or fixed-ownership filesystem can give the file to another user,
+    # who could then read the private content however tight its mode is.
+    if hasattr(os, "geteuid") and info.st_uid != os.geteuid():
+        raise PermissionError(
+            errno.EACCES,
+            f"Filesystem created {name} owned by uid {info.st_uid}, not the caller",
+        )
+    if sys.platform == "darwin" and _has_inherited_allow_entry(fd):
+        raise PermissionError(
+            errno.EACCES,
+            f"Refusing to write {name}: its directory's inheritable ACL entries allow "
+            "others access",
+        )
+    # Python only has ``getxattr`` on Linux.
+    if hasattr(os, "getxattr") and _nfs4_acl_shares_content(fd):
+        raise PermissionError(
+            errno.EACCES, f"Refusing to write {name}: its NFSv4 ACL allows others access",
+        )
+
+
+def _restore_owner_mode(fd: int, info: os.stat_result) -> os.stat_result:
+    """Give the owner back the read and write bits a restrictive umask withheld."""
+    if stat.S_IMODE(info.st_mode) & 0o600 == 0o600 or info.st_uid != os.geteuid():
+        return info
+    os.fchmod(fd, 0o600)
+    return os.fstat(fd)
+
+
+def _require_owner_readable(directory: int, name: str) -> None:
+    """Refuse a new file its owner cannot read back, whatever denies it."""
+    effective = os.access in os.supports_effective_ids
+    if not os.access(name, os.R_OK, dir_fd=directory, effective_ids=effective):
+        raise PermissionError(
+            errno.EACCES, f"Refusing to write {name}: its owner could not read it back",
+        )
 
 
 def _full_fsync(fd: int) -> None:
@@ -425,6 +520,69 @@ class FileHelper:
             ))
         return parent
 
+    @property
+    def canonical_root(self) -> Path:
+        """``root`` with OS and link aliases resolved, as fixed on construction."""
+        return self._canonical_root
+
+    def access(self, path: Path | str, mode: int) -> bool:
+        """Return whether ``os.access`` grants ``mode`` on an existing entry.
+
+        The entry is found and anchored as ``stat`` finds it, so a leaf link is
+        refused or resolved by the normal policy walk; a leaf swapped for a link
+        after that walk is followed. Like ``os.access``, the answer uses the
+        real user and group ids on POSIX; on Windows it reflects only existence
+        and the read-only attribute, not the DACL. It is advisory: act through a
+        descriptor and handle its errors. On POSIX the root is checked by path
+        after confirming it is still the established root, so a root swapped for
+        a link in between can be answered for its target. On Windows the root is
+        compared with the identity retained on construction, which still permits
+        renaming it.
+        """
+        destination = self._path(path)
+        if os.name == "nt":
+            # Pin the hierarchy as ``stat`` does; Windows ``os.access`` has no ``dir_fd``.
+            # The root's own handle refuses a root since replaced by a reparse point.
+            with ExitStack() as stack:
+                if destination == self._canonical_root:
+                    handle = stack.enter_context(_windows_handle(
+                        self._canonical_root, directory=True, traverse=True,
+                    ))
+                    self._require_established_windows_root(handle)
+                else:
+                    self._windows_parent(stack, destination.parent)
+                return os.access(destination, mode)
+        unsupported = "Anchored access check is unsupported on this platform"
+        if os.access not in os.supports_dir_fd:
+            raise OSError(errno.ENOTSUP, unsupported)
+        if destination == self._canonical_root:
+            # Check the entry itself, not ``.`` under a descriptor, which would also
+            # need search permission. A missing root raises; one replaced by a link
+            # or another directory is refused rather than followed.
+            current = os.stat(destination, follow_symlinks=False)
+            if stat.S_ISLNK(current.st_mode):
+                raise OSError(errno.ELOOP, "The root was replaced by a link", str(destination))
+            if not os.path.samestat(self._root_stat, current):
+                raise FileHelperError(f"Established root changed: {destination}")
+            return os.access(destination, mode)
+        with self._posix_directory(destination.parent, unsupported_message=unsupported) as directory:
+            # No ``follow_symlinks=False``: the walk already handled a leaf link,
+            # and without ``faccessat2`` libc emulates that flag from mode bits.
+            return os.access(destination.name, mode, dir_fd=directory)
+
+    def _require_established_windows_root(self, handle: int) -> None:
+        """Refuse a root renamed away and replaced since construction."""
+        reference, identity = self._windows_root_handle, self._windows_root_id
+        if reference is not None and identity is not None:
+            same = (
+                _windows_file_id(handle, kind=identity.kind)
+                == _windows_file_id(reference, kind=identity.kind)
+            )
+        else:
+            same = os.path.samestat(self._root_stat, _windows_stat(handle))
+        if not same:
+            raise FileHelperError(f"Established root changed: {self._canonical_root}")
+
     def stat(self, path: Path | str) -> os.stat_result:
         """Return the metadata of an existing entry, resolving only allowed links.
 
@@ -642,6 +800,129 @@ class FileHelper:
     ) -> None:
         self.create_bytes(path, content.encode(encoding), mode=mode)
 
+    def create_private_bytes(self, path: Path | str, content: bytes) -> os.stat_result:
+        """Exclusively create a file only the current user can open, flushed to disk.
+
+        Owner-only access is checked before any content is written on Linux, macOS
+        and Windows, as far as the filesystem reports it: rules that a network
+        server applies without reporting them, and ACLs on other POSIX systems,
+        are outside the guarantee. The owner can read the file whatever the umask.
+
+        Returns the file's metadata, read through the descriptor that wrote it, so
+        a caller can later tell it from an entry that replaced it.
+
+        A failure after creation removes the file this call created, best effort:
+        the name is unlinked only if it still has the created file's identity, but
+        that check is not atomic with the unlink, so a file another process swaps
+        in between the two can be removed instead. The exception is a failed final
+        close after the content was written and flushed: it raises, but leaves the
+        file in place and names it in a note, so inspect it before retrying.
+        """
+        if os.name == "nt" and ":" in Path(path).name:
+            # A named NTFS stream shares its base file's security descriptor, so
+            # the owner-only descriptor would not apply to it.
+            raise UnsupportedPathError(f"Refusing to create a named stream: {path}")
+        destination = self._path(path, allow_missing=True, follow_leaf=False)
+        try:
+            self._entry_mode(destination)
+        except FileNotFoundError:
+            pass
+        else:
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination))
+        with self._creation_directory(destination.parent) as directory:
+            if isinstance(directory, Path):
+                return self._windows_create_private(directory / destination.name, content)
+            else:
+                return self._posix_create_private(directory, destination.name, content)
+
+    @staticmethod
+    def _posix_create_private(directory: int, name: str, content: bytes) -> os.stat_result:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        flags |= getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(name, flags, 0o600, dir_fd=directory)
+        created: os.stat_result | None = None
+        pin: int | None = None
+        try:
+            created = os.fstat(fd)
+            # Holds the created inode until any cleanup is done, even if the final
+            # close releases ``fd``, so a replacement cannot reuse its number and
+            # pass the identity check.
+            pin = os.dup(fd)
+            _require_owner_only(fd, _restore_owner_mode(fd, created), name)
+            _require_owner_readable(directory, name)
+            _write_all(fd, content)
+            _full_fsync(fd)
+            finished = os.fstat(fd)
+            closing, fd = fd, -1
+            os.close(closing)
+        except BaseException as error:
+            try:
+                _remove_created(directory, name, created, error)
+            finally:
+                for descriptor in (fd, -1 if pin is None else pin):
+                    if descriptor >= 0:
+                        try:
+                            os.close(descriptor)
+                        except OSError as close_error:
+                            error.add_note(f"Could not close {name}: {close_error}")
+            raise
+        # The duplicate is now the file's last descriptor, so its close is the
+        # one that reports a deferred write error (NFS, for example).
+        try:
+            os.close(pin)
+        except OSError as close_error:
+            close_error.add_note(
+                f"Wrote and flushed {name}, but closing it failed; check its content "
+                "before relying on it"
+            )
+            raise
+        # Best effort: the anchor may be O_PATH or search-only, which fsync rejects.
+        try:
+            parent = os.open(
+                ".", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0),
+                dir_fd=directory,
+            )
+        except OSError:
+            return finished
+        try:
+            _full_fsync(parent)
+        except OSError:
+            pass
+        finally:
+            try:
+                os.close(parent)
+            except OSError:
+                pass
+        return finished
+
+    @staticmethod
+    def _windows_create_private(path: Path, content: bytes) -> os.stat_result:
+        fd = _windows_create_private_fd(path)
+        try:
+            _write_all(fd, content)
+            _full_fsync(fd)
+            finished = os.fstat(fd)
+        except BaseException as error:
+            import msvcrt
+
+            # The handle shares nothing, so it can only name the created file.
+            try:
+                _windows_delete(msvcrt.get_osfhandle(fd))
+            except Exception as cleanup_error:
+                error.add_note(f"Could not remove partial file {path}: {cleanup_error}")
+            try:
+                os.close(fd)
+            except OSError as close_error:
+                error.add_note(f"Could not close {path}: {close_error}")
+            raise
+        try:
+            os.close(fd)
+        except OSError as error:
+            # The handle is gone, so it can no longer remove the file.
+            error.add_note(f"{path} was written and flushed but may need deleting before a retry")
+            raise
+        return finished
+
     def write_bytes(self, path: Path | str, content: bytes, *, mode: int = 0o644) -> None:
         """Atomically create/replace a file, preserving any allowed leaf link."""
         destination = self._path(path, allow_missing=True)
@@ -803,7 +1084,8 @@ class FileHelper:
         came from is not checked. It writes from offset 0 whatever the current
         offset, truncates after writing (so the old bytes' space is reused
         rather than freed first), then ``fsync``s, adding
-        ``F_FULLFSYNC`` on macOS where the filesystem supports it. On POSIX
+        ``F_FULLFSYNC`` on macOS where the filesystem supports it: the same
+        write and flush that ``create_private_bytes`` uses. On POSIX
         only, an append-mode descriptor is refused before anything is written,
         since its writes ignore the seek and the truncate would then cut them
         off; Windows has no such check. On POSIX the write may clear the
