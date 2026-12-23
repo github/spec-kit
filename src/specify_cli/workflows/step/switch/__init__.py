@@ -12,9 +12,9 @@ class SwitchStep(StepBase):
     """Multi-branch dispatch on an expression.
 
     Evaluates ``expression:`` once, matches against ``cases:`` keys
-    (exact match; the resolved value is string-coerced and stripped of
-    surrounding whitespace first; booleans match ``true``/``false`` text
-    in any letter case).  Falls through to ``default:`` if no case matches.
+    after string coercion and trimming the resolved value. Exact matches
+    take priority over case-insensitive boolean matches. Falls through to
+    ``default:`` if no case matches.
     """
 
     type_key = "switch"
@@ -51,17 +51,18 @@ class SwitchStep(StepBase):
                 ),
                 output={"matched_case": None, "expression_value": value},
             )
-        for case_key, case_steps in cases.items():
-            if self._matches(case_key, value, str_value):
-                if not isinstance(case_steps, list):
-                    return self._non_list_branch_failure(
-                        config, f"case {str(case_key)!r}", case_steps, value
-                    )
-                return StepResult(
-                    status=StepStatus.COMPLETED,
-                    output={"matched_case": str(case_key), "expression_value": value},
-                    next_steps=case_steps,
+        match = self._matching_case(cases, value, str_value)
+        if match is not None:
+            case_text, case_steps = match
+            if not isinstance(case_steps, list):
+                return self._non_list_branch_failure(
+                    config, f"case {case_text!r}", case_steps, value
                 )
+            return StepResult(
+                status=StepStatus.COMPLETED,
+                output={"matched_case": case_text, "expression_value": value},
+                next_steps=case_steps,
+            )
 
         # Default fallback
         default_steps = config.get("default", [])
@@ -78,18 +79,23 @@ class SwitchStep(StepBase):
         )
 
     @staticmethod
-    def _matches(case_key: Any, value: Any, str_value: str) -> bool:
-        """Whether *case_key* selects the resolved value.
+    def _matching_case(
+        cases: dict[Any, Any], value: Any, str_value: str
+    ) -> tuple[str, Any] | None:
+        """Try exact matches in declaration order before boolean fallback."""
+        for key, steps in cases.items():
+            text = str(key)
+            if text == str_value:
+                return text, steps
 
-        YAML loads an unquoted ``true:`` key as a boolean, whose ``str()`` is
-        ``"True"``, so it never equals the ``true`` a command prints. When
-        either side is a boolean, compare without regard to letter case. Two
-        strings still need an exact match.
-        """
-        case_text = str(case_key)
-        if isinstance(case_key, bool) or isinstance(value, bool):
-            return case_text.lower() == str_value.lower()
-        return case_text == str_value
+        # YAML can contain both true: (a bool) and "true": (a string).
+        # Only compare case-insensitively when one side is a boolean.
+        for key, steps in cases.items():
+            if isinstance(key, bool) or isinstance(value, bool):
+                text = str(key)
+                if text.lower() == str_value.lower():
+                    return text, steps
+        return None
 
     @staticmethod
     def _non_list_branch_failure(

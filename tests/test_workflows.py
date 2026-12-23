@@ -4953,6 +4953,32 @@ class TestSwitchStep:
         expected = "matched" if matches else "fallback"
         assert [s["id"] for s in result.next_steps] == [expected]
 
+    @pytest.mark.parametrize("boolean", [True, False])
+    @pytest.mark.parametrize("boolean_first", [True, False])
+    @pytest.mark.parametrize("as_text", [True, False])
+    def test_execute_prefers_exact_case_over_boolean_fallback(
+        self, boolean, boolean_first, as_text
+    ):
+        from specify_cli.workflows.step.switch import SwitchStep
+        from specify_cli.workflows.base import StepContext
+
+        text = str(boolean).lower()
+        branches = [f"{text}: [{{id: boolean}}]", f"'{text}': [{{id: string}}]"]
+        if not boolean_first:
+            branches.reverse()
+        value = f"{text}\n" if as_text else boolean
+        config = {
+            "id": "route",
+            "expression": "{{ steps.check.output.value }}",
+            "cases": yaml.safe_load("\n".join(branches)),
+        }
+        ctx = StepContext(steps={"check": {"output": {"value": value}}})
+        result = SwitchStep().execute(config, ctx)
+
+        assert result.output["expression_value"] == value
+        assert result.output["matched_case"] == str(value).strip()
+        assert [s["id"] for s in result.next_steps] == ["string" if as_text else "boolean"]
+
     def test_execute_matches_case(self):
         from specify_cli.workflows.step.switch import SwitchStep
         from specify_cli.workflows.base import StepContext
