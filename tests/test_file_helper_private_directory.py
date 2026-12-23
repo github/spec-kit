@@ -106,22 +106,64 @@ def test_create_private_directory_leaves_a_directory_swapped_in_after_creation(t
     assert any("another process replaced" in note for note in raised.value.__notes__)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX creation path")
-@pytest.mark.parametrize("mask, refused", [(0x1, True), (0x40, True), (0x120080, False)])
-def test_create_private_directory_reads_an_nfs4_acl_through_a_path_only_descriptor(
-    tmp_path, monkeypatch, mask, refused
-):
-    # Fakes a Linux NFSv4 mount, where ``fgetxattr`` rejects an ``O_PATH`` descriptor.
-    who = b"bob@example.com"
-    asked = []
+def _fake_nfs4_mount(monkeypatch, acl_of, *, proc=True):
+    """Fake a Linux NFSv4 mount: ``acl_of(stat_result)`` gives a directory's grant or None.
+
+    ``fgetxattr`` rejects a descriptor opened search-only, as Linux does for ``O_PATH``.
+    Returns the ``/proc`` paths asked for.
+    """
+    real_open, real_close = os.open, os.close
+    search_only, asked = set(), []
+
+    def open_(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if flags == FileHelper._directory_flags():
+            search_only.add(fd)
+        return fd
+
+    def close(fd):
+        search_only.discard(fd)
+        real_close(fd)
 
     def getxattr(target, name):
-        asked.append(target)
-        if isinstance(target, int):
+        assert name == "system.nfs4_acl"
+        if isinstance(target, str):
+            asked.append(target)
+            if not proc:
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory", target)
+            target = int(target.removeprefix("/proc/self/fd/"))
+        elif target in search_only:
             raise OSError(errno.EBADF, "Bad file descriptor")
-        return struct.pack(">5I", 1, 0, 0, mask, len(who)) + who + b"\0"
+        grant = acl_of(os.fstat(target))
+        if grant is None:
+            raise OSError(errno.ENODATA, "No data available")
+        flags, mask, who = grant
+        padding = b"\0" * (-len(who) % 4)
+        return struct.pack(">5I", 1, 0, flags, mask, len(who)) + who + padding
 
+    monkeypatch.setattr(os, "open", open_)
+    monkeypatch.setattr(os, "close", close)
     monkeypatch.setattr(os, "getxattr", getxattr, raising=False)
+    return asked
+
+
+_BOB = b"bob@example.com"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX creation path")
+@pytest.mark.parametrize(
+    "mask, refused",
+    # List, search, delete entries, move it away; then attributes and ACL reads only.
+    [(0x1, True), (0x20, True), (0x40, True), (0x10000, True), (0x120080, False)],
+)
+def test_create_private_directory_refuses_an_nfs4_acl_open_to_others(
+    tmp_path, monkeypatch, mask, refused
+):
+    parent = os.stat(tmp_path).st_ino
+    # Without ``/proc``: a readable directory's ACL does not depend on it.
+    asked = _fake_nfs4_mount(
+        monkeypatch, lambda info: None if info.st_ino == parent else (0, mask, _BOB), proc=False,
+    )
     with FileHelper(tmp_path) as files:
         if refused:
             with pytest.raises(PermissionError, match="NFSv4 ACL allows others access"):
@@ -129,7 +171,72 @@ def test_create_private_directory_reads_an_nfs4_acl_through_a_path_only_descript
         else:
             files.create_private_directory("private")
     assert (tmp_path / "private").exists() is not refused
-    assert asked == [asked[0], f"/proc/self/fd/{asked[0]}"]
+    assert asked == []
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.name == "nt", reason="POSIX modes")
+def test_create_private_directory_reads_a_search_only_directory_s_nfs4_acl_through_proc(
+    tmp_path, monkeypatch
+):
+    if os.geteuid() == 0:
+        pytest.skip("root reads any directory")
+    parent = os.stat(tmp_path).st_ino
+    asked = _fake_nfs4_mount(
+        monkeypatch, lambda info: None if info.st_ino == parent else (0, 0x1, _BOB),
+    )
+    old = os.umask(0o400)
+    try:
+        with FileHelper(tmp_path) as files, pytest.raises(PermissionError, match="NFSv4 ACL"):
+            files.create_private_directory("private")
+    finally:
+        os.umask(old)
+    assert len(asked) == 1
+    assert not (tmp_path / "private").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX creation path")
+@pytest.mark.parametrize(
+    "mode, flags, mask, who, refused",
+    [
+        (0o700, 0, 0x40, _BOB, True),
+        (0o700, 0, 0x10000, _BOB, True),
+        (0o700, 0, 0x40000, _BOB, True),
+        (0o700, 0, 0x80000, _BOB, True),
+        (0o1777, 0, 0x40000, _BOB, True),
+        (0o1777, 0, 0x67, b"EVERYONE@", False),  # what mode 1777 itself grants
+        (0o700, 0, 0x26, _BOB, False),  # adding entries replaces none
+        (0o700, 0x9, 0x40, _BOB, False),  # inherit-only
+        (0o700, 0, 0xD0040, b"OWNER@", False),
+    ],
+)
+@pytest.mark.parametrize("where", ["parent", "temp-ancestor"])
+def test_an_nfs4_acl_that_lets_others_replace_entries_is_refused(
+    tmp_path, monkeypatch, where, mode, flags, mask, who, refused
+):
+    directory = tmp_path / "shared"
+    directory.mkdir()
+    directory.chmod(mode)
+    target = directory.stat().st_ino
+    (directory / "tmp").mkdir(mode=0o700)
+    _fake_nfs4_mount(
+        monkeypatch, lambda info: (flags, mask, who) if info.st_ino == target else None,
+    )
+
+    def create():
+        if where == "parent":
+            with FileHelper(directory) as files:
+                files.create_private_directory("private")
+        else:
+            monkeypatch.setattr(tempfile, "tempdir", str(directory / "tmp"))
+            file_helper.private_mkdtemp(prefix="speckit-")
+
+    if refused:
+        with pytest.raises(PermissionError, match="NFSv4 ACL that lets others"):
+            create()
+    else:
+        create()
+    made = [*directory.glob("private"), *(directory / "tmp").iterdir()]
+    assert bool(made) is not refused
 
 
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.name == "nt", reason="POSIX modes")

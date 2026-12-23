@@ -557,29 +557,52 @@ def _has_replacement_allow_entry(fd: int) -> bool:
 
 _NFS4_ACCESS_ALLOWED = 0
 _NFS4_INHERIT_ONLY = 0x8
-# Read, write or append data (on a directory: list it or add entries), delete a
-# directory's entries, or change the ACL or owner to gain that.
-_NFS4_CONTENT_RIGHTS = 0x1 | 0x2 | 0x4 | 0x40 | 0x40000 | 0x80000
+_NFS4_DELETE_CHILD = 0x40
+# Changing the ACL or the owner lets the grantee grant itself the rest.
+_NFS4_TAKEOVER_RIGHTS = 0x40000 | 0x80000
+# Read, write or append data.
+_NFS4_FILE_RIGHTS = 0x1 | 0x2 | 0x4 | _NFS4_TAKEOVER_RIGHTS
+# List, add files or subdirectories, search, delete entries, or move it away.
+_NFS4_DIRECTORY_RIGHTS = (
+    0x1 | 0x2 | 0x4 | 0x20 | _NFS4_DELETE_CHILD | 0x10000 | _NFS4_TAKEOVER_RIGHTS
+)
+_NFS4_REPLACEMENT_RIGHTS = 0x10000 | _NFS4_TAKEOVER_RIGHTS
 
 
-def _nfs4_acl_shares_content(fd: int) -> bool:
-    """Whether a Linux NFSv4 mount reports an ACL opening the entry to non-owners.
+def _nfs4_acl_opens(fd: int, *, directory: bool) -> bool:
+    """Whether a Linux NFSv4 mount reports an ACL opening a private entry to non-owners."""
+    return bool(
+        _nfs4_rights_of_others(fd) & (_NFS4_DIRECTORY_RIGHTS if directory else _NFS4_FILE_RIGHTS)
+    )
 
-    The mode need not show an inherited entry that names a user or group.
+
+def _nfs4_acl_lets_others_replace(fd: int, *, sticky: bool) -> bool:
+    """Whether a directory's NFSv4 ACL lets someone move or replace entries in it, or it.
+
+    The sticky bit limits deleting entries to their owners, so a shared temp
+    directory whose ACL spells out mode ``1777`` is not refused for that.
     """
+    rights = _NFS4_REPLACEMENT_RIGHTS | (0 if sticky else _NFS4_DELETE_CHILD)
+    return bool(_nfs4_rights_of_others(fd) & rights)
+
+
+def _nfs4_rights_of_others(fd: int) -> int:
+    """The rights an entry's NFSv4 ACL allows anyone but its owner, combined.
+
+    Zero where there is no such ACL. The mode need not show an entry that names
+    a user or group. Deny entries are not subtracted.
+    """
+    # Python only has ``getxattr`` on Linux.
+    if not hasattr(os, "getxattr"):
+        return 0
     try:
-        try:
-            acl = os.getxattr(fd, "system.nfs4_acl")
-        except OSError as error:
-            if error.errno != errno.EBADF:
-                raise
-            # An ``O_PATH`` descriptor; its ``/proc`` entry names the same object.
-            acl = os.getxattr(f"/proc/self/fd/{fd}", "system.nfs4_acl")
+        acl = _nfs4_acl(fd)
     except OSError as error:
         # Not an NFSv4 mount, or its server does not support ACLs.
         if error.errno in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
-            return False
+            return 0
         raise
+    rights = 0
     # XDR nfsace4<>: a count, then type, flags, mask and a padded principal each.
     try:
         (count,), offset = struct.unpack_from(">I", acl), 4
@@ -590,16 +613,32 @@ def _nfs4_acl_shares_content(fd: int) -> bool:
             offset += (length + 3) & ~3
             if offset > len(acl):
                 raise ValueError("truncated entry")
-            if (
-                kind == _NFS4_ACCESS_ALLOWED
-                and not flags & _NFS4_INHERIT_ONLY
-                and mask & _NFS4_CONTENT_RIGHTS
-                and who != b"OWNER@"
-            ):
-                return True
+            if kind == _NFS4_ACCESS_ALLOWED and not flags & _NFS4_INHERIT_ONLY and who != b"OWNER@":
+                rights |= mask
     except (struct.error, ValueError) as error:
         raise OSError(errno.EINVAL, f"Could not read NFSv4 ACL entries: {error}") from error
-    return False
+    return rights
+
+
+def _nfs4_acl(fd: int) -> bytes:
+    try:
+        return os.getxattr(fd, "system.nfs4_acl")
+    except OSError as error:
+        if error.errno != errno.EBADF:
+            raise
+    # ``fgetxattr`` rejects an ``O_PATH`` descriptor. Opening ``.`` under a
+    # directory's gives a readable one on the same directory.
+    try:
+        readable = os.open(
+            ".", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0), dir_fd=fd
+        )
+    except PermissionError:
+        # Search-only: its ``/proc`` entry names the same directory.
+        return os.getxattr(f"/proc/self/fd/{fd}", "system.nfs4_acl")
+    try:
+        return os.getxattr(readable, "system.nfs4_acl")
+    finally:
+        os.close(readable)
 
 
 @contextmanager

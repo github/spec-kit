@@ -20,7 +20,8 @@ from weakref import finalize
 
 from specify_cli._file_handles import (
     _WindowsFileIdentity, _has_inherited_allow_entry, _has_replacement_allow_entry,
-    _nfs4_acl_shares_content, _windows_create_private_directory,
+    _nfs4_acl_lets_others_replace, _nfs4_acl_opens,
+    _windows_create_private_directory,
     _windows_create_private_fd, _windows_remove_directory_if_same,
     _windows_delete, _windows_directory_names, _windows_entry, _windows_file_id,
     _windows_handle, _windows_mode, _windows_overwrite_fd, _windows_readlink,
@@ -304,7 +305,9 @@ def _require_unreplaceable_entries(
     That is one owned by another user, one group or others can write without
     the sticky bit, or, on macOS, one whose extended ACL has an allow entry
     granting delete, child-delete, ACL-write or ownership rights, whomever the
-    entry names. NFSv4-style ACLs on other systems are not inspected. ``info``
+    entry names. The same rights in the NFSv4 ACL a Linux mount reports are
+    refused, except child-delete under the sticky bit, unless they are the
+    owner's. ACLs on other systems are not inspected. ``info``
     defaults to ``fd``'s ``fstat``; ``subject`` starts each error message.
     """
     if info is None:
@@ -327,6 +330,14 @@ def _require_unreplaceable_entries(
         raise PermissionError(
             errno.EACCES,
             f"{subject} has ACL allow entries that let others remove, rename or "
+            "re-permission entries in it",
+        )
+    if fd is not None and _nfs4_acl_lets_others_replace(
+        fd, sticky=bool(info.st_mode & stat.S_ISVTX)
+    ):
+        raise PermissionError(
+            errno.EACCES,
+            f"{subject} has an NFSv4 ACL that lets others remove, rename or "
             "re-permission entries in it",
         )
 
@@ -401,8 +412,7 @@ def _require_owner_only(fd: int, info: os.stat_result, name: str) -> None:
             f"Refusing {name}: its directory's inheritable ACL entries allow "
             "others access",
         )
-    # Python only has ``getxattr`` on Linux.
-    if hasattr(os, "getxattr") and _nfs4_acl_shares_content(fd):
+    if _nfs4_acl_opens(fd, directory=stat.S_ISDIR(info.st_mode)):
         raise PermissionError(
             errno.EACCES, f"Refusing {name}: its NFSv4 ACL allows others access",
         )

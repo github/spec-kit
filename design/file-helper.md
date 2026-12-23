@@ -356,9 +356,12 @@ descriptor-relative or change their documented concurrency limitations.
   no-follow preflight and anchored parent as `create_private_bytes`. POSIX
   creates it with `0o700` relative to the anchored parent and applies the same
   refusals as `create_private_bytes` (group or other mode bits, another owner,
-  inherited macOS allow entries, a Linux NFSv4 ACL that opens it to others,
-  read through `/proc/self/fd` as its descriptor is `O_PATH`), removing the still-empty directory only while
-  it has the created identity. `mkdir` returns no handle on what it made, so a
+  inherited macOS allow entries), and also refuses it when the NFSv4 ACL a Linux
+  mount reports lets anyone but `OWNER@` list, search or change it, move it
+  away, or change its ACL or owner. That ACL is read through a readable
+  descriptor opened from the search-only one, or through `/proc/self/fd` when
+  the directory withholds read permission. A refusal removes the still-empty
+  directory only while it has the created identity. `mkdir` returns no handle on what it made, so a
   directory someone renamed onto the name before the first check would pass
   those checks. POSIX therefore first refuses, with `PermissionError` and
   before creating anything, an anchored parent in which anyone other than the
@@ -375,8 +378,10 @@ descriptor-relative or change their documented concurrency limitations.
   it is reached by descriptor from the established root, so renaming a
   directory above it does not change what the creation, checks and cleanup
   act on. A parent created under umask `002` (mode `0775`) is refused.
-  A parent's NFSv4-style ACL on other systems is not inspected, so there only the
-  owner and mode rule out a rename. Windows creates it with a security descriptor
+  On a Linux NFSv4 mount, a parent whose reported ACL grants anyone but `OWNER@`
+  `DELETE`, `WRITE_ACL` or `WRITE_OWNER`, or `DELETE_CHILD` without the sticky
+  bit, is refused too, as is such a temp path component (below). ACLs on other
+  systems are not inspected, so there only the owner and mode rule out a rename. Windows creates it with a security descriptor
   naming the current user as owner and a protected DACL whose single entry
   grants that user full access and is inherited by every file and directory
   later created inside, so entries need no special creation call to stay
@@ -392,8 +397,8 @@ descriptor-relative or change their documented concurrency limitations.
   path is used, and it raises `PermissionError` when that directory or any
   directory above it fails the parent check `create_private_directory` makes
   (another owner other than root, group or other write without the sticky bit,
-  or a macOS ACL allow entry granting a replacement right), or, on macOS, when
-  the temp directory's own extended ACL has any allow entry (deliberately
+  or a macOS or Linux NFSv4 ACL allow entry granting a replacement right), or,
+  on macOS, when the temp directory's own extended ACL has any allow entry (deliberately
   conservative: an inheritable one would reach the new directory): in any of
   the others, someone else could rename a directory onto a path the caller
   later uses.
