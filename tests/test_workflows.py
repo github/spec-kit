@@ -4315,6 +4315,130 @@ steps:
         assert result.status == StepStatus.COMPLETED
         assert result.output["choice"] == "approve"
 
+    @pytest.mark.parametrize("relative", ["spec.md", "nested/spec.md"])
+    @pytest.mark.parametrize("templated", [False, True], ids=["literal", "template"])
+    def test_show_file_relative_to_project_root(
+        self, tmp_path, monkeypatch, capsys, relative, templated
+    ):
+        from specify_cli.workflows.step.gate import GateStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        project = tmp_path / "project"
+        caller = tmp_path / "caller"
+        for root, content in ((project, "PROJECT-REVIEW"), (caller, "CALLER-DECOY")):
+            review = root / relative
+            review.parent.mkdir(parents=True, exist_ok=True)
+            review.write_text(content, encoding="utf-8")
+        monkeypatch.chdir(caller)
+        _force_gate_stdin(monkeypatch, tty=True)
+        monkeypatch.setattr("builtins.input", lambda _prompt="": "1")
+
+        result = GateStep().execute(
+            {"id": "review", "message": "Review.",
+             "show_file": "{{ inputs.review }}" if templated else relative},
+            StepContext(project_root=str(project), workflow_dir=str(caller),
+                        inputs={"review": relative}),
+        )
+        out = capsys.readouterr().out
+        assert "PROJECT-REVIEW" in out
+        assert "CALLER-DECOY" not in out
+        assert f"│ {relative}:" in out
+        assert str(project) not in out
+        assert result.status == StepStatus.COMPLETED
+        assert result.output["choice"] == "approve"
+        assert result.output["show_file"] == relative
+
+    def test_missing_project_show_file_does_not_fall_back_to_cwd(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from specify_cli.workflows.step.gate import GateStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        project = tmp_path / "project"
+        project.mkdir()
+        (tmp_path / "spec.md").write_text("CALLER-DECOY", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        _force_gate_stdin(monkeypatch, tty=True)
+        monkeypatch.setattr("builtins.input", lambda _prompt="": "1")
+
+        result = GateStep().execute(
+            {"id": "review", "message": "Review.", "show_file": "spec.md"},
+            StepContext(project_root=str(project)),
+        )
+        out = capsys.readouterr().out
+        assert "could not read file" in out
+        assert "CALLER-DECOY" not in out
+        assert result.status == StepStatus.COMPLETED
+        assert result.output["show_file"] == "spec.md"
+
+    @pytest.mark.parametrize("project_context", [False, True])
+    def test_show_file_absolute_and_default_context(
+        self, tmp_path, monkeypatch, capsys, project_context
+    ):
+        from specify_cli.workflows.step.gate import GateStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        project = tmp_path / "project"
+        project.mkdir()
+        review = tmp_path / "spec.md"
+        review.write_text("REVIEW-CONTENT", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        _force_gate_stdin(monkeypatch, tty=True)
+        monkeypatch.setattr("builtins.input", lambda _prompt="": "1")
+        path = str(review) if project_context else "spec.md"
+        context = StepContext(project_root=str(project)) if project_context else StepContext()
+
+        result = GateStep().execute(
+            {"id": "review", "message": "Review.", "show_file": path}, context,
+        )
+        out = capsys.readouterr().out
+        assert "REVIEW-CONTENT" in out
+        assert f"│ {path}:" in out
+        assert result.status == StepStatus.COMPLETED
+        assert result.output["show_file"] == path
+
+    @pytest.mark.parametrize("show_file", [None, ""])
+    def test_omitted_or_empty_show_file_does_not_read(self, monkeypatch, show_file):
+        from specify_cli.workflows.step.gate import GateStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        _force_gate_stdin(monkeypatch, tty=True)
+        monkeypatch.setattr(
+            GateStep, "_read_show_file", staticmethod(lambda _: pytest.fail("Unexpected read"))
+        )
+
+        def prompt(message, options):
+            assert message == "Review."
+            return options[0]
+
+        monkeypatch.setattr(GateStep, "_prompt", staticmethod(prompt))
+        config = {"id": "review", "message": "Review."}
+        if show_file is not None:
+            config["show_file"] = show_file
+        result = GateStep().execute(config, StepContext(project_root="unused-project"))
+        assert result.status == StepStatus.COMPLETED
+        assert result.output["show_file"] == show_file
+
+    def test_verdict_input_show_file_does_not_read(self, monkeypatch):
+        from specify_cli.workflows.step.gate import GateStep
+        from specify_cli.workflows.base import StepContext, StepStatus
+
+        _force_gate_stdin(monkeypatch, tty=True)
+        monkeypatch.setattr(
+            GateStep, "_read_show_file", staticmethod(lambda _: pytest.fail("Unexpected read"))
+        )
+        monkeypatch.setattr(
+            GateStep, "_prompt", staticmethod(lambda *_: pytest.fail("Unexpected prompt"))
+        )
+        result = GateStep().execute(
+            {"id": "review", "message": "Review.", "show_file": "spec.md",
+             "verdict_input": "verdict"},
+            StepContext(project_root="unused-project", inputs={"verdict": "approve"}),
+        )
+        assert result.status == StepStatus.COMPLETED
+        assert result.output["choice"] == "approve"
+        assert result.output["show_file"] == "spec.md"
+
     def test_interactive_prompt_rejects_non_decimal_digit(self, monkeypatch, capsys):
         """A Unicode digit int() can't parse — e.g. the superscript '²', which
         str.isdigit() accepts but int() rejects — must be treated as an invalid

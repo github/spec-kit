@@ -475,9 +475,23 @@ Prompt for human review on an interactive terminal, or pause for a later
 - id: review-spec
   type: gate
   message: "Review the generated spec before planning."
+  show_file: "specs/current/spec.md"
   options: [approve, edit, reject]
   on_reject: abort
 ```
+
+`show_file` optionally displays a file before the interactive choice. After
+expression evaluation, relative paths are resolved against the selected project
+root (`context.project_root`), including on resume, rather than the caller's
+working directory or the workflow YAML directory. Absolute paths are used as
+given. Direct step callers without a project root retain working-directory
+resolution. The displayed label and saved `output.show_file` retain the
+evaluated path as authored. A missing or unreadable file displays a notice;
+there is no fallback to a same-named file in the caller's directory. Noninteractive
+pauses and bound verdict inputs do not read the file.
+
+Compatibility: workflows that relied on caller-relative `show_file` paths must
+use project-relative paths, or absolute paths to review files outside the project.
 
 ## Gate Verdict Inputs
 
