@@ -3287,8 +3287,9 @@ def test_exclusive_create_windows_pins_resolved_hierarchy_portably(
     expected = [root, root / "parent", root / "parent/nested"]
 
     @contextmanager
-    def pin(path, *, directory):
-        assert directory
+    def pin(path, *, directory, traverse=False):
+        # Creating an entry needs traversal, not listing, of each parent.
+        assert directory and traverse
         if failure == "parent" and path == expected[-1]:
             raise PermissionError("parent denied")
         pinned.append(path)

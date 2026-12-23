@@ -335,7 +335,38 @@ generated artifacts. Initial inventories retain only names and filesystem
 metadata; they do not copy agent trees, user data, or the installed package
 store. Content snapshots are created lazily before the first observed mutation,
 with an aggregate limit of 128 MiB of file content and 4,096 entries per
-transaction. Exceeding either limit fails before the affected write or removal.
+transaction. Captured extended-attribute bytes count toward the same budget.
+Exceeding either limit fails before the affected write or removal.
+Snapshots are kept under a directory `pinned_private_mkdtemp` creates in the
+system temp directory before the first copy, with the checks
+`create_private_directory` makes (mode, owner, macOS ACL entries, a Windows
+protected DACL that every snapshot inherits), so they stay private even when
+that temp directory is shared. On POSIX it also refuses a temp directory where
+another user could rename entries: one under a directory owned by another
+non-root user, or writable by group or others without the sticky bit, or on
+macOS one whose ACL allows others in. On Windows the directory's handle is
+pinned until cleanup, so it cannot be renamed or replaced while snapshots are
+written into it by path; cleanup (`PinnedDirectory.remove_tree()`) empties it
+while it is still pinned, then removes it only if it is still the directory
+created.
+If it cannot be created that way, the operation fails with an
+`IntegrationInstallError` before any write, advising a private `TMPDIR`.
+A regular file the operation rewrites in place is restored in place: rollback
+writes the snapshot's bytes back through the same file, so it keeps its owner,
+hard links and Windows ACL, and sets back its mode, times, user extended
+attributes and POSIX access ACL. Outside Windows each such file is pinned by a
+read-only descriptor, up to a quarter of the open-file limit (at most 1,024),
+so its inode cannot be reused by a replacement; a file without a pin, one the
+operation replaced or removed, and a directory are recreated from their
+snapshots instead. A file edited in place while it is snapshotted fails the
+write. Rollback keeps as a conflict a file whose contents, mode, mtime,
+attributes or BSD file flags differ from what the operation left (a repeated
+notification with no write in between does not move that baseline), or that
+is replaced or edited while rollback works on it. A recreated file gets its
+captured attributes back. A file whose bytes come back without all of its
+metadata is reported as incomplete. Either way the snapshots are retained, with captured
+attributes beside each snapshot as `<snapshot>.xattrs.json`, and the warning
+names the snapshot of each affected path.
 Preset and extension package installation/replacement, configuration rescue
 directories, and project extension configuration participate in the journal.
 Package replacements keep one bounded directory snapshot rather than duplicate
@@ -361,7 +392,10 @@ optional steps run after that commit, as before. Both journals' scopes are
 `.specify` and the integration's own output. They take no project lock and read
 no other integration's state; when the journal cannot cover the operation (a
 symlinked or unsafe scope, an unreadable directory), it runs unjournalled as
-before rather than failing. Extension and preset re-registration runs after that
+before. When it cannot create the owner-only directory for its snapshots (a
+volume without ACLs, a mount that ignores modes), the operation fails with
+`IntegrationInstallError` instead, since snapshots hold the originals of the
+files they save. Extension and preset re-registration runs after that
 commit, as best effort. A failed `init` into a new directory still removes the
 directory instead.
 Rollback also removes directories the operation created through
