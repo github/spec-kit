@@ -48,12 +48,12 @@ if (-not (Test-Path -LiteralPath $paths.FEATURE_SPEC -PathType Leaf)) {
 
 # Build available docs list
 $docs = @()
-if (Test-Path -LiteralPath $paths.RESEARCH) { $docs += 'research.md' }
-if (Test-Path -LiteralPath $paths.DATA_MODEL) { $docs += 'data-model.md' }
-if ((Test-Path -LiteralPath $paths.CONTRACTS_DIR) -and (Get-ChildItem -LiteralPath $paths.CONTRACTS_DIR -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+if (Test-Path -LiteralPath $paths.RESEARCH -PathType Leaf) { $docs += 'research.md' }
+if (Test-Path -LiteralPath $paths.DATA_MODEL -PathType Leaf) { $docs += 'data-model.md' }
+if ((Test-Path -LiteralPath $paths.CONTRACTS_DIR -PathType Container) -and (Get-ChildItem -LiteralPath $paths.CONTRACTS_DIR -ErrorAction SilentlyContinue | Select-Object -First 1)) {
     $docs += 'contracts/'
 }
-if (Test-Path -LiteralPath $paths.QUICKSTART) { $docs += 'quickstart.md' }
+if (Test-Path -LiteralPath $paths.QUICKSTART -PathType Leaf) { $docs += 'quickstart.md' }
 
 # Resolve tasks template through override stack
 $tasksTemplate = Resolve-Template -TemplateName 'tasks-template' -RepoRoot $paths.REPO_ROOT
