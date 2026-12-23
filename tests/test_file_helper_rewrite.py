@@ -354,6 +354,16 @@ def test_create_private_bytes_creates_exclusively(tmp_path):
     assert (tmp_path / REL).read_bytes() == b"first"
 
 
+def test_create_private_bytes_returns_the_metadata_of_the_file_it_wrote(tmp_path):
+    (tmp_path / "parent").mkdir()
+    with FileHelper(tmp_path) as files:
+        made = files.create_private_bytes(REL, b"content")
+        found = files.stat(REL)
+    assert (made.st_dev, made.st_ino, made.st_size, made.st_ctime_ns) == (
+        found.st_dev, found.st_ino, 7, found.st_ctime_ns
+    )
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
 def test_create_private_bytes_is_owner_only(tmp_path):
     (tmp_path / "parent").mkdir()
@@ -813,6 +823,7 @@ def test_windows_create_private_bytes_sets_an_owner_only_protected_acl(tmp_path)
     script = (
         f"$acl = Get-Acl -LiteralPath '{str(tmp_path / REL).replace(chr(39), chr(39) * 2)}'; "
         "$sid = [System.Security.Principal.SecurityIdentifier]; "
+        "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
         "$acl.GetOwner($sid).Value; "
         "$acl.AreAccessRulesProtected; "
         "$acl.GetAccessRules($true, $true, $sid) | ForEach-Object { "
@@ -823,8 +834,9 @@ def test_windows_create_private_bytes_sets_an_owner_only_protected_acl(tmp_path)
         capture_output=True, text=True, env=env,
     )
     assert result.returncode == 0, result.stderr
-    owner, protected, *rules = result.stdout.strip().splitlines()
-    sid = _file_handles._windows_current_user_sid()
+    # Windows' own answer, so a wrong SID from the helper cannot match itself.
+    sid, owner, protected, *rules = result.stdout.strip().splitlines()
+    assert _file_handles._windows_current_user_sid() == sid
     assert owner == sid
     assert protected == "True"
     assert rules == [f"{sid} Allow FullControl"]

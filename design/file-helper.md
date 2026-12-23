@@ -307,7 +307,8 @@ descriptor-relative or change their documented concurrency limitations.
   fail explicitly rather than falling back to unanchored creation.
 - `create_private_bytes(path, content)` exclusively creates a file only the
   current user can open, with existing parents, and flushes it before
-  returning. It shares `create_bytes`'s policy walk, no-follow `lstat`
+  returning its metadata, read through the descriptor that wrote it so a caller
+  can tell the file from a later replacement. It shares `create_bytes`'s policy walk, no-follow `lstat`
   preflight and anchored parent hierarchy. POSIX creates the leaf with `0o600`
   relative to the anchored parent, and restores owner read and write through
   the descriptor if a restrictive umask withheld them. Before any content is
