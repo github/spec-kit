@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import ClassVar
 
+import pytest
 import yaml
 
 from specify_cli.presets import (
@@ -14,6 +15,33 @@ from tests.specify_cli.presets._helpers import (
     default_catalog_entries,
     seed_catalog,
 )
+
+
+@pytest.mark.parametrize("install_allowed", [True, False])
+def test_info_respects_catalog_install_policy(project_dir, install_allowed):
+    from unittest.mock import patch
+
+    from typer.testing import CliRunner
+
+    from specify_cli import app
+
+    entries = default_catalog_entries(seed_catalog(project_dir, []))
+    entries[0].install_allowed = install_allowed
+    with (
+        patch.object(Path, "cwd", return_value=project_dir),
+        patch.object(PresetCatalog, "get_active_catalogs", return_value=entries),
+    ):
+        result = CliRunner().invoke(app, ["preset", "info", "numeric-tags"])
+
+    assert result.exit_code == 0, result.output
+    output = " ".join(strip_ansi(result.output).split())
+    assert "Status: not installed" in output
+    if install_allowed:
+        assert "specify preset add numeric-tags" in output
+        assert "Discovery only" not in output
+    else:
+        assert "specify preset add" not in output
+        assert "Discovery only" in output
 
 
 class TestPresetInfoTags:
