@@ -186,7 +186,9 @@ class GateStep(StepBase):
             # referenced material before choosing. Composing the prompt text
             # here keeps ``_prompt`` to its ``(message, options)`` contract, so
             # adding review material never widens the interactive seam.
-            choice = self._prompt(self._compose_prompt(message, show_file), options)
+            choice = self._prompt(
+                self._compose_prompt(message, show_file, context.project_root), options
+            )
         output["choice"] = choice
 
         # Match rejection case-insensitively. ``_prompt`` echoes the option's
@@ -215,24 +217,31 @@ class GateStep(StepBase):
         return StepResult(status=StepStatus.COMPLETED, output=output)
 
     @classmethod
-    def _compose_prompt(cls, message: object, show_file: str | None) -> str:
+    def _compose_prompt(
+        cls, message: object, show_file: str | None, project_root: str | None = None
+    ) -> str:
         """Build the gate's display text.
 
         ``message`` may be a non-string (e.g. a YAML numeric literal that
         ``execute`` does not coerce), so it is rendered through ``str``.
         When ``show_file`` names a file, its contents (read safely, see
         ``_read_show_file``) are appended below the message so the operator
-        can review the referenced material before choosing. Always returns a
-        ``str`` — possibly multi-line — for ``_prompt`` to render in the box.
+        can review the referenced material before choosing. Relative paths use
+        ``project_root`` when supplied; the displayed label retains the authored
+        path. Always returns a ``str`` — possibly multi-line — for ``_prompt``
+        to render in the box.
         """
         text = str(message)
         if not show_file:
             return text
-        # The path is opened with the original value but displayed stripped,
-        # so a path that itself contains escapes cannot spoof the terminal.
+        path = Path(show_file)
+        if project_root is not None and not path.is_absolute():
+            path = Path(project_root) / path
+        # Strip only the displayed label, keeping control characters in the
+        # actual read path so sanitization never selects a different file.
         header = f"{_CONTROL_CHARS.sub('', show_file)}:"
         body = "\n".join(
-            [header, *(f"  {line}" for line in cls._read_show_file(show_file))]
+            [header, *(f"  {line}" for line in cls._read_show_file(str(path)))]
         )
         return f"{text}\n\n{body}"
 
