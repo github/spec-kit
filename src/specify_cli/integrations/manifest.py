@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ._file_changes import after_file_change, atomic_write_bytes, before_file_change
+from ._registration import records_outputs
 
 OWNERSHIP_MODES = frozenset({"whole", "partial", "shared"})
 
@@ -376,6 +377,7 @@ class IntegrationManifest:
 
     # -- Uninstall --------------------------------------------------------
 
+    @records_outputs
     def uninstall(
         self,
         project_root: Path | None = None,

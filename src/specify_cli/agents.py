@@ -28,7 +28,7 @@ from .integrations._refresh import (
     preserves_edit, prompt_destination_guard, refresh_active, report_registration_error, warn_or_report,
 )
 from .integrations._outputs import undo_failed_write
-from .integrations._registration import project_registration
+from .integrations._registration import project_registration, records_outputs
 
 
 def _build_agent_configs() -> dict[str, Any]:
@@ -857,6 +857,7 @@ class CommandRegistrar:
                 if preserves_edit(
                     project_root / self._copilot_prompt_path(project_root, name),
                     self._copilot_prompt_content(name),
+                    follow=True,
                 ):
                     return False
                 copilot_outputs.append((name, output_name, dest_file, output))
@@ -1657,6 +1658,7 @@ class CommandRegistrar:
                     break
         return existing
 
+    @records_outputs
     def unregister_commands(
         self, registered_commands: Dict[str, List[str]], project_root: Path,
         *, extension_id: Optional[str] = None, resource_hashes: Optional[dict] = None,

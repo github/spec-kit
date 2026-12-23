@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..file_helper import FileHelper, FileHelperError, SymlinkDeniedError, UnsupportedPathError
 from ._outputs import (
-    dev_link_target, digest, output_key, read_output, record_key, recorded_hash,
+    DEV_CACHE_DIR, digest, linked_file, output_key, read_output, record_key, recorded_hash,
 )
 
 
@@ -106,12 +106,14 @@ def _check_protected(result: RefreshResult, path: Path) -> None:
 
 def _check_generated(
     result: RefreshResult, files: FileHelper, path: Path, content: bytes | None = None,
+    *, follow: bool = False,
 ) -> None:
     """Refuse to replace or remove an existing output unless it is provably generated.
 
     A development link is judged by the cache content behind it, which edits
-    made through the link change. Other links are not judged here: replacing one
-    leaves its target alone, and writing through one is checked as a redirect.
+    made through the link change. Other project links are judged only if the
+    operation writes through them (*follow*): replacing one leaves its target
+    alone. A home-scoped output must be a file or a development link.
     """
     assert result.files is not None
     root = result.files.root
@@ -128,13 +130,23 @@ def _check_generated(
         result.replaceable.add(key)
         return
     except SymlinkDeniedError:
-        cache = dev_link_target(root, path)
-        linked = read_output(root, path) if cache is not None else None
-        if cache is None or linked is None:
+        target = linked_file(root, path)
+        development = target is not None and DEV_CACHE_DIR in target.parts
+        if key.startswith("~/") and not development:
+            result.failed = True
+            raise PreservedEditError(
+                f"Preserving {path}; it is a link that Spec Kit did not create. "
+                f"Remove it and rerun the command to regenerate it"
+            ) from None
+        if target is None or not (development or follow):
             return
+        linked = read_output(root, path)
+        if linked is None:
+            return  # Dangling, or a directory.
         current = linked
-        # Another agent's development install may have updated a shared cache.
-        proofs.add(recorded_hash(root, record_key(root, cache)))
+        if development:
+            # Another agent's development install may have updated a shared cache.
+            proofs.add(recorded_hash(root, record_key(root, target)))
     except (IsADirectoryError, UnsupportedPathError):
         return  # Not a regular file, which the operation itself reports.
     actual = digest(current)
@@ -153,18 +165,20 @@ def _check_generated(
     result.replaceable.add(key)
 
 
-def preserves_edit(path: Path, content: str | None = None) -> bool:
+def preserves_edit(path: Path, content: str | None = None, *, follow: bool = False) -> bool:
     """Report an existing output that refresh must keep, so callers can skip it.
 
     Always False outside an explicit refresh. Pass the new *content* so that an
-    unrecorded file that already equals it is adopted instead of reported.
+    unrecorded file that already equals it is adopted instead of reported, and
+    *follow* if a link at *path* will be written through instead of replaced.
     """
     result = _current.get()
     if result is None:
         return False
     try:
         check_refresh_destination(
-            path, removal=True, content=None if content is None else content.encode("utf-8")
+            path, removal=not follow,
+            content=None if content is None else content.encode("utf-8"),
         )
     except PreservedEditError as exc:
         if path not in result.reported:
@@ -197,7 +211,7 @@ def check_refresh_destination(
         target = files.change_destination(path, removal=removal)
         relative = path.relative_to(files.root) if path.is_relative_to(files.root) else path
         _validate_destination(result, files.canonical_root, relative, target)
-        _check_generated(result, files, path, content)
+        _check_generated(result, files, path, content, follow=not removal)
     except (ValueError, OSError):
         result.failed = True
         raise
@@ -275,24 +289,29 @@ def _validate_destination(result: RefreshResult, root: Path, relative: Path, des
         raise OSError(
             f"Refusing to redirect a file change to {destination}, a registered agent output"
         )
-    own = _output_roots(root, result.agent) if result.agent else set()
+    # A linked generic directory must not claim what it points to as its own.
+    own = _output_roots(root, result.agent, lexical=True) if result.agent else set()
     for key in installed:
-        if any(relative_dest.is_relative_to(path) for path in _output_roots(root, key) - own):
+        if key != result.agent and any(relative_dest.is_relative_to(path) for path in _output_roots(root, key) - own):
             result.failed = True
             raise OSError(
                 f"Refusing to redirect a file change to {destination} in the output of {key}"
             )
 
 
-def _output_roots(root: Path, agent: str) -> set[Path]:
-    """Return the project-relative directories that an integration writes agent files to."""
+def _output_roots(root: Path, agent: str, *, lexical: bool = False) -> set[Path]:
+    """Return the project-relative directories that an integration writes agent files to.
+
+    With *lexical*, a generic directory is returned as configured, unresolved.
+    """
     if agent == "generic":
         # Its directory is a stored option, not registrar configuration.
-        from .generic import registration_directory
+        from .generic import configured_directory, registration_directory
 
-        # *root* is canonical here, as is the returned directory.
-        directory = registration_directory(root)
-        return {directory.relative_to(root)} if directory != root else set()
+        # *root* is canonical here, as is the registration directory.
+        directory = configured_directory(root) if lexical else registration_directory(root)
+        inside = directory != root and directory.is_relative_to(root)
+        return {directory.relative_to(root)} if inside else set()
 
     from .. import _get_skills_dir
     from ..agents import CommandRegistrar

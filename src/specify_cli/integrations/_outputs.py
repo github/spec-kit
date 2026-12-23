@@ -34,8 +34,9 @@ class OutputRecord:
     def set(self, key: str, value: str | None) -> None:
         if value is not None:
             self.hashes[key] = value
-        elif self.hashes.pop(key, None) is None and key not in self.changes:
-            return
+        else:
+            # Kept even if unknown here: another process may have recorded it.
+            self.hashes.pop(key, None)
         self.changes[key] = value
 
 
@@ -105,6 +106,16 @@ def read_output(root: Path, path: Path) -> bytes | None:
     try:
         with FileHelper(_base(root, path), allow_symlinks=True) as files:
             return files.read_bytes(Path(os.path.abspath(path)))
+    except FileHelperError:
+        target = dev_link_target(root, path)
+    except OSError:
+        return None
+    if target is None:
+        return None
+    # A home-scoped development link to a project outside the home directory.
+    try:
+        with FileHelper(root) as files:
+            return files.read_bytes(target)
     except (OSError, FileHelperError):
         return None
 
@@ -245,15 +256,25 @@ def recording_outputs(root: Path) -> Iterator[None]:
                 _print_cli_warning("record", "generated outputs", None, exc)
 
 
+def recording_active() -> bool:
+    return _current.get() is not None
+
+
 def output_changed(path: Path) -> None:
     """Record the current bytes of a file that registration wrote or removed."""
     record = _current.get()
     if record is None:
         return
     key = record_key(record.root, path)
-    if key is not None:
-        content = read_output(record.root, path)
-        record.set(key, None if content is None else digest(content))
+    if key is None:
+        return
+    content = read_output(record.root, path)
+    record.set(key, None if content is None else digest(content))
+    if content is None:
+        # A whole skill directory may have been removed at once.
+        for nested in [item for item in record.hashes if item.startswith(f"{key}/")]:
+            if read_output(record.root, _record_path(record.root, nested)) is None:
+                record.set(nested, None)
 
 
 def recorded_hash(root: Path, key: str | None) -> str | None:
@@ -271,13 +292,27 @@ def _link_target(files: FileHelper, path: Path) -> Path | None:
     return target if target != lexical else None
 
 
-def dev_link_target(root: Path, path: Path) -> Path | None:
-    """Return the development cache file that *path* links to, if it is such a link."""
+def linked_file(root: Path, path: Path) -> Path | None:
+    """Return what the link at *path* resolves to inside its own tree or the project."""
+    from .._file_policy import resolve_link
+
+    path = Path(os.path.abspath(path))
     try:
         with FileHelper(_base(root, path), allow_symlinks=True) as files:
-            target = _link_target(files, Path(os.path.abspath(path)))
-    except (OSError, FileHelperError):
+            return _link_target(files, path)
+    except FileHelperError:
+        # A home-scoped output may link into a project outside the home directory.
+        target = resolve_link(path)
+    except OSError:
         return None
+    if target is None:
+        return None
+    return target if any(target.is_relative_to(base) for base in _project_roots(root)) else None
+
+
+def dev_link_target(root: Path, path: Path) -> Path | None:
+    """Return the development cache file that *path* links to, if it is such a link."""
+    target = linked_file(root, path)
     return target if target is not None and DEV_CACHE_DIR in target.parts else None
 
 
@@ -305,20 +340,18 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
     path = Path(os.path.abspath(path))
     base = _base(root, path)
     previous: bytes | None = None
-    linked: Path | None = None
     linked_content: bytes | None = None
     absent = False
     created: list[Path] = []
+    linked = linked_file(root, path)
+    if linked is not None:
+        linked_content = read_output(root, linked)
     with suppress(OSError, FileHelperError), FileHelper(base, allow_symlinks=True) as files:
-        linked = _link_target(files, path)
         if linked is None:
             try:
                 previous = files.read_bytes(path)
             except FileNotFoundError:
                 absent = True
-        else:
-            with suppress(OSError, FileHelperError):
-                linked_content = files.read_bytes(linked)
         for parent in path.parents:
             if files.directory_exists(parent):
                 break
@@ -342,9 +375,7 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
             elif linked is not None:
                 if linked_content is not None and read_output(root, linked) != linked_content:
                     write_bytes(linked, linked_content)
-                with FileHelper(base, allow_symlinks=True) as files:
-                    intact = _link_target(files, path) == linked
-                if not intact:
+                if linked_file(root, path) != linked:
                     unlink(path, missing_ok=True)
                     link_output(path, linked)
         with suppress(OSError, FileHelperError), FileHelper(base, allow_symlinks=True) as files:

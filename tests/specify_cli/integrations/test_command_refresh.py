@@ -455,12 +455,13 @@ class TestIntegrationRefresh:
         agents_dir = project / ".github" / "agents"
         prompts_dir = project / ".github" / "prompts"
         blocked_prompt = prompts_dir / f"speckit.my-ext.{blocked_name}.prompt.md"
+        target_content = f"---\nagent: speckit.my-ext.{blocked_name}\n---\n"
         if journalled:
             opts_path = project / ".specify" / "init-options.json"
             opts = json.loads(opts_path.read_bytes())
             opts_path.write_text(json.dumps({**opts, "allow_symlinks": True}), encoding="utf-8")
             target = project / "existing-local-prompt.md"
-            target.write_text("keep local target", encoding="utf-8")
+            target.write_text(target_content, encoding="utf-8")
             _symlink_or_skip(blocked_prompt, target)
             journal = _journalled(project, [], [], {"retained": False})
             expected_warning = "Symlinked integration path"
@@ -483,7 +484,7 @@ class TestIntegrationRefresh:
         assert sorted(prompts_dir.glob("speckit.my-ext.*")) == sorted([existing_prompt, blocked_prompt])
         if journalled:
             assert blocked_prompt.is_symlink()
-            assert target.read_text(encoding="utf-8") == "keep local target"
+            assert target.read_text(encoding="utf-8") == target_content
         else:
             assert blocked_prompt.is_dir()
 
@@ -682,11 +683,22 @@ class TestIntegrationRefresh:
         prompts_dir.mkdir(parents=True, exist_ok=True)
         prompt_link = prompts_dir / "speckit.my-ext.hello.prompt.md"
 
-        # Contained symlink target inside the project is allowed and updated.
+        # A contained target is allowed, but content of unknown origin is kept.
         contained = project / ".github" / "contained.prompt.md"
-        contained.write_text("stale\n", encoding="utf-8")
+        contained.write_text("mine\n", encoding="utf-8")
         _symlink_or_skip(prompt_link, contained)
 
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert "Preserving local edits" in " ".join(strip_ansi(result.output).split())
+        assert contained.read_text(encoding="utf-8") == "mine\n"
+
+        # Recorded output behind the link is updated.
+        contained.write_bytes(b"stale\n")
+        record = project / ".specify/integrations/registered-outputs.json"
+        data = json.loads(record.read_bytes()) if record.exists() else {"version": 1, "outputs": {}}
+        data["outputs"][prompt_link.relative_to(project).as_posix()] = hashlib.sha256(b"stale\n").hexdigest()
+        record.write_text(json.dumps(data), encoding="utf-8")
         result = _run_in_project(project, ["integration", "refresh", "copilot"])
         assert result.exit_code == 0, result.output
         assert contained.read_text(encoding="utf-8") == "---\nagent: speckit.my-ext.hello\n---\n"
@@ -1568,3 +1580,89 @@ class TestRefreshOwnershipEdgeCases:
             assert "disable-model-invocation: false" in rendered
             assert not get_integration("droid").model_invocation_disabled
         assert not integration.model_invocation_disabled
+
+    @pytest.mark.parametrize(("target", "allowed", "accepted"), [
+        (".specify/templates", False, False),
+        (".specify/templates", True, False),
+        (".claude/skills", True, False),
+        ("shared", False, False),
+        ("shared", True, True),
+    ])
+    def test_generic_directory_link_follows_project_policy(self, tmp_path, target, allowed, accepted):
+        project = _init_project(tmp_path, "claude")
+        _run_ok(
+            project,
+            ["integration", "install", "generic", "--force", "--script", "sh",
+             "--integration-options", "--commands-dir .custom/commands"],
+            ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
+        )
+        _set_options(project, allow_symlinks=allowed)
+        commands, destination = project / ".custom/commands", project / target
+        destination.mkdir(parents=True, exist_ok=True)
+        commands.rename(project / "moved")
+        _symlink_or_skip(commands, destination, directory=True)
+        before = sorted(destination.rglob("*"))
+
+        result = _run_in_project(project, ["integration", "refresh", "generic"])
+        # The manifest never tracks files below a link, so refresh reports those.
+        assert result.exit_code == 1, result.output
+        assert "Traceback" not in result.output
+        assert ("Failed to snapshot manifest hash" in _output(result)) is accepted
+        assert (sorted(destination.rglob("*")) == before) is not accepted
+        assert (destination / "speckit.my-ext.hello.md").is_file() is accepted
+
+    @pytest.mark.parametrize("state", ["current", "edited", "user-link"])
+    def test_home_scoped_link_into_a_project_outside_home(self, tmp_path, monkeypatch, state):
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+        project = _init_project(tmp_path, "hermes")
+        _run_ok(project, ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"])
+        skill = home / ".hermes/skills/speckit-my-ext-hello/SKILL.md"
+        if not skill.is_symlink():
+            pytest.skip("Development links are unavailable")
+        source = project / ".specify/extensions/my-ext/commands/hello.md"
+        source.write_text("---\ndescription: New\n---\nUpdated body\n", encoding="utf-8")
+        if state == "edited":
+            skill.write_bytes(skill.read_bytes() + b"local note\n")
+        elif state == "user-link":
+            mine = tmp_path / "mine.md"
+            mine.write_bytes(b"mine")
+            skill.unlink()
+            skill.symlink_to(mine)
+        before = skill.read_bytes()
+
+        result = _run_in_project(project, ["integration", "refresh", "hermes"])
+        assert result.exit_code == int(state != "current"), result.output
+        if state == "current":
+            assert "Updated body" in skill.read_text(encoding="utf-8")
+        else:
+            assert "Preserving" in _output(result)
+            assert skill.is_symlink() and skill.read_bytes() == before
+
+    @pytest.mark.parametrize("kind", ["extension", "preset", "integration"])
+    def test_removal_revokes_output_records(self, tmp_path, tasks_preset_src, kind):
+        project = _init_project(tmp_path, "claude")
+        _run_ok(
+            project,
+            ["integration", "install", "gemini", "--force", "--script", "sh"],
+            ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
+            ["preset", "add", "--dev", str(_hello_preset(tasks_preset_src))],
+            ["integration", "refresh", "gemini"],
+        )
+        key = ".gemini/commands/speckit.my-ext.hello.toml"
+        assert key in _record(project)
+        _run_ok(project, *{
+            "extension": [["preset", "remove", "tasks-preset"], ["extension", "remove", "my-ext", "--force"]],
+            "preset": [["preset", "remove", "tasks-preset"]],
+            "integration": [["integration", "uninstall", "gemini"]],
+        }[kind])
+        record = _record(project)
+        if kind == "preset":
+            # The extension's own command is back, so its record must match.
+            assert record[key] == hashlib.sha256((project / key).read_bytes()).hexdigest()
+            return
+        assert not (project / key).exists()
+        assert not [item for item in record if item.startswith(".gemini/")]
+        if kind == "extension":
+            assert not [item for item in record if "my-ext" in item]

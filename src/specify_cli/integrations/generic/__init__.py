@@ -19,8 +19,8 @@ from ..base import IntegrationOption, MarkdownIntegration, SkillsIntegration
 from ..manifest import IntegrationManifest
 
 
-def registration_directory(project_root: Path) -> Path:
-    """Resolve the installed generic output root, never the class-level placeholder."""
+def configured_directory(project_root: Path) -> Path:
+    """Return the installed ``--commands-dir`` below *project_root*, without resolving links."""
     from ...integration_state import (
         INTEGRATION_STATE_SCHEMA,
         integration_setting,
@@ -41,8 +41,13 @@ def registration_directory(project_root: Path) -> Path:
     )
     if not isinstance(commands_dir, str):
         raise ValueError("Invalid --commands-dir in generic integration settings")
+    return Path(os.path.abspath(project_root / commands_dir))
+
+
+def registration_directory(project_root: Path) -> Path:
+    """Resolve the installed generic output root, never the class-level placeholder."""
     root = project_root.resolve()
-    destination = (project_root / commands_dir).resolve()
+    destination = configured_directory(project_root).resolve()
     if not destination.is_relative_to(root):
         raise ValueError(f"Generic command directory {destination} escapes project root {root}")
     return destination

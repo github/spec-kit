@@ -17,6 +17,7 @@ from .._init_options import (
 from ..extensions import ExtensionRegistry
 from ..integrations._file_changes import make_directories, write_text as _write_text
 from ..integrations._refresh import preserves_edit, refresh_active, report_registration_error, warn_or_report
+from ..integrations._registration import records_outputs
 from ._manifest import PresetManifest
 from ._resolver import PresetResolver
 
@@ -715,6 +716,7 @@ class _PresetCommandMethods:
                 pack_id, {"registered_skills": merged_skills}
             )
 
+    @records_outputs
     def unregister_agent_artifacts(self, agent_name: str) -> None:
         """Remove ``agent_name``'s tracked preset command/skill artifacts.
 

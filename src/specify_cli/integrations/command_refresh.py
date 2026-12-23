@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import typer
+from rich.markup import escape
 
 from .._console import console
 from .._file_policy import project_files
@@ -40,7 +41,7 @@ def _refresh(key: str) -> None:
     from . import get_integration
     from .. import _require_specify_project
     from ._outputs import recording_outputs
-    from ._refresh import refresh_files, trust_generated
+    from ._refresh import check_refresh_destination, refresh_files, trust_generated
     from ..extensions._skill_outputs import registry_output_hashes
 
     project_root = _require_specify_project()
@@ -77,6 +78,16 @@ def _refresh(key: str) -> None:
             script_type=selected_script,
         ),
     ):
+        if key == "generic":
+            from .generic import configured_directory
+
+            # Registration uses the resolved directory, so apply the project's
+            # link policy to the configured one before anything is written.
+            try:
+                check_refresh_destination(configured_directory(project_root))
+            except (ValueError, OSError) as exc:
+                console.print(f"[red]Error:[/red] {escape(str(exc))}")
+                raise typer.Exit(1) from exc
         trust_generated(set(), registry_output_hashes(project_root))
         _reregister_integration_artifacts(
             project_root,

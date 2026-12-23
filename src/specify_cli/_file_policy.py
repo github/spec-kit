@@ -180,3 +180,14 @@ def user_lock_root() -> Path:
         ):
             raise OSError(f"Refusing to use lock directory not private to this user: {directory}")
     return root
+
+
+def resolve_link(path: Path) -> Path | None:
+    """Return where the link at *path* finally points, or None if it is not a link.
+
+    The result is unconfined, so callers must check it before using it.
+    """
+    try:
+        return path.resolve() if path.is_symlink() else None
+    except (OSError, RuntimeError):
+        return None

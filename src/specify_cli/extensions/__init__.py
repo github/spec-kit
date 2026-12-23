@@ -55,7 +55,7 @@ from ..integration_state import (
     integration_setting,
     try_read_integration_json,
 )
-from ..integrations._registration import project_registration
+from ..integrations._registration import project_registration, records_outputs
 from ..shared_infra import verify_archive_sha256
 
 _FALLBACK_CORE_COMMAND_NAMES = frozenset(
@@ -3666,6 +3666,7 @@ class ExtensionManager:
             expected_version=expected_version,
         )
 
+    @records_outputs
     def remove(self, extension_id: str, keep_config: bool = False) -> bool:
         """Remove an installed extension.
 
@@ -3779,6 +3780,7 @@ class ExtensionManager:
 
         return True
 
+    @records_outputs
     def disable_generic_extension_artifacts(self, extension_id: str) -> None:
         """Disable and retire generic invocations without removing sources."""
         metadata = self.registry.get(extension_id)
@@ -3895,6 +3897,7 @@ class ExtensionManager:
             return []
         return [item for item in value if isinstance(item, str)]
 
+    @records_outputs
     def unregister_agent_artifacts(
         self,
         agent_name: str,

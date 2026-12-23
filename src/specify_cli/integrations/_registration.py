@@ -6,19 +6,44 @@ import inspect
 from functools import wraps
 
 
-def project_registration(handler):
+def _root_getter(handler):
+    """Return a function that finds the project root in a call to *handler*."""
     signature = inspect.signature(handler)
+
+    def get(args, kwargs):
+        values = signature.bind(*args, **kwargs).arguments
+        # An omitted or None ``project_root`` means the object's own project.
+        return values.get("project_root") or values["self"].project_root
+
+    return get
+
+
+def records_outputs(handler):
+    """Keep the registered-output record current for the agent files *handler* removes."""
+    get_root = _root_getter(handler)
+
+    @wraps(handler)
+    def invoke(*args, **kwargs):
+        from ._outputs import recording_active, recording_outputs
+
+        # A nested cleanup may be rooted elsewhere, such as at the user's home.
+        if recording_active():
+            return handler(*args, **kwargs)
+        with recording_outputs(get_root(args, kwargs)):
+            return handler(*args, **kwargs)
+
+    return invoke
+
+
+def project_registration(handler):
+    get_root = _root_getter(handler)
 
     @wraps(handler)
     def invoke(*args, **kwargs):
         from ._outputs import recording_outputs
         from .installer import project_integrations
 
-        values = signature.bind(*args, **kwargs).arguments
-        root = (
-            values["project_root"] if "project_root" in signature.parameters
-            else values["self"].project_root
-        )
+        root = get_root(args, kwargs)
         with project_integrations(root), recording_outputs(root):
             return handler(*args, **kwargs)
 

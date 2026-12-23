@@ -4,13 +4,14 @@ import contextvars
 import json
 import multiprocessing
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
 import pytest
 
 from specify_cli.file_helper import FileHelper
-from specify_cli.integrations._file_changes import unlink, write_text
+from specify_cli.integrations._file_changes import changing_file, unlink, write_text
 from specify_cli.integrations._outputs import (
     REGISTERED_OUTPUTS_FILE,
     digest,
@@ -317,3 +318,32 @@ def test_lock_directory_must_be_private(tmp_path, monkeypatch):
     root.chmod(0o777)
     with pytest.raises(OSError, match="not private"):
         user_lock_root()
+
+
+def test_removal_revokes_a_record_saved_by_an_overlapping_registration(project):
+    skill = project / ".agent/skills/a/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    (skill.parent / "notes.md").write_bytes(b"mine")
+
+    def other():
+        with recording_outputs(project):
+            write_text(skill, "generated")
+
+    with recording_outputs(project):
+        contextvars.Context().run(other)
+        assert list(load_output_hashes(project)) == [".agent/skills/a/SKILL.md"]
+        unlink(skill)
+    assert load_output_hashes(project) == {}
+
+
+def test_removing_a_directory_revokes_the_records_below_it(project):
+    skill = project / ".agent/skills/a/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    with recording_outputs(project):
+        write_text(skill, "generated")
+    with recording_outputs(project), changing_file(skill.parent, removal=True):
+        shutil.rmtree(skill.parent)
+    skill.parent.mkdir()
+    with recording_outputs(project):
+        write_text(project / ".agent/b.md", "b")
+    assert list(load_output_hashes(project)) == [".agent/b.md"]

@@ -531,7 +531,7 @@ or core commands. Its behavior is:
 - **Links:** the project's `allow_symlinks` policy applies. A permitted link
   still cannot redirect a write to project state, shared Spec Kit files, a
   tracked or registered output, or another installed integration's output
-  directory. Home-scoped outputs never follow links.
+  directory. This includes a linked generic `--commands-dir`. Home-scoped outputs never follow links.
 - **Partial failure:** refresh continues with the remaining extensions and
   presets, keeps completed outputs and their registration, and exits with
   status 1.

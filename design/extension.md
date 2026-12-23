@@ -321,12 +321,13 @@ development links point to (`.specify-dev/`) are recorded too, because several
 agents can link to the same one. The record covers
 commands, skills, aliases, Copilot prompts, resource copies, and development
 links, whether an extension, a preset, or a project override supplied them.
-Entries for files that no longer exist are dropped on the next save, except for
-a deleted `SKILL.md` whose directory remains: the entry lets refresh recreate it
-there. Each save merges only its own changes under an inter-process lock, so
+Removing an extension, preset, or integration also removes the entries of the
+files it deletes. Entries for files that no longer exist are dropped on the next
+save, except for a deleted `SKILL.md` whose directory remains: the entry lets
+refresh recreate it there. Each save merges only its own changes under an inter-process lock, so
 concurrent registrations by one user keep each other's entries. The lock file is
-in a private per-user temporary directory, not in the project. A rolled-back `extension update` restores the record along with
-the files.
+in a private per-user temporary directory, not in the project. A rolled-back
+`extension update` restores the record along with the files.
 
 `integration refresh` replaces or removes an existing regular file only if one
 of these proves that it is generated:
@@ -339,7 +340,10 @@ of these proves that it is generated:
 4. it already equals the new output, ignoring line-ending differences.
 
 For a development link, the content behind the link is what must be proven, so
-edits made through it are kept as well.
+edits made through it are kept as well. The same holds for a permitted link that
+is written through, such as a linked Copilot prompt. Replacing any other link
+leaves its target alone and needs no proof, except in the home directory, where
+refresh keeps links that Spec Kit did not create.
 
 Any other file is preserved, reported once, and makes the refresh exit with
 status 1. The extension, preset, and reconciliation phases share this check, so

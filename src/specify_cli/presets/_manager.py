@@ -15,6 +15,7 @@ from .._init_options import is_ai_skills_enabled, resolve_active_agent_for_regis
 from .._install_ignore import load_install_ignore
 from .._utils import version_satisfies
 from ..extensions import REINSTALL_COMMAND, normalize_priority
+from ..integrations._registration import records_outputs
 from ..shared_infra import (
     _ensure_safe_shared_destination,
     _ensure_safe_shared_directory,
@@ -670,6 +671,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             expected_version=expected_version,
         )
 
+    @records_outputs
     def remove(self, pack_id: str) -> bool:
         """Remove an installed preset.
 
