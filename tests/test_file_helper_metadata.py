@@ -1,7 +1,9 @@
 """Public read descriptor, times and mode on FileHelper."""
 
+import errno
 import os
 import stat
+import sys
 from contextlib import contextmanager
 
 import pytest
@@ -129,16 +131,98 @@ def test_metadata_is_not_redirected_by_a_leaf_swapped_for_a_link(tmp_path, monke
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
-@pytest.mark.parametrize("no_follow_chmod", [True, False])
-def test_chmod_sets_the_mode(tmp_path, monkeypatch, no_follow_chmod):
+def test_chmod_sets_the_mode(tmp_path):
     path = _seed(tmp_path)
     path.chmod(0o644)
-    if not no_follow_chmod:
-        # Linux has no no-follow fchmodat; the helper checks the leaf first.
-        monkeypatch.setattr(os, "supports_follow_symlinks", os.supports_follow_symlinks - {os.chmod})
     with FileHelper(tmp_path) as files:
         files.chmod(REL, 0o600)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux has no no-follow fchmodat")
+@pytest.mark.parametrize("mode", [0o600, 0o000])
+def test_chmod_on_linux_needs_no_access_to_the_file(tmp_path, mode):
+    path = _seed(tmp_path)
+    path.chmod(0o000)
+    with FileHelper(tmp_path) as files:
+        files.chmod(REL, mode)
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux has no no-follow fchmodat")
+@pytest.mark.parametrize("moment", ["before-open", "after-check"])
+def test_chmod_is_not_redirected_by_a_leaf_swapped_after_the_walk(tmp_path, monkeypatch, moment):
+    """The file changed is the one opened and checked, whatever its name points to by then."""
+    path = _seed(tmp_path)
+    path.chmod(0o644)
+    moved = tmp_path / "moved"
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"outside")
+    outside.chmod(0o644)
+    real_open, real_chmod = os.open, os.chmod
+    swapped = []
+
+    def swap():
+        if not swapped:
+            swapped.append(True)
+            path.rename(moved)
+            path.symlink_to(outside)
+
+    def opening(name, *args, **kwargs):
+        if name == "file" and moment == "before-open":
+            swap()
+        return real_open(name, *args, **kwargs)
+
+    def changing(*args, **kwargs):
+        # After every check, right before the mode is changed.
+        swap()
+        return real_chmod(*args, **kwargs)
+
+    monkeypatch.setattr(os, "open", opening)
+    monkeypatch.setattr(os, "chmod", changing)
+    monkeypatch.setattr(
+        os, "supports_dir_fd", os.supports_dir_fd | {opening, changing},
+    )
+    with FileHelper(tmp_path) as files:
+        if moment == "before-open":
+            with pytest.raises(SymlinkDeniedError):
+                files.chmod(REL, 0o600)
+        else:
+            files.chmod(REL, 0o600)
+    assert swapped
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o644
+    assert stat.S_IMODE(moved.stat().st_mode) == (0o644 if moment == "before-open" else 0o600)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_chmod_refuses_a_leaf_where_no_safe_backend_exists(tmp_path, monkeypatch):
+    path = _seed(tmp_path)
+    path.chmod(0o644)
+    monkeypatch.setattr(os, "supports_follow_symlinks", os.supports_follow_symlinks - {os.chmod})
+    monkeypatch.delattr(os, "O_PATH", raising=False)
+    with FileHelper(tmp_path) as files, pytest.raises(OSError) as raised:
+        files.chmod(REL, 0o600)
+    assert raised.value.errno == errno.ENOTSUP
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux changes it through /proc")
+def test_chmod_refuses_a_leaf_when_proc_is_unavailable(tmp_path, monkeypatch):
+    path = _seed(tmp_path)
+    path.chmod(0o644)
+    real_chmod = os.chmod
+
+    def without_proc(name, *args, **kwargs):
+        if str(name).startswith("/proc/"):
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory", name)
+        return real_chmod(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", without_proc)
+    monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {without_proc})
+    with FileHelper(tmp_path) as files, pytest.raises(OSError) as raised:
+        files.chmod(REL, 0o600)
+    assert raised.value.errno == errno.ENOTSUP
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows read-only attribute")
@@ -200,6 +284,53 @@ def test_chmod_of_a_replaced_root_changes_nothing(tmp_path, monkeypatch, replace
     assert stat.S_IMODE(target.stat().st_mode) == 0o755
     if replacement == "directory":
         assert stat.S_IMODE(root.stat().st_mode) == 0o755
+
+
+@pytest.mark.parametrize("replacement", ["symlink", "directory"])
+def test_utime_of_a_replaced_root_changes_nothing(tmp_path, replacement):
+    root = tmp_path / "root"
+    root.mkdir()
+    target = tmp_path / "target"
+    target.mkdir()
+    moved = tmp_path / "moved"
+    with FileHelper(root) as files:
+        root.rename(moved)
+        if replacement == "symlink":
+            try:
+                root.symlink_to(target, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                pytest.skip(f"Symlink creation unavailable: {exc}")
+        else:
+            root.mkdir()
+        before = [path.stat().st_mtime_ns for path in (root, target, moved)]
+        with pytest.raises((OSError, ValueError)):
+            files.utime(".", ns=(1_000_000_000, 1_000_000_000))
+    assert [path.stat().st_mtime_ns for path in (root, target, moved)] == before
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows read-only attribute")
+def test_windows_chmod_of_a_replaced_root_changes_nothing(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    with FileHelper(root) as files:
+        root.rename(tmp_path / "moved")
+        root.mkdir()
+        with pytest.raises((OSError, ValueError)):
+            files.chmod(".", stat.S_IREAD)
+    assert root.stat().st_mode & stat.S_IWRITE
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_utime_accepts_a_root_it_cannot_search(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    try:
+        with FileHelper(root) as files:
+            root.chmod(0o000)
+            files.utime(".", ns=(1_000_000_000, 2_000_000_000))
+        assert root.stat().st_mtime_ns == 2_000_000_000
+    finally:
+        root.chmod(0o700)
 
 
 @pytest.mark.skipif(os.utime not in os.supports_fd, reason="no descriptor form of utime")

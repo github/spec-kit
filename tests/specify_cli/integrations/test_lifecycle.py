@@ -1517,6 +1517,51 @@ def test_builtin_journal_keeps_a_file_flag_set_after_the_operation_wrote(tmp_pat
     shutil.rmtree(backups[0])
 
 
+@pytest.mark.parametrize("attempt", [
+    1, pytest.param(2, marks=pytest.mark.skipif(os.name == "nt", reason="Windows takes no pins")),
+], ids=["first-open", "retry"])
+def test_builtin_journal_keeps_an_in_place_edit_made_while_the_snapshot_opens(
+    tmp_path, monkeypatch, capsys, attempt
+):
+    """An edit landing after the opened file was checked, while its backup opens, is not truncated."""
+    import errno
+
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.integrations import _lifecycle
+    from specify_cli.integrations._file_changes import write_text
+
+    backups = _record_rollback_backups(monkeypatch)
+    project = tmp_path / "plain"
+    target = project / ".specify" / "templates" / "plan.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("original\n", encoding="utf-8")
+    real_open_read = FileHelper.open_read
+    opens = []
+
+    def edit_then_open(self, path):
+        if Path(self.root).name == "writes" and str(path) == "0":
+            opens.append(path)
+            if len(opens) < attempt:
+                raise OSError(errno.EMFILE, "Too many open files")
+            with target.open("r+b") as stream:  # same inode
+                # Over "generated" only, leaving the line ending Windows text mode wrote.
+                stream.write(b"EDITED!!!")
+            os.utime(target, ns=(3_000_000_000, 3_000_000_000))
+        return real_open_read(self, path)
+
+    with pytest.raises(OSError, match="disk full"):
+        with _lifecycle.builtin_journal(project, "claude", {}):
+            write_text(target, "generated\n")
+            monkeypatch.setattr(FileHelper, "open_read", edit_then_open)
+            raise OSError("disk full")
+
+    assert len(opens) == attempt
+    assert target.read_text(encoding="utf-8") == "EDITED!!!\n"
+    assert "Preserved concurrent edits" in " ".join(capsys.readouterr().out.split())
+    assert len(backups) == 1 and (backups[0] / "writes" / "0").read_text(encoding="utf-8") == "original\n"
+    shutil.rmtree(backups[0])
+
+
 def test_builtin_journal_keeps_an_in_place_edit_made_just_before_the_restore_opens(
     tmp_path, monkeypatch, capsys
 ):
@@ -1888,3 +1933,146 @@ def test_stat_state_compares_ctime_only_outside_windows(monkeypatch, platform):
     same = _lifecycle._stat_state(_stat(4_000, 1_000)) == _lifecycle._stat_state(_stat(4_000, 2_000))
     assert same is (platform == "nt")
     assert _lifecycle._stat_state(_stat(4_000, 1_000)) != _lifecycle._stat_state(_stat(4_001, 1_000))
+
+
+def test_write_descriptor_rejects_a_write_that_makes_no_progress(monkeypatch):
+    """A zero-byte write raises instead of retrying forever."""
+    import errno
+
+    from specify_cli.integrations import _lifecycle
+
+    calls = []
+
+    def stalled(descriptor, data):
+        calls.append(len(data))
+        if len(calls) > 3:
+            raise AssertionError("retried a write that made no progress")
+        return 0
+
+    monkeypatch.setattr(_lifecycle.os, "write", stalled)
+    with pytest.raises(OSError) as raised:
+        _lifecycle._write_descriptor(1, b"content")
+    assert raised.value.errno == errno.EIO
+    assert calls == [7]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows takes no pins")
+@pytest.mark.parametrize("persistent", [False, True], ids=["retried", "exhausted"])
+def test_builtin_journal_survives_running_out_of_descriptors_while_restoring(tmp_path, monkeypatch, capsys, persistent):
+    """A snapshot that cannot be opened for want of a descriptor never aborts the rollback.
+
+    Pins of files already restored are given up first, then the file's own
+    pin, and the open is retried; if descriptors are still exhausted, the file
+    is kept as it is, reported, and its snapshot retained.
+    """
+    import errno
+
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.integrations import _lifecycle
+    from specify_cli.integrations._file_changes import write_text
+
+    backups = _record_rollback_backups(monkeypatch)
+    project = tmp_path / "plain"
+    targets = [project / ".specify" / "templates" / f"{name}.md" for name in ("plan", "spec")]
+    targets[0].parent.mkdir(parents=True)
+    for target in targets:
+        target.write_text("original\n", encoding="utf-8")
+    real_open_read = FileHelper.open_read
+    pins_held = []
+
+    def open_read(self, path):
+        # The first file's snapshot, which rollback restores last.
+        if Path(self.root).name == "writes" and str(path) == "0":
+            pins_held.append([target in journals[0].pinned_files for target in targets])
+            if persistent or len(pins_held) == 1:
+                raise OSError(errno.EMFILE, "Too many open files")
+        return real_open_read(self, path)
+
+    journals = []
+    real_init = _lifecycle._FileJournal.__init__
+
+    def record_journal(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        journals.append(self)
+
+    real_restore_times = _lifecycle._restore_times
+    held_at_times = []
+
+    def restore_times(files, name, restored, original):
+        if name == targets[0].name:
+            # With the pin given up and the write descriptor closed, some
+            # descriptor must still hold the restored inode.
+            import resource
+
+            soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+            limit = 65536 if soft == resource.RLIM_INFINITY else min(soft, 65536)
+            held = False
+            for descriptor in range(3, limit):
+                try:
+                    held = held or os.path.samestat(os.fstat(descriptor), restored)
+                except OSError:
+                    continue
+            held_at_times.append(held)
+        return real_restore_times(files, name, restored, original)
+
+    monkeypatch.setattr(_lifecycle._FileJournal, "__init__", record_journal)
+    with pytest.raises(OSError, match="disk full"):
+        with _lifecycle.builtin_journal(project, "claude", {}):
+            for target in targets:
+                write_text(target, "generated\n")
+            assert all(target in journals[0].pinned_files for target in targets)
+            monkeypatch.setattr(FileHelper, "open_read", open_read)
+            monkeypatch.setattr(_lifecycle, "_restore_times", restore_times)
+            raise OSError("disk full")
+
+    # The second file's pin was spent once it was restored; the first file's
+    # own pin was given up only for the retry.
+    assert pins_held == [[True, False], [False, False]]
+    assert targets[1].read_text(encoding="utf-8") == "original\n"
+    output = " ".join(capsys.readouterr().out.split())
+    if persistent:
+        assert targets[0].read_text(encoding="utf-8") == "generated\n"
+        assert "Ran out of file descriptors" in output and "writes/0 is" in output
+        assert _INCOMPLETE_WARNING not in output
+        assert len(backups) == 1 and (backups[0] / "writes" / "0").read_text(encoding="utf-8") == "original\n"
+        shutil.rmtree(backups[0])
+    else:
+        assert targets[0].read_text(encoding="utf-8") == "original\n"
+        assert _INCOMPLETE_WARNING not in output
+        assert held_at_times == [True]
+
+
+def test_builtin_journal_keeps_a_file_it_cannot_open_for_want_of_a_descriptor(tmp_path, monkeypatch, capsys):
+    """A live file that cannot be opened for want of a descriptor is kept, not unlinked and recreated."""
+    import errno
+
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.integrations import _lifecycle
+    from specify_cli.integrations._file_changes import write_text
+
+    backups = _record_rollback_backups(monkeypatch)
+    project = tmp_path / "plain"
+    target = project / ".specify" / "templates" / "plan.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("original\n", encoding="utf-8")
+    identity = (target.stat().st_dev, target.stat().st_ino)
+    real_open_rewrite = FileHelper.open_rewrite
+
+    def open_rewrite(self, path):
+        if str(path) == target.name:
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real_open_rewrite(self, path)
+
+    with pytest.raises(OSError, match="disk full"):
+        with _lifecycle.builtin_journal(project, "claude", {}):
+            write_text(target, "generated\n")
+            monkeypatch.setattr(FileHelper, "open_rewrite", open_rewrite)
+            raise OSError("disk full")
+
+    assert target.read_text(encoding="utf-8") == "generated\n"
+    if os.name != "nt":
+        assert (target.stat().st_dev, target.stat().st_ino) == identity
+    output = " ".join(capsys.readouterr().out.split())
+    assert "Ran out of file descriptors" in output and "writes/0 is" in output
+    assert len(backups) == 1 and (backups[0] / "writes" / "0").read_text(encoding="utf-8") == "original\n"
+    shutil.rmtree(backups[0])
