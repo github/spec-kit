@@ -700,6 +700,7 @@ def test_python_negative_errors_are_stderr_only(
         "missing",
         "empty",
         "nonempty",
+        "unicode_nonempty",
         "whitespace",
         "crlf_whitespace",
         "unicode_nbsp_em_space",
@@ -721,6 +722,7 @@ def test_plan_prerequisite_diagnostics(
     bodies = {
         "empty": b"",
         "nonempty": b"# Plan\n",
+        "unicode_nonempty": "\u8ba1\u5212\n".encode("utf-8"),
         "whitespace": b" \t\n",
         "crlf_whitespace": b"\r\n  \t \r\n",
         "unicode_nbsp_em_space": "\u00a0\u2003\n".encode("utf-8"),
@@ -737,7 +739,7 @@ def test_plan_prerequisite_diagnostics(
 
     result = _run(command, repo)
 
-    if plan_state != "nonempty":
+    if plan_state not in {"nonempty", "unicode_nonempty"}:
         assert result.returncode == 1
         assert result.stdout == ""
         lines = result.stderr.replace("\\", "/").splitlines()
@@ -913,6 +915,51 @@ def test_bash_plan_prerequisite_propagates_grep_read_error(
     assert result.returncode == 2
     assert result.stdout == ""
     assert "Input/output error" in result.stderr
+    assert "ERROR: Failed to read " in result.stderr
+    assert "plan.md is empty" not in result.stderr
+    assert plan.read_bytes() == body
+    assert plan.stat().st_mtime_ns == before
+
+
+@requires_bash
+@pytest.mark.parametrize("json_mode", [True, False], ids=["json", "text"])
+def test_bash_plan_prerequisite_propagates_whitespace_pipeline_error(
+    prereq_repo: Path, tmp_path: Path, json_mode: bool
+) -> None:
+    _write_feature_json(prereq_repo)
+    feature = prereq_repo / "specs" / "001-my-feature"
+    feature.mkdir(parents=True)
+    # Non-ASCII text reaches the whitespace-stripping pipeline rather than
+    # taking the printable-ASCII grep fast path.
+    body = "\u8ba1\u5212\n".encode("utf-8")
+    plan = feature / "plan.md"
+    plan.write_bytes(body)
+    before = plan.stat().st_mtime_ns
+
+    shim_dir = tmp_path / "bin"
+    shim_dir.mkdir()
+    wc_shim = shim_dir / "wc"
+    wc_shim.write_text(
+        "#!/bin/sh\n"
+        "cat >/dev/null\n"
+        "echo 'wc: Input/output error' >&2\n"
+        "exit 2\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    wc_shim.chmod(0o755)
+    env = _clean_env()
+    env["PATH"] = f"{shim_dir}{os.pathsep}{env.get('PATH', '')}"
+
+    result = _run(
+        _bash_cmd(prereq_repo, *(("--json",) if json_mode else ())),
+        prereq_repo,
+        env=env,
+    )
+
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "wc: Input/output error" in result.stderr
     assert "ERROR: Failed to read " in result.stderr
     assert "plan.md is empty" not in result.stderr
     assert plan.read_bytes() == body

@@ -425,7 +425,8 @@ file_has_non_whitespace() {
         rm -f "$_tmp_in" "$_tmp_out"
         return 2
     fi
-    _rem_len=$(LC_ALL=C tr -d '[:space:]' < "$_tmp_out" | wc -c | tr -d '[:space:]') || { rm -f "$_tmp_in" "$_tmp_out"; return 2; }
+    # Check every pipeline command, without changing the caller's shell options.
+    _rem_len=$(set -o pipefail; LC_ALL=C tr -d '[:space:]' < "$_tmp_out" | wc -c | tr -d '[:space:]') || { rm -f "$_tmp_in" "$_tmp_out"; return 2; }
     rm -f "$_tmp_in" "$_tmp_out"
     [ "${_rem_len:-0}" -gt 0 ]
 }
