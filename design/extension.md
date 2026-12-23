@@ -300,7 +300,8 @@ be replaced, as may any skill when an integration switch or upgrade forces
 registration. An explicit refresh replaces only proven output, and leaves a
 skill that a preset currently supplies to the preset phase.
 
-If writing a command or skill fails, its previous content or link is restored,
+If writing a command or skill fails, its previous content or link (including the
+cached content behind a development link) is restored,
 or the partial file and the directories created for it are removed. Outputs
 completed earlier stay registered, so a retry can continue from them.
 
@@ -315,11 +316,17 @@ registration runs, every agent file it writes is recorded with its SHA-256 in
 ```
 
 Keys are project-relative, or start with `~/` for home-scoped integrations.
-Spec Kit's own files below `.specify/` are not outputs. The record covers
+Spec Kit's own files below `.specify/` are not outputs, but the caches that
+development links point to (`.specify-dev/`) are recorded too, because several
+agents can link to the same one. The record covers
 commands, skills, aliases, Copilot prompts, resource copies, and development
 links, whether an extension, a preset, or a project override supplied them.
-Entries for files that no longer exist are dropped on the next save. A
-rolled-back `extension update` restores the record along with the files.
+Entries for files that no longer exist are dropped on the next save, except for
+a deleted `SKILL.md` whose directory remains: the entry lets refresh recreate it
+there. Each save merges only its own changes under an inter-process lock, so
+concurrent registrations by one user keep each other's entries. The lock file is
+in a private per-user temporary directory, not in the project. A rolled-back `extension update` restores the record along with
+the files.
 
 `integration refresh` replaces or removes an existing regular file only if one
 of these proves that it is generated:
@@ -331,11 +338,15 @@ of these proves that it is generated:
    extension registry; or
 4. it already equals the new output, ignoring line-ending differences.
 
+For a development link, the content behind the link is what must be proven, so
+edits made through it are kept as well.
+
 Any other file is preserved, reported once, and makes the refresh exit with
 status 1. The extension, preset, and reconciliation phases share this check, so
 a file preserved by one phase is not overwritten by a later one. Commands whose
-files are preserved stay registered, so removing the extension still finds
-them. Outputs written before the record existed and changed since then cannot
+files are preserved stay registered, also when an extension or preset moves
+between command and skill layouts, so removing it still finds them. The same
+check applies before outdated flat command files are retired. Outputs written before the record existed and changed since then cannot
 be verified and are preserved; removing such a file lets refresh regenerate it.
 
 A missing or malformed record proves nothing. It is project-controlled data and

@@ -7,7 +7,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..file_helper import FileHelper, FileHelperError, SymlinkDeniedError, UnsupportedPathError
-from ._outputs import digest, output_key, recorded_hash
+from ._outputs import (
+    dev_link_target, digest, output_key, read_output, record_key, recorded_hash,
+)
 
 
 class PreservedEditError(OSError):
@@ -107,14 +109,16 @@ def _check_generated(
 ) -> None:
     """Refuse to replace or remove an existing output unless it is provably generated.
 
-    Links are not judged here: replacing one leaves its target alone, and
-    writing through one is checked as a redirect.
+    A development link is judged by the cache content behind it, which edits
+    made through the link change. Other links are not judged here: replacing one
+    leaves its target alone, and writing through one is checked as a redirect.
     """
     assert result.files is not None
     root = result.files.root
     key = output_key(root, path)
     if key is None or key in result.replaceable:
         return
+    proofs = {recorded_hash(root, key), result.registry_hashes.get(key)}
     try:
         lexical = files.change_destination(path, removal=True)
         with FileHelper(files.canonical_root) as strict:
@@ -123,12 +127,20 @@ def _check_generated(
         # Whatever this refresh creates here is its own to rewrite or undo.
         result.replaceable.add(key)
         return
-    except (SymlinkDeniedError, IsADirectoryError, UnsupportedPathError):
-        return  # A link, or not a regular file, which the operation itself reports.
+    except SymlinkDeniedError:
+        cache = dev_link_target(root, path)
+        linked = read_output(root, path) if cache is not None else None
+        if cache is None or linked is None:
+            return
+        current = linked
+        # Another agent's development install may have updated a shared cache.
+        proofs.add(recorded_hash(root, record_key(root, cache)))
+    except (IsADirectoryError, UnsupportedPathError):
+        return  # Not a regular file, which the operation itself reports.
     actual = digest(current)
     if not (
         key in result.manifest_outputs
-        or actual in (recorded_hash(root, key), result.registry_hashes.get(key))
+        or actual in proofs
         # Text-mode writes use the platform's line endings.
         or content is not None
         and current.replace(b"\r\n", b"\n") == content.replace(b"\r\n", b"\n")
@@ -274,6 +286,14 @@ def _validate_destination(result: RefreshResult, root: Path, relative: Path, des
 
 def _output_roots(root: Path, agent: str) -> set[Path]:
     """Return the project-relative directories that an integration writes agent files to."""
+    if agent == "generic":
+        # Its directory is a stored option, not registrar configuration.
+        from .generic import registration_directory
+
+        # *root* is canonical here, as is the returned directory.
+        directory = registration_directory(root)
+        return {directory.relative_to(root)} if directory != root else set()
+
     from .. import _get_skills_dir
     from ..agents import CommandRegistrar
 

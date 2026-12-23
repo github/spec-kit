@@ -11,8 +11,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,12 +20,23 @@ from pathlib import Path
 from ..file_helper import FileHelper, FileHelperError
 
 REGISTERED_OUTPUTS_FILE = ".specify/integrations/registered-outputs.json"
+# Rendered files that development installs link agent outputs to.
+DEV_CACHE_DIR = ".specify-dev"
 
 
 @dataclass
 class OutputRecord:
     root: Path
     hashes: dict[str, str] = field(default_factory=dict)
+    # What this operation recorded or, for None, removed.
+    changes: dict[str, str | None] = field(default_factory=dict)
+
+    def set(self, key: str, value: str | None) -> None:
+        if value is not None:
+            self.hashes[key] = value
+        elif self.hashes.pop(key, None) is None and key not in self.changes:
+            return
+        self.changes[key] = value
 
 
 _current: ContextVar[OutputRecord | None] = ContextVar("registered_outputs", default=None)
@@ -64,6 +75,23 @@ def output_key(root: Path, path: Path) -> str | None:
     return None
 
 
+def record_key(root: Path, path: Path) -> str | None:
+    """Return the record key of an agent output or of a development cache file.
+
+    Outputs of several agents can link to one cache file, so writing it for one
+    of them must also update what is known about the others.
+    """
+    key = output_key(root, path)
+    if key is not None:
+        return key
+    absolute = Path(os.path.abspath(path))
+    for base in _project_roots(root):
+        if absolute.is_relative_to(base):
+            relative = absolute.relative_to(base)
+            return relative.as_posix() if DEV_CACHE_DIR in relative.parts else None
+    return None
+
+
 def _base(root: Path, path: Path) -> Path:
     """Return the trusted tree that contains *path*: the project or the home."""
     absolute = Path(os.path.abspath(path))
@@ -99,31 +127,91 @@ def load_output_hashes(root: Path) -> dict[str, str]:
     return _valid_hashes(data.get("outputs")) if isinstance(data, dict) else {}
 
 
-def _save(record: OutputRecord) -> None:
+def _record_path(root: Path, key: str) -> Path:
+    return Path.home() / key[2:] if key.startswith("~/") else root / key
+
+
+def _keeps_record(root: Path, key: str) -> bool:
+    """Whether a record is still useful: its file exists, or its skill directory does.
+
+    Spec Kit owned the directory of a deleted ``SKILL.md``, so refresh may
+    recreate the file there although other files remain.
+    """
+    path = _record_path(root, key)
+    if read_output(root, path) is not None:
+        return True
+    if path.name != "SKILL.md":
+        return False
+    try:
+        with FileHelper(_base(root, path)) as files:
+            return files.directory_exists(path.parent)
+    except (OSError, FileHelperError):
+        return False
+
+
+@contextmanager
+def _record_lock(root: Path) -> Iterator[None]:
+    """Serialize updates of a project's record across this user's processes.
+
+    Without a usable lock directory the update still runs: losing every record
+    would be worse than a possible race.
+    """
+    from .._file_policy import user_lock_root
+    from ..shared_infra import _exclusive_project_lock
+
+    with ExitStack() as stack:
+        with suppress(OSError):
+            with FileHelper(root) as files:
+                project = os.path.normcase(str(files.canonical_root))
+            name = f".registered-outputs-{digest(project.encode('utf-8', 'surrogatepass'))}.lock"
+            stack.enter_context(
+                _exclusive_project_lock(user_lock_root(), name, context="registered outputs")
+            )
+        yield
+
+
+def _save(root: Path, update: Callable[[dict[str, str]], dict[str, str | None]]) -> None:
+    """Merge the changes that *update* derives from the current record.
+
+    Loading and saving happen under one inter-process lock, so concurrent
+    registrations keep each other's records.
+    """
     from ._file_changes import changing_file
 
-    outputs = {
-        key: value for key, value in sorted(record.hashes.items())
-        if read_output(
-            record.root,
-            Path.home() / key[2:] if key.startswith("~/") else record.root / key,
-        ) is not None
-    }
-    if outputs == load_output_hashes(record.root):
-        return
-    path = record.root / REGISTERED_OUTPUTS_FILE
-    with changing_file(path), FileHelper(record.root) as files:
-        files.mkdir(Path(REGISTERED_OUTPUTS_FILE).parent, parents=True, exist_ok=True)
-        files.write_text(
-            REGISTERED_OUTPUTS_FILE,
-            json.dumps({"version": 1, "outputs": outputs}, indent=2) + "\n",
-        )
+    with _record_lock(root):
+        current = load_output_hashes(root)
+        merged = {**current, **update(current)}
+        outputs = {
+            key: value for key, value in sorted(merged.items())
+            if value is not None and _keeps_record(root, key)
+        }
+        if outputs == current:
+            return
+        with changing_file(root / REGISTERED_OUTPUTS_FILE), FileHelper(root) as files:
+            files.mkdir(Path(REGISTERED_OUTPUTS_FILE).parent, parents=True, exist_ok=True)
+            files.write_text(
+                REGISTERED_OUTPUTS_FILE,
+                json.dumps({"version": 1, "outputs": outputs}, indent=2) + "\n",
+            )
 
 
 def restore_output_hashes(root: Path, hashes: dict[str, str]) -> None:
     """Put back the records that match files restored by a rolled-back operation."""
+    root = Path(os.path.abspath(root))
+
+    def restored(current: dict[str, str]) -> dict[str, str | None]:
+        changes: dict[str, str | None] = {}
+        for key, value in hashes.items():
+            if current.get(key) != value:
+                content = read_output(root, _record_path(root, key))
+                # A file edited before the operation keeps its old record too,
+                # so only a record that matches neither state is left alone.
+                if content is not None and digest(content) != current.get(key):
+                    changes[key] = value
+        return changes
+
     try:
-        _save(OutputRecord(Path(os.path.abspath(root)), dict(hashes)))
+        _save(root, restored)
     except (OSError, ValueError) as exc:
         from .. import _print_cli_warning
 
@@ -143,15 +231,14 @@ def recording_outputs(root: Path) -> Iterator[None]:
         yield
         return
     record = OutputRecord(root, load_output_hashes(root))
-    before = dict(record.hashes)
     token = _current.set(record)
     try:
         yield
     finally:
         _current.reset(token)
-        if record.hashes != before:
+        if record.changes:
             try:
-                _save(record)
+                _save(root, lambda _current_hashes: record.changes)
             except (OSError, ValueError) as exc:
                 from .. import _print_cli_warning
 
@@ -163,17 +250,15 @@ def output_changed(path: Path) -> None:
     record = _current.get()
     if record is None:
         return
-    key = output_key(record.root, path)
+    key = record_key(record.root, path)
+    if key is not None:
+        content = read_output(record.root, path)
+        record.set(key, None if content is None else digest(content))
+
+
+def recorded_hash(root: Path, key: str | None) -> str | None:
     if key is None:
-        return
-    content = read_output(record.root, path)
-    if content is None:
-        record.hashes.pop(key, None)
-    else:
-        record.hashes[key] = digest(content)
-
-
-def recorded_hash(root: Path, key: str) -> str | None:
+        return None
     record = _current.get()
     hashes = record.hashes if record is not None else load_output_hashes(root)
     return hashes.get(key)
@@ -184,6 +269,16 @@ def _link_target(files: FileHelper, path: Path) -> Path | None:
     lexical = files.change_destination(path, removal=True)
     target, _ = files.resolved_file(path)
     return target if target != lexical else None
+
+
+def dev_link_target(root: Path, path: Path) -> Path | None:
+    """Return the development cache file that *path* links to, if it is such a link."""
+    try:
+        with FileHelper(_base(root, path), allow_symlinks=True) as files:
+            target = _link_target(files, Path(os.path.abspath(path)))
+    except (OSError, FileHelperError):
+        return None
+    return target if target is not None and DEV_CACHE_DIR in target.parts else None
 
 
 def link_output(path: Path, target: Path) -> None:
@@ -202,7 +297,8 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
     """Restore *path* if writing it fails, and remove directories made for it.
 
     A failed output is not recorded, so a truncated file or an empty directory
-    left here would look user-owned to the next attempt.
+    left here would look user-owned to the next attempt. If *path* is a link,
+    the file behind it is restored as well.
     """
     from ._file_changes import unlink, write_bytes
 
@@ -210,6 +306,7 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
     base = _base(root, path)
     previous: bytes | None = None
     linked: Path | None = None
+    linked_content: bytes | None = None
     absent = False
     created: list[Path] = []
     with suppress(OSError, FileHelperError), FileHelper(base, allow_symlinks=True) as files:
@@ -219,10 +316,19 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
                 previous = files.read_bytes(path)
             except FileNotFoundError:
                 absent = True
+        else:
+            with suppress(OSError, FileHelperError):
+                linked_content = files.read_bytes(linked)
         for parent in path.parents:
             if files.directory_exists(parent):
                 break
             created.append(parent)
+    record = _current.get()
+    recorded = {
+        key: record.hashes.get(key)
+        for key in (record_key(root, item) for item in (path, linked) if item is not None)
+        if key is not None
+    } if record is not None else {}
     try:
         yield
     except Exception:
@@ -234,6 +340,8 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
             elif absent:
                 unlink(path, missing_ok=True)
             elif linked is not None:
+                if linked_content is not None and read_output(root, linked) != linked_content:
+                    write_bytes(linked, linked_content)
                 with FileHelper(base, allow_symlinks=True) as files:
                     intact = _link_target(files, path) == linked
                 if not intact:
@@ -242,4 +350,8 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
         with suppress(OSError, FileHelperError), FileHelper(base, allow_symlinks=True) as files:
             for directory in created:
                 files.delete(directory)
+        if record is not None:
+            # Restoring a file does not prove that its content was generated.
+            for key, value in recorded.items():
+                record.set(key, value)
         raise

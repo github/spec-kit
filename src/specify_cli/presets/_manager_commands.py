@@ -16,7 +16,7 @@ from .._init_options import (
 )
 from ..extensions import ExtensionRegistry
 from ..integrations._file_changes import make_directories, write_text as _write_text
-from ..integrations._refresh import refresh_active, report_registration_error, warn_or_report
+from ..integrations._refresh import preserves_edit, refresh_active, report_registration_error, warn_or_report
 from ._manifest import PresetManifest
 from ._resolver import PresetResolver
 
@@ -628,6 +628,15 @@ class _PresetCommandMethods:
                 if command_name not in fully_replaced
             ]
             self._unregister_commands({agent_name: fully_replaced})
+            # Keep owning edited files that refresh preserved.
+            preserved = self._command_registrar().existing_outputs(
+                agent_name, fully_replaced, self.project_root
+            )
+            remaining_stale = [
+                command_name
+                for command_name in stale_command_names
+                if command_name in remaining_stale or command_name in preserved
+            ]
             if remaining_stale:
                 merged_commands[agent_name] = remaining_stale
             else:
@@ -688,6 +697,16 @@ class _PresetCommandMethods:
                 pack_dir,
                 additional_owned_sources=override_sources,
             )
+            # Keep owning edited files that refresh preserved.
+            skills_dir = self._safe_skills_dir_for_agent(agent_name)
+            if skills_dir is not None:
+                remaining_stale = [
+                    skill_name
+                    for skill_name in stale_skill_names
+                    if skill_name in remaining_stale
+                    or self._is_safe_registry_skill_name(skill_name)
+                    and preserves_edit(skills_dir / skill_name / "SKILL.md")
+                ]
             if remaining_stale:
                 merged_skills[agent_name] = remaining_stale
             else:

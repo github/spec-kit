@@ -1612,7 +1612,9 @@ class ExtensionManager:
         from ..integrations import get_integration
         from ..integrations.base import IntegrationBase
         from ..integrations._file_changes import make_directories, unlink, write_text
-        from ..integrations._outputs import link_output, undo_failed_write
+        from ..integrations._outputs import (
+            link_output, output_key, recorded_hash, undo_failed_write,
+        )
         from ..integrations._refresh import (
             preserves_edit, refresh_active, report_registration_error,
         )
@@ -1711,7 +1713,14 @@ class ExtensionManager:
                     # was generated; that is checked once the skill is rendered.
                     if not refresh_active() or not mirrors_commands:
                         continue
-            elif skill_dir_preexists and not force:
+            elif skill_dir_preexists and not force and not (
+                # Refresh recreates a deleted SKILL.md in a directory that the
+                # output record proves was generated.
+                refresh_active()
+                and not skill_subdir.is_symlink()
+                and recorded_hash(self.project_root, output_key(self.project_root, skill_file))
+                is not None
+            ):
                 # Never add files to a pre-existing user directory. Without a
                 # verifiable SKILL.md ownership marker, rollback/removal cannot
                 # distinguish our output from unrelated user artifacts.
@@ -1788,8 +1797,10 @@ class ExtensionManager:
                 make_directories(skill_subdir)
                 if use_dev_symlink:
                     try:
-                        make_directories(cache_file.parent)
-                        write_text(cache_file, skill_content, encoding="utf-8")
+                        # Other agents' skills may link to the same cache.
+                        with undo_failed_write(self.project_root, cache_file):
+                            make_directories(cache_file.parent)
+                            write_text(cache_file, skill_content, encoding="utf-8")
                         if skill_file.exists() or skill_file.is_symlink():
                             unlink(skill_file)
                         link_output(skill_file, cache_file)
@@ -4102,6 +4113,9 @@ class ExtensionManager:
         if legacy_root is None or skills_root is None or not legacy_root.is_dir():
             return []
 
+        from ..integrations._file_changes import unlink
+        from ..integrations._refresh import preserves_edit
+
         removed: List[Path] = []
         for command_name in command_names:
             if (
@@ -4120,7 +4134,9 @@ class ExtensionManager:
 
             legacy_file = legacy_root / f"{command_name}{legacy_extension}"
             if legacy_file.is_symlink() or legacy_file.is_file():
-                legacy_file.unlink()
+                if preserves_edit(legacy_file):
+                    continue
+                unlink(legacy_file)
                 removed.append(legacy_file)
 
         return removed

@@ -1,6 +1,10 @@
 """Tests for the registered-output record in ``integrations/_outputs.py``."""
 
+import contextvars
 import json
+import multiprocessing
+import os
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -14,6 +18,7 @@ from specify_cli.integrations._outputs import (
     load_output_hashes,
     output_key,
     recording_outputs,
+    restore_output_hashes,
     undo_failed_write,
 )
 from specify_cli.integrations._refresh import (
@@ -31,6 +36,7 @@ def project(tmp_path, monkeypatch):
     root = tmp_path / "project"
     home.mkdir()
     (root / ".agent").mkdir(parents=True)
+    (root / ".specify").mkdir()
     monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
     return root
 
@@ -150,7 +156,7 @@ def test_failed_write_keeps_unrelated_files_in_a_new_directory(project):
 @pytest.mark.parametrize("replaced", [False, True])
 def test_failed_write_restores_a_link(project, replaced):
     cache = project / ".specify/cache.md"
-    cache.parent.mkdir()
+    cache.parent.mkdir(exist_ok=True)
     cache.write_bytes(b"cached")
     output = project / ".agent/a.md"
     _symlink_or_skip(output, cache)
@@ -165,10 +171,149 @@ def test_failed_write_restores_a_link(project, replaced):
 
 def test_link_output_is_relative(project):
     cache = project / ".specify/cache.md"
-    cache.parent.mkdir()
+    cache.parent.mkdir(exist_ok=True)
     cache.write_bytes(b"cached")
     output = project / ".agent/a.md"
     _symlink_or_skip(project / "probe", cache)
     link_output(output, cache)
     assert output.is_symlink() and not output.readlink().is_absolute()
     assert output.read_bytes() == b"cached"
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_failed_write_restores_the_content_behind_a_link(project, replaced):
+    cache = project / ".specify/extensions/x/.specify-dev/a.md"
+    cache.parent.mkdir(parents=True)
+    output = project / ".agent/a.md"
+    _symlink_or_skip(output, cache)
+    with recording_outputs(project):
+        write_text(cache, "cached")
+        link_output(project / ".agent/b.md", cache)
+    before = load_output_hashes(project)
+    with recording_outputs(project), pytest.raises(OSError), undo_failed_write(project, output):
+        write_text(cache, "trunc")
+        if replaced:
+            unlink(output)
+            write_text(output, "trunc")
+        raise OSError("disk full")
+    assert output.is_symlink()
+    assert output.read_bytes() == cache.read_bytes() == b"cached"
+    assert load_output_hashes(project) == before
+
+
+def test_undoing_a_write_does_not_record_edited_content(project):
+    output = project / ".agent/a.md"
+    with recording_outputs(project):
+        write_text(output, "generated")
+    output.write_bytes(b"edited")
+    with recording_outputs(project), pytest.raises(OSError), undo_failed_write(project, output):
+        write_text(output, "trunc")
+        raise OSError("disk full")
+    assert output.read_bytes() == b"edited"
+    assert load_output_hashes(project) == {".agent/a.md": digest(b"generated")}
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_shared_development_cache_updated_for_another_agent(project, edited):
+    cache = project / ".specify/extensions/x/.specify-dev/a.md"
+    cache.parent.mkdir(parents=True)
+    output = project / ".agent/a.md"
+    _symlink_or_skip(project / "probe", cache)
+    with recording_outputs(project):
+        write_text(cache, "first")
+        link_output(output, cache)
+    with recording_outputs(project):
+        write_text(cache, "second")
+    if edited:
+        output.write_bytes(b"edited")
+    with track_refresh() as result, FileHelper(project) as files, refresh_files(files):
+        assert preserves_edit(output, "third") is edited
+    assert result.failed is edited
+
+
+def test_overlapping_registrations_keep_each_others_records(project):
+    def other():
+        with recording_outputs(project):
+            write_text(project / ".agent/b.md", "b")
+            unlink(project / ".agent/old.md")
+
+    with recording_outputs(project):
+        write_text(project / ".agent/old.md", "old")
+    with recording_outputs(project):
+        write_text(project / ".agent/a.md", "a")
+        contextvars.Context().run(other)
+    assert load_output_hashes(project) == {
+        ".agent/a.md": digest(b"a"), ".agent/b.md": digest(b"b"),
+    }
+
+
+def _register_in_process(root: Path, name: str, barrier) -> None:
+    with recording_outputs(root):
+        write_text(root / f".agent/{name}.md", name)
+        barrier.wait(30)
+
+
+def test_concurrent_processes_keep_each_others_records(project):
+    context = multiprocessing.get_context("spawn")
+    names = ["a", "b", "c", "d"]
+    barrier = context.Barrier(len(names))
+    workers = [
+        context.Process(target=_register_in_process, args=(project, name, barrier)) for name in names
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(60)
+    assert [worker.exitcode for worker in workers] == [0] * len(names)
+    assert load_output_hashes(project) == {
+        f".agent/{name}.md": digest(name.encode()) for name in names
+    }
+
+
+def test_restoring_records_keeps_those_of_other_operations(project):
+    with recording_outputs(project):
+        write_text(project / ".agent/a.md", "a")
+        write_text(project / ".agent/b.md", "b")
+    before = load_output_hashes(project)
+    with recording_outputs(project):
+        write_text(project / ".agent/a.md", "new")
+        write_text(project / ".agent/b.md", "other operation")
+        write_text(project / ".agent/c.md", "other operation")
+    (project / ".agent/a.md").write_bytes(b"a")
+    restore_output_hashes(project, before)
+    other = digest(b"other operation")
+    assert load_output_hashes(project) == {
+        ".agent/a.md": digest(b"a"), ".agent/b.md": other, ".agent/c.md": other,
+    }
+
+
+def test_saving_leaves_no_lock_in_the_project(project):
+    with recording_outputs(project):
+        write_text(project / ".agent/a.md", "a")
+    files = {path.relative_to(project).as_posix() for path in project.rglob("*") if path.is_file()}
+    assert files == {".agent/a.md", REGISTERED_OUTPUTS_FILE}
+
+
+def test_records_are_saved_without_a_usable_lock_directory(project, monkeypatch):
+    from specify_cli import _file_policy
+
+    def refuse():
+        raise OSError("no private directory")
+
+    monkeypatch.setattr(_file_policy, "user_lock_root", refuse)
+    with recording_outputs(project):
+        write_text(project / ".agent/a.md", "a")
+    assert list(load_output_hashes(project)) == [".agent/a.md"]
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX permissions")
+def test_lock_directory_must_be_private(tmp_path, monkeypatch):
+    from specify_cli._file_policy import user_lock_root
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    root = user_lock_root()
+    assert user_lock_root() == root
+    assert root.stat().st_mode & 0o777 == 0o700
+    root.chmod(0o777)
+    with pytest.raises(OSError, match="not private"):
+        user_lock_root()

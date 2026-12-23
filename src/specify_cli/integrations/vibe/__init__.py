@@ -267,7 +267,7 @@ class VibeIntegration(SkillsIntegration):
         """
         updated = super().post_process_skill_content(content)
         updated = self._inject_frontmatter_flag(updated, "user-invocable")
-        disable = self._disable_model_invocation and self._is_core_command_skill(updated)
+        disable = self.model_invocation_disabled and self._is_core_command_skill(updated)
         updated = self._inject_frontmatter_flag(
             updated, "disable-model-invocation", "true" if disable else "false"
         )

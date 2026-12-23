@@ -521,7 +521,8 @@ default, and does not change the default, `init-options.json`, shared templates,
 or core commands. Its behavior is:
 
 - **Scope:** the target, its stored options, and its script type apply in memory
-  for the duration of the command only.
+  for the duration of the command only. Rendering options are context-local, so
+  they do not affect another project rendered at the same time.
 - **Precondition:** the target's manifest must exist and be readable. Otherwise
   refresh stops before writing, because edited files cannot be recognized.
 - **Edits:** tracked files that were edited or merely recovered, and any other

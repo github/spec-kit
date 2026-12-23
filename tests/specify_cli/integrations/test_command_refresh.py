@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -1399,3 +1400,171 @@ class TestRefreshOutputOwnership:
         assert during and during[0] != before[0]
         assert (record.read_bytes(), skill.read_bytes()) == before
         _run_ok(project, ["integration", "refresh", "claude"])
+
+
+def _record(project: Path) -> dict:
+    path = project / ".specify/integrations/registered-outputs.json"
+    return json.loads(path.read_bytes())["outputs"]
+
+
+class TestRefreshOwnershipEdgeCases:
+    @pytest.mark.parametrize("edited", [False, True])
+    def test_legacy_flat_commands_are_retired_only_if_generated(self, tmp_path, edited):
+        project = _init_project(tmp_path, "claude")
+        _run_ok(
+            project,
+            ["integration", "install", "qodercli", "--force", "--script", "sh"],
+            ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
+        )
+        legacy = project / ".qoder/commands/speckit.my-ext.hello.md"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_bytes(b"generated")
+        record = project / ".specify/integrations/registered-outputs.json"
+        data = json.loads(record.read_bytes())
+        data["outputs"][legacy.relative_to(project).as_posix()] = hashlib.sha256(b"generated").hexdigest()
+        record.write_text(json.dumps(data), encoding="utf-8")
+        if edited:
+            legacy.write_bytes(b"edited")
+
+        result = _run_in_project(project, ["integration", "refresh", "qodercli"])
+        assert result.exit_code == int(edited), result.output
+        assert legacy.exists() is edited
+        assert (project / ".qoder/skills/speckit-my-ext-hello/SKILL.md").is_file()
+        if edited:
+            assert "Preserving local edits" in _output(result)
+            assert legacy.read_bytes() == b"edited"
+
+    @pytest.mark.parametrize(("agent", "output"), [
+        ("gemini", ".gemini/commands/speckit.my-ext.hello.toml"),
+        ("claude", ".claude/skills/speckit-my-ext-hello/SKILL.md"),
+        ("copilot", ".github/skills/speckit-my-ext-hello/SKILL.md"),
+    ])
+    @pytest.mark.parametrize("edited", [False, True])
+    def test_edit_made_through_a_development_link_is_kept(self, tmp_path, agent, output, edited):
+        project = _init_project(tmp_path, agent)
+        _run_ok(project, ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"])
+        path = project / output
+        if not path.is_symlink():
+            pytest.skip("Development links are unavailable")
+        source = project / ".specify/extensions/my-ext/commands/hello.md"
+        source.write_text("---\ndescription: New\n---\nUpdated body\n", encoding="utf-8")
+        if edited:
+            path.write_text(path.read_text(encoding="utf-8") + "# local note\n", encoding="utf-8")
+
+        result = _run_in_project(project, ["integration", "refresh", agent])
+        assert result.exit_code == int(edited), result.output
+        content = path.read_text(encoding="utf-8")
+        assert ("# local note" in content) is edited
+        assert ("Updated body" in content) is not edited
+        if edited:
+            assert "Preserving local edits" in _output(result)
+            path.unlink()
+            _run_ok(project, ["integration", "refresh", agent])
+            assert "Updated body" in path.read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("recorded", [False, True])
+    def test_prompt_cannot_redirect_into_generic_commands(self, tmp_path, recorded):
+        project = _init_project(tmp_path, "claude")
+        _run_ok(
+            project,
+            ["integration", "install", "copilot", "--force", "--script", "sh",
+             "--integration-options", "--commands"],
+            ["integration", "install", "generic", "--force", "--script", "sh",
+             "--integration-options", "--commands-dir .custom/commands"],
+            ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
+            ["integration", "refresh", "generic"],
+        )
+        _set_options(project, allow_symlinks=True)
+        if not recorded:
+            (project / ".specify/integrations/registered-outputs.json").unlink()
+        command = project / ".custom/commands/speckit.my-ext.hello.md"
+        before = command.read_bytes()
+        prompt = project / ".github/prompts/speckit.my-ext.hello.prompt.md"
+        prompt.unlink(missing_ok=True)
+        _symlink_or_skip(prompt, command)
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert "Refusing to redirect" in _output(result)
+        assert command.read_bytes() == before
+
+    @pytest.mark.parametrize("to_skills", [True, False])
+    def test_preset_keeps_owning_preserved_outputs_of_the_other_layout(
+        self, tmp_path, tasks_preset_src, to_skills
+    ):
+        project = _init_project(tmp_path, "claude")
+        mode = "--commands" if to_skills else "--skills"
+        _run_ok(
+            project,
+            ["integration", "install", "copilot", "--force", "--script", "sh",
+             "--integration-options", mode],
+            ["preset", "add", "--dev", str(tasks_preset_src)],
+            ["integration", "refresh", "copilot"],
+        )
+        field, name, output = (
+            ("registered_commands", "speckit.tasks", ".github/agents/speckit.tasks.agent.md")
+            if to_skills else
+            ("registered_skills", "speckit-tasks", ".github/skills/speckit-tasks/SKILL.md")
+        )
+
+        def owned() -> list[str]:
+            registry = json.loads((project / ".specify/presets/.registry").read_bytes())
+            return registry["presets"]["tasks-preset"].get(field, {}).get("copilot", [])
+
+        assert owned() == [name]
+        path = project / output
+        path.write_bytes(path.read_bytes() + b"local note\n")
+        edited = path.read_bytes()
+        state = project / ".specify/integration.json"
+        data = json.loads(state.read_bytes())
+        settings = data["integration_settings"]["copilot"]
+        settings["raw_options"] = "--skills" if to_skills else "--commands"
+        settings["parsed_options"] = {"skills": True} if to_skills else {"commands": True}
+        state.write_text(json.dumps(data), encoding="utf-8")
+
+        for _ in range(2):
+            result = _run_in_project(project, ["integration", "refresh", "copilot"])
+            assert result.exit_code == 1, result.output
+            assert "Preserving local edits" in _output(result)
+            assert path.read_bytes() == edited
+            assert owned() == [name]
+
+    @pytest.mark.parametrize("proof", [True, False])
+    def test_deleted_skill_is_recreated_only_in_a_generated_directory(self, tmp_path, proof):
+        project = _init_project(tmp_path, "claude")
+        other = _make_dev_extension(tmp_path / "other", "other-ext")
+        _run_ok(
+            project, _COPILOT_SKILLS,
+            ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
+            ["integration", "refresh", "copilot"],
+        )
+        skill = project / ".github/skills/speckit-my-ext-hello/SKILL.md"
+        note = skill.with_name("notes.md")
+        note.write_bytes(b"mine")
+        skill.unlink()
+        # Saving the record for other outputs must not drop the proof.
+        _run_ok(project, ["extension", "add", str(other), "--dev"])
+        key = skill.relative_to(project).as_posix()
+        assert key in _record(project)
+        if not proof:
+            (project / ".specify/integrations/registered-outputs.json").unlink()
+
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == int(not proof), result.output
+        assert skill.exists() is proof
+        assert note.read_bytes() == b"mine"
+
+    def test_rendering_options_do_not_reach_other_contexts(self, tmp_path):
+        from specify_cli.integrations import get_integration
+
+        integration = get_integration("claude")
+        content = "---\nname: speckit-plan\n---\nBody\n"
+        with (
+            integration.scoped_rendering_options({"no_model_invocation": True}),
+            ThreadPoolExecutor(1) as other_project,
+        ):
+            assert "disable-model-invocation: true" in integration.post_process_skill_content(content)
+            rendered = other_project.submit(integration.post_process_skill_content, content).result()
+            assert "disable-model-invocation: false" in rendered
+            assert not get_integration("droid").model_invocation_disabled
+        assert not integration.model_invocation_disabled
