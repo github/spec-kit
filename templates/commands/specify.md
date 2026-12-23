@@ -86,7 +86,9 @@ Given that feature description, do this:
    **Resolution order for `SPECIFY_FEATURE_DIRECTORY`**:
    1. If the user explicitly provided `SPECIFY_FEATURE_DIRECTORY` (e.g., via environment variable, argument, or configuration), use it as-is
    2. Otherwise, generate the directory under `FEATURE_ROOT`:
-      - Read `specify_feature_directory` from the JSON object in `.specify/spec-directories.json`. If the file or key is absent, default to `specs/`. Require a non-empty string path relative to the project root. If the file is malformed or the path is absolute, contains `..` components, or resolves outside the project, stop and report the error. Set `FEATURE_ROOT` to the resolved project-relative path.
+      - Read `specify_feature_directory` from `.specify/spec-directories.json` to select `FEATURE_ROOT`. If the file exists but does not contain a valid JSON object, stop and report the error.
+        - If the file or key is absent, default to `specs/` without resolving symlinks. Keep this path even when `specs/` points outside the project.
+        - If the key is present, require a non-empty string path relative to the project root. Stop and report an error if the value is invalid, is absolute, contains `..` components, or resolves outside the project.
       - Check `.specify/init-options.json` for `feature_numbering` (preferred) or `branch_numbering` (deprecated, migration only — will be removed in a future release)
       - If `"timestamp"`: prefix is `YYYYMMDD-HHMMSS` (current timestamp)
       - If `"sequential"` or absent: prefix is `NNN` (next available 3-digit number after scanning existing directories in `FEATURE_ROOT`)
@@ -99,13 +101,13 @@ Given that feature description, do this:
    - `mkdir -p SPECIFY_FEATURE_DIRECTORY`
    - Write `TEMPLATE_CONTENT` to `SPECIFY_FEATURE_DIRECTORY/spec.md` as the starting point. Do not copy a template file from disk instead: when a preset composes `spec-template`, no single file holds the full template.
    - Set `SPEC_FILE` to `SPECIFY_FEATURE_DIRECTORY/spec.md`
-   - Persist the resolved path to `.specify/feature.json`:
+   - Persist the selected path to `.specify/feature.json`:
      ```json
      {
-       "feature_directory": "<resolved feature dir>"
+       "feature_directory": "<selected feature dir>"
      }
      ```
-     Write the actual resolved directory path value (for example, `specs/003-user-auth`), not the literal string `SPECIFY_FEATURE_DIRECTORY`.
+     Write the value of `SPECIFY_FEATURE_DIRECTORY` (for example, `specs/003-user-auth`). Keep the default `specs/` prefix even when it is a symlink.
      This allows downstream commands (`__SPECKIT_COMMAND_PLAN__`, `__SPECKIT_COMMAND_TASKS__`, etc.) to locate the feature directory without relying on git branch name conventions.
 
    **IMPORTANT**:

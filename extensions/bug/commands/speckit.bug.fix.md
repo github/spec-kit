@@ -8,7 +8,12 @@ Apply the remediation that was proposed by `__SPECKIT_COMMAND_BUG_ASSESS__` and 
 
 ## Bug report directory
 
-Read `specify_bug_directory` from the JSON object in `.specify/spec-directories.json`. If the file or key is absent, default to `.specify/bugs/`. Require a non-empty string path relative to the project root. If the file is malformed or the path is absolute, contains `..` components, or resolves outside the project, stop and report the error. Set `BUG_ROOT` to the resolved directory. Use it for all slug lookups and reports.
+Read `specify_bug_directory` from `.specify/spec-directories.json`. If the file exists but does not contain a valid JSON object, stop and report the error.
+
+- If the file or key is absent, default to `.specify/bugs/` without resolving symlinks.
+- If the key is present, require a non-empty string path relative to the project root. Stop and report an error if the value is invalid, is absolute, contains `..` components, or resolves outside the project.
+
+Use the selected path as `BUG_ROOT` for all slug lookups and reports.
 
 ## User Input
 
