@@ -186,7 +186,9 @@ class GateStep(StepBase):
             # referenced material before choosing. Composing the prompt text
             # here keeps ``_prompt`` to its ``(message, options)`` contract, so
             # adding review material never widens the interactive seam.
-            choice = self._prompt(self._compose_prompt(message, show_file), options)
+            choice = self._prompt(
+                self._compose_prompt(message, show_file, context.project_root), options
+            )
         output["choice"] = choice
 
         # Match rejection case-insensitively. ``_prompt`` echoes the option's
@@ -215,7 +217,12 @@ class GateStep(StepBase):
         return StepResult(status=StepStatus.COMPLETED, output=output)
 
     @classmethod
-    def _compose_prompt(cls, message: object, show_file: str | None) -> str:
+    def _compose_prompt(
+        cls,
+        message: object,
+        show_file: str | None,
+        project_root: str | Path | None = None,
+    ) -> str:
         """Build the gate's display text.
 
         ``message`` may be a non-string (e.g. a YAML numeric literal that
@@ -232,7 +239,13 @@ class GateStep(StepBase):
         # so a path that itself contains escapes cannot spoof the terminal.
         header = f"{_CONTROL_CHARS.sub('', show_file)}:"
         body = "\n".join(
-            [header, *(f"  {line}" for line in cls._read_show_file(show_file))]
+            [
+                header,
+                *(
+                    f"  {line}"
+                    for line in cls._read_show_file(show_file, project_root)
+                ),
+            ]
         )
         return f"{text}\n\n{body}"
 
@@ -297,7 +310,9 @@ class GateStep(StepBase):
             print(f"  Invalid choice. Enter 1-{len(options)} or an option name.")
 
     @staticmethod
-    def _read_show_file(show_file: str) -> list[str]:
+    def _read_show_file(
+        show_file: str, project_root: str | Path | None = None
+    ) -> list[str]:
         """Return the lines of ``show_file`` for display.
 
         Reads at most ``MAX_SHOW_FILE_LINES`` lines so a large file cannot
@@ -312,8 +327,13 @@ class GateStep(StepBase):
         """
         lines: list[str] = []
         truncated = False
+        path = Path(show_file)
+        # A relative show_file names a file of the selected project, the way a
+        # shell step's command already runs from the project root.
+        if project_root and not path.is_absolute():
+            path = Path(project_root) / path
         try:
-            with Path(show_file).open(encoding="utf-8") as handle:
+            with path.open(encoding="utf-8") as handle:
                 for line in handle:
                     if len(lines) >= GateStep.MAX_SHOW_FILE_LINES:
                         truncated = True
