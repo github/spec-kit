@@ -705,6 +705,28 @@ Hooks are prompts run in the same session; they reuse the resolved `BUG_SLUG` an
 - `before_bug_test` - Before running verification
 - `after_bug_test` - After writing `test.md`
 
+### Find the active feature directory
+
+If a hook such as `before_plan` or `after_tasks` needs the active feature,
+have its command run the installed prerequisite script from the Spec Kit
+project root. On success, read `FEATURE_DIR` from the JSON output.
+
+| Project script | Command |
+| --- | --- |
+| Bash | `bash .specify/scripts/bash/check-prerequisites.sh --paths-only --json` |
+| PowerShell | `pwsh -NoProfile -File .specify/scripts/powershell/check-prerequisites.ps1 -PathsOnly -Json` |
+| Python | `python .specify/scripts/python/check_prerequisites.py --paths-only --json` |
+
+The script uses `SPECIFY_FEATURE_DIRECTORY` first, then falls back to
+`feature_directory` in `.specify/feature.json`. Paths-only mode leaves the
+saved selection intact and skips file checks, so `before_plan` can resolve
+the directory before `plan.md` exists. Check any files the hook needs.
+
+If neither source selects a feature, the script exits with an error.
+`before_specify` runs before the new feature exists, so a saved selection
+can still point to the previous feature. Use `after_specify` for work that
+needs the new directory.
+
 ### Hook Configuration
 
 Spec Kit stores project-level extension registration and hook configuration in
