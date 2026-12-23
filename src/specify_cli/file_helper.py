@@ -1130,13 +1130,16 @@ class FileHelper:
     ) -> None:
         self.create_bytes(path, content.encode(encoding), mode=mode)
 
-    def create_private_bytes(self, path: Path | str, content: bytes) -> None:
+    def create_private_bytes(self, path: Path | str, content: bytes) -> os.stat_result:
         """Exclusively create a file only the current user can open, flushed to disk.
 
         Owner-only access is checked before any content is written on Linux, macOS
         and Windows, as far as the filesystem reports it: rules that a network
         server applies without reporting them, and ACLs on other POSIX systems,
         are outside the guarantee. The owner can read the file whatever the umask.
+
+        Returns the file's metadata, read through the descriptor that wrote it, so
+        a caller can later tell it from an entry that replaced it.
 
         A failure after creation removes the file this call created, best effort:
         the name is unlinked only if it still has the created file's identity, but
@@ -1158,9 +1161,9 @@ class FileHelper:
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination))
         with self._creation_directory(destination.parent) as directory:
             if isinstance(directory, Path):
-                self._windows_create_private(directory / destination.name, content)
+                return self._windows_create_private(directory / destination.name, content)
             else:
-                self._posix_create_private(directory, destination.name, content)
+                return self._posix_create_private(directory, destination.name, content)
 
     def create_private_directory(self, path: Path | str) -> None:
         """Exclusively create a directory only the current user can open.
@@ -1241,7 +1244,7 @@ class FileHelper:
                 os.close(fd)
 
     @staticmethod
-    def _posix_create_private(directory: int, name: str, content: bytes) -> None:
+    def _posix_create_private(directory: int, name: str, content: bytes) -> os.stat_result:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         flags |= getattr(os, "O_CLOEXEC", 0)
         fd = os.open(name, flags, 0o600, dir_fd=directory)
@@ -1257,6 +1260,7 @@ class FileHelper:
             _require_owner_readable(directory, name)
             _write_all(fd, content)
             _full_fsync(fd)
+            finished = os.fstat(fd)
             closing, fd = fd, -1
             os.close(closing)
         except BaseException as error:
@@ -1287,7 +1291,7 @@ class FileHelper:
                 dir_fd=directory,
             )
         except OSError:
-            return
+            return finished
         try:
             _full_fsync(parent)
         except OSError:
@@ -1297,13 +1301,15 @@ class FileHelper:
                 os.close(parent)
             except OSError:
                 pass
+        return finished
 
     @staticmethod
-    def _windows_create_private(path: Path, content: bytes) -> None:
+    def _windows_create_private(path: Path, content: bytes) -> os.stat_result:
         fd = _windows_create_private_fd(path)
         try:
             _write_all(fd, content)
             _full_fsync(fd)
+            finished = os.fstat(fd)
         except BaseException as error:
             import msvcrt
 
@@ -1323,6 +1329,7 @@ class FileHelper:
             # The handle is gone, so it can no longer remove the file.
             error.add_note(f"{path} was written and flushed but may need deleting before a retry")
             raise
+        return finished
 
     def write_bytes(self, path: Path | str, content: bytes, *, mode: int = 0o644) -> None:
         """Atomically create/replace a file, preserving any allowed leaf link."""
