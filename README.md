@@ -18,7 +18,7 @@
     <a href="./README.ko.md">한국어</a>
 </p>
 
-Spec Kit is an open source toolkit that gives AI coding agents structured
+Spec Kit is an open-source toolkit that gives AI coding agents structured
 processes, reusable templates, and documented outcomes. Start with a ready-made
 process, customize it, or bring your own.
 
