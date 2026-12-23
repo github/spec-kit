@@ -66,6 +66,7 @@ def _refresh(key: str) -> None:
     with (
         project_files(project_root) as files,
         refresh_files(files),
+        integration.scoped_rendering_options(parsed_options, project_root=project_root),
         scoped_active_integration_options(
             project_root,
             key,

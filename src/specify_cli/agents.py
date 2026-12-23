@@ -16,7 +16,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 import yaml
 
-from .file_helper import FileHelper
+from .file_helper import FileHelper, FileHelperError, UnsupportedPathError
 
 from ._init_options import is_ai_skills_enabled, load_init_options
 from ._invocation_style import get_invocation_prefix
@@ -24,7 +24,9 @@ from ._toml_string import escape_toml_basic as _escape_toml_basic
 from ._toml_string import has_illegal_toml_control as _has_illegal_toml_control
 from ._utils import relative_extension_path_violation
 from .integrations._file_changes import make_directories, preflight_file_write
-from .integrations._refresh import prompt_destination_guard, refresh_active, report_registration_error
+from .integrations._refresh import (
+    prompt_destination_guard, refresh_active, report_registration_error, warn_or_report,
+)
 from .integrations._registration import project_registration
 
 
@@ -934,16 +936,11 @@ class CommandRegistrar:
             try:
                 content = source_file.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
-                message = (
+                warn_or_report(
                     f"Skipping command '{cmd_name}': could not read source file "
-                    f"'{cmd_file}' ({exc.__class__.__name__}: {exc})."
+                    f"'{cmd_file}' ({exc.__class__.__name__}: {exc}).",
+                    agent_name,
                 )
-                if refresh_active():
-                    report_registration_error(agent_name, ValueError(message))
-                else:
-                    import warnings
-
-                    warnings.warn(message, stacklevel=2)
                 continue
             frontmatter, body = self.parse_frontmatter(content)
 
@@ -1163,12 +1160,19 @@ class CommandRegistrar:
             # The caller records ownership only after this batch returns.
             # Validate every companion before writing any command or alias.
             for name, _, _, _ in copilot_outputs:
-                prompt_rel = self._copilot_prompt_path(project_root, name)
-                copilot_files.preflight_write(
-                    prompt_rel,
-                    validate_destination=prompt_destination_guard(copilot_files.canonical_root, prompt_rel),
-                )
-                preflight_file_write(project_root / prompt_rel)
+                try:
+                    prompt_rel = self._copilot_prompt_path(project_root, name)
+                    copilot_files.preflight_write(
+                        prompt_rel,
+                        validate_destination=prompt_destination_guard(copilot_files.canonical_root, prompt_rel),
+                    )
+                    preflight_file_write(project_root / prompt_rel)
+                except FileHelperError:
+                    raise
+                except ValueError as exc:
+                    # Callers skip a plain ValueError silently; a refused
+                    # destination must stay recognizable as a policy error.
+                    raise UnsupportedPathError(str(exc)) from exc
             for name, output_name, dest_file, output in copilot_outputs:
                 write_output(output_name, dest_file, output)
                 registered.append(name)
@@ -1400,25 +1404,27 @@ class CommandRegistrar:
             # falling back to the resolved dir for output.  This prevents
             # global dirs (e.g. ~/.hermes/skills) from causing false
             # detection in every project.
-            detect_dir_str = agent_config.get("detect_dir")
+            # An explicit refresh of a command target recreates a missing marker.
+            detect_dir_str = (
+                None if refresh_missing_command_target else agent_config.get("detect_dir")
+            )
             if detect_dir_str:
                 detect_path = project_root / detect_dir_str
                 if not detect_path.is_dir():
                     if not active_skills_output:
-                        if not refresh_missing_command_target:
-                            continue
-                    else:
-                        try:
-                            from . import resolve_active_skills_dir
+                        continue
+                    try:
+                        from . import resolve_active_skills_dir
 
-                            recovered_active_skills_dir = (
-                                resolve_active_skills_dir(project_root)
-                            )
-                        except (ValueError, OSError):
-                            continue
-                        if recovered_active_skills_dir is None or not detect_path.is_dir():
-                            continue
-                        active_created_skills_dir = recovered_active_skills_dir
+                        recovered_active_skills_dir = (
+                            resolve_active_skills_dir(project_root)
+                        )
+                    except (ValueError, OSError) as exc:
+                        report_registration_error(agent_name, exc)
+                        continue
+                    if recovered_active_skills_dir is None or not detect_path.is_dir():
+                        continue
+                    active_created_skills_dir = recovered_active_skills_dir
             agent_dir = self._resolve_agent_dir(
                 agent_name, agent_config, project_root,
             )
@@ -1444,7 +1450,8 @@ class CommandRegistrar:
                         recovered_active_skills_dir = (
                             resolve_active_skills_dir(project_root)
                         )
-                    except (ValueError, OSError):
+                    except (ValueError, OSError) as exc:
+                        report_registration_error(agent_name, exc)
                         continue
                     if recovered_active_skills_dir is None:
                         continue
@@ -1574,10 +1581,12 @@ class CommandRegistrar:
                 and only_agent is not None
                 and agent_name == only_agent
             )
-            detect_dir_str = agent_config.get("detect_dir")
+            detect_dir_str = (
+                None if refresh_missing_target else agent_config.get("detect_dir")
+            )
             if detect_dir_str:
                 detect_path = project_root / detect_dir_str
-                if not detect_path.is_dir() and not refresh_missing_target:
+                if not detect_path.is_dir():
                     continue
             agent_dir = self._resolve_agent_dir(
                 agent_name, agent_config, project_root,
@@ -1608,6 +1617,31 @@ class CommandRegistrar:
                         continue
                     raise
         return results
+
+    def existing_outputs(
+        self, agent_name: str, names: List[str], project_root: Path
+    ) -> List[str]:
+        """Return the command *names* that still have output on disk for an agent."""
+        agent_config = self.AGENT_CONFIGS.get(agent_name)
+        if not agent_config or not names:
+            return []
+        commands_dir = self._resolve_agent_dir(agent_name, agent_config, project_root)
+        existing = []
+        for name in names:
+            output_name = self._compute_output_name(agent_name, name, agent_config)
+            candidates = [(commands_dir / f"{output_name}{agent_config['extension']}", commands_dir)]
+            if agent_name == "copilot":
+                prompts_dir = project_root / ".github" / "prompts"
+                candidates.append((prompts_dir / f"{name}.prompt.md", prompts_dir))
+            for path, base in candidates:
+                try:
+                    self._ensure_inside(path, base)
+                except ValueError:
+                    continue
+                if path.exists() or path.is_symlink():
+                    existing.append(name)
+                    break
+        return existing
 
     def unregister_commands(
         self, registered_commands: Dict[str, List[str]], project_root: Path,

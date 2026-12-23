@@ -4832,3 +4832,99 @@ def test_temporary_directory_propagates_cleanup_failure_after_success(root, monk
         with pytest.raises(PermissionError, match="cleanup failed"):
             with files.temporary_directory("."):
                 monkeypatch.setattr(FileHelper, "delete", fail_cleanup)
+
+
+def test_change_destination_refuses_hard_links_without_changing_other_writes(root):
+    original = root / "original.txt"
+    original.write_text("keep", encoding="utf-8")
+    alias = root / "alias.txt"
+    try:
+        alias.hardlink_to(original)
+    except OSError as exc:
+        pytest.skip(f"Hard links unavailable: {exc}")
+    with FileHelper(root) as files:
+        with pytest.raises(UnsupportedPathError, match="hard-linked"):
+            files.change_destination(alias)
+        assert files.change_destination(alias, removal=True) == files.canonical_root / "alias.txt"
+        assert files.change_destination(root / "new.txt") == files.canonical_root / "new.txt"
+        # write_text replaces the name, so the other link keeps its content.
+        files.write_text("alias.txt", "changed")
+    assert original.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize("allow_symlinks", [False, True])
+def test_change_destination_removal_keeps_the_lexical_leaf(root, link, allow_symlinks):
+    target = root / "target.txt"
+    target.write_text("keep", encoding="utf-8")
+    leaf = link(root / "leaf.txt", target)
+    with FileHelper(root, allow_symlinks=allow_symlinks) as files:
+        destination = files.change_destination(leaf, removal=True)
+        assert destination == files.canonical_root / "leaf.txt"
+        if allow_symlinks:
+            assert files.change_destination(leaf) == files.canonical_root / "target.txt"
+        else:
+            with pytest.raises(SymlinkDeniedError):
+                files.change_destination(leaf)
+        for invalid in (root, Path("nested/../leaf.txt")):
+            with pytest.raises(PathEscapeError):
+                files.change_destination(invalid, removal=True)
+    destination.unlink()
+    assert target.read_text(encoding="utf-8") == "keep"
+
+
+def test_file_identity_and_resolved_file(root, link):
+    target = root / "target.txt"
+    target.write_text("content", encoding="utf-8")
+    leaf = link(root / "leaf.txt", target)
+    (root / "directory").mkdir()
+    entry = target.stat()
+    identity = (entry.st_dev, entry.st_ino)
+    with FileHelper(root, allow_symlinks=True) as files:
+        canonical = files.canonical_root
+        assert files.file_identity(target) == identity
+        assert files.resolved_file(leaf) == (canonical / "target.txt", identity)
+        for name in ("leaf.txt", "missing.txt", "directory"):
+            assert files.file_identity(root / name) is None
+        for name in ("missing.txt", "directory"):
+            assert files.resolved_file(root / name) == (canonical / name, None)
+        with pytest.raises(PathEscapeError):
+            files.file_identity(root)
+    with FileHelper(root) as files, pytest.raises(SymlinkDeniedError):
+        files.resolved_file(leaf)
+
+
+@pytest.mark.parametrize("operation", ["preflight_write", "write_bytes", "write_text"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_destination_validator_rejects_without_changes(root, operation, existing):
+    destination = root / "file.txt"
+    if existing:
+        destination.write_text("before", encoding="utf-8")
+    entries = sorted(root.iterdir())
+    seen = []
+
+    def reject(path):
+        seen.append(path)
+        raise PermissionError("caller restriction")
+
+    content = {"preflight_write": (), "write_bytes": (b"after",), "write_text": ("after",)}
+    with FileHelper(root) as files:
+        with pytest.raises(PermissionError, match="caller restriction"):
+            getattr(files, operation)("file.txt", *content[operation], validate_destination=reject)
+        assert seen == [files.canonical_root / "file.txt"]
+    assert sorted(root.iterdir()) == entries
+    if existing:
+        assert destination.read_text(encoding="utf-8") == "before"
+
+
+def test_destination_validator_receives_resolved_target(root, link):
+    target = root / "target.txt"
+    target.write_text("before", encoding="utf-8")
+    leaf = link(root / "leaf.txt", target)
+    seen = []
+    with FileHelper(root, allow_symlinks=True) as files:
+        files.preflight_write("leaf.txt", validate_destination=seen.append)
+        assert target.read_text(encoding="utf-8") == "before"
+        files.write_text("leaf.txt", "after", validate_destination=seen.append)
+        assert seen == [files.canonical_root / "target.txt"] * 2
+    assert leaf.is_symlink()
+    assert target.read_text(encoding="utf-8") == "after"

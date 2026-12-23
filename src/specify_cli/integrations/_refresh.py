@@ -6,7 +6,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..file_helper import FileHelper
+from ..file_helper import FileHelper, FileHelperError
 
 
 @dataclass
@@ -90,12 +90,12 @@ def check_refresh_destination(path: Path, *, removal: bool = False) -> None:
     files = result.files
     if files is None:
         return
-    # Home-scoped agents have their own output boundary.
-    if path.is_absolute() and not (
-        path.is_relative_to(files.root) or path.is_relative_to(files.canonical_root)
-    ):
-        return
     try:
+        if path.is_absolute() and not (
+            path.is_relative_to(files.root) or path.is_relative_to(files.canonical_root)
+        ):
+            _check_home_destination(path, removal=removal)
+            return
         target = files.change_destination(path, removal=removal)
         relative = path.relative_to(files.root) if path.is_relative_to(files.root) else path
         _validate_destination(result, files.canonical_root, relative, target)
@@ -104,8 +104,22 @@ def check_refresh_destination(path: Path, *, removal: bool = False) -> None:
         raise
 
 
+def _check_home_destination(path: Path, *, removal: bool) -> None:
+    """Check a home-scoped output, such as a Hermes skill, below the user's home.
+
+    Links are always refused: the project's ``allow_symlinks`` setting covers
+    its own tree, not the user's home directory.
+    """
+    with FileHelper(Path.home()) as home:
+        home.change_destination(path, removal=removal)
+
+
 def _validate_destination(result: RefreshResult, root: Path, relative: Path, destination: Path) -> None:
     _check_protected(result, destination)
+    if destination == root:
+        # Generic outputs may live directly in the trusted project root, which
+        # is a directory and so never shares an identity with a tracked file.
+        return
     if result.protected_ids and result.files is not None:
         identity = result.files.file_identity(destination)
         if identity in result.protected_ids:
@@ -183,7 +197,31 @@ def prompt_destination_guard(root: Path, prompt_rel: Path):
 
 
 def report_registration_error(agent: str, exc: Exception) -> None:
-    if _current.get() is not None:
+    """Report a skipped registration that would otherwise be silent.
+
+    Path-policy refusals are reported by every command. Other skips, such as an
+    agent that is not set up, are expected outside an explicit refresh.
+    """
+    if _current.get() is not None or isinstance(exc, FileHelperError):
         from .. import _print_cli_warning
 
         _print_cli_warning("register commands for", "integration", agent, exc)
+
+
+def warn_or_report(
+    message: str,
+    target: str,
+    *,
+    phase: str = "register commands for",
+    kind: str = "integration",
+    stacklevel: int = 2,
+) -> None:
+    """Fail an explicit refresh with *message*; warn as usual for other commands."""
+    if _current.get() is not None:
+        from .. import _print_cli_warning
+
+        _print_cli_warning(phase, kind, target, ValueError(message))
+        return
+    import warnings
+
+    warnings.warn(message, stacklevel=stacklevel + 1)

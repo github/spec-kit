@@ -16,6 +16,7 @@ from .._init_options import (
 )
 from ..extensions import ExtensionRegistry
 from ..integrations._file_changes import write_text as _write_text
+from ..integrations._refresh import refresh_active, report_registration_error, warn_or_report
 from ._manifest import PresetManifest
 from ._resolver import PresetResolver
 
@@ -76,12 +77,12 @@ def _substitute_core_template(
     try:
         core_content = core_file.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        import warnings
-
-        warnings.warn(
+        warn_or_report(
             f"Ignoring core template for command '{cmd_name}': could not read "
             f"'{core_file.name}' ({exc.__class__.__name__}: {exc}).",
-            stacklevel=2,
+            cmd_name,
+            phase="compose preset",
+            kind="command",
         )
         return body, {}
 
@@ -163,14 +164,14 @@ class _PresetCommandMethods:
                         # "composed is None" branch in
                         # _reconcile_composed_commands so command-mode and
                         # reconciliation behave identically.
-                        import warnings
-                        warnings.warn(
+                        warn_or_report(
                             f"Command '{cmd['name']}' uses '{strategy}' "
                             f"strategy but no base command layer exists to "
                             f"compose onto; skipping. Provide a lower-priority "
                             f"preset, extension, or core command for it before "
                             f"using composition strategies.",
-                            stacklevel=2,
+                            manifest.id,
+                            kind="preset",
                         )
                         continue
                 else:
@@ -335,8 +336,6 @@ class _PresetCommandMethods:
             ]
         ] = []
         successful_command_replacements: set[tuple[str, str]] = set()
-        from ..integrations._refresh import refresh_active, report_registration_error
-
         for pack_id, metadata in reversed(presets_by_priority):
             pack_dir = self.presets_dir / pack_id
             manifest = resolver._get_manifest(pack_dir)
@@ -351,6 +350,19 @@ class _PresetCommandMethods:
                 name = tmpl.get("name")
                 if tmpl.get("type") == "command" and isinstance(name, str):
                     affected_cmd_names.add(name)
+
+            if agent_name == "generic" and any(
+                tmpl.get("type") == "command" for tmpl in manifest.templates
+            ):
+                # Presets never render into the generic output directory, so
+                # an explicit refresh must not claim that they were applied.
+                report_registration_error(
+                    agent_name,
+                    ValueError(
+                        f"Preset '{pack_id}' provides command overrides, which the generic "
+                        f"integration does not support; they were not generated"
+                    ),
+                )
 
             # Isolate per-preset failures: one preset that fails to register
             # must not abort registration of the remaining enabled presets.
@@ -569,18 +581,14 @@ class _PresetCommandMethods:
                     list(affected_cmd_names), target_agent=agent_name
                 )
             except Exception as exc:
-                import warnings
-
-                if refresh_active():
-                    report_registration_error(agent_name, exc)
-                else:
-                    warnings.warn(
-                        f"Post-rescaffold reconciliation failed for '{agent_name}': "
-                        f"{exc}. Agent command files may be stale; re-run "
-                        f"'specify integration use {agent_name}' or reinstall "
-                        f"affected presets to refresh.",
-                        stacklevel=2,
-                    )
+                command = "refresh" if refresh_active() else "use"
+                warn_or_report(
+                    f"Post-rescaffold reconciliation failed for '{agent_name}': "
+                    f"{exc}. Agent command files may be stale; re-run "
+                    f"'specify integration {command} {agent_name}' or reinstall "
+                    f"affected presets to refresh.",
+                    agent_name,
+                )
 
         successfully_replaced_winners = {
             command_name
@@ -1100,11 +1108,12 @@ class _PresetCommandMethods:
                 if composed is None:
                     # Composition no longer possible (e.g. base layer removed).
                     # Unregister any stale command file from non-skill agents.
-                    import warnings
-                    warnings.warn(
+                    warn_or_report(
                         f"Cannot compose command '{cmd_name}': no base layer. "
                         f"Stale command files may remain.",
-                        stacklevel=2,
+                        cmd_name,
+                        phase="compose preset",
+                        kind="command",
                     )
                     registrar._ensure_configs()
                     # Include aliases from the top layer's manifest

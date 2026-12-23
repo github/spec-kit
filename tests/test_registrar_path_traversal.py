@@ -546,3 +546,26 @@ class TestReadSkipWarning:
                 / "prompts"
                 / f"{command_name}.prompt.md"
             ).exists()
+
+
+def test_prompt_write_rechecks_target_and_removal_only_unlinks_prompt(tmp_path: Path) -> None:
+    from specify_cli.agents import CommandRegistrar
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.integrations._file_changes import unlink
+    from specify_cli.integrations._refresh import protect_edits, refresh_files, track_refresh
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip
+
+    project = tmp_path.resolve()
+    prompt = project / ".github/prompts/speckit.demo.prompt.md"
+    prompt.parent.mkdir(parents=True)
+    target = project / "edited.md"
+    target.write_bytes(b"local edits")
+    with track_refresh(), FileHelper(project, allow_symlinks=True) as files, refresh_files(files):
+        protect_edits(project, {"edited.md"})
+        files.preflight_write(prompt)
+        _symlink_or_skip(prompt, target)
+        with pytest.raises(OSError, match="Preserving local edits"):
+            CommandRegistrar.write_copilot_prompt(project, "speckit.demo", files=files)
+        unlink(prompt)
+        assert not prompt.is_symlink()
+        assert target.read_bytes() == b"local edits"

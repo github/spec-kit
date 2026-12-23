@@ -545,7 +545,16 @@ def _snapshot_manifest_before_registration(
                     continuing="Its hash won't be refreshed after registration.",
                 )
         return manifest, unmodified
-    except FileNotFoundError:
+    except FileNotFoundError as missing:
+        from ._refresh import refresh_active
+
+        if refresh_active():
+            # Without recorded hashes, edited core files look like generated ones.
+            raise FileNotFoundError(
+                f"Integration manifest for '{agent_key}' is missing, so local edits cannot be "
+                f"detected. Restore .specify/integrations/{agent_key}.manifest.json, or uninstall "
+                f"and reinstall the integration, then retry. No files were changed."
+            ) from missing
         return None, set()
     except Exception as manifest_err:  # noqa: BLE001 - manifest refresh is best-effort
         from ._refresh import refresh_active

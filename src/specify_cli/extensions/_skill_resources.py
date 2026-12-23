@@ -445,13 +445,18 @@ def deliver_skill_resources(
     overwrite_modified: bool = False,
 ) -> None:
     """Sync one written skill and collect manifest hashes without rescanning."""
-    import warnings
-
     from .. import ensure_executable_scripts
+    from ..integrations._refresh import warn_or_report
+
+    def warn(message: str) -> None:
+        # 3: this helper, deliver_skill_resources, then its caller.
+        warn_or_report(
+            message, ext_id, phase="deliver skill resources for", kind="extension", stacklevel=3,
+        )
 
     scope = skills_resource_root(project_root, skills_dir)
     if scope is None:
-        warnings.warn(f"Skipped resources outside project and home: {skills_dir}", stacklevel=2)
+        warn(f"Skipped resources outside project and home: {skills_dir}")
         return
     bucket, root = scope
     skills_dir = locate_skills_dir(project_root, skills_dir)[0]
@@ -461,11 +466,11 @@ def deliver_skill_resources(
             previous.get(bucket, {}), overwrite_modified=overwrite_modified,
         )
     except (ValueError, OSError) as exc:
-        warnings.warn(f"Skipped unsafe skill resources in {skills_dir}: {exc}", stacklevel=2)
+        warn(f"Skipped unsafe skill resources in {skills_dir}: {exc}")
         return
     collected.setdefault(bucket, {}).update(hashes)
     for message in messages:
-        warnings.warn(message, stacklevel=2)
+        warn(message)
     ensure_executable_scripts(project_root, files=written)
 
 

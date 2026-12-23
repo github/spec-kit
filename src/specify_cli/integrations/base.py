@@ -21,7 +21,8 @@ import shutil
 import subprocess
 import sys
 from abc import ABC
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -487,6 +488,33 @@ class IntegrationBase(ABC):
         override it to honor their own flag.
         """
         return bool((parsed_options or {}).get("skills"))
+
+    @contextmanager
+    def scoped_rendering_options(
+        self,
+        parsed_options: dict[str, Any] | None = None,
+        project_root: Path | None = None,
+    ) -> Iterator[None]:
+        """Apply stored options that affect skill rendering without ``setup()``.
+
+        Integrations are process-wide singletons whose rendering state is
+        normally set by ``setup()``. An operation that only re-renders skills
+        uses this to honor the installed options, and restores the previous
+        state afterwards. Integrations that offer ``--no-model-invocation``
+        keep it in ``_disable_model_invocation``; others have nothing to apply.
+        """
+        previous = getattr(self, "_disable_model_invocation", None)
+        if previous is None:
+            yield
+            return
+        self._disable_model_invocation = (
+            (parsed_options or {}).get("no_model_invocation") is True
+            and self.is_skills_mode(parsed_options, project_root=project_root)
+        )
+        try:
+            yield
+        finally:
+            self._disable_model_invocation = previous
 
     def build_exec_args(
         self,

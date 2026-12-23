@@ -847,7 +847,7 @@ class TestExtensionSkillRegistration:
         manager = ExtensionManager(project_dir)
         manifest = ExtensionManifest(extension_dir / "extension.yml")
 
-        def raise_windows_symlink_error(target, link):
+        def raise_windows_symlink_error(target, link, target_is_directory=False):
             raise OSError("A required privilege is not held by the client")
 
         monkeypatch.setattr(
