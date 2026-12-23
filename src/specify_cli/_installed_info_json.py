@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._installed_list_json import installed_list_item
+from .artifacts._identifiers import derive_hook_lookup_id, derive_lookup_id
 
 
 def _find_installed(
@@ -36,7 +37,7 @@ def _find_installed(
     raise ValueError(f"{kind.capitalize()} '{key}' is not installed")
 
 
-def _contribution(entry: dict[str, Any], source: dict[str, str]) -> dict[str, Any]:
+def _contribution(entry: dict[str, Any], source: dict[str, str], lookup_id: str) -> dict[str, Any]:
     """Return one command, template or script entry of an installed pack.
 
     ``source`` is the entry's provenance, the layer and the pack that provide
@@ -44,6 +45,7 @@ def _contribution(entry: dict[str, Any], source: dict[str, str]) -> dict[str, An
     """
     description = entry.get("description")
     return {
+        "id": lookup_id,
         "name": entry["name"],
         # ``description:`` with no value reads as None, and the preset manifest
         # does not check contribution descriptions
@@ -65,7 +67,8 @@ def preset_info_item(records: list[dict[str, Any]], manager: Any, key: str) -> d
     groups: dict[str, list[dict[str, Any]]] = {"commands": [], "templates": [], "scripts": []}
     provenance = {"layer": "preset", "presetId": record["id"]}
     for template in manifest.templates:
-        entry = _contribution(template, provenance)
+        lookup_id = derive_lookup_id("preset", record["id"], template["type"], template["name"])
+        entry = _contribution(template, provenance, lookup_id)
         entry["strategy"] = template.get("strategy", "replace")
         groups[f"{template['type']}s"].append(entry)
     return {**item, **groups}
@@ -85,7 +88,8 @@ def extension_info_item(records: list[dict[str, Any]], manager: Any, key: str) -
     provenance = {"layer": "extension", "extensionId": record["id"]}
     scripts = []
     for script in manifest.scripts:
-        entry = _contribution(script, provenance)
+        lookup_id = derive_lookup_id("extension", record["id"], "script", script["name"])
+        entry = _contribution(script, provenance, lookup_id)
         if "runtimes" in script:
             entry["runtimes"] = list(script["runtimes"])
         scripts.append(entry)
@@ -101,10 +105,13 @@ def extension_info_item(records: list[dict[str, Any]], manager: Any, key: str) -
                 by_command.pop(entry["command"], None)
                 by_command[entry["command"]] = entry
         for command, entry in by_command.items():
+            description = entry.get("description")
             hooks.append(
                 {
+                    "id": derive_hook_lookup_id("extension", record["id"], event_name, command),
                     "trigger": event_name,
                     "targetCommand": command,
+                    "description": description if isinstance(description, str) else "",
                     "optional": bool(entry.get("optional", True)),
                     "priority": normalize_priority(entry.get("priority"), DEFAULT_HOOK_PRIORITY),
                 }
@@ -112,8 +119,22 @@ def extension_info_item(records: list[dict[str, Any]], manager: Any, key: str) -
 
     return {
         **item,
-        "commands": [_contribution(command, provenance) for command in manifest.commands],
-        "templates": [_contribution(template, provenance) for template in manifest.templates],
+        "commands": [
+            _contribution(
+                command,
+                provenance,
+                derive_lookup_id("extension", record["id"], "command", command["name"]),
+            )
+            for command in manifest.commands
+        ],
+        "templates": [
+            _contribution(
+                template,
+                provenance,
+                derive_lookup_id("extension", record["id"], "template", template["name"]),
+            )
+            for template in manifest.templates
+        ],
         "scripts": scripts,
         "hooks": hooks,
     }
