@@ -4,6 +4,7 @@ import errno
 import os
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import types
@@ -361,6 +362,102 @@ def test_create_private_bytes_is_owner_only(tmp_path):
     assert stat.S_IMODE((tmp_path / REL).stat().st_mode) & 0o077 == 0
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX umask")
+@pytest.mark.parametrize("mask", [0o400, 0o600, 0o777])
+def test_create_private_bytes_is_readable_by_its_owner_under_a_restrictive_umask(tmp_path, mask):
+    (tmp_path / "parent").mkdir()
+    with FileHelper(tmp_path) as files:
+        previous = os.umask(mask)
+        try:
+            files.create_private_bytes(REL, b"content")
+        finally:
+            os.umask(previous)
+    assert stat.S_IMODE((tmp_path / REL).stat().st_mode) == 0o600
+    assert (tmp_path / REL).read_bytes() == b"content"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX access check")
+def test_create_private_bytes_refuses_a_file_its_owner_cannot_read(tmp_path, monkeypatch):
+    (tmp_path / "parent").mkdir()
+    monkeypatch.setattr(file_helper, "_restore_owner_mode", lambda fd, info: info)
+    # Root can read the file whatever its mode.
+    if os.geteuid() == 0:
+        pytest.skip("root bypasses mode bits")
+    with FileHelper(tmp_path) as files:
+        previous = os.umask(0o400)
+        try:
+            with pytest.raises(PermissionError, match="could not read it back"):
+                files.create_private_bytes(REL, b"content")
+        finally:
+            os.umask(previous)
+    assert not (tmp_path / REL).exists()
+
+
+def _nfs4_acl(*entries):
+    data = struct.pack(">I", len(entries))
+    for kind, flags, mask, who in entries:
+        data += struct.pack(">4I", kind, flags, mask, len(who)) + who + b"\0" * (-len(who) % 4)
+    return data
+
+
+# What a server reports for a plain 0600 file: others get attributes only.
+_NFS4_0600 = [
+    (0, 0, 0x16019F, b"OWNER@"), (0, 0x40, 0x120080, b"GROUP@"), (0, 0, 0x120080, b"EVERYONE@"),
+]
+
+
+# These fake the attribute a Linux NFSv4 mount reports, so they run on any POSIX system.
+@pytest.mark.skipif(os.name == "nt", reason="POSIX creation path")
+@pytest.mark.parametrize("entries", [
+    _NFS4_0600,
+    [*_NFS4_0600, (1, 0, 0x1, b"bob@example.com")],  # denied
+    [*_NFS4_0600, (0, 0x9, 0x1, b"bob@example.com")],  # inherit-only
+])
+def test_create_private_bytes_accepts_an_owner_only_nfs4_acl(tmp_path, monkeypatch, entries):
+    (tmp_path / "parent").mkdir()
+    monkeypatch.setattr(os, "getxattr", lambda fd, name: _nfs4_acl(*entries), raising=False)
+    with FileHelper(tmp_path) as files:
+        files.create_private_bytes(REL, b"content")
+    assert (tmp_path / REL).read_bytes() == b"content"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX creation path")
+@pytest.mark.parametrize("acl, message", [
+    (_nfs4_acl(*_NFS4_0600, (0, 0x10, 0x1, b"bob@example.com")), "allows others access"),
+    (_nfs4_acl(*_NFS4_0600, (0, 0x40, 0x40000, b"staff@example.com")), "allows others access"),
+    (_nfs4_acl(*_NFS4_0600)[:-4], "Could not read NFSv4 ACL"),
+    (b"", "Could not read NFSv4 ACL"),
+], ids=["reader", "acl-writer", "truncated", "empty"])
+def test_create_private_bytes_refuses_an_nfs4_acl_that_admits_others(
+    tmp_path, monkeypatch, acl, message
+):
+    (tmp_path / "parent").mkdir()
+    monkeypatch.setattr(os, "getxattr", lambda fd, name: acl, raising=False)
+    with FileHelper(tmp_path) as files, pytest.raises(OSError, match=message):
+        files.create_private_bytes(REL, b"secret")
+    assert not (tmp_path / REL).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX creation path")
+@pytest.mark.parametrize("code, raises", [
+    (errno.ENODATA, False), (errno.ENOTSUP, False), (errno.EIO, True),
+])
+def test_create_private_bytes_needs_an_answer_about_the_nfs4_acl(tmp_path, monkeypatch, code, raises):
+    (tmp_path / "parent").mkdir()
+
+    def getxattr(fd, name):
+        raise OSError(code, "no attribute")
+
+    monkeypatch.setattr(os, "getxattr", getxattr, raising=False)
+    with FileHelper(tmp_path) as files:
+        if raises:
+            with pytest.raises(OSError, match="no attribute"):
+                files.create_private_bytes(REL, b"content")
+        else:
+            files.create_private_bytes(REL, b"content")
+    assert (tmp_path / REL).exists() is not raises
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership")
 def test_create_private_bytes_refuses_a_file_owned_by_another_user(tmp_path, monkeypatch):
     (tmp_path / "parent").mkdir()
@@ -601,7 +698,7 @@ def test_windows_create_private_bytes_leaves_no_file_if_no_descriptor_is_made(
 
 
 def _simulate_windows_create(
-    monkeypatch, calls, *, marked=True, volume_flags=0x8, volume_query=True
+    monkeypatch, calls, *, marked=True, volume_flags=0x8, volume_query=True, closed=True
 ):
     """Fake the Windows calls ``_windows_create_private_fd`` makes, so it runs everywhere."""
     import ctypes
@@ -629,7 +726,7 @@ def _simulate_windows_create(
 
         def CloseHandle(self, handle):
             calls.append(("CloseHandle", handle))
-            return 1
+            return int(closed)
 
         def LocalFree(self, pointer):
             return None
@@ -1051,6 +1148,35 @@ def test_posix_create_private_bytes_keeps_the_write_error_when_close_also_fails(
         files.create_private_bytes(REL, b"content")
     monkeypatch.undo()
     assert any("Could not close" in note for note in raised.value.__notes__)
+    assert not (tmp_path / REL).exists()
+
+
+@pytest.mark.parametrize("closed", [True, False])
+@pytest.mark.parametrize("options, message", [
+    ({"volume_flags": 0}, "does not keep access-control lists"),
+    ({"volume_query": False}, "denied"),
+    ({}, "too many open files"),
+])
+def test_windows_private_fd_notes_a_handle_it_could_not_close(
+    tmp_path, monkeypatch, options, message, closed
+):
+    _simulate_windows_create(monkeypatch, [], closed=closed, **options)
+    with pytest.raises(OSError, match=message) as raised:
+        _file_handles._windows_create_private_fd(tmp_path / "file")
+    notes = getattr(raised.value, "__notes__", [])
+    assert any(f"Could not close {tmp_path / 'file'}" in note for note in notes) is not closed
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+def test_create_private_bytes_refuses_an_inherited_acl_that_stops_the_owner_reading(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    subprocess.run(
+        ["chmod", "+a", "everyone deny read,file_inherit,only_inherit", str(parent)],
+        check=True, capture_output=True,
+    )
+    with FileHelper(tmp_path) as files, pytest.raises(PermissionError, match="could not read it back"):
+        files.create_private_bytes(REL, b"secret")
     assert not (tmp_path / REL).exists()
 
 
