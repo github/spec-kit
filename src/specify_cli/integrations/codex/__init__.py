@@ -100,7 +100,7 @@ def _replace_file(
             )
         with changing_file(root / backup_rel):
             try:
-                helper.create_private_bytes(backup_rel, original)
+                made = helper.create_private_bytes(backup_rel, original)
             except FileExistsError as exc:
                 raise FileExistsError(
                     errno.EEXIST,
@@ -116,8 +116,9 @@ def _replace_file(
                     "unchanged, so retry",
                     str(root / backup_rel),
                 ) from exc
-            # Cleanup deletes only this entry, never one that replaced it.
-            backup_id = _entry_identity(helper, backup_rel)
+            # Cleanup deletes only this entry, never one that replaced it. Read
+            # through the descriptor that wrote it, not by name afterwards.
+            backup_id = made.st_dev, made.st_ino, made.st_ctime_ns
         # The descriptor closes after the journal sees the rewrite finish, so a
         # failed close is rolled back like any other failure instead of being
         # left pending, which the journal would preserve as a conflict.
@@ -143,10 +144,7 @@ def _replace_file(
                 try:
                     _write_fd(fd, original)
                 except OSError as exc:
-                    kept = (
-                        backup_id is not None
-                        and _entry_identity(helper, backup_rel) == backup_id
-                    )
+                    kept = _entry_identity(helper, backup_rel) == backup_id
                     if kept:
                         _keep_through_rollback(root / backup_rel)
                     where = (
@@ -241,7 +239,7 @@ def _write_fd(fd: int, content: bytes) -> None:
 
 
 def _discard_backup(
-    helper: FileHelper, root: Path, backup_rel: str, identity: tuple[int, int, int] | None,
+    helper: FileHelper, root: Path, backup_rel: str, identity: tuple[int, int, int],
 ) -> None:
     """Remove a backup whose original is intact; a failure only leaves it behind."""
     try:
@@ -254,7 +252,7 @@ def _discard_backup(
 
 
 def _remove_backup(
-    helper: FileHelper, root: Path, backup_rel: str, identity: tuple[int, int, int] | None,
+    helper: FileHelper, root: Path, backup_rel: str, identity: tuple[int, int, int],
 ) -> None:
     """Delete the backup ``_replace_file`` created, identified by ``identity``.
 
@@ -265,7 +263,7 @@ def _remove_backup(
             info = helper.stat(backup_rel)
         except FileNotFoundError:
             return
-        if identity is None or (info.st_dev, info.st_ino, info.st_ctime_ns) != identity:
+        if (info.st_dev, info.st_ino, info.st_ctime_ns) != identity:
             raise PermissionError(
                 errno.EPERM,
                 f"{backup_rel} was replaced during the update, so it was left in place",
@@ -928,13 +926,25 @@ class CodexIntegration(SkillsIntegration):
         The caller's forced teardown deletes every tracked ``whole`` file, so
         ``manifest`` is updated for each policy left in place: a rewrite that
         could not be undone, a file changed since (the same device and inode)
-        or one whose identity was never proven is tracked as
-        ``partial``, so the teardown removes only the policy and keeps the
-        rest, and another file put in its place is untracked. A deleted policy
-        is untracked too. A file deleted and recreated under a reused inode is
-        taken for an edit.
+        or one whose identity was never proven or that could not be checked is
+        tracked as ``partial``, even if setup had not recorded it yet, so the
+        teardown removes only the policy and keeps the rest, and another file
+        put in its place is untracked. A deleted policy is untracked too, and one
+        it failed to delete stays ``whole``. A file deleted and recreated under a
+        reused inode is taken for an edit.
         """
+
+        def keep(rel: str, new: bytes, ownership: str = "partial") -> None:
+            # Setup may have failed before recording it.
+            if rel in manifest.files:
+                manifest.set_ownership(rel, ownership)
+            else:
+                CodexIntegration._retain(
+                    manifest, rel, hashlib.sha256(new).hexdigest(), ownership,
+                )
+
         for rel, original, new, new_dir, identity in reversed(written):
+            unchanged = False
             try:
                 if original is not None:
                     with FileHelper(root) as helper:
@@ -952,7 +962,7 @@ class CodexIntegration(SkillsIntegration):
                             root, rel, original, expected=new, expected_identity=identity,
                         )
                     except (OSError, ValueError) as exc:
-                        manifest.set_ownership(rel, "partial")  # possibly edited since
+                        keep(rel, new)  # possibly edited since
                         logger.warning(
                             "Could not undo the policy written to %s: %s; restore "
                             "its earlier policy.allow_implicit_invocation setting by hand",
@@ -977,14 +987,15 @@ class CodexIntegration(SkillsIntegration):
                             # a file whose identity was never proven may be
                             # setup's: keep removing the policy from either.
                             if identity is None or (now is not None and now[:2] == identity[:2]):
-                                manifest.set_ownership(rel, "partial")
+                                keep(rel, new)
                             else:
                                 manifest.remove(rel)
                             continue
                         if current != new:
                             logger.warning("Leaving %s in place: it changed after it was written", rel)
-                            manifest.set_ownership(rel, "partial")
+                            keep(rel, new)
                             continue
+                        unchanged = True
                         helper.delete(rel)
                     manifest.remove(rel)
                     if new_dir:
@@ -993,6 +1004,8 @@ class CodexIntegration(SkillsIntegration):
                         except OSError:
                             pass  # gone already, or holds something else
             except (OSError, ValueError) as exc:  # ValueError covers FileHelperError
+                # Unless its content was checked, it may hold an edit.
+                keep(rel, new, "whole" if unchanged else "partial")
                 logger.warning("Could not undo the policy written to %s: %s", rel, exc)
 
     def teardown(

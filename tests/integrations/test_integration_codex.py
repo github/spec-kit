@@ -1549,9 +1549,10 @@ class TestCodexNoModelInvocationOwnership:
         real_create_private = FileHelper.create_private_bytes
 
         def create_private(helper, rel, content):
-            real_create_private(helper, rel, content)
+            made = real_create_private(helper, rel, content)
             with path.open("ab") as stream:  # in place, so the inode is unchanged
                 stream.write(b"# edited\n")
+            return made
 
         monkeypatch.setattr(FileHelper, "create_private_bytes", create_private)
         with pytest.raises(PermissionError, match="changed while being updated"):
@@ -1811,6 +1812,70 @@ class TestCodexNoModelInvocationOwnership:
         assert "disk full" in result.output
         assert changed
         assert changed[0].read_bytes() == kept
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="POSIX modes")
+    @pytest.mark.parametrize("command", ["switch", "install"])
+    def test_failed_cli_setup_keeps_an_edited_policy_it_can_no_longer_read(
+        self, tmp_path, monkeypatch, command
+    ):
+        from specify_cli.file_helper import FileHelper
+        from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
+
+        project = _init_project(tmp_path, "claude")
+        real_create_bytes = FileHelper.create_bytes
+        mine = b"interface:\n  display_name: Mine\n"
+        changed = []
+
+        def create_bytes(self, rel, *args, **kwargs):
+            if _is_policy_write(rel, "speckit-tasks"):
+                path = next((project / ".agents" / "skills").glob("*/agents/openai.yaml"))
+                path.write_bytes(mine)
+                path.chmod(0)
+                changed.append(path)
+                raise OSError("disk full")
+            return real_create_bytes(self, rel, *args, **kwargs)
+
+        monkeypatch.setattr(FileHelper, "create_bytes", create_bytes)
+        result = _run_in_project(project, [
+            "integration", command, "codex", "--script", "sh",
+            "--integration-options", "--no-model-invocation",
+        ])
+        monkeypatch.undo()
+
+        assert result.exit_code != 0, result.output
+        assert changed[0].exists()
+        changed[0].chmod(0o600)
+        assert changed[0].read_bytes() == mine
+
+    @pytest.mark.parametrize("command", ["switch", "install"])
+    def test_failed_cli_setup_cleans_an_edited_policy_it_never_recorded(
+        self, tmp_path, monkeypatch, command
+    ):
+        from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
+
+        project = _init_project(tmp_path, "claude")
+        real_record = IntegrationManifest.record_existing
+        mine = b"interface:\n  display_name: Mine\n"
+        changed = []
+
+        def record_existing(self, rel, **kwargs):
+            if not changed and str(rel).endswith("agents/openai.yaml"):
+                path = project / rel
+                path.write_bytes(mine + path.read_bytes())
+                changed.append(path)
+                raise OSError("cannot hash")
+            return real_record(self, rel, **kwargs)
+
+        monkeypatch.setattr(IntegrationManifest, "record_existing", record_existing)
+        result = _run_in_project(project, [
+            "integration", command, "codex", "--script", "sh",
+            "--integration-options", "--no-model-invocation",
+        ])
+        monkeypatch.undo()
+
+        assert result.exit_code != 0, result.output
+        # The edit stays; the policy goes, so a retry does not take it for the user's.
+        assert changed[0].read_bytes() == mine
 
     @pytest.mark.parametrize("command", ["install", "switch"])
     def test_failed_cli_setup_keeps_an_identical_replacement_of_a_rewritten_policy(
@@ -2366,6 +2431,31 @@ class TestCodexNoModelInvocationOwnership:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"interface:\n  display_name: Plan\n")
         return path
+
+    def test_a_backup_replaced_as_soon_as_it_is_created_is_left_in_place(
+        self, tmp_path, monkeypatch
+    ):
+        from specify_cli.file_helper import FileHelper
+
+        path = self._seed(tmp_path)
+        original = path.read_bytes()
+        backup = path.with_name("openai.yaml.speckit-backup")
+        theirs = b"someone else's file\n"
+        real_create = FileHelper.create_private_bytes
+
+        def create_private_bytes(self, rel, content):
+            made = real_create(self, rel, content)
+            other = path.with_name("theirs")
+            other.write_bytes(theirs)
+            os.replace(other, backup)
+            return made
+
+        monkeypatch.setattr(FileHelper, "create_private_bytes", create_private_bytes)
+        with pytest.raises(PermissionError, match="was replaced during the update"):
+            self._setup(tmp_path)
+        monkeypatch.undo()
+        assert backup.read_bytes() == theirs
+        assert path.read_bytes() == original
 
     def test_a_backup_replaced_during_the_rewrite_is_left_in_place(self, tmp_path, monkeypatch):
         from specify_cli.integrations import codex
