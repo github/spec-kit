@@ -50,6 +50,7 @@ handler, so resume is at-least-once.
 | Boolean logic | `and`, `or`, `not` |
 | Membership | `in`, `not in` |
 | Filters | `{{ inputs.tags \| split(',') \| length }}` |
+| Direct calls | `{{ length(split(inputs.tags, ',')) }}` |
 
 This is a dedicated expression language, not full Jinja2 or Python.
 
@@ -73,6 +74,8 @@ out-of-range index and `TypeError` for indexing a non-list value.
 | `split`  | `{{ csv \| split(',') }}`                  | Split a string on a separator into a list of strings                                               |
 | `length` | `{{ items \| length }}`                    | Number of elements in a list, or characters in a string                                            |
 
+Every filter, including installed [workflow functions](functions.md), can also be called directly with the piped value as its first argument: `{{ contains(inputs.text, 'spec') }}` is the same as `{{ inputs.text | contains('spec') }}`. Argument counts and errors are the same in both forms, and calls can be nested. A direct call needs at least one argument, so `{{ upper() }}` is an error.
+
 `default` falls back only for `None` and the empty string. Other falsy values — `0`, `false`, `[]`, `{}` — are passed through unchanged, so `{{ count | default(10) }}` still yields `0` for a zero count. Falsy is not the same as empty here.
 
 Notes on the newer filters:
@@ -82,7 +85,7 @@ Notes on the newer filters:
 - **`to_json` output is deterministic.** Object keys are sorted and non-ASCII characters are left as-is rather than escaped, so the same value always serializes to the same bytes. That buys reproducibility only — it does **not** make the result safe to pass through a shell, because [interpolation adds no quoting or escaping](#interpolation-and-shell-safety). Do not interpolate unconstrained JSON into a `run` field.
 - **`to_json` rejects non-finite floats.** `NaN`, `Infinity`, and `-Infinity` raise a `ValueError` naming `to_json` instead of serializing to bare tokens. None of the three is valid JSON, so emitting them would hand a standards-compliant downstream parser a string it must reject.
 - **`to_json` requires string mapping keys.** JSON objects have string keys, so a mapping with any other key type — `{1: "a"}`, `{True: "a"}` — raises a `ValueError` naming the key type instead. Left to `json.dumps`, an integer key would be coerced to `"1"` and collide with an existing `"1"` key, while mixed key types would fail `sort_keys` with an ordering `TypeError` reported only as "not JSON-serializable".
-- **Comparing filtered counts requires parentheses.** A filter chain cannot be an operand of an operator, so an unparenthesized trailing comparison such as `{{ inputs.items | length > 0 }}` raises an "ambiguous filter precedence" `ValueError`. Parenthesize the filtered operand to compare its result: `{{ (inputs.items | length) > 0 }}`. For a threshold of at least two:
+- **Comparing filtered counts requires parentheses.** A filter chain cannot be an operand of an operator, so an unparenthesized trailing comparison such as `{{ inputs.items | length > 0 }}` raises an "ambiguous filter precedence" `ValueError`. Parenthesize the filtered operand to compare its result, `{{ (inputs.items | length) > 0 }}`, or use a direct call, `{{ length(inputs.items) > 0 }}`. For a threshold of at least two:
 
   ```yaml
   condition: "{{ (inputs.items | length) >= 2 }}"
