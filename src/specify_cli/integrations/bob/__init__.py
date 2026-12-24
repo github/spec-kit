@@ -135,6 +135,7 @@ class BobIntegration(IntegrationBase):
     """
 
     key = "bob"
+    multi_install_safe = True
     invoke_separator = "-"
     config = {
         "name": "IBM Bob",
