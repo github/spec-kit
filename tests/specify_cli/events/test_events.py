@@ -1875,6 +1875,97 @@ class TestCommandRunner:
         # No dependency on a persistent `specify` executable.
         assert '["specify"]' not in content
 
+    @pytest.mark.parametrize("inline", [False, True], ids=["installed", "inline"])
+    @pytest.mark.parametrize(
+        "scripts",
+        [
+            pytest.param("scripts:\n  py: scripts/boot.py --tag 'a b' n#1", id="plain"),
+            pytest.param(
+                "scripts:      # Optional\n  py: scripts/boot.py --tag 'a b' n#1",
+                id="comment-on-key",
+            ),
+            pytest.param(
+                "scripts:\n# sh: scripts/old.sh\n  py: scripts/boot.py --tag 'a b' n#1",
+                id="comment-line",
+            ),
+            pytest.param(
+                "scripts:\n  py: scripts/boot.py --tag 'a b' n#1  # not an argument",
+                id="comment-after-value",
+            ),
+            pytest.param(
+                'scripts:\n  py: "scripts/boot.py --tag \'a b\' n#1"  # not an argument',
+                id="double-quoted",
+            ),
+            pytest.param(
+                "scripts:\n  py: 'scripts/boot.py --tag ''a b'' n#1'",
+                id="single-quoted",
+            ),
+        ],
+    )
+    def test_dispatcher_reads_scripts_like_yaml(self, tmp_path, scripts, inline):
+        """The inline resolver must run the same script, with the same
+        arguments, as an importable specify_cli does. It treated YAML comments
+        and quotes as part of the ``scripts:`` block, so the event silently
+        ran nothing or passed the comment to the script."""
+        import subprocess as _sp
+        import sys as _sys
+
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        install_integration_events(
+            ClaudeIntegration(), tmp_path, manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        cmd_dir = tmp_path / ".specify" / "templates" / "commands"
+        cmd_dir.mkdir(parents=True)
+        (cmd_dir / "boot.md").write_text(
+            f"---\ndescription: Boot\n{scripts}\n---\nBody\n", encoding="utf-8"
+        )
+        script_dir = tmp_path / ".specify" / "scripts"
+        script_dir.mkdir(parents=True)
+        (script_dir / "boot.py").write_text(
+            "import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8"
+        )
+
+        env = dict(os.environ)
+        if inline:
+            fake_pkg = tmp_path / "_fake" / "specify_cli"
+            fake_pkg.mkdir(parents=True)
+            (fake_pkg / "__init__.py").write_text("", encoding="utf-8")
+            env["PYTHONPATH"] = str(fake_pkg.parent)
+        result = _sp.run(
+            [
+                _sys.executable, str(tmp_path / EVENTS_DISPATCHER_REL),
+                "speckit.boot", "session_start", "60",
+            ],
+            input="{}",
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(tmp_path),
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout, "the event ran no script"
+        assert json.loads(result.stdout) == shlex.split(
+            "--tag 'a b' n#1", posix=os.name != "nt"
+        )
+
+    @pytest.mark.parametrize(
+        "command",
+        ['"scripts/boot.py" --json', '"scripts/boot.py" --tag "a # b"', "'scripts/boot.py' --tag 'a # b'"],
+    )
+    def test_inline_resolver_keeps_arguments_after_a_quoted_path(self, tmp_path, command):
+        """Quotes around the path only are not a YAML string, so they stay for
+        the shell-style split that has always handled them."""
+        from specify_cli.events import _EVENTS_DISPATCHER_TEMPLATE
+
+        dispatcher = {"__name__": "dispatcher"}
+        exec(_EVENTS_DISPATCHER_TEMPLATE, dispatcher)
+        template = tmp_path / "boot.md"
+        template.write_text(f"---\nscripts:\n  py: {command}\n---\n", encoding="utf-8")
+
+        assert dispatcher["_extract_scripts"](template) == {"py": command}
+
     def test_dispatcher_inline_fallback_runs_script(self, tmp_path):
         """R1: with specify_cli.events NOT importable, the inline resolver
         finds the command template and runs its script (stdlib only)."""
