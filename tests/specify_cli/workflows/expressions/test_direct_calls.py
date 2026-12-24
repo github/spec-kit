@@ -133,6 +133,16 @@ def test_name_without_parentheses_is_still_a_path():
     assert _collect_leaves("length") == ["length"]
 
 
+@pytest.mark.parametrize("name", ["and", "or", "not", "in"])
+def test_operator_words_are_never_direct_calls(name):
+    register_custom_filter(name, lambda value: "called")
+    assert evaluate_expression("{{ inputs.text | " + name + " }}", CTX) == "called"
+    if name == "not":
+        assert evaluate_expression("{{ not(inputs.text) }}", CTX) is False
+    else:
+        assert "invalid expression" in error(f"{name}(inputs.text)")
+
+
 def test_static_checks_see_every_argument():
     assert _collect_leaves("contains(inputs.a, upper(inputs.b))") == ["inputs.a", "inputs.b"]
     assert "bogus" in _unresolvable_term("length(bogus) > 0")

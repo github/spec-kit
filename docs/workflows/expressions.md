@@ -74,7 +74,7 @@ out-of-range index and `TypeError` for indexing a non-list value.
 | `split`  | `{{ csv \| split(',') }}`                  | Split a string on a separator into a list of strings                                               |
 | `length` | `{{ items \| length }}`                    | Number of elements in a list, or characters in a string                                            |
 
-Every filter, including installed [workflow functions](functions.md), can also be called directly with the piped value as its first argument: `{{ contains(inputs.text, 'spec') }}` is the same as `{{ inputs.text | contains('spec') }}`. Argument counts and errors are the same in both forms, and calls can be nested. A direct call needs at least one argument, so `{{ upper() }}` is an error.
+Every filter, including installed [workflow functions](functions.md), can also be called directly with the piped value as its first argument: `{{ contains(inputs.text, 'spec') }}` is the same as `{{ inputs.text | contains('spec') }}`. Argument counts and errors are the same in both forms, and calls can be nested. A direct call needs at least one argument, so `{{ upper() }}` is an error. The operator words `and`, `or`, `not` and `in` keep their meaning, so a function with one of those names can only be used as a filter: `{{ not(inputs.flag) }}` is a negation.
 
 `default` falls back only for `None` and the empty string. Other falsy values — `0`, `false`, `[]`, `{}` — are passed through unchanged, so `{{ count | default(10) }}` still yields `0` for a zero count. Falsy is not the same as empty here.
 

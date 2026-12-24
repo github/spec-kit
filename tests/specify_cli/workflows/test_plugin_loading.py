@@ -119,8 +119,9 @@ class TestRun:
 
 
 class TestResume:
-    @pytest.fixture
-    def failing_wf(self, project_dir):
+    @pytest.fixture(params=["inputs.s | mark", "mark(inputs.s)"], ids=["pipe", "call"])
+    def failing_wf(self, project_dir, request):
+        expression = "{{ " + request.param + " }}"
         calls = project_dir / "calls.txt"
         write_installed(
             project_dir, "count",
@@ -136,11 +137,11 @@ class TestResume:
         path.write_text(
             workflow_yaml(
                 [
-                    {"id": "done", "type": "shell", "run": "echo {{ inputs.s | mark }}"},
+                    {"id": "done", "type": "shell", "run": f"echo {expression}"},
                     {
                         "id": "broken", "type": "shell",
                         "run": python_run(
-                            project_dir, "fail.py", "raise SystemExit(1)\n", "{{ inputs.s | mark }}"
+                            project_dir, "fail.py", "raise SystemExit(1)\n", expression
                         ),
                     },
                 ],
