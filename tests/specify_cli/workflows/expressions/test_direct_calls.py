@@ -143,6 +143,13 @@ def test_operator_words_are_never_direct_calls(name):
         assert "invalid expression" in error(f"{name}(inputs.text)")
 
 
+def test_deeply_nested_calls():
+    expression = "upper(" * 1000 + "inputs.text" + ")" * 1000
+    assert evaluate_expression("{{ " + expression + " }}", CTX) == "MY SPEC"
+    assert _collect_leaves(expression) == ["inputs.text"]
+    assert _evaluator_rejects(expression) is None
+
+
 def test_static_checks_see_every_argument():
     assert _collect_leaves("contains(inputs.a, upper(inputs.b))") == ["inputs.a", "inputs.b"]
     assert "bogus" in _unresolvable_term("length(bogus) > 0")

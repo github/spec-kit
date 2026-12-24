@@ -229,7 +229,8 @@ class _BuildAst(Transformer_NonRecursive):
 
     def call(self, name: Token, value: Any, *args: Any) -> tuple[str, Any, tuple[Any, ...]]:
         # ``upper(x)`` is ``x | upper``, not ``x | upper()``, which is invalid.
-        return ("pipe", value, (("filter", str(name), args, bool(args)),))
+        # ``filtered`` flattens nested calls into one pipe, like a filter chain.
+        return self.filtered(value, ("filter", str(name), args, bool(args)))
 
     def list_body(self, *items: Any) -> tuple[Any, ...]:
         return items
