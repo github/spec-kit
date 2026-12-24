@@ -25,6 +25,10 @@ The rest of this docstring describes how the engine is built:
   structure and not from guessing at the parser's failure state. A chain is
   valid as a whole expression, in parentheses, as a list element or as a
   filter argument.
+* **A direct call is a pipe.** ``name(value, args)`` builds the same node as
+  ``value | name(args)``, so ``FILTER_TABLE`` lookup, argument bounds and
+  static checks are shared. A call has its own parentheses, so it can be the
+  operand of an operator (``length(items) > 0``) where a chain cannot.
 * **The path terminal is derived from ``namespace``.** ``_PLAIN_SEGMENT`` and
   ``_INDEXED_SEGMENT`` are the one definition of a path segment; widening
   either rebuilds the parser (the cache is keyed on the patterns) and reaches
@@ -137,8 +141,11 @@ def _grammar(path_pattern: str) -> str:
         | list_lit
         | path
         | group
+        | call
 
 group: "(" start ")"
+
+call: CALL_NAME "(" [start ("," start)*] ")"
 
 string: STRING
 number: NUMBER
@@ -158,6 +165,7 @@ NOT.2: /(?<![\w-])not(?![\w-])/
 AND.2: /(?<![\w-])and(?![\w-])/
 OR.2: /(?<![\w-])or(?![\w-])/
 FILTER_NAME: /[A-Za-z_][\w-]*/
+CALL_NAME.1: /(?!(?:and|or|not|in)(?![\w-]))[A-Za-z_][\w-]*(?=\s*\()/
 PATH: /""" + path_pattern + r"""/
 STRING: /'[^']*'/ | /"[^"]*"/
 NUMBER: /[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?/
@@ -219,6 +227,11 @@ class _BuildAst(Transformer_NonRecursive):
             return ("group", inner)
         return inner
 
+    def call(self, name: Token, value: Any, *args: Any) -> tuple[str, Any, tuple[Any, ...]]:
+        # ``upper(x)`` is ``x | upper``, not ``x | upper()``, which is invalid.
+        # ``filtered`` flattens nested calls into one pipe, like a filter chain.
+        return self.filtered(value, ("filter", str(name), args, bool(args)))
+
     def list_body(self, *items: Any) -> tuple[Any, ...]:
         return items
 
@@ -275,6 +288,14 @@ class _FilterPrecedenceError(Exception):
         self.chain_first = chain_first
 
 
+class _EmptyCallError(Exception):
+    """A direct call without arguments, so without the value to pass on."""
+
+    def __init__(self, name: Token) -> None:
+        super().__init__(str(name))
+        self.name = name
+
+
 _OPERATOR_NODES = frozenset({"cmp", "and_op", "or_op", "not_op"})
 
 
@@ -299,26 +320,30 @@ def _misplaced_filter_chains(tree: Tree) -> list[_FilterPrecedenceError]:
 def _parse(text: str) -> Any:
     """Parse one block body into the tuple AST.
 
-    Raises ``lark`` errors for text the grammar does not accept, and
+    Raises ``lark`` errors for text the grammar does not accept,
     ``_FilterPrecedenceError`` for the leftmost operator that has a filter
-    chain as an operand. Every caller parses through here, so no caller sees
+    chain as an operand, and ``_EmptyCallError`` for the leftmost direct call
+    without arguments. Every caller parses through here, so no caller sees
     such a tree.
     """
     tree = _parser().parse(text)
     misplaced = _misplaced_filter_chains(tree)
     if misplaced:
         raise min(misplaced, key=lambda err: err.operator.start_pos)
+    empty_calls = [node.children[0] for node in tree.find_data("call") if len(node.children) == 1]
+    if empty_calls:
+        raise _EmptyCallError(min(empty_calls, key=lambda name: name.start_pos))
     return _BuildAst().transform(tree)
 
 
 # What a failed ``_parse`` raises. ``VisitError`` wraps ``ValueError`` from
 # ``int()``/``float()`` inside ``_BuildAst.number`` (e.g. an integer exceeding
 # Python's 4300-digit string conversion limit).
-_PARSE_ERRORS = (UnexpectedInput, _FilterPrecedenceError, VisitError)
+_PARSE_ERRORS = (UnexpectedInput, _FilterPrecedenceError, _EmptyCallError, VisitError)
 
 
 def _parse_error_message(
-    text: str, exc: UnexpectedInput | _FilterPrecedenceError | VisitError
+    text: str, exc: UnexpectedInput | _FilterPrecedenceError | _EmptyCallError | VisitError
 ) -> str:
     """The author-facing message for a parse failure of *text*.
 
@@ -330,6 +355,11 @@ def _parse_error_message(
     """
     if isinstance(exc, VisitError):
         return f"invalid expression '{text}': {exc.orig_exc}"
+    if isinstance(exc, _EmptyCallError):
+        return (
+            f"invalid expression '{text}': '{exc.name}()' needs at least one "
+            f"argument, the value to apply '{exc.name}' to"
+        )
     if isinstance(exc, _FilterPrecedenceError):
         operator = " ".join(str(exc.operator).split())
         if not exc.chain_first:
