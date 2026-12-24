@@ -140,15 +140,29 @@ def test_output_dir_inside_bundle_excludes_prior_artifacts(tmp_path: Path):
     assert first.file_count == second.file_count
 
 
-def test_prior_version_artifact_not_repackaged(tmp_path: Path):
-    # An older artifact sitting next to bundle.yml must not be packaged.
-    bundle = _make_bundle(tmp_path / "b", extra_files={"a.txt": "a"})
-    (bundle / "demo-bundle-0.9.0.zip").write_bytes(b"PK\x03\x04 old artifact")
-    result = build_bundle(bundle, output_dir=bundle)
+@pytest.mark.parametrize("prefix", ["", "v", "V"])
+@pytest.mark.parametrize("suffix", ["", "-rc.1+build.2"])
+@pytest.mark.parametrize("directory", ["", "assets/"])
+def test_prior_version_artifact_not_repackaged(
+    tmp_path: Path, prefix: str, suffix: str, directory: str
+):
+    prior = f"{directory}demo-bundle-{prefix}0.9.0{suffix}.zip"
+    bundle = _make_bundle(
+        tmp_path / "b",
+        extra_files={prior: "old artifact", "demo-bundle-assets.zip": "asset data"},
+    )
+    result = build_bundle(bundle)
+    first_bytes = result.artifact_path.read_bytes()
+    repeated = build_bundle(bundle)
     with zipfile.ZipFile(result.artifact_path) as archive:
-        names = archive.namelist()
-    assert not any(name.endswith(".zip") for name in names)
-    assert "demo-bundle-0.9.0.zip" not in names
+        assert prior not in archive.namelist()
+        assert set(archive.namelist()) == {"bundle.yml", "README.md", "demo-bundle-assets.zip"}
+        assert archive.read("bundle.yml") == (bundle / "bundle.yml").read_bytes()
+        assert archive.read("README.md") == b"# Demo bundle"
+        assert archive.read("demo-bundle-assets.zip") == b"asset data"
+        assert result.file_count == repeated.file_count == len(archive.namelist())
+    assert repeated.artifact_path.read_bytes() == first_bytes
+    assert (bundle / prior).read_text(encoding="utf-8") == "old artifact"
 
 
 def test_symlinked_directory_is_not_followed(tmp_path: Path):
@@ -209,14 +223,26 @@ def test_build_refuses_missing_readme(tmp_path: Path):
         build_bundle(bundle, output_dir=tmp_path / "out")
 
 
-def test_asset_zip_starting_with_bundle_id_is_packaged(tmp_path: Path):
+@pytest.mark.parametrize(
+    "asset_name",
+    [
+        "demo-bundle-assets.zip",
+        "demo-bundle-vassets.zip",
+        "demo-bundle-Vassets.zip",
+        "demo-bundle-v1.0.zip",
+        "other-bundle-v1.0.0.zip",
+        "demo-bundle-v1.0.0.zip.bak",
+        "demo-bundle-vv1.0.0.zip",
+        "demo-bundle-vV1.0.0.zip",
+    ],
+)
+def test_asset_zip_starting_with_bundle_id_is_packaged(tmp_path: Path, asset_name: str):
     # A non-artifact asset whose name merely starts with the bundle id (but is
     # not a semver-named build artifact) must still be included.
-    bundle = _make_bundle(tmp_path / "b", extra_files={"demo-bundle-assets.zip": "data"})
+    bundle = _make_bundle(tmp_path / "b", extra_files={asset_name: "data"})
     result = build_bundle(bundle, output_dir=tmp_path / "out")
     with zipfile.ZipFile(result.artifact_path) as archive:
-        names = set(archive.namelist())
-    assert "demo-bundle-assets.zip" in names
+        assert archive.read(asset_name) == b"data"
 
 
 def test_prior_semver_artifact_is_excluded(tmp_path: Path):

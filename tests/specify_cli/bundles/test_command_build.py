@@ -66,6 +66,50 @@ def test_build_produces_artifact(project: Path):
     assert len(artifacts) == 1
 
 
+@pytest.mark.parametrize("prefix", ["", "v", "V"])
+@pytest.mark.parametrize("suffix", ["", "-rc.1+build.2"])
+def test_default_output_build_excludes_prior_release(project: Path, prefix: str, suffix: str):
+    bundle = project / "bundle"
+    clean = project / "clean"
+    data = valid_manifest_dict()
+    data["bundle"]["version"] = f"{prefix}1.0.0{suffix}"
+    bundle.mkdir()
+    (bundle / "bundle.yml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    (bundle / "README.md").write_text("# Demo", encoding="utf-8")
+    asset_name = "demo-bundle-assets.zip"
+    with zipfile.ZipFile(bundle / asset_name, "w") as asset:
+        asset.writestr("example.txt", b"asset data")
+    asset_bytes = (bundle / asset_name).read_bytes()
+
+    first = runner.invoke(app, ["bundle", "build", "--path", str(bundle)])
+    assert first.exit_code == 0, first.output
+    prior = bundle / f"demo-bundle-{data['bundle']['version']}.zip"
+    assert prior.is_file()
+    prior_bytes = prior.read_bytes()
+
+    data["bundle"]["version"] = "2.0.0"
+    manifest_text = yaml.safe_dump(data)
+    (bundle / "bundle.yml").write_text(manifest_text, encoding="utf-8")
+    second = runner.invoke(app, ["bundle", "build", "--path", str(bundle)])
+    assert second.exit_code == 0, second.output
+    artifact = bundle / "demo-bundle-2.0.0.zip"
+    with zipfile.ZipFile(artifact) as archive:
+        assert prior.name not in archive.namelist()
+        assert set(archive.namelist()) == {"bundle.yml", "README.md", asset_name}
+        assert archive.read("bundle.yml") == (bundle / "bundle.yml").read_bytes()
+        assert archive.read("README.md") == b"# Demo"
+        assert archive.read(asset_name) == asset_bytes
+    assert prior.read_bytes() == prior_bytes
+
+    clean.mkdir()
+    (clean / "bundle.yml").write_text(manifest_text, encoding="utf-8")
+    (clean / "README.md").write_bytes((bundle / "README.md").read_bytes())
+    (clean / asset_name).write_bytes(asset_bytes)
+    clean_build = runner.invoke(app, ["bundle", "build", "--path", str(clean)])
+    assert clean_build.exit_code == 0, clean_build.output
+    assert artifact.read_bytes() == (clean / artifact.name).read_bytes()
+
+
 def test_build_escapes_markup_in_output_path(project: Path):
     """The build success line echoes a caller-supplied ``--output`` path.
 
