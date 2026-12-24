@@ -8,7 +8,10 @@ import typer
 from rich.markup import escape as _rich_escape
 
 from .._console import console
-from ..integration_state import default_integration_key as _default_integration_key
+from ..integration_state import (
+    default_integration_key as _default_integration_key,
+    installed_integration_keys as _installed_integration_keys,
+)
 from ._commands import integration_app
 from ._helpers import _read_integration_json
 
@@ -29,7 +32,8 @@ def integration_search(
 
     project_root = _require_specify_project()
     integration_config = _read_integration_json(project_root)
-    installed_key = _default_integration_key(integration_config)
+    default_key = _default_integration_key(integration_config)
+    installed_keys = set(_installed_integration_keys(integration_config))
     catalog = IntegrationCatalog(project_root)
 
     try:
@@ -92,8 +96,10 @@ def integration_search(
                     "[yellow](discovery only — not installable)[/yellow]"
                 )
 
-        if iid_value == installed_key:
+        if iid_value == default_key:
             console.print("\n  [green]✓ Installed[/green] (currently active)")
+        elif iid_value in installed_keys:
+            console.print("\n  [green]✓ Installed[/green]")
         elif install_allowed:
             console.print(f"\n  [cyan]Install:[/cyan] specify integration install {iid}")
         else:

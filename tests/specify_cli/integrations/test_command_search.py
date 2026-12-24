@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json  # noqa: F401
+import json
 import os  # noqa: F401
 
-import pytest  # noqa: F401
+import pytest
 
 from tests.specify_cli.integrations._catalog_helpers import (
     IntegrationCatalogCliTestBase,
@@ -31,6 +31,30 @@ class TestIntegrationSearch(IntegrationCatalogCliTestBase):
         assert "stellar-agent" in result.output
         assert "specify integration install stellar-agent" in normalized_output
         assert "Only built-in integration IDs can be installed" not in normalized_output
+
+    @pytest.mark.parametrize(
+        "key, active", [("codebuddy", True), ("firebender", False)]
+    )
+    def test_search_marks_installed_integrations(
+        self, tmp_path, monkeypatch, key, active
+    ):
+        project = self._make_project(tmp_path)
+        state = {
+            "default_integration": "codebuddy",
+            "installed_integrations": ["codebuddy", "firebender"],
+        }
+        (project / ".specify" / "integration.json").write_text(
+            json.dumps(state), encoding="utf-8"
+        )
+        self._patch_catalog(monkeypatch, integrations=[{"id": key}])
+
+        result = self._invoke(["integration", "search", key], project)
+
+        assert result.exit_code == 0, result.output
+        output = _normalize_cli_output(result.output)
+        assert f"specify integration install {key}" not in output
+        assert "✓ Installed" in output
+        assert ("(currently active)" in output) is active
 
     def test_search_validates_integration_json_before_catalog_lookup(
         self, tmp_path, monkeypatch
