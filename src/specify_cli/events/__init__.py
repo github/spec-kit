@@ -214,6 +214,23 @@ def _script_variant(project_root):
     return default
 
 
+def _yaml_scalar(text):
+    """Read a one-line YAML value: drop its quotes and any trailing comment."""
+    text = text.strip()
+    end = 0
+    if text.startswith('"'):
+        try:
+            value, end = json.JSONDecoder().raw_decode(text)
+        except ValueError:
+            pass
+    single = re.match(r"'((?:[^']|'')*)'", text)
+    if single:
+        value, end = single.group(1).replace("''", "'"), single.end()
+    if end and re.match(r"\\s*$|\\s+#", text[end:]):
+        return value
+    return re.split(r"(?:^|\\s)#", text, maxsplit=1)[0].strip()
+
+
 def _extract_scripts(template_path):
     """Parse the scripts: block from a command template's frontmatter."""
     try:
@@ -226,14 +243,14 @@ def _extract_scripts(template_path):
     scripts = {}
     in_scripts = False
     for line in m.group(1).splitlines():
-        if line.rstrip() == "scripts:":
+        if re.match(r"scripts:\\s*(#|$)", line):
             in_scripts = True
             continue
-        if in_scripts and line and not line[0].isspace():
+        if in_scripts and line and not line[0].isspace() and line[0] != "#":
             break
         if in_scripts and ":" in line:
             k, _, v = line.partition(":")
-            scripts[k.strip()] = v.strip()
+            scripts[k.strip()] = _yaml_scalar(v)
     return scripts
 
 
