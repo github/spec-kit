@@ -5,7 +5,7 @@ The integration key is `bob`; no separate CLI is required.
 
 ## Multi-Install Safety
 
-This integration is not declared multi-install safe. See the
+This integration is declared multi-install safe. See the
 [shared multi-install rules](cli.md#can-i-install-multiple-integrations-in-the-same-project).
 
 ## Setup
