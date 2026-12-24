@@ -45,7 +45,7 @@ class TestBobIntegrationRegistration:
         assert bob.config["commands_subdir"] == "commands"
         assert bob.registrar_config["dir"] == ".bob/commands"
         assert bob.registrar_config["extension"] == ".md"
-        
+
     def test_declared_multi_install_safe(self):
         """Bob writes only under its static, isolated ``.bob`` root.
 
@@ -53,7 +53,7 @@ class TestBobIntegrationRegistration:
         ``.bob/commands``, so neither layout overlaps another integration.
         """
         assert INTEGRATION_REGISTRY["bob"].multi_install_safe is True
-        
+
     def test_invoke_separator_is_hyphen(self):
         """Class-level invoke_separator must be '-' so CommandRegistrar.AGENT_CONFIGS
         generates correct /speckit-<name> refs without calling effective_invoke_separator."""
