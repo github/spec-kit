@@ -226,8 +226,9 @@ def _yaml_scalar(text):
     single = re.match(r"'((?:[^']|'')*)'", text)
     if single:
         value, end = single.group(1).replace("''", "'"), single.end()
-    if end and re.match(r"\\s*$|\\s+#", text[end:]):
-        return value
+    if end:
+        # Quotes around the path only: leave the line for the shell-style split.
+        return value if re.match(r"\\s*$|\\s+#", text[end:]) else text
     return re.split(r"(?:^|\\s)#", text, maxsplit=1)[0].strip()
 
 

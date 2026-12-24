@@ -1950,7 +1950,11 @@ class TestCommandRunner:
             "--tag 'a b' n#1", posix=os.name != "nt"
         )
 
-    def test_inline_resolver_keeps_arguments_after_a_quoted_path(self, tmp_path):
+    @pytest.mark.parametrize(
+        "command",
+        ['"scripts/boot.py" --json', '"scripts/boot.py" --tag "a # b"', "'scripts/boot.py' --tag 'a # b'"],
+    )
+    def test_inline_resolver_keeps_arguments_after_a_quoted_path(self, tmp_path, command):
         """Quotes around the path only are not a YAML string, so they stay for
         the shell-style split that has always handled them."""
         from specify_cli.events import _EVENTS_DISPATCHER_TEMPLATE
@@ -1958,13 +1962,9 @@ class TestCommandRunner:
         dispatcher = {"__name__": "dispatcher"}
         exec(_EVENTS_DISPATCHER_TEMPLATE, dispatcher)
         template = tmp_path / "boot.md"
-        template.write_text(
-            '---\nscripts:\n  py: "scripts/boot.py" --json\n---\n', encoding="utf-8"
-        )
+        template.write_text(f"---\nscripts:\n  py: {command}\n---\n", encoding="utf-8")
 
-        assert dispatcher["_extract_scripts"](template) == {
-            "py": '"scripts/boot.py" --json'
-        }
+        assert dispatcher["_extract_scripts"](template) == {"py": command}
 
     def test_dispatcher_inline_fallback_runs_script(self, tmp_path):
         """R1: with specify_cli.events NOT importable, the inline resolver
