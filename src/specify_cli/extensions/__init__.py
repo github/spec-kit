@@ -279,7 +279,8 @@ class ExtensionManifest:
                 raise ValidationError(f"Missing required field: {field}")
 
         # Validate schema version
-        if self.data["schema_version"] != self.SCHEMA_VERSION:
+        # str() so an unquoted ``schema_version: 1.0`` (YAML float) is accepted.
+        if str(self.data["schema_version"]) != self.SCHEMA_VERSION:
             raise ValidationError(
                 f"Unsupported schema version: {self.data['schema_version']} "
                 f"(expected {self.SCHEMA_VERSION})"

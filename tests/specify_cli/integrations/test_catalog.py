@@ -689,8 +689,13 @@ class TestIntegrationDescriptor:
         with pytest.raises(IntegrationDescriptorError, match="Missing required field: schema_version"):
             IntegrationDescriptor(p)
 
-    def test_unsupported_schema_version(self, tmp_path):
-        data = {**VALID_DESCRIPTOR, "schema_version": "99.0"}
+    def test_unquoted_schema_version_accepted(self, tmp_path):
+        p = self._write(tmp_path, {**VALID_DESCRIPTOR, "schema_version": 1.0})
+        assert IntegrationDescriptor(p).id == "my-agent"
+
+    @pytest.mark.parametrize("schema_version", ["99.0", 99.0, 1])
+    def test_unsupported_schema_version(self, tmp_path, schema_version):
+        data = {**VALID_DESCRIPTOR, "schema_version": schema_version}
         p = self._write(tmp_path, data)
         with pytest.raises(IntegrationDescriptorError, match="Unsupported schema version"):
             IntegrationDescriptor(p)
