@@ -1649,8 +1649,9 @@ class ExtensionManager:
                 r"__SPECKIT_COMMAND_([A-Z][A-Z0-9_-]*)__", _replacement, body
             )
             # Only the run-time ``{command}`` form is left at this point.
+            # This method always writes skills, even for Kimi with ``ai_skills`` off.
             return IntegrationBase.resolve_command_refs(
-                body, prefix=get_invocation_prefix(selected_ai, ai_skills_enabled)
+                body, prefix=get_invocation_prefix(selected_ai, True)
             )
 
         for cmd_info in manifest.commands:

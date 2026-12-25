@@ -421,11 +421,7 @@ class TestResolveCommandRefs:
 
     @pytest.mark.parametrize(
         "text",
-        [
-            "Command: `/{command}`",
-            "EXECUTE_COMMAND: {command}",
-            "__SPECKIT_COMMAND_{name}__",
-        ],
+        ["`/{command}`", "EXECUTE_COMMAND: {command}", "__SPECKIT_COMMAND_{name}__"],
     )
     def test_run_time_form_matches_only_the_command_marker(self, text):
         assert IntegrationBase.resolve_command_refs(text, "-", "$") == text

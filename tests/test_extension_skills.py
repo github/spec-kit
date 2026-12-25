@@ -976,6 +976,9 @@ class TestExtensionSkillRegistration:
         _create_init_options(project_dir, ai="kimi", ai_skills=False)
         skills_dir = _create_skills_dir(project_dir, ai="kimi")
         ext_dir = _create_extension_dir(temp_dir, ext_id="test-ext")
+        (ext_dir / "commands" / "hello.md").write_text(
+            "Run `__SPECKIT_COMMAND_{command}__`.", encoding="utf-8"
+        )
 
         manager = ExtensionManager(project_dir)
         manifest = manager.install_from_directory(
@@ -985,7 +988,8 @@ class TestExtensionSkillRegistration:
         metadata = manager.registry.get(manifest.id)
         assert "speckit-test-ext-hello" in metadata["registered_skills"]
         assert "speckit-test-ext-world" in metadata["registered_skills"]
-        assert (skills_dir / "speckit-test-ext-hello" / "SKILL.md").exists()
+        skill_file = skills_dir / "speckit-test-ext-hello" / "SKILL.md"
+        assert "Run `/skill:{command}`." in skill_file.read_text(encoding="utf-8")
 
     def test_skill_registration_resolves_script_placeholders(self, project_dir, temp_dir):
         """Auto-registered extension skills should resolve script placeholders."""
