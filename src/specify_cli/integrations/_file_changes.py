@@ -11,48 +11,76 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+from .._file_policy import project_files
+
 file_change_observer: ContextVar[Callable[[Path, bool, bool], None] | None] = ContextVar(
     "integration_file_change_observer", default=None
 )
 directory_creation_observer: ContextVar[Callable[[Path], None] | None] = ContextVar(
     "integration_directory_creation_observer", default=None
 )
-_replaced_files: ContextVar[dict[Path, bytes] | None] = ContextVar(
-    "integration_replaced_files", default=None
+_kept_files: ContextVar[KeptFiles | None] = ContextVar(
+    "integration_kept_files", default=None
 )
 
 
-def remember_replaced_file(path: Path, content: bytes) -> None:
-    """Note what *path* holds if writing *content* would replace something else."""
-    replaced = _replaced_files.get()
-    if replaced is None or path in replaced or not path.is_file():
-        return
-    current = path.read_bytes()
-    if current != content:
-        replaced[path] = current
+class KeptFiles:
+    """Existing files to put back after an integration generates them again.
 
-
-@contextmanager
-def keep_existing_files(project_root: Path):
-    """Put back files that held other content before being generated again.
-
-    The manifest keeps the hash of the generated content, so a restored file
-    counts as modified: ``upgrade`` asks for ``--force`` and ``uninstall``
-    preserves it. Yields a list that holds the restored paths on exit.
+    ``IntegrationBase`` writers report each destination while ``capturing()``
+    is active. ``restore()`` can be repeated, after any later step that
+    rewrites or removes those files. The manifest keeps the hash of the
+    generated content, so a restored file counts as modified: ``upgrade`` asks
+    for ``--force`` and ``uninstall`` preserves it.
     """
-    replaced: dict[Path, bytes] = {}
-    kept: list[str] = []
-    token = _replaced_files.set(replaced)
-    try:
-        yield kept
-    finally:
-        _replaced_files.reset(token)
-        for path, original in replaced.items():
-            if path.is_file() and path.read_bytes() != original:
-                before_file_change(path)
-                path.write_bytes(original)
-                after_file_change(path)
-                kept.append(path.relative_to(project_root).as_posix())
+
+    def __init__(self, project_root: Path) -> None:
+        self._root = project_root
+        self._originals: dict[Path, tuple[bytes, int]] = {}
+        self._restored: set[Path] = set()
+
+    @property
+    def paths(self) -> list[str]:
+        """Project-relative paths that ``restore()`` had to put back."""
+        return sorted(p.relative_to(self._root).as_posix() for p in self._restored)
+
+    @contextmanager
+    def capturing(self):
+        token = _kept_files.set(self)
+        try:
+            yield self
+        finally:
+            _kept_files.reset(token)
+
+    def remember(self, path: Path) -> None:
+        if path in self._originals:
+            return
+        with project_files(self._root) as files:
+            try:
+                mode = stat.S_IMODE(files.stat(path).st_mode)
+                content = files.read_bytes(path)
+            except FileNotFoundError:
+                return
+        self._originals[path] = (content, mode)
+
+    def restore(self) -> None:
+        with project_files(self._root) as files:
+            for path, (content, mode) in self._originals.items():
+                try:
+                    if files.read_bytes(path) == content:
+                        continue
+                except FileNotFoundError:
+                    files.mkdir(path.parent, parents=True, exist_ok=True)
+                with changing_file(path):
+                    files.write_bytes(path, content, mode=mode)
+                self._restored.add(path)
+
+
+def remember_existing_file(path: Path) -> None:
+    """Call before generating *path*, so existing content can be put back."""
+    kept = _kept_files.get()
+    if kept is not None:
+        kept.remember(path)
 
 
 def make_directories(path: Path) -> None:

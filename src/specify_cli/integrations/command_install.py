@@ -19,7 +19,7 @@ from ..integration_state import (
     integration_settings as _integration_settings,
 )
 from ._commands import integration_app
-from ._file_changes import keep_existing_files
+from ._file_changes import KeptFiles
 from ._lifecycle import external_lifecycle, lifecycle_owns_rollback, lifecycle_success
 from ._helpers import _cli_error_detail, _cli_phase_label, _get_speckit_version, _preflight_setup_or_exit, _read_integration_json, _report_kept_files, _refresh_init_options_speckit_version, _remove_integration_json, _resolve_integration_options, _resolve_script_type, _update_init_options_for_integration, _write_integration_json
 
@@ -144,8 +144,9 @@ def integration_install(
         parsed_options,
     )
 
+    kept = KeptFiles(project_root)
     try:
-        with keep_existing_files(project_root) as kept:
+        with kept.capturing():
             integration.setup(
                 project_root, manifest,
                 parsed_options=parsed_options,
@@ -153,7 +154,8 @@ def integration_install(
                 raw_options=raw_options,
                 events=events_map,
             )
-        _report_kept_files(kept, integration.key)
+        kept.restore()
+        _report_kept_files(kept.paths, integration.key)
         manifest.save()
         new_installed = _dedupe_integration_keys([*installed_keys, integration.key])
         new_default = default_key or integration.key
@@ -197,6 +199,8 @@ def integration_install(
                 )
             else:
                 _remove_integration_json(project_root)
+            # setup() failure or the rollback above may have taken user files.
+            kept.restore()
         console.print(
             f"[red]Error:[/red] Failed to {_cli_phase_label('install', 'integration', key)}: "
             f"{_cli_error_detail(exc)}"

@@ -232,6 +232,7 @@ class RovodevIntegration(SkillsIntegration):
         )
         return self.write_file_and_record(
             content, prompts_yml, project_root, manifest,
+            preserve_existing=False,
         )
 
     # -- setup() -----------------------------------------------------------

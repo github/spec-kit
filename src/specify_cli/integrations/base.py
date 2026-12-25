@@ -962,8 +962,9 @@ class IntegrationBase(ABC):
         recording it in the manifest.
         """
         dst = dest_dir / filename
-        from ._file_changes import after_file_change, before_file_change
+        from ._file_changes import after_file_change, before_file_change, remember_existing_file
 
+        remember_existing_file(dst)
         before_file_change(dst)
         dest_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
@@ -989,6 +990,8 @@ class IntegrationBase(ABC):
         dest: Path,
         project_root: Path,
         manifest: IntegrationManifest,
+        *,
+        preserve_existing: bool = True,
     ) -> Path:
         """Write *content* to *dest*, hash it, and record in *manifest*.
 
@@ -996,11 +999,15 @@ class IntegrationBase(ABC):
         avoid platform newline translation (CRLF on Windows).  Any
         ``\r\n`` sequences in *content* are normalised to ``\n`` before
         writing.  Returns *dest*.
+
+        ``install`` and ``switch`` keep an existing *dest* that differs; pass
+        ``preserve_existing=False`` when *content* was merged from it.
         """
         normalized = content.replace("\r\n", "\n")
-        from ._file_changes import after_file_change, before_file_change, remember_replaced_file
+        from ._file_changes import after_file_change, before_file_change, remember_existing_file
 
-        remember_replaced_file(dest, normalized.encode("utf-8"))
+        if preserve_existing:
+            remember_existing_file(dest)
         before_file_change(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(normalized.encode("utf-8"))

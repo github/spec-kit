@@ -15,7 +15,7 @@ from ..integration_state import (
     integration_settings as _integration_settings,
 )
 from ._commands import integration_app
-from ._file_changes import keep_existing_files
+from ._file_changes import KeptFiles
 from ._lifecycle import external_lifecycle, lifecycle_owns_rollback, lifecycle_success
 from ._helpers import _MANIFEST_READ_ERRORS, _SharedTemplateRefreshError, _clear_init_options_for_integration, _cli_error_detail, _cli_phase_label, _get_speckit_version, _preflight_setup_or_exit, _read_integration_json, _report_kept_files, _register_extensions_for_agent, _register_presets_for_agent, _remove_integration_json, _resync_manifest_after_registration, _resolve_integration_options, _resolve_script_type, _set_default_integration, _set_default_integration_or_exit, _snapshot_manifest_before_registration, _unregister_extensions_for_agent, _unregister_presets_for_agent, _write_integration_json
 
@@ -309,8 +309,9 @@ def integration_switch(
         project_root,
         target_parsed_options,
     )
+    kept = KeptFiles(project_root)
     try:
-        with keep_existing_files(project_root) as kept:
+        with kept.capturing():
             target_integration.setup(
                 project_root, manifest,
                 parsed_options=target_parsed_options,
@@ -318,7 +319,7 @@ def integration_switch(
                 raw_options=target_raw_options,
                 events=events_map,
             )
-        _report_kept_files(kept, target_integration.key)
+        kept.restore()
         manifest.save()
         _set_default_integration(
             project_root,
@@ -400,6 +401,8 @@ def integration_switch(
                     )
             else:
                 _remove_integration_json(project_root)
+        if not lifecycle_owns_rollback():
+            kept.restore()
         console.print(
             f"[red]Error:[/red] Failed to {_cli_phase_label('install', 'integration', target)} "
             f"during switch: {_cli_error_detail(exc)}"
@@ -421,13 +424,17 @@ def integration_switch(
         continuing="The integration switch succeeded, but installed presets may need re-registration.",
     )
 
+    # A preset override may have replaced a kept file during registration.
+    kept.restore()
+    _report_kept_files(kept.paths, target_integration.key)
+
     # The manifest was saved right before registration, so every tracked
     # file but the user's kept ones is unmodified; passing those keeps
     # recovered markers on files registration didn't change.
     _resync_manifest_after_registration(
         manifest,
         target,
-        unmodified_files=set(manifest.files) - set(kept),
+        unmodified_files=set(manifest.files) - set(kept.paths),
         continuing="The integration switch succeeded, but its manifest hashes may be stale.",
     )
 
