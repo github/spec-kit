@@ -4656,6 +4656,31 @@ def test_iterdir_rejects_symlink_policy_and_external_targets(root, link):
     assert external.exists()
 
 
+def test_contains_matches_the_root_and_entries_below_it(root, tmp_path, monkeypatch):
+    (root / "child" / "leaf").mkdir(parents=True)
+    (tmp_path / "project-copy").mkdir()
+    monkeypatch.chdir(tmp_path)
+    with FileHelper(root) as files:
+        assert files.contains(root)
+        assert files.contains(root / "child" / "leaf")
+        assert files.contains("missing/../project/child")
+        assert not files.contains(tmp_path)
+        assert not files.contains(tmp_path / "project-copy")
+        assert not files.contains(root / "missing")
+
+
+def test_contains_resolves_links_in_both_directions(root, tmp_path, link):
+    (root / "child").mkdir()
+    (tmp_path / "outside").mkdir()
+    link(tmp_path / "alias", root)
+    link(root / "leaving", tmp_path / "outside")
+    with FileHelper(root) as files:
+        assert files.contains(tmp_path / "alias" / "child")
+        assert not files.contains(root / "leaving")
+    with FileHelper(tmp_path / "alias") as files:
+        assert files.contains(root / "child")
+
+
 def test_directory_probe_distinguishes_absent_and_invalid_entries(root):
     (root / "directory").mkdir()
     (root / "file").write_text("data", encoding="utf-8")

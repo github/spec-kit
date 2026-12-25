@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -287,6 +288,7 @@ class TestPresetUpdateCommand:
             ".specify/presets/test-pack",
             # `preset add` resolves this to the same directory.
             "missing/../.specify/presets/test-pack",
+            ".specify/presets/test-pack/dev-copy",
         ],
     )
     def test_update_from_install_dir_is_rejected_before_removal(
@@ -299,6 +301,7 @@ class TestPresetUpdateCommand:
         manager.install_from_directory(pack_dir, "0.1.5")
         edited = manager.presets_dir / "test-pack" / "templates" / "spec-template.md"
         edited.write_text("edited in place\n", encoding="utf-8")
+        shutil.copytree(pack_dir, manager.presets_dir / "test-pack" / "dev-copy")
         monkeypatch.chdir(project_dir)
 
         with pytest.raises(typer.Exit) as exc_info:

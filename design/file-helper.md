@@ -232,6 +232,11 @@ descriptor-relative or change their documented concurrency limitations.
   policy. A missing path returns false; regular and special files raise
   `NotADirectoryError`. Denied links and unsupported reparse points retain
   their policy errors rather than appearing absent.
+- `contains(path)` returns whether an existing path is the root or an entry
+  below it. It is for checking a path from outside the project, such as an
+  install source, so `path` is relative to the process cwd, its links are
+  resolved, and the helper's link policy does not apply. Entries are compared
+  by identity. A missing path returns false. It is a point-in-time query.
 - `iterdir(path, select=None)` enumerates the selected directory's immediate
   entries in deterministic name order. The optional caller-supplied predicate
   receives each bare name before its entry is inspected. Only included entries

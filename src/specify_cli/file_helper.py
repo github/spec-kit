@@ -448,6 +448,22 @@ class FileHelper:
         with self._posix_directory(destination.parent, unsupported_message=unsupported) as directory:
             return os.stat(destination.name, dir_fd=directory, follow_symlinks=False)
 
+    def contains(self, path: Path | str) -> bool:
+        """Return whether an existing path is the root or an entry below it.
+
+        Unlike operation paths, ``path`` is relative to the process cwd, may
+        lie outside the root, and has its links resolved. Entries are compared
+        by identity, so another spelling of the root still matches.
+        """
+        self._require_open()
+        resolved = Path(path).resolve()
+        if not resolved.exists():
+            return False
+        return any(
+            candidate.samefile(self._canonical_root)
+            for candidate in (resolved, *resolved.parents)
+        )
+
     def directory_exists(self, path: Path | str) -> bool:
         """Return False for absence only; reject wrong types and forbidden paths."""
         try:

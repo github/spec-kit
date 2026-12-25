@@ -271,6 +271,36 @@ class TestPresetManager:
         } == before
         assert manager.registry.is_installed("test-pack") is installed
 
+    @pytest.mark.parametrize("force", [False, True])
+    def test_install_from_below_install_dir_is_rejected_without_data_loss(
+        self, project_dir, pack_dir, force
+    ):
+        """A development copy kept inside the installed preset must survive."""
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(pack_dir, "0.1.5")
+        install_dir = manager.presets_dir / "test-pack"
+        nested = install_dir / "dev-copy"
+        shutil.copytree(pack_dir, nested)
+
+        with pytest.raises(PresetValidationError, match="install destination"):
+            manager.install_from_directory(nested, "0.1.5", force=force)
+
+        assert (nested / "preset.yml").is_file()
+        assert (install_dir / "preset.yml").is_file()
+        assert manager.registry.is_installed("test-pack")
+
+    def test_install_from_sibling_with_shared_name_prefix(self, project_dir, pack_dir):
+        """`presets/test-pack-dev` is not inside `presets/test-pack`."""
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(pack_dir, "0.1.5")
+        sibling = manager.presets_dir / "test-pack-dev"
+        shutil.copytree(pack_dir, sibling)
+
+        manager.install_from_directory(sibling, "0.1.5", force=True)
+
+        assert (sibling / "preset.yml").is_file()
+        assert manager.registry.is_installed("test-pack")
+
     def test_install_replaces_leftover_install_dir_from_other_source(
         self, project_dir, pack_dir
     ):
