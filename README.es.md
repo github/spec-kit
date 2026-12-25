@@ -189,7 +189,7 @@ usa su [sintaxis de invocación equivalente](https://github.github.io/spec-kit/i
 
 Revisa los artefactos en `.specify/assessments/offline-mode/` y la decisión final:
 `go`, `needs-clarification` o `kill`. Resuelve las dudas editando los archivos Markdown
-que ya existen, tú o con tu agente, en lugar de repetir etapas completas. Si decides
+que ya existen, por tu cuenta o con tu agente, en lugar de repetir etapas completas. Si decides
 construir una idea de software con una decisión `go`, crea una constitución del proyecto
 si hace falta y pasa a `/speckit-specify` el resumen de traspaso de `decision.md`.
 Detenerse con una razón documentada también es un
