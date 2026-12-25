@@ -91,7 +91,7 @@ class TestExtensionInstall:
 
         (tmp_path / ".specify").mkdir()
         manager = ExtensionManager(tmp_path)
-        manifest = manager.install_from_directory(EXT_DIR, "0.9.0", register_commands=False)
+        manifest = manager.install_from_directory(EXT_DIR, "1.5.1", register_commands=False)
 
         assert manifest.id == "bug"
         assert manager.registry.is_installed("bug")
@@ -107,7 +107,7 @@ class TestExtensionInstall:
 
         (tmp_path / ".specify").mkdir()
         manager = ExtensionManager(tmp_path)
-        manifest = manager.install_from_directory(EXT_DIR, "0.9.0", register_commands=False)
+        manifest = manager.install_from_directory(EXT_DIR, "1.5.1", register_commands=False)
 
         names = {c["name"] for c in manifest.commands}
         assert names == EXPECTED_COMMANDS
