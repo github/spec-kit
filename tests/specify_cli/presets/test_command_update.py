@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -29,7 +30,9 @@ class TestPresetUpdateCommand:
         from specify_cli.presets import _commands as commands
 
         registry = SimpleNamespace(is_installed=lambda _preset_id: installed)
-        manager = SimpleNamespace(registry=registry)
+        manager = SimpleNamespace(
+            registry=registry, reject_self_install=lambda _source, _preset_id: None
+        )
         monkeypatch.setattr("specify_cli._require_specify_project", lambda: project_dir)
         monkeypatch.setattr("specify_cli.presets.PresetManager", lambda _root: manager)
         return commands
@@ -278,3 +281,54 @@ class TestPresetUpdateCommand:
         output = strip_ansi(capsys.readouterr().out)
         assert "Priority must be a positive integer" in output
         assert "previous preset was removed" not in output
+
+    @pytest.mark.parametrize(
+        "dev",
+        [
+            ".specify/presets/test-pack",
+            # `preset add` resolves this to the same directory.
+            "missing/../.specify/presets/test-pack",
+            ".specify/presets/test-pack/dev-copy",
+        ],
+    )
+    def test_update_from_install_dir_is_rejected_before_removal(
+        self, project_dir, pack_dir, monkeypatch, capsys, dev
+    ):
+        """`--dev .specify/presets/<id>` must not delete the source it names."""
+        from specify_cli.presets import PresetManager
+
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(pack_dir, "0.1.5")
+        edited = manager.presets_dir / "test-pack" / "templates" / "spec-template.md"
+        edited.write_text("edited in place\n", encoding="utf-8")
+        shutil.copytree(pack_dir, manager.presets_dir / "test-pack" / "dev-copy")
+        monkeypatch.chdir(project_dir)
+
+        with pytest.raises(typer.Exit) as exc_info:
+            preset_update("test-pack", from_url=None, dev=dev, priority=10)
+
+        assert exc_info.value.exit_code == 1
+        assert edited.read_text(encoding="utf-8") == "edited in place\n"
+        assert PresetManager(project_dir).registry.is_installed("test-pack")
+        output = " ".join(strip_ansi(capsys.readouterr().out).split())
+        assert "install destination" in output
+        assert "previous preset was removed" not in output
+
+    def test_update_from_separate_dev_directory_replaces_preset(
+        self, project_dir, pack_dir, monkeypatch
+    ):
+        """A development copy outside the install directory still works."""
+        from specify_cli.presets import PresetManager
+
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(pack_dir, "0.1.5")
+        (pack_dir / "templates" / "spec-template.md").write_text(
+            "new version\n", encoding="utf-8"
+        )
+        monkeypatch.chdir(project_dir)
+
+        preset_update("test-pack", from_url=None, dev=str(pack_dir), priority=10)
+
+        installed = manager.presets_dir / "test-pack" / "templates" / "spec-template.md"
+        assert installed.read_text(encoding="utf-8") == "new version\n"
+        assert PresetManager(project_dir).registry.is_installed("test-pack")

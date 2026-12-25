@@ -1,6 +1,7 @@
 """Tests for preset installation and removal in specify_cli.presets._manager."""
 
 import json
+import shutil
 import tarfile
 import zipfile
 from pathlib import Path
@@ -240,6 +241,80 @@ class TestPresetManager:
 
         with pytest.raises(PresetError, match="already installed"):
             manager.install_from_directory(pack_dir, "0.1.5")
+
+    @pytest.mark.parametrize("installed", [False, True])
+    @pytest.mark.parametrize("force", [False, True])
+    def test_install_from_install_dir_is_rejected_without_data_loss(
+        self, project_dir, pack_dir, installed, force
+    ):
+        """Installing a preset from its own install directory must not delete it."""
+        manager = PresetManager(project_dir)
+        install_dir = manager.presets_dir / "test-pack"
+        if installed:
+            manager.install_from_directory(pack_dir, "0.1.5")
+        else:
+            shutil.copytree(pack_dir, install_dir)
+        before = {
+            path.relative_to(install_dir): path.read_bytes()
+            for path in install_dir.rglob("*")
+            if path.is_file()
+        }
+
+        with pytest.raises(PresetValidationError, match="install destination"):
+            manager.install_from_directory(install_dir, "0.1.5", force=force)
+
+        assert before
+        assert {
+            path.relative_to(install_dir): path.read_bytes()
+            for path in install_dir.rglob("*")
+            if path.is_file()
+        } == before
+        assert manager.registry.is_installed("test-pack") is installed
+
+    @pytest.mark.parametrize("force", [False, True])
+    def test_install_from_below_install_dir_is_rejected_without_data_loss(
+        self, project_dir, pack_dir, force
+    ):
+        """A development copy kept inside the installed preset must survive."""
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(pack_dir, "0.1.5")
+        install_dir = manager.presets_dir / "test-pack"
+        nested = install_dir / "dev-copy"
+        shutil.copytree(pack_dir, nested)
+
+        with pytest.raises(PresetValidationError, match="install destination"):
+            manager.install_from_directory(nested, "0.1.5", force=force)
+
+        assert (nested / "preset.yml").is_file()
+        assert (install_dir / "preset.yml").is_file()
+        assert manager.registry.is_installed("test-pack")
+
+    def test_install_from_sibling_with_shared_name_prefix(self, project_dir, pack_dir):
+        """`presets/test-pack-dev` is not inside `presets/test-pack`."""
+        manager = PresetManager(project_dir)
+        manager.install_from_directory(pack_dir, "0.1.5")
+        sibling = manager.presets_dir / "test-pack-dev"
+        shutil.copytree(pack_dir, sibling)
+
+        manager.install_from_directory(sibling, "0.1.5", force=True)
+
+        assert (sibling / "preset.yml").is_file()
+        assert manager.registry.is_installed("test-pack")
+
+    def test_install_replaces_leftover_install_dir_from_other_source(
+        self, project_dir, pack_dir
+    ):
+        """An unregistered leftover directory is still replaced by a real source."""
+        manager = PresetManager(project_dir)
+        install_dir = manager.presets_dir / "test-pack"
+        install_dir.mkdir(parents=True)
+        (install_dir / "stale.md").write_text("stale", encoding="utf-8")
+
+        manager.install_from_directory(pack_dir, "0.1.5")
+
+        assert (install_dir / "preset.yml").is_file()
+        assert not (install_dir / "stale.md").exists()
+        assert manager.registry.is_installed("test-pack")
 
     def test_install_incompatible(self, project_dir, temp_dir, valid_pack_data):
         """Test installing an incompatible pack raises error."""

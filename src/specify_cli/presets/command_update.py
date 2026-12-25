@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+from pathlib import Path
 
 import typer
 from rich.markup import escape as _escape_markup
@@ -34,7 +35,7 @@ def preset_update(
 ):
     """Replace an installed preset using the normal remove and add flows."""
     from .. import _require_specify_project
-    from . import PresetManager
+    from . import PresetManager, PresetValidationError
 
     if from_url is not None and dev is not None:
         console.print("[red]Error:[/red] --from and --dev are mutually exclusive")
@@ -53,6 +54,16 @@ def preset_update(
     if not manager.registry.is_installed(preset_id):
         console.print(f"[red]Error:[/red] Preset '{preset_id}' is not installed")
         raise typer.Exit(1)
+
+    # Removal would delete this source before add could read it.
+    if dev is not None:
+        try:
+            manager.reject_self_install(Path(dev), preset_id)
+        except PresetValidationError as error:
+            console.print(
+                f"[red]Validation Error:[/red] {_escape_markup(str(error))}"
+            )
+            raise typer.Exit(1)
 
     _commands.preset_remove(preset_id)
 

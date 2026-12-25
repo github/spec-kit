@@ -15,6 +15,7 @@ from .._init_options import is_ai_skills_enabled, resolve_active_agent_for_regis
 from .._install_ignore import load_install_ignore
 from .._utils import version_satisfies
 from ..extensions import REINSTALL_COMMAND, normalize_priority
+from ..file_helper import FileHelper
 from ..shared_infra import (
     _ensure_safe_shared_destination,
     _ensure_safe_shared_directory,
@@ -361,6 +362,29 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
 
         return unmet
 
+    def reject_self_install(self, source_dir: Path, preset_id: str) -> None:
+        """Refuse a source inside the preset's own install destination.
+
+        Installing replaces that directory, so the source would be deleted
+        before it could be copied (the extension counterpart is #2990).
+
+        Raises:
+            PresetValidationError: If the source is the destination or below it
+        """
+        dest_dir = self.presets_dir / preset_id
+        try:
+            with FileHelper(dest_dir) as destination:
+                is_inside = destination.contains(source_dir)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        if is_inside:
+            raise PresetValidationError(
+                f"Source path is inside the install destination for "
+                f"'{preset_id}' ({dest_dir}). Refusing to proceed to avoid "
+                f"deleting the preset. Install from a copy in a different "
+                f"location instead."
+            )
+
     def install_from_directory(
         self,
         source_dir: Path,
@@ -382,7 +406,8 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             Installed preset manifest
 
         Raises:
-            PresetValidationError: If manifest is invalid or priority is invalid
+            PresetValidationError: If manifest or priority is invalid, or the
+                source is inside the preset's own install destination
             PresetCompatibilityError: If pack is incompatible
         """
         # Validate priority
@@ -393,6 +418,9 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         manifest = PresetManifest(manifest_path)
 
         self.check_compatibility(manifest, speckit_version)
+        # Checked before the "already installed" error, whose advice to remove
+        # the preset first would delete the source too.
+        self.reject_self_install(source_dir, manifest.id)
 
         from ..integrations._file_changes import after_file_change, before_file_change, changing_file
 

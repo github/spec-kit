@@ -195,6 +195,10 @@ specify preset remove team-traceability
 specify preset add --dev /path/to/my-preset --priority 5
 ```
 
+Keep the development source outside `.specify/presets/<id>/`. That directory is
+the install destination, so `add --dev` and `update --dev` refuse to install
+from it.
+
 The `update --dev` alternative has deliberate remove-then-add semantics and
 can leave the preset removed if the new source is invalid. Test archive
 installation too before publishing, especially if packaging changes the
