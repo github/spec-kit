@@ -191,3 +191,19 @@ def resolve_link(path: Path) -> Path | None:
         return path.resolve() if path.is_symlink() else None
     except (OSError, RuntimeError):
         return None
+
+
+def link_text(path: Path) -> str | None:
+    """Return the target stored in the link at *path*, or None if it is not a link.
+
+    Unlike :func:`resolve_link`, this also describes a dangling link exactly.
+    """
+    try:
+        return os.readlink(path) if path.is_symlink() else None
+    except OSError:
+        return None
+
+
+def restore_link(path: Path, text: str) -> None:
+    """Recreate a file link that :func:`link_text` described, even if it dangles."""
+    path.symlink_to(text)

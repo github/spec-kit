@@ -347,7 +347,9 @@ refresh keeps links that Spec Kit did not create.
 
 Any other file is preserved, reported once, and makes the refresh exit with
 status 1. The extension, preset, and reconciliation phases share this check, so
-a file preserved by one phase is not overwritten by a later one. Commands whose
+a file preserved by one phase is not overwritten by a later one. The current
+content is checked again before every change, so an edit made after an earlier
+phase verified or wrote the file is preserved too. Commands whose
 files are preserved stay registered, also when an extension or preset moves
 between command and skill layouts, so removing it still finds them. The same
 check applies before outdated flat command files are retired. Outputs written before the record existed and changed since then cannot

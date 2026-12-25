@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from ._outputs import output_changed
-from ._refresh import check_refresh_destination
+from ._refresh import check_refresh_destination, output_change_completed, output_change_started
 
 file_change_observer: ContextVar[Callable[[Path, bool, bool], None] | None] = ContextVar(
     "integration_file_change_observer", default=None
@@ -65,6 +65,7 @@ def before_file_change(path: Path, *, removal: bool = False) -> None:
     observer = file_change_observer.get()
     if observer is not None:
         observer(path, True, removal)
+    output_change_started(path)
 
 
 def preflight_file_write(path: Path) -> None:
@@ -77,6 +78,7 @@ def preflight_file_write(path: Path) -> None:
 
 def after_file_change(path: Path) -> None:
     output_changed(path)
+    output_change_completed(path)
     observer = file_change_observer.get()
     if observer is not None:
         observer(path, False, False)

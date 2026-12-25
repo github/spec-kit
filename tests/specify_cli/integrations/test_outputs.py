@@ -109,7 +109,7 @@ def test_unrecorded_output_is_adopted_only_if_it_matches(project, capsys, curren
     assert output_text.count("Preserving local edits") == int(kept)
 
 
-@pytest.mark.parametrize("proof", ["record", "manifest", "registry"])
+@pytest.mark.parametrize("proof", ["record", "trusted"])
 def test_proven_output_can_be_replaced(project, proof):
     output = project / ".agent/a.md"
     output.write_bytes(b"generated")
@@ -120,13 +120,69 @@ def test_proven_output_can_be_replaced(project, proof):
             json.dumps({"outputs": {".agent/a.md": digest(b"generated")}}), encoding="utf-8"
         )
     with track_refresh() as result, FileHelper(project) as files, refresh_files(files):
-        trust_generated(
-            {".agent/a.md"} if proof == "manifest" else set(),
-            {".agent/a.md": digest(b"generated")} if proof == "registry" else {},
-        )
+        if proof == "trusted":
+            trust_generated({".agent/a.md": digest(b"generated")})
         write_text(output, "first")
         write_text(output, "second")
     assert not result.failed
+
+
+@pytest.mark.parametrize("first", ["verified", "adopted", "written", "created", "trusted"])
+def test_edit_after_an_earlier_phase_is_preserved(project, first):
+    output = project / ".agent/a.md"
+    if first != "created":
+        output.write_bytes(b"generated")
+    with (
+        track_refresh("claude") as result, recording_outputs(project),
+        FileHelper(project) as files, refresh_files(files),
+    ):
+        if first != "adopted":
+            trust_generated({".agent/a.md": digest(b"generated")})
+        if first == "adopted":
+            assert not preserves_edit(output, "generated")
+        elif first == "verified":
+            assert not preserves_edit(output, "new")
+        elif first in ("written", "created"):
+            write_text(output, "first phase")
+        assert not result.failed
+        output.write_bytes(b"local edits")
+        for change in (lambda: write_text(output, "later phase"), lambda: unlink(output)):
+            with pytest.raises(OSError, match="Preserving local edits"):
+                change()
+        assert preserves_edit(output, "later phase")
+    assert result.failed
+    assert output.read_bytes() == b"local edits"
+
+
+@pytest.mark.parametrize("previous", [None, b"previous"])
+def test_failed_write_is_undone_during_refresh(project, monkeypatch, previous):
+    output = project / ".agent/a.md"
+    if previous is not None:
+        output.write_bytes(previous)
+
+    def truncated(path, *_args, **_kwargs):
+        path.write_bytes(b"trunc")
+        raise OSError("disk full")
+
+    with track_refresh() as result, FileHelper(project) as files, refresh_files(files):
+        trust_generated({".agent/a.md": digest(b"previous")})
+        with pytest.raises(OSError, match="disk full"), undo_failed_write(project, output):
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "write_text", truncated)
+                write_text(output, "new")
+    assert not result.failed
+    assert (output.read_bytes() if output.exists() else None) == previous
+
+
+def test_undo_keeps_an_edit_that_caused_a_refused_write(project):
+    output = project / ".agent/a.md"
+    output.write_bytes(b"previous")
+    with track_refresh(), FileHelper(project) as files, refresh_files(files):
+        trust_generated({".agent/a.md": digest(b"previous")})
+        with pytest.raises(OSError, match="Preserving"), undo_failed_write(project, output):
+            output.write_bytes(b"local edits")
+            write_text(output, "new")
+    assert output.read_bytes() == b"local edits"
 
 
 @pytest.mark.parametrize("previous", [None, b"previous"])
@@ -168,6 +224,24 @@ def test_failed_write_restores_a_link(project, replaced):
         raise OSError("disk full")
     assert output.is_symlink()
     assert output.read_bytes() == b"cached"
+
+
+@pytest.mark.parametrize("target", ["cache.md", "missing/cache.md"])
+def test_failed_write_restores_a_dangling_link(project, target):
+    output = project / ".agent/a.md"
+    _symlink_or_skip(output, Path("../.specify") / target)
+    text = os.readlink(output)
+    with (
+        track_refresh() as result, FileHelper(project) as files, refresh_files(files),
+        pytest.raises(OSError, match="disk full"), undo_failed_write(project, output),
+    ):
+        unlink(output)
+        with changing_file(output):
+            output.write_bytes(b"trunc")
+            raise OSError("disk full")
+    assert os.readlink(output) == text
+    assert not output.exists()
+    assert not result.failed
 
 
 def test_link_output_is_relative(project):

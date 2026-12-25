@@ -9,6 +9,7 @@ from pathlib import Path
 from ..file_helper import FileHelper, FileHelperError, SymlinkDeniedError, UnsupportedPathError
 from ._outputs import (
     DEV_CACHE_DIR, digest, linked_file, output_key, read_output, record_key, recorded_hash,
+    recorded_keys,
 )
 
 
@@ -23,11 +24,11 @@ class RefreshResult:
     files: FileHelper | None = None
     protected: set[Path] = field(default_factory=set)
     protected_ids: set[tuple[int, int]] = field(default_factory=set)
-    # Output keys: proven by the integration manifest, proven by extension
-    # registry hashes, already checked in this refresh, and already reported.
-    manifest_outputs: set[str] = field(default_factory=set)
-    registry_hashes: dict[str, str] = field(default_factory=dict)
-    replaceable: set[str] = field(default_factory=set)
+    # Output keys with the digest of content that is known to be generated. The
+    # key alone proves nothing: a file can be edited between two phases.
+    proven: set[tuple[str, str]] = field(default_factory=set)
+    # Output keys whose write has started but not completed.
+    changing: set[str] = field(default_factory=set)
     reported: set[Path] = field(default_factory=set)
 
 
@@ -76,12 +77,72 @@ def protect_edits(root: Path, paths: set[str]) -> None:
                 result.protected_ids.add(resolved_id)
 
 
-def trust_generated(manifest_outputs: set[str], registry_hashes: dict[str, str]) -> None:
+def trust_generated(hashes: dict[str, str]) -> None:
     """Add proofs of generated output that predate the registered-output record."""
     result = _current.get()
     if result is not None:
-        result.manifest_outputs |= manifest_outputs
-        result.registry_hashes |= registry_hashes
+        result.proven.update(hashes.items())
+
+
+def _refreshed_key(result: RefreshResult | None, path: Path) -> str | None:
+    if result is None or result.files is None:
+        return None
+    return output_key(result.files.root, path)
+
+
+def _trust_current(result: RefreshResult, key: str, path: Path) -> None:
+    assert result.files is not None
+    content = read_output(result.files.root, path)
+    if content is not None:
+        result.proven.add((key, digest(content)))
+
+
+def output_change_started(path: Path) -> None:
+    """Note that a permitted write or removal of an output is about to happen."""
+    result = _current.get()
+    key = _refreshed_key(result, path)
+    if result is not None and key is not None:
+        result.changing.add(key)
+
+
+def output_change_completed(path: Path) -> None:
+    """Trust the bytes that this refresh has just written."""
+    result = _current.get()
+    key = _refreshed_key(result, path)
+    if result is not None and key is not None:
+        result.changing.discard(key)
+        _trust_current(result, key, path)
+
+
+def forget_unfinished_change(path: Path) -> None:
+    result = _current.get()
+    key = _refreshed_key(result, path)
+    if result is not None and key is not None:
+        result.changing.discard(key)
+
+
+def trust_unfinished_change(path: Path) -> None:
+    """Let a failed write be undone although its partial content matches no proof.
+
+    A file whose change was refused, or never started, may hold an edit and
+    gains no permission here.
+    """
+    result = _current.get()
+    key = _refreshed_key(result, path)
+    if result is not None and key in result.changing:
+        result.changing.discard(key)
+        _trust_current(result, key, path)
+
+
+def edited_during_refresh(root: Path, path: Path) -> bool:
+    """Whether an existing output holds content that this refresh cannot prove."""
+    result = _current.get()
+    key = _refreshed_key(result, path)
+    content = read_output(root, path)
+    if result is None or key is None or content is None:
+        return False
+    actual = digest(content)
+    return (key, actual) not in result.proven and actual != recorded_hash(root, key)
 
 
 @contextmanager
@@ -110,24 +171,24 @@ def _check_generated(
 ) -> None:
     """Refuse to replace or remove an existing output unless it is provably generated.
 
-    A development link is judged by the cache content behind it, which edits
-    made through the link change. Other project links are judged only if the
-    operation writes through them (*follow*): replacing one leaves its target
-    alone. A home-scoped output must be a file or a development link.
+    Every check reads the current content, because an output may be edited after
+    an earlier phase verified or wrote it. A development link is judged by the
+    cache content behind it, which edits made through the link change. Other
+    project links are judged only if the operation writes through them
+    (*follow*): replacing one leaves its target alone. A home-scoped output must
+    be a file or a development link.
     """
     assert result.files is not None
     root = result.files.root
     key = output_key(root, path)
-    if key is None or key in result.replaceable:
+    if key is None:
         return
-    proofs = {recorded_hash(root, key), result.registry_hashes.get(key)}
+    proofs = {recorded_hash(root, key)}
     try:
         lexical = files.change_destination(path, removal=True)
         with FileHelper(files.canonical_root) as strict:
             current = strict.read_bytes(lexical)
     except FileNotFoundError:
-        # Whatever this refresh creates here is its own to rewrite or undo.
-        result.replaceable.add(key)
         return
     except SymlinkDeniedError:
         target = linked_file(root, path)
@@ -151,8 +212,8 @@ def _check_generated(
         return  # Not a regular file, which the operation itself reports.
     actual = digest(current)
     if not (
-        key in result.manifest_outputs
-        or actual in proofs
+        actual in proofs
+        or (key, actual) in result.proven
         # Text-mode writes use the platform's line endings.
         or content is not None
         and current.replace(b"\r\n", b"\n") == content.replace(b"\r\n", b"\n")
@@ -162,7 +223,8 @@ def _check_generated(
             f"Preserving local edits in {path}; it does not match the generated output on "
             f"record. Back up or remove it and rerun the command to regenerate it"
         )
-    result.replaceable.add(key)
+    # Later checks may not know the content that this one compared with.
+    result.proven.add((key, actual))
 
 
 def preserves_edit(path: Path, content: str | None = None, *, follow: bool = False) -> bool:
@@ -251,27 +313,28 @@ def _validate_destination(result: RefreshResult, root: Path, relative: Path, des
 
     dest_identity = result.files.file_identity(destination) if result.files is not None else None
 
+    def _is_destination(output: str) -> bool:
+        """Whether an output is the destination, directly or through its own link."""
+        if os.path.normcase(output) == rel_key:
+            return True
+        if result.files is None:
+            return False
+        try:
+            output_dest, output_id = result.files.resolved_file(root / output)
+        except (OSError, ValueError):
+            return False
+        return output_dest == destination or (
+            dest_identity is not None and output_id == dest_identity
+        )
+
     def _check_manifest(key: str) -> None:
         try:
             manifest = IntegrationManifest.load(key, root)
         except FileNotFoundError:
             return
-        for tracked in manifest.files:
-            if os.path.normcase(tracked) == rel_key:
-                result.failed = True
-                raise OSError(f"Refusing to redirect a file change to {destination} tracked by {key}")
-            if result.files is not None:
-                try:
-                    tracked_dest, tracked_id = result.files.resolved_file(root / tracked)
-                except (OSError, ValueError):
-                    continue
-                if tracked_dest == destination or (
-                    dest_identity is not None and tracked_id == dest_identity
-                ):
-                    result.failed = True
-                    raise OSError(
-                        f"Refusing to redirect a file change to {destination} tracked by {key}"
-                    )
+        if any(_is_destination(tracked) for tracked in manifest.files):
+            result.failed = True
+            raise OSError(f"Refusing to redirect a file change to {destination} tracked by {key}")
 
     _check_manifest("speckit")
     if relative_dest.parts and os.path.normcase(relative_dest.parts[0]) == ".specify":
@@ -283,8 +346,15 @@ def _validate_destination(result: RefreshResult, root: Path, relative: Path, des
             continue
         _check_manifest(key)
 
-    # Manifests do not list extension and preset outputs.
-    if recorded_hash(root, rel) is not None:
+    # Manifests do not list extension and preset outputs. Without a record,
+    # the extension registry may still know some of them. An output may itself
+    # be a link to this destination, and only the one being changed may use it.
+    own_key = os.path.normcase(relative.as_posix())
+    outputs = recorded_keys(root) | {key for key, _ in result.proven}
+    if any(
+        _is_destination(output) for output in outputs
+        if not output.startswith("~/") and os.path.normcase(output) != own_key
+    ):
         result.failed = True
         raise OSError(
             f"Refusing to redirect a file change to {destination}, a registered agent output"

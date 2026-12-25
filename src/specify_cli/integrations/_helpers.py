@@ -676,7 +676,7 @@ def _reregister_integration_artifacts(
                     if read_output(manifest.project_root, manifest.project_root / rel) is not None
                 }
             protect_edits(manifest.project_root, set(manifest.files) - unmodified_files)
-            trust_generated(unmodified_files, {})
+            trust_generated({rel: manifest.files[rel] for rel in unmodified_files})
         _register_extensions_for_agent(
             project_root,
             agent_key,
@@ -690,6 +690,13 @@ def _reregister_integration_artifacts(
             files=active_files,
         )
         if manifest is not None:
+            from ._refresh import edited_during_refresh
+
+            # An edit made while registration ran must not be recorded as ours.
+            unmodified_files = {
+                rel for rel in unmodified_files
+                if not edited_during_refresh(manifest.project_root, manifest.project_root / rel)
+            }
             _resync_manifest_after_registration(
                 manifest,
                 agent_key,

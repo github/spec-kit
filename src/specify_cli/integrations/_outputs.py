@@ -285,6 +285,11 @@ def recorded_hash(root: Path, key: str | None) -> str | None:
     return hashes.get(key)
 
 
+def recorded_keys(root: Path) -> set[str]:
+    record = _current.get()
+    return set(record.hashes if record is not None else load_output_hashes(root))
+
+
 def _link_target(files: FileHelper, path: Path) -> Path | None:
     """Return what *path* resolves to if its last component is a contained link."""
     lexical = files.change_destination(path, removal=True)
@@ -333,9 +338,11 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
 
     A failed output is not recorded, so a truncated file or an empty directory
     left here would look user-owned to the next attempt. If *path* is a link,
-    the file behind it is restored as well.
+    it is restored as it was, even if dangling, and so is the file behind it.
     """
-    from ._file_changes import unlink, write_bytes
+    from .._file_policy import link_text, restore_link
+    from ._file_changes import changing_file, unlink, write_bytes
+    from ._refresh import forget_unfinished_change, trust_unfinished_change
 
     path = Path(os.path.abspath(path))
     base = _base(root, path)
@@ -343,11 +350,12 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
     linked_content: bytes | None = None
     absent = False
     created: list[Path] = []
-    linked = linked_file(root, path)
+    link = link_text(path)
+    linked = linked_file(root, path) if link is not None else None
     if linked is not None:
         linked_content = read_output(root, linked)
     with suppress(OSError, FileHelperError), FileHelper(base, allow_symlinks=True) as files:
-        if linked is None:
+        if link is None:
             try:
                 previous = files.read_bytes(path)
             except FileNotFoundError:
@@ -356,28 +364,34 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
             if files.directory_exists(parent):
                 break
             created.append(parent)
+    written = [item for item in (path, linked) if item is not None]
     record = _current.get()
     recorded = {
         key: record.hashes.get(key)
-        for key in (record_key(root, item) for item in (path, linked) if item is not None)
+        for key in (record_key(root, item) for item in written)
         if key is not None
     } if record is not None else {}
+    for item in written:
+        forget_unfinished_change(item)
     try:
         yield
     except Exception:
         # Best effort: report the original failure, not a cleanup error.
         with suppress(Exception):
+            for item in written:
+                trust_unfinished_change(item)
             if previous is not None:
                 if read_output(root, path) != previous:
                     write_bytes(path, previous)
             elif absent:
                 unlink(path, missing_ok=True)
-            elif linked is not None:
+            elif link is not None:
+                if link_text(path) != link:
+                    unlink(path, missing_ok=True)
+                    with changing_file(path):
+                        restore_link(path, link)
                 if linked_content is not None and read_output(root, linked) != linked_content:
                     write_bytes(linked, linked_content)
-                if linked_file(root, path) != linked:
-                    unlink(path, missing_ok=True)
-                    link_output(path, linked)
         with suppress(OSError, FileHelperError), FileHelper(base, allow_symlinks=True) as files:
             for directory in created:
                 files.delete(directory)

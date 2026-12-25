@@ -365,6 +365,33 @@ class TestIntegrationRefresh:
         assert result.exit_code == 1, result.output
         assert "local edits" in " ".join(strip_ansi(result.output).split())
 
+    def test_edit_between_registration_phases_is_preserved(
+        self, tmp_path, tasks_preset_src, monkeypatch,
+    ):
+        from specify_cli.integrations import _helpers
+
+        project = _init_project(tmp_path, "claude")
+        for args in (["integration", "install", "codex", "--script", "sh"],
+                     ["preset", "add", "--dev", str(tasks_preset_src)]):
+            result = _run_in_project(project, args)
+            assert result.exit_code == 0, result.output
+
+        # Untouched when refresh starts, so its manifest hash proves it then.
+        rel = ".agents/skills/speckit-tasks/SKILL.md"
+        original_hash = IntegrationManifest.load("codex", project).files[rel]
+        register_presets = _helpers._register_presets_for_agent
+
+        def edit_first(*args, **kwargs):
+            (project / rel).write_bytes(b"local tasks edits")
+            register_presets(*args, **kwargs)
+
+        monkeypatch.setattr(_helpers, "_register_presets_for_agent", edit_first)
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert (project / rel).read_bytes() == b"local tasks edits"
+        assert IntegrationManifest.load("codex", project).files[rel] == original_hash
+        assert result.exit_code == 1, result.output
+        assert "local edits" in " ".join(strip_ansi(result.output).split())
+
     def test_refresh_tracks_partial_copilot_batch_and_continues(self, tmp_path, monkeypatch):
         from specify_cli.agents import CommandRegistrar
 
@@ -1475,21 +1502,22 @@ class TestRefreshOwnershipEdgeCases:
             assert "Updated body" in path.read_text(encoding="utf-8")
 
     @pytest.mark.parametrize("recorded", [False, True])
-    def test_prompt_cannot_redirect_into_generic_commands(self, tmp_path, recorded):
+    @pytest.mark.parametrize("directory", [".custom/commands", "."])
+    def test_prompt_cannot_redirect_into_generic_commands(self, tmp_path, directory, recorded):
         project = _init_project(tmp_path, "claude")
         _run_ok(
             project,
             ["integration", "install", "copilot", "--force", "--script", "sh",
              "--integration-options", "--commands"],
             ["integration", "install", "generic", "--force", "--script", "sh",
-             "--integration-options", "--commands-dir .custom/commands"],
+             "--integration-options", f"--commands-dir {directory}"],
             ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
             ["integration", "refresh", "generic"],
         )
         _set_options(project, allow_symlinks=True)
         if not recorded:
             (project / ".specify/integrations/registered-outputs.json").unlink()
-        command = project / ".custom/commands/speckit.my-ext.hello.md"
+        command = project / directory / "speckit.my-ext.hello.md"
         before = command.read_bytes()
         prompt = project / ".github/prompts/speckit.my-ext.hello.prompt.md"
         prompt.unlink(missing_ok=True)
@@ -1499,6 +1527,36 @@ class TestRefreshOwnershipEdgeCases:
         assert result.exit_code == 1, result.output
         assert "Refusing to redirect" in _output(result)
         assert command.read_bytes() == before
+
+    def test_prompt_cannot_redirect_to_the_target_of_another_prompt(self, tmp_path):
+        project = _init_project(tmp_path, "claude")
+        _run_ok(
+            project,
+            ["integration", "install", "copilot", "--force", "--script", "sh",
+             "--integration-options", "--commands"],
+            ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
+            ["integration", "refresh", "copilot"],
+        )
+        _set_options(project, allow_symlinks=True)
+        prompts = project / ".github/prompts"
+        first = prompts / "speckit.my-ext.hello.prompt.md"
+        shared = project / ".github/shared.prompt.md"
+        first.rename(shared)
+        _symlink_or_skip(first, shared)
+        # One prompt may be a link, as long as it is the only one that uses it.
+        _run_ok(project, ["integration", "refresh", "copilot"])
+        before = shared.read_bytes()
+
+        other = _make_dev_extension(tmp_path / "other", "other-ext")
+        _run_ok(project, ["extension", "add", str(other), "--dev"])
+        second = prompts / "speckit.other-ext.hello.prompt.md"
+        second.symlink_to(shared)
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert "Refusing to redirect" in _output(result)
+        assert first.is_symlink() and second.is_symlink()
+        assert shared.read_bytes() == before
+        assert not (project / ".github/agents/speckit.other-ext.hello.agent.md").exists()
 
     @pytest.mark.parametrize("to_skills", [True, False])
     def test_preset_keeps_owning_preserved_outputs_of_the_other_layout(

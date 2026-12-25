@@ -88,7 +88,7 @@ def _refresh(key: str) -> None:
             except (ValueError, OSError) as exc:
                 console.print(f"[red]Error:[/red] {escape(str(exc))}")
                 raise typer.Exit(1) from exc
-        trust_generated(set(), registry_output_hashes(project_root))
+        trust_generated(registry_output_hashes(project_root))
         _reregister_integration_artifacts(
             project_root,
             key,
