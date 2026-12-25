@@ -632,15 +632,26 @@ def run_update_command(extension: str | None) -> None:
                         # preserves the existing installed_at, ignoring our override
                         manager.registry.restore(extension_id, new_metadata)
 
-                        # Also disable hooks in extensions.yml if extension was disabled
-                        if not backup_registry_entry.get("enabled", True):
+                        extension_disabled = not backup_registry_entry.get(
+                            "enabled", True
+                        )
+                        disabled_hooks = [
+                            (hook_name, hook.get("command"))
+                            for hook_name, hooks in backup_hooks.items()
+                            for hook in hooks
+                            if hook.get("enabled") is False
+                        ]
+                        if extension_disabled or disabled_hooks:
                             config = hook_executor.get_project_config()
-                            if "hooks" in config:
-                                for hook_name in config["hooks"]:
-                                    for hook in config["hooks"][hook_name]:
-                                        if hook.get("extension") == extension_id:
-                                            hook["enabled"] = False
-                                hook_executor.save_project_config(config)
+                            for hook_name, hooks in config["hooks"].items():
+                                for hook in hooks:
+                                    if hook.get("extension") == extension_id and (
+                                        extension_disabled
+                                        or (hook_name, hook.get("command"))
+                                        in disabled_hooks
+                                    ):
+                                        hook["enabled"] = False
+                            hook_executor.save_project_config(config)
                 finally:
                     # Archive cleanup is housekeeping: never replace an install
                     # error or roll back an already committed update because a
