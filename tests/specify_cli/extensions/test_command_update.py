@@ -381,6 +381,103 @@ class TestExtensionUpdateCLI:
         ).read_text()
         assert restored_config_content == original_config_content
 
+    @pytest.mark.parametrize("hook_enabled", [False, True])
+    def test_update_preserves_individual_hook_enabled_state(
+        self, tmp_path, hook_enabled
+    ):
+        project_dir = tmp_path / "project"
+        (project_dir / ".specify").mkdir(parents=True)
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(
+            self._create_extension_source(tmp_path, "1.0.0"), "0.1.0"
+        )
+        hook_executor = HookExecutor(project_dir)
+        config = hook_executor.get_project_config()
+        config["hooks"]["after_tasks"][0]["enabled"] = hook_enabled
+        hook_executor.save_project_config(config)
+
+        result = self._update_from_archive(
+            project_dir, self._create_extension_source(tmp_path, "2.0.0"), "2.0.0"
+        )
+
+        assert result.exit_code == 0, result.output
+        updated = ExtensionManager(project_dir).registry.get("test-ext")
+        assert updated["version"] == "2.0.0", result.output
+        hooks = hook_executor.get_project_config()["hooks"]["after_tasks"]
+        assert [hook["enabled"] for hook in hooks] == [hook_enabled]
+
+    def test_update_matches_disabled_hooks_by_event_and_command(self, tmp_path):
+        hello = "speckit.test-ext.hello"
+        keep = "speckit.test-ext.keep"
+        old = "speckit.test-ext.old"
+        new = "speckit.test-ext.new"
+
+        def source(version, hooks):
+            ext_dir = self._create_extension_source(tmp_path, version)
+            manifest_path = ext_dir / "extension.yml"
+            manifest = yaml.safe_load(manifest_path.read_text())
+            manifest["provides"]["commands"] = [
+                {"name": name, "file": "commands/hello.md", "description": "Test"}
+                for name in (hello, keep, old, new)
+            ]
+            manifest["hooks"] = {
+                event: [{"command": command} for command in commands]
+                for event, commands in hooks.items()
+            }
+            manifest_path.write_text(yaml.dump(manifest, sort_keys=False))
+            return ext_dir
+
+        project_dir = tmp_path / "project"
+        (project_dir / ".specify").mkdir(parents=True)
+        ExtensionManager(project_dir).install_from_directory(
+            source(
+                "1.0.0",
+                {
+                    "after_tasks": [hello, keep],
+                    "before_plan": [hello],
+                    "before_tasks": [old],
+                    "before_implement": [hello],
+                },
+            ),
+            "0.1.0",
+        )
+        hook_executor = HookExecutor(project_dir)
+        config = hook_executor.get_project_config()
+        for event in ("after_tasks", "before_tasks", "before_implement"):
+            config["hooks"][event][0]["enabled"] = False
+        config["hooks"]["after_tasks"].append(
+            {"extension": "other-ext", "command": hello, "enabled": True}
+        )
+        hook_executor.save_project_config(config)
+
+        v2_dir = source(
+            "2.0.0",
+            {
+                "after_tasks": [hello, keep],
+                "before_plan": [hello],
+                "before_tasks": [new],
+                "after_implement": [hello],
+            },
+        )
+        result = self._update_from_archive(project_dir, v2_dir, "2.0.0")
+
+        assert result.exit_code == 0, result.output
+        updated = ExtensionManager(project_dir).registry.get("test-ext")
+        assert updated["version"] == "2.0.0", result.output
+        states = {
+            (event, hook["extension"], hook["command"]): hook["enabled"]
+            for event, hooks in hook_executor.get_project_config()["hooks"].items()
+            for hook in hooks
+        }
+        assert states == {
+            ("after_tasks", "test-ext", hello): False,
+            ("after_tasks", "test-ext", keep): True,
+            ("after_tasks", "other-ext", hello): True,
+            ("before_plan", "test-ext", hello): True,
+            ("before_tasks", "test-ext", new): True,
+            ("after_implement", "test-ext", hello): True,
+        }
+
     def test_update_installs_bundled_extension_from_local_copy(self, tmp_path):
         """A bundled extension (no download URL) updates from the copy shipped
         with the running spec-kit release instead of failing at download (#4345)."""
