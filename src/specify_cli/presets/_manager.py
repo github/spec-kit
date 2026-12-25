@@ -361,6 +361,27 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
 
         return unmet
 
+    def reject_self_install(self, source_dir: Path, preset_id: str) -> None:
+        """Refuse a source directory that is the preset's own install destination.
+
+        Installing replaces that directory, so the source would be deleted
+        before it could be copied (the extension counterpart is #2990).
+
+        Raises:
+            PresetValidationError: If both paths are the same directory
+        """
+        dest_dir = self.presets_dir / preset_id
+        try:
+            same_location = source_dir.samefile(dest_dir)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        if same_location:
+            raise PresetValidationError(
+                f"Source path is the install destination for '{preset_id}' "
+                f"({dest_dir}). Refusing to proceed to avoid deleting the "
+                f"preset. Install from a copy in a different location instead."
+            )
+
     def install_from_directory(
         self,
         source_dir: Path,
@@ -382,7 +403,8 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             Installed preset manifest
 
         Raises:
-            PresetValidationError: If manifest is invalid or priority is invalid
+            PresetValidationError: If manifest or priority is invalid, or the
+                source is the preset's own install destination
             PresetCompatibilityError: If pack is incompatible
         """
         # Validate priority
@@ -393,6 +415,9 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         manifest = PresetManifest(manifest_path)
 
         self.check_compatibility(manifest, speckit_version)
+        # Checked before the "already installed" error, whose advice to remove
+        # the preset first would delete the source too.
+        self.reject_self_install(source_dir, manifest.id)
 
         from ..integrations._file_changes import after_file_change, before_file_change, changing_file
 
