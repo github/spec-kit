@@ -9,9 +9,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 from typer.testing import CliRunner
 
-from specify_cli import app
+from specify_cli import _locate_bundled_extension, app
 from specify_cli.extensions import (
     ExtensionManager,
     ExtensionRegistry,
@@ -119,3 +120,52 @@ class TestExtensionRemoveCLI:
         assert result.exit_code == 0, result.output
         assert ".specify/extensions/.backup/[red]bad[/red]/" in result.output
         assert "specify extension add [red]bad[/red]" in result.output
+
+    def _remove(self, project_dir, extension_id):
+        with patch.object(Path, "cwd", return_value=project_dir):
+            result = CliRunner().invoke(
+                app, ["extension", "remove", extension_id, "--force"], catch_exceptions=False
+            )
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    def test_reinstall_hint_for_local_extension_names_its_source(self, tmp_path, extension_dir):
+        """An ID that is neither bundled nor in a catalog cannot be added by ID."""
+        project_dir = tmp_path / "project"
+        (project_dir / ".specify").mkdir(parents=True)
+        self._install_ext(project_dir, extension_dir)
+
+        output = self._remove(project_dir, "test-ext")
+
+        assert "specify extension add --dev <path>" in output
+        assert "specify extension add --from <archive-url>" in output
+        assert "specify extension add test-ext" not in output
+
+        with patch.object(Path, "cwd", return_value=project_dir):
+            result = CliRunner().invoke(
+                app, ["extension", "add", "--dev", str(extension_dir)], catch_exceptions=False
+            )
+        assert result.exit_code == 0, result.output
+        assert ExtensionManager(project_dir).registry.is_installed("test-ext")
+
+    @pytest.mark.parametrize("origin", ["bundled", "catalog"])
+    def test_reinstall_hint_keeps_id_for_bundled_and_catalog(self, tmp_path, extension_dir, origin):
+        project_dir = tmp_path / "project"
+        (project_dir / ".specify").mkdir(parents=True)
+        if origin == "bundled":
+            extension_id = "git"
+            manager = ExtensionManager(project_dir)
+            manager.install_from_directory(
+                _locate_bundled_extension(extension_id), "1.0.0", register_commands=False
+            )
+            assert manager.registry.get(extension_id)["source"] == "local"
+        else:
+            extension_id = "test-ext"
+            ExtensionManager(project_dir).install_from_directory(
+                extension_dir, "0.1.0", register_commands=False, catalog_name="default"
+            )
+
+        output = self._remove(project_dir, extension_id)
+
+        assert f"To reinstall: specify extension add {extension_id}" in output
+        assert "--dev" not in output

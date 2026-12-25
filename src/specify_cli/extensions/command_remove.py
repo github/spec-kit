@@ -83,7 +83,18 @@ def extension_remove(
         # #1: regenerate native event config so the removed extension's events
         # are stripped from installed integrations.
         _commands._refresh_events_and_warn(project_root)
-        console.print(f"\nTo reinstall: specify extension add {safe_extension_id}")
+        if (
+            isinstance(reg_meta, dict)
+            and reg_meta.get("source") == "local"
+            and _commands._locate_bundled_extension(extension_id) is None
+        ):
+            # Installed with --dev or --from. The registry records neither the
+            # path nor the URL, and "add <id>" only finds bundled and catalog IDs.
+            console.print("\nTo reinstall, use the original source:")
+            console.print("  specify extension add --dev <path>")
+            console.print("  specify extension add --from <archive-url>")
+        else:
+            console.print(f"\nTo reinstall: specify extension add {safe_extension_id}")
     else:
         console.print("[red]Error:[/red] Failed to remove extension")
         raise typer.Exit(1)
