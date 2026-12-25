@@ -37,9 +37,10 @@ TEMPLATE = "constitution-template"
 
 
 @requires_bash
+@pytest.mark.parametrize("project", ["proj", "O'Brien", "my [v1]"])
 @pytest.mark.parametrize("layer", ["presets", "extensions"])
-def test_bash_honors_registry_priority_with_native_python(tmp_path, layer):
-    repo = make_repo(tmp_path)
+def test_bash_honors_registry_priority_with_native_python(tmp_path, layer, project):
+    repo = make_repo(tmp_path, project)
     install_scripts(repo, SCRIPT)
     registry = repo / ".specify" / layer
     for layer_id in ("z-preferred", "a-fallback"):
@@ -52,7 +53,9 @@ def test_bash_honors_registry_priority_with_native_python(tmp_path, layer):
     )
 
     env = dict(clean_env(), SPECKIT_PYTHON_EXECUTABLE=_bash_posix_path(Path(sys.executable)))
-    result = run(bash_cmd(repo, SCRIPT, TEMPLATE, "--json"), repo, env, timeout=30)
+    # Git Bash drops an apostrophe from its own arguments, so pass a relative script path.
+    script = f".specify/scripts/bash/{SCRIPT}.sh"
+    result = run(["bash", script, TEMPLATE, "--json"], repo, env, timeout=30)
 
     assert result.returncode == 0, result.stderr
     assert json_stdout(result)["TEMPLATE_CONTENT"] == "z-preferred\n"

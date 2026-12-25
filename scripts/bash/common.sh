@@ -437,6 +437,17 @@ _python3_command() {
     fi
 }
 
+# Print a path in the form the selected Python can open. Git Bash converts
+# /c/... paths for native programs, but not when they contain characters such as
+# an apostrophe or a bracket, which are common in user and folder names.
+_python_path() {
+    if command -v cygpath >/dev/null 2>&1; then
+        cygpath -m -- "$1"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
 _sorted_extension_ids() {
     local ext_dir="$1"
     local -a python_cmd=()
@@ -447,7 +458,7 @@ _sorted_extension_ids() {
     if [ "${#python_cmd[@]}" -gt 0 ]; then
         local py_stderr sorted_ids
         py_stderr=$(mktemp)
-        if sorted_ids=$(SPECKIT_EXTENSIONS="$ext_dir" "${python_cmd[@]}" -c "
+        if sorted_ids=$(SPECKIT_EXTENSIONS="$(_python_path "$ext_dir")" "${python_cmd[@]}" -c "
 import json, os, re, sys
 from pathlib import Path
 
@@ -550,7 +561,7 @@ resolve_template() {
             # The python3 call is wrapped in an if-condition so that set -e does not
             # abort the function when python3 exits non-zero (e.g. invalid JSON).
             local sorted_presets=""
-            if sorted_presets=$(SPECKIT_REGISTRY="$registry_file" "${python_cmd[@]}" -c "
+            if sorted_presets=$(SPECKIT_REGISTRY="$(_python_path "$registry_file")" "${python_cmd[@]}" -c "
 import json, re, sys, os
 try:
     with open(os.environ['SPECKIT_REGISTRY'], encoding='utf-8') as f:
@@ -674,7 +685,7 @@ resolve_template_content() {
             python_cmd+=("$_python_cmd_line")
         done < <(_python3_command)
         if [ -f "$registry_file" ] && [ "${#python_cmd[@]}" -gt 0 ]; then
-            if sorted_presets=$(SPECKIT_REGISTRY="$registry_file" "${python_cmd[@]}" -c "
+            if sorted_presets=$(SPECKIT_REGISTRY="$(_python_path "$registry_file")" "${python_cmd[@]}" -c "
 import json, re, sys, os
 try:
     with open(os.environ['SPECKIT_REGISTRY'], encoding='utf-8') as f:
@@ -723,7 +734,7 @@ except Exception:
                     local py_stderr
                     local parse_status
                     py_stderr=$(mktemp)
-                    if result=$(SPECKIT_MANIFEST="$manifest" SPECKIT_TMPL="$template_name" SPECKIT_SECTION_ENGINE="$section_engine" "${python_cmd[@]}" -c "
+                    if result=$(SPECKIT_MANIFEST="$(_python_path "$manifest")" SPECKIT_TMPL="$template_name" SPECKIT_SECTION_ENGINE="$(_python_path "$section_engine")" "${python_cmd[@]}" -c "
 import sys, os, base64
 try:
     import yaml
@@ -935,9 +946,9 @@ except Exception as exc:
         case "$strat" in
             replace-section)
                 if ! content=$(
-                    printf '%s' "$content" | "${python_cmd[@]}" "$section_engine" \
+                    printf '%s' "$content" | "${python_cmd[@]}" "$(_python_path "$section_engine")" \
                         --preset "${layer_presets[$i]}" --artifact "$template_name" \
-                        --selector-base64 -- "${layer_selectors[$i]}" "$path"
+                        --selector-base64 -- "${layer_selectors[$i]}" "$(_python_path "$path")"
                     status=$?; printf x; exit "$status"
                 ); then
                     return 2
