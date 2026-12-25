@@ -214,9 +214,17 @@ class TestPresetManifest:
         with pytest.raises(PresetValidationError, match="Missing required field: schema_version"):
             PresetManifest(manifest_path)
 
-    def test_wrong_schema_version(self, temp_dir, valid_pack_data):
+    def test_unquoted_schema_version_accepted(self, temp_dir, valid_pack_data):
+        """An unquoted ``schema_version: 1.0`` is parsed by YAML as a float."""
+        valid_pack_data["schema_version"] = 1.0
+        manifest_path = temp_dir / "preset.yml"
+        manifest_path.write_text(yaml.dump(valid_pack_data), encoding="utf-8")
+        assert PresetManifest(manifest_path).id == "test-pack"
+
+    @pytest.mark.parametrize("schema_version", ["2.0", 2.0, 1])
+    def test_wrong_schema_version(self, temp_dir, valid_pack_data, schema_version):
         """Test unsupported schema version."""
-        valid_pack_data["schema_version"] = "2.0"
+        valid_pack_data["schema_version"] = schema_version
         manifest_path = temp_dir / "preset.yml"
         with open(manifest_path, 'w') as f:
             yaml.dump(valid_pack_data, f)

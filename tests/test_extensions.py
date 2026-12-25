@@ -258,6 +258,26 @@ class TestExtensionManifest:
         assert len(manifest.commands) == 1
         assert manifest.commands[0]["name"] == "speckit.test-ext.hello"
 
+    def test_unquoted_schema_version_accepted(self, temp_dir, valid_manifest_data):
+        """An unquoted ``schema_version: 1.0`` is parsed by YAML as a float."""
+        valid_manifest_data["schema_version"] = 1.0
+        manifest_path = temp_dir / "extension.yml"
+        manifest_path.write_text(yaml.dump(valid_manifest_data), encoding="utf-8")
+
+        assert ExtensionManifest(manifest_path).id == "test-ext"
+
+    @pytest.mark.parametrize("schema_version", ["2.0", 2.0, 1])
+    def test_unsupported_schema_version(
+        self, temp_dir, valid_manifest_data, schema_version
+    ):
+        """Any other version is still rejected, quoted or not."""
+        valid_manifest_data["schema_version"] = schema_version
+        manifest_path = temp_dir / "extension.yml"
+        manifest_path.write_text(yaml.dump(valid_manifest_data), encoding="utf-8")
+
+        with pytest.raises(ValidationError, match="Unsupported schema version"):
+            ExtensionManifest(manifest_path)
+
     def test_core_command_names_match_bundled_templates(self):
         """Core command reservations should stay aligned with bundled templates."""
         commands_dir = Path(__file__).resolve().parent.parent / "templates" / "commands"
