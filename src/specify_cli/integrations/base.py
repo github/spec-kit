@@ -998,8 +998,9 @@ class IntegrationBase(ABC):
         writing.  Returns *dest*.
         """
         normalized = content.replace("\r\n", "\n")
-        from ._file_changes import after_file_change, before_file_change
+        from ._file_changes import after_file_change, before_file_change, remember_replaced_file
 
+        remember_replaced_file(dest, normalized.encode("utf-8"))
         before_file_change(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(normalized.encode("utf-8"))

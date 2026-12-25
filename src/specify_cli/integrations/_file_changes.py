@@ -17,6 +17,42 @@ file_change_observer: ContextVar[Callable[[Path, bool, bool], None] | None] = Co
 directory_creation_observer: ContextVar[Callable[[Path], None] | None] = ContextVar(
     "integration_directory_creation_observer", default=None
 )
+_replaced_files: ContextVar[dict[Path, bytes] | None] = ContextVar(
+    "integration_replaced_files", default=None
+)
+
+
+def remember_replaced_file(path: Path, content: bytes) -> None:
+    """Note what *path* holds if writing *content* would replace something else."""
+    replaced = _replaced_files.get()
+    if replaced is None or path in replaced or not path.is_file():
+        return
+    current = path.read_bytes()
+    if current != content:
+        replaced[path] = current
+
+
+@contextmanager
+def keep_existing_files(project_root: Path):
+    """Put back files that held other content before being generated again.
+
+    The manifest keeps the hash of the generated content, so a restored file
+    counts as modified: ``upgrade`` asks for ``--force`` and ``uninstall``
+    preserves it. Yields a list that holds the restored paths on exit.
+    """
+    replaced: dict[Path, bytes] = {}
+    kept: list[str] = []
+    token = _replaced_files.set(replaced)
+    try:
+        yield kept
+    finally:
+        _replaced_files.reset(token)
+        for path, original in replaced.items():
+            if path.is_file() and path.read_bytes() != original:
+                before_file_change(path)
+                path.write_bytes(original)
+                after_file_change(path)
+                kept.append(path.relative_to(project_root).as_posix())
 
 
 def make_directories(path: Path) -> None:

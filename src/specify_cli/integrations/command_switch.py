@@ -15,8 +15,9 @@ from ..integration_state import (
     integration_settings as _integration_settings,
 )
 from ._commands import integration_app
+from ._file_changes import keep_existing_files
 from ._lifecycle import external_lifecycle, lifecycle_owns_rollback, lifecycle_success
-from ._helpers import _MANIFEST_READ_ERRORS, _SharedTemplateRefreshError, _clear_init_options_for_integration, _cli_error_detail, _cli_phase_label, _get_speckit_version, _preflight_setup_or_exit, _read_integration_json, _register_extensions_for_agent, _register_presets_for_agent, _remove_integration_json, _resync_manifest_after_registration, _resolve_integration_options, _resolve_script_type, _set_default_integration, _set_default_integration_or_exit, _snapshot_manifest_before_registration, _unregister_extensions_for_agent, _unregister_presets_for_agent, _write_integration_json
+from ._helpers import _MANIFEST_READ_ERRORS, _SharedTemplateRefreshError, _clear_init_options_for_integration, _cli_error_detail, _cli_phase_label, _get_speckit_version, _preflight_setup_or_exit, _read_integration_json, _report_kept_files, _register_extensions_for_agent, _register_presets_for_agent, _remove_integration_json, _resync_manifest_after_registration, _resolve_integration_options, _resolve_script_type, _set_default_integration, _set_default_integration_or_exit, _snapshot_manifest_before_registration, _unregister_extensions_for_agent, _unregister_presets_for_agent, _write_integration_json
 
 
 def _missing_required_options(integration, parsed_options) -> list[str]:
@@ -309,13 +310,15 @@ def integration_switch(
         target_parsed_options,
     )
     try:
-        target_integration.setup(
-            project_root, manifest,
-            parsed_options=target_parsed_options,
-            script_type=selected_script,
-            raw_options=target_raw_options,
-            events=events_map,
-        )
+        with keep_existing_files(project_root) as kept:
+            target_integration.setup(
+                project_root, manifest,
+                parsed_options=target_parsed_options,
+                script_type=selected_script,
+                raw_options=target_raw_options,
+                events=events_map,
+            )
+        _report_kept_files(kept, target_integration.key)
         manifest.save()
         _set_default_integration(
             project_root,
@@ -419,12 +422,12 @@ def integration_switch(
     )
 
     # The manifest was saved right before registration, so every tracked
-    # file is unmodified; passing them all keeps recovered markers on files
-    # registration didn't change.
+    # file but the user's kept ones is unmodified; passing those keeps
+    # recovered markers on files registration didn't change.
     _resync_manifest_after_registration(
         manifest,
         target,
-        unmodified_files=set(manifest.files),
+        unmodified_files=set(manifest.files) - set(kept),
         continuing="The integration switch succeeded, but its manifest hashes may be stale.",
     )
 

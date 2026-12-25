@@ -696,3 +696,13 @@ def _cli_phase_label(phase: str, target_kind: str, target: str | None = None) ->
     if target:
         label = f"{label} '{target}'"
     return label
+
+
+def _report_kept_files(kept: list[str], key: str) -> None:
+    """Warn about existing command files that an install left as they were."""
+    if not kept:
+        return
+    console.print(f"[yellow]\u26a0[/yellow]  {len(kept)} existing file(s) differ from this version and were kept:")
+    for path in kept:
+        console.print(f"    {escape(path)}")
+    console.print(f"To replace them, run [cyan]specify integration upgrade {key} --force[/cyan].")
