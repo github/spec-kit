@@ -281,8 +281,16 @@ class TestPresetUpdateCommand:
         assert "Priority must be a positive integer" in output
         assert "previous preset was removed" not in output
 
+    @pytest.mark.parametrize(
+        "dev",
+        [
+            ".specify/presets/test-pack",
+            # `preset add` resolves this to the same directory.
+            "missing/../.specify/presets/test-pack",
+        ],
+    )
     def test_update_from_install_dir_is_rejected_before_removal(
-        self, project_dir, pack_dir, monkeypatch, capsys
+        self, project_dir, pack_dir, monkeypatch, capsys, dev
     ):
         """`--dev .specify/presets/<id>` must not delete the source it names."""
         from specify_cli.presets import PresetManager
@@ -294,9 +302,7 @@ class TestPresetUpdateCommand:
         monkeypatch.chdir(project_dir)
 
         with pytest.raises(typer.Exit) as exc_info:
-            preset_update(
-                "test-pack", from_url=None, dev=".specify/presets/test-pack", priority=10
-            )
+            preset_update("test-pack", from_url=None, dev=dev, priority=10)
 
         assert exc_info.value.exit_code == 1
         assert edited.read_text(encoding="utf-8") == "edited in place\n"

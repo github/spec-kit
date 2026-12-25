@@ -372,7 +372,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         """
         dest_dir = self.presets_dir / preset_id
         try:
-            same_location = source_dir.samefile(dest_dir)
+            same_location = source_dir.resolve().samefile(dest_dir)
         except (FileNotFoundError, NotADirectoryError):
             return
         if same_location:
