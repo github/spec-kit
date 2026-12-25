@@ -324,9 +324,11 @@ links, whether an extension, a preset, or a project override supplied them.
 Removing an extension, preset, or integration also removes the entries of the
 files it deletes. Entries for files that no longer exist are dropped on the next
 save, except for a deleted `SKILL.md` whose directory remains: the entry lets
-refresh recreate it there. Each save merges only its own changes under an inter-process lock, so
-concurrent registrations by one user keep each other's entries. The lock file is
-in a private per-user temporary directory, not in the project. A rolled-back
+refresh recreate it there. Each save merges only its own changes under an
+inter-process lock, so concurrent registrations by one user keep each other's
+entries. If two of them changed the same file, an entry that matches the file on
+disk is not replaced by one that does not. The lock file is in a private
+per-user temporary directory, not in the project. A rolled-back
 `extension update` restores the record along with the files.
 
 `integration refresh` replaces or removes an existing regular file only if one
@@ -349,11 +351,12 @@ Any other file is preserved, reported once, and makes the refresh exit with
 status 1. The extension, preset, and reconciliation phases share this check, so
 a file preserved by one phase is not overwritten by a later one. The current
 content is checked again before every change, so an edit made after an earlier
-phase verified or wrote the file is preserved too. Commands whose
-files are preserved stay registered, also when an extension or preset moves
-between command and skill layouts, so removing it still finds them. The same
-check applies before outdated flat command files are retired. Outputs written before the record existed and changed since then cannot
-be verified and are preserved; removing such a file lets refresh regenerate it.
+phase verified or wrote the file is preserved too. Commands whose files are
+preserved stay registered, also when an extension or preset moves between
+command and skill layouts, so removing it still finds them. The same check
+applies before outdated flat command files are retired. Outputs written before
+the record existed and changed since then cannot be verified and are preserved;
+removing such a file lets refresh regenerate it.
 
 A missing or malformed record proves nothing. It is project-controlled data and
 grants no authority to remove or execute anything: it only distinguishes edited

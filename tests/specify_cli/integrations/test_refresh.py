@@ -6,11 +6,13 @@ import pytest
 
 from specify_cli.file_helper import FileHelper, SymlinkDeniedError, UnsupportedPathError
 from specify_cli.integrations._file_changes import make_directories, write_text
+from specify_cli.integrations._outputs import digest
 from specify_cli.integrations._refresh import (
     protect_edits,
     refresh_files,
     report_registration_error,
     track_refresh,
+    trust_generated,
     warn_or_report,
 )
 from tests.specify_cli.integrations._helpers import _symlink_or_skip
@@ -102,3 +104,30 @@ def test_warn_or_report_fails_only_an_active_refresh(capsys):
         warn_or_report("skipped output", "copilot")
     assert result.failed
     assert "skipped output" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("canonical", [False, True])
+@pytest.mark.parametrize("shared", [False, True])
+def test_only_one_output_may_link_to_a_file(tmp_path, canonical, shared):
+    real = (tmp_path / "real").resolve()
+    (real / ".agent").mkdir(parents=True)
+    (real / "shared.md").write_bytes(b"generated")
+    project = tmp_path / "alias"
+    _symlink_or_skip(project, real, directory=True)
+    names = ["a.md", "b.md"] if shared else ["a.md"]
+    for name in names:
+        _symlink_or_skip(real / ".agent" / name, real / "shared.md")
+    with (
+        track_refresh("claude") as result,
+        FileHelper(project, allow_symlinks=True) as files,
+        refresh_files(files),
+    ):
+        trust_generated({f".agent/{name}": digest(b"generated") for name in names})
+        output = (real if canonical else project) / ".agent/a.md"
+        if shared:
+            with pytest.raises(OSError, match="registered agent output"):
+                write_text(output, "new")
+        else:
+            write_text(output, "new")
+    assert result.failed is shared
+    assert (real / "shared.md").read_bytes() == (b"generated" if shared else b"new")

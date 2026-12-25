@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 from ..file_helper import FileHelper, FileHelperError
@@ -206,6 +207,25 @@ def _save(root: Path, update: Callable[[dict[str, str]], dict[str, str | None]])
             )
 
 
+def _latest_changes(
+    root: Path, changes: dict[str, str | None], current: dict[str, str],
+) -> dict[str, str | None]:
+    """Drop changes that an overlapping operation has already superseded.
+
+    Both may have written or removed one file. The last to save need not be the
+    last that changed it, so a saved record that matches the file stays.
+    """
+    latest: dict[str, str | None] = {}
+    for key, value in changes.items():
+        saved = current.get(key)
+        if saved is not None and saved != value:
+            content = read_output(root, _record_path(root, key))
+            if content is not None and digest(content) == saved:
+                continue
+        latest[key] = value
+    return latest
+
+
 def restore_output_hashes(root: Path, hashes: dict[str, str]) -> None:
     """Put back the records that match files restored by a rolled-back operation."""
     root = Path(os.path.abspath(root))
@@ -249,7 +269,7 @@ def recording_outputs(root: Path) -> Iterator[None]:
         _current.reset(token)
         if record.changes:
             try:
-                _save(root, lambda _current_hashes: record.changes)
+                _save(root, partial(_latest_changes, root, record.changes))
             except (OSError, ValueError) as exc:
                 from .. import _print_cli_warning
 

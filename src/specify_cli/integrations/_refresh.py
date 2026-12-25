@@ -349,7 +349,7 @@ def _validate_destination(result: RefreshResult, root: Path, relative: Path, des
     # Manifests do not list extension and preset outputs. Without a record,
     # the extension registry may still know some of them. An output may itself
     # be a link to this destination, and only the one being changed may use it.
-    own_key = os.path.normcase(relative.as_posix())
+    own_key = os.path.normcase(output_key(root, root / relative) or "")
     outputs = recorded_keys(root) | {key for key, _ in result.proven}
     if any(
         _is_destination(output) for output in outputs

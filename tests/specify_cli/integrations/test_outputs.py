@@ -322,6 +322,39 @@ def test_overlapping_registrations_keep_each_others_records(project):
     }
 
 
+@pytest.mark.parametrize("change", ["write", "remove", "failed-write"])
+def test_saving_last_does_not_supersede_a_later_write(project, change):
+    output = project / ".agent/a.md"
+    with recording_outputs(project):
+        write_text(output, "previous")
+
+    def other():
+        with recording_outputs(project):
+            write_text(output, "latest")
+
+    with recording_outputs(project):
+        if change == "write":
+            write_text(output, "earlier")
+        elif change == "remove":
+            unlink(output)
+        else:
+            with pytest.raises(OSError), undo_failed_write(project, output):
+                write_text(output, "trunc")
+                raise OSError("disk full")
+        contextvars.Context().run(other)
+    assert load_output_hashes(project) == {".agent/a.md": digest(b"latest")}
+
+
+def test_edit_after_a_registration_keeps_the_generated_hash(project):
+    output = project / ".agent/a.md"
+    with recording_outputs(project):
+        write_text(output, "previous")
+    with recording_outputs(project):
+        write_text(output, "generated")
+        output.write_bytes(b"edited")
+    assert load_output_hashes(project) == {".agent/a.md": digest(b"generated")}
+
+
 def _register_in_process(root: Path, name: str, barrier) -> None:
     with recording_outputs(root):
         write_text(root / f".agent/{name}.md", name)
