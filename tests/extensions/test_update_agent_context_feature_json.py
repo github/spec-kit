@@ -167,11 +167,20 @@ def test_bash_updates_context_in_project_path_with_special_characters(
     project = tmp_path / project_dir
     project.mkdir()
     _setup_project(project)
-    plan = _make_plan(project, "specs/001-active")
-    if feature_json == "relative":
-        _write_feature_json(project, "specs/001-active")
-    elif feature_json == "absolute":
-        _write_feature_json(project, plan.parent.as_posix())
+    active = _make_plan(project, "specs/001-active")
+    if feature_json is not None:
+        # The mtime fallback would pick this newer plan.
+        stale = _make_plan(project, "specs/000-stale")
+        now = time.time()
+        os.utime(active, (now - 10, now - 10))
+        os.utime(stale, (now, now))
+        # Convert tmp_path alone, because Git Bash drops the apostrophe here too.
+        prefix = (
+            f"{_bash_posix_path(tmp_path)}/{project_dir}/"
+            if feature_json == "absolute"
+            else ""
+        )
+        _write_feature_json(project, f"{prefix}specs/001-active")
 
     # Git Bash drops apostrophes from its own arguments, so pass paths in the
     # environment instead of using _run_bash_agent_context_script.
