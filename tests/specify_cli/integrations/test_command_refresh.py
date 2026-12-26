@@ -1770,6 +1770,33 @@ class TestRefreshOwnershipEdgeCases:
             assert "Preserving" in _output(result)
             assert skill.is_symlink() and skill.read_bytes() == before
 
+    @pytest.mark.parametrize(("second", "output"), [
+        (["bob", "--integration-options", "--skills"], ".bob/skills/speckit-my-ext-hello/SKILL.md"),
+        (["claude"], ".claude/skills/speckit-my-ext-hello/SKILL.md"),
+        (["gemini"], ".gemini/commands/speckit.my-ext.hello.toml"),
+    ])
+    def test_refresh_never_writes_a_shared_development_cache(self, tmp_path, second, output):
+        project = _init_project(tmp_path, "codex")
+        _run_ok(
+            project, _COPILOT_SKILLS, ["integration", "use", "copilot"],
+            ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
+            ["integration", "install", *second, "--force", "--script", "sh"],
+        )
+        linked = project / ".github/skills/speckit-my-ext-hello/SKILL.md"
+        if not linked.is_symlink():
+            pytest.skip("Development links are unavailable")
+        # Edit the cache that skills of every agent would share.
+        linked.write_bytes(b"local edits")
+        cache = project / ".specify/extensions/my-ext/.specify-dev"
+        before = {path: path.read_bytes() for path in cache.rglob("*") if path.is_file()}
+        assert linked.resolve() in before
+
+        _run_ok(project, ["integration", "refresh", second[0]])
+        copy = project / output
+        assert not copy.is_symlink() and "Hello from extension" in copy.read_text(encoding="utf-8")
+        assert linked.is_symlink() and linked.read_bytes() == b"local edits"
+        assert {path: path.read_bytes() for path in cache.rglob("*") if path.is_file()} == before
+
     def test_edit_behind_a_development_link_survives_a_refused_refresh(self, tmp_path, monkeypatch):
         from specify_cli import agents
 

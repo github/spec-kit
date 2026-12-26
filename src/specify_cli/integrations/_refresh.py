@@ -198,6 +198,8 @@ def _check_generated(
     """
     assert result.files is not None
     root = result.files.root
+    # Development caches have no key here: refresh writes copies, never links or
+    # the caches behind them.
     key = output_key(root, path)
     if key is None:
         return

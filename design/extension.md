@@ -341,6 +341,8 @@ of these proves that it is generated:
    extension registry; or
 4. it already equals the new output, ignoring line-ending differences.
 
+Refresh replaces a development link with a copy. It never writes the cache
+behind it, which outputs of other agents may link to.
 For a development link, the content behind the link is what must be proven, so
 edits made through it are kept as well. The same holds for a permitted link that
 is written through, such as a linked Copilot prompt. Replacing any other link
