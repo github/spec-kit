@@ -20,6 +20,7 @@ from specify_cli.integrations.base import (
     effective_dispatch_settings,
     requested_dispatch_settings,
 )
+from specify_cli.integrations._file_changes import KeptFiles
 from specify_cli.integrations.manifest import IntegrationManifest
 from .conftest import StubIntegration
 
@@ -251,6 +252,23 @@ class TestBasePrimitives:
         result = IntegrationBase.copy_command_to_directory(src, dest_dir, "speckit.plan.md")
         assert result == dest_dir / "speckit.plan.md"
         assert result.read_text(encoding="utf-8") == "content"
+
+    @pytest.mark.parametrize("existing, preserved", [("mine", True), ("content", False)])
+    def test_copy_command_to_directory_preserves_edited_file(self, tmp_path, existing, preserved):
+        src = tmp_path / "source.md"
+        src.write_text("content", encoding="utf-8")
+        dest = tmp_path / "output" / "speckit.plan.md"
+        dest.parent.mkdir()
+        dest.write_text(existing, encoding="utf-8")
+        kept = KeptFiles(tmp_path)
+
+        with kept.capturing():
+            IntegrationBase.copy_command_to_directory(
+                src, dest.parent, dest.name, preserve_existing=True
+            )
+
+        assert dest.read_text(encoding="utf-8") == existing
+        assert bool(kept.paths) is preserved
 
     def test_record_file_in_manifest(self, tmp_path):
         f = tmp_path / "f.txt"

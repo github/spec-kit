@@ -19,8 +19,9 @@ from ..integration_state import (
     integration_settings as _integration_settings,
 )
 from ._commands import integration_app
+from ._file_changes import KeptFiles
 from ._lifecycle import external_lifecycle, lifecycle_owns_rollback, lifecycle_success
-from ._helpers import _cli_error_detail, _cli_phase_label, _get_speckit_version, _preflight_setup_or_exit, _read_integration_json, _refresh_init_options_speckit_version, _remove_integration_json, _resolve_integration_options, _resolve_script_type, _update_init_options_for_integration, _write_integration_json
+from ._helpers import _cli_error_detail, _cli_phase_label, _get_speckit_version, _preflight_setup_or_exit, _read_integration_json, _report_kept_files, _refresh_init_options_speckit_version, _remove_integration_json, _resolve_integration_options, _resolve_script_type, _update_init_options_for_integration, _write_integration_json
 
 
 @integration_app.command("install")
@@ -143,14 +144,17 @@ def integration_install(
         parsed_options,
     )
 
+    kept = KeptFiles(project_root)
     try:
-        integration.setup(
-            project_root, manifest,
-            parsed_options=parsed_options,
-            script_type=selected_script,
-            raw_options=raw_options,
-            events=events_map,
-        )
+        with kept.capturing():
+            integration.setup(
+                project_root, manifest,
+                parsed_options=parsed_options,
+                script_type=selected_script,
+                raw_options=raw_options,
+                events=events_map,
+            )
+        _report_kept_files(kept.paths, integration.key)
         manifest.save()
         new_installed = _dedupe_integration_keys([*installed_keys, integration.key])
         new_default = default_key or integration.key
@@ -176,24 +180,28 @@ def integration_install(
 
     except Exception as exc:
         if not lifecycle_owns_rollback():
+            kept.release(manifest)
             try:
-                integration.teardown(project_root, manifest, force=True)
-            except Exception as rollback_err:
-                # Suppress so the original setup error remains the primary failure
-                from .. import _print_cli_warning
-                _print_cli_warning(
-                    "rollback",
-                    "integration",
-                    key,
-                    rollback_err,
-                    continuing="The original install failure is still the primary error.",
-                )
-            if installed_keys:
-                _write_integration_json(
-                    project_root, default_key, installed_keys, _integration_settings(current)
-                )
-            else:
-                _remove_integration_json(project_root)
+                try:
+                    integration.teardown(project_root, manifest, force=True)
+                except Exception as rollback_err:
+                    # Suppress so the original setup error remains the primary failure
+                    from .. import _print_cli_warning
+                    _print_cli_warning(
+                        "rollback",
+                        "integration",
+                        key,
+                        rollback_err,
+                        continuing="The original install failure is still the primary error.",
+                    )
+                if installed_keys:
+                    _write_integration_json(
+                        project_root, default_key, installed_keys, _integration_settings(current)
+                    )
+                else:
+                    _remove_integration_json(project_root)
+            finally:
+                kept.restore()
         console.print(
             f"[red]Error:[/red] Failed to {_cli_phase_label('install', 'integration', key)}: "
             f"{_cli_error_detail(exc)}"

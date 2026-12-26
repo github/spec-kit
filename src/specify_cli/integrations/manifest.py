@@ -227,6 +227,17 @@ class IntegrationManifest:
         after_file_change(abs_path)
         return abs_path
 
+    def record_expected(self, rel_path: str | Path, content: bytes) -> None:
+        """Track generated *content* that was deliberately not written.
+
+        The file at *rel_path* keeps its own bytes and so counts as modified.
+        """
+        abs_path = _validate_record_path(Path(rel_path), self.project_root)
+        normalized = abs_path.relative_to(self.project_root).as_posix()
+        self._files[normalized] = hashlib.sha256(content).hexdigest()
+        self._ownership_modes[normalized] = "whole"
+        self._recovered_files.discard(normalized)
+
     def record_existing(
         self, rel_path: str | Path, *, recovered: bool = False, ownership: str | None = None,
     ) -> None:

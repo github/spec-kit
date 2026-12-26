@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import hashlib
-import json  # noqa: F401
+import json
 import os  # noqa: F401
 import shutil  # noqa: F401
 from pathlib import Path  # noqa: F401
 
-import pytest  # noqa: F401
+import pytest
 
 from specify_cli import app  # noqa: F401
+from specify_cli.integrations.manifest import IntegrationManifest
 from tests.conftest import strip_ansi  # noqa: F401
 from tests.specify_cli.integrations._catalog_helpers import (
     IntegrationCatalogCliTestBase,
@@ -1530,3 +1531,92 @@ def test_unregister_agent_keeps_another_agents_resource_with_same_skill_name(tmp
     assert old.read_text() == "reference"
     hashes = manager.registry.get("res")["skill_resource_hashes"]["project"]
     assert old.relative_to(project).as_posix() in hashes
+
+
+def _edit_plan_skill(project):
+    skill = project / ".claude" / "skills" / "speckit-plan" / "SKILL.md"
+    edited = skill.read_bytes() + b"\nMY OWN RULE\n"
+    skill.write_bytes(edited)
+    return skill, edited
+
+
+def _fail_manifest_save(monkeypatch, key):
+    save = IntegrationManifest.save
+
+    def fail_for_key(manifest):
+        if manifest.key == key:
+            raise OSError("disk full")
+        return save(manifest)
+
+    monkeypatch.setattr(IntegrationManifest, "save", fail_for_key)
+
+
+def _leave_with_edit(tmp_path):
+    project = _init_project(tmp_path, "claude")
+    skill, edited = _edit_plan_skill(project)
+    result = _run_in_project(project, ["integration", *["switch", "copilot"]])
+    assert result.exit_code == 0, result.output
+    return project, skill, edited
+
+
+def test_switch_preserves_edited_command_file(tmp_path):
+    project, skill, edited = _leave_with_edit(tmp_path)
+
+    result = _run_in_project(project, ["integration", *["switch", "claude"]])
+
+    assert result.exit_code == 0, result.output
+    assert skill.read_bytes() == edited
+    assert "speckit-plan/SKILL.md" in result.output
+    assert "were preserved" in _normalize_cli_output(result.output)
+    # Still tracked as modified, so a later uninstall preserves it too.
+    _run_in_project(project, ["integration", "uninstall", "claude"])
+    assert skill.read_bytes() == edited
+
+
+def test_switch_of_unedited_command_files_reports_nothing(tmp_path):
+    project = _init_project(tmp_path, "claude")
+    skill = project / ".claude" / "skills" / "speckit-plan" / "SKILL.md"
+    stock = skill.read_bytes()
+    _run_in_project(project, ["integration", *["switch", "copilot"]])
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    skill.write_bytes(stock)  # identical content that is already there
+
+    result = _run_in_project(project, ["integration", *["switch", "claude"]])
+
+    assert result.exit_code == 0, result.output
+    assert "were preserved" not in _normalize_cli_output(result.output)
+
+
+def test_failed_switch_keeps_edited_command_file(tmp_path, monkeypatch):
+    project, skill, edited = _leave_with_edit(tmp_path)
+    _fail_manifest_save(monkeypatch, "claude")
+
+    result = _run_in_project(project, ["integration", *["switch", "claude"]])
+
+    assert result.exit_code == 1, result.output
+    assert skill.read_bytes() == edited
+
+
+@pytest.mark.parametrize("allow_symlinks", [False, True])
+def test_switch_preserves_command_file_behind_linked_directory(tmp_path, allow_symlinks):
+    project = _init_project(tmp_path, "claude")
+    options_path = project / ".specify" / "init-options.json"
+    options = json.loads(options_path.read_text(encoding="utf-8"))
+    options["allow_symlinks"] = allow_symlinks
+    options_path.write_text(json.dumps(options), encoding="utf-8")
+    skill, edited = _edit_plan_skill(project)
+    _run_in_project(project, ["integration", *["switch", "copilot"]])
+    real = project / "my-skills" / "speckit-plan"
+    real.parent.mkdir()
+    skill.parent.rename(real)
+    try:
+        skill.parent.symlink_to(real, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    result = _run_in_project(project, ["integration", *["switch", "claude"]])
+
+    assert result.exit_code == 0, result.output
+    assert skill.read_bytes() == edited
+    _run_in_project(project, ["integration", "uninstall", "claude"])
+    assert (real / "SKILL.md").read_bytes() == edited
