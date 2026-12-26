@@ -129,9 +129,14 @@ def workflow_step_info(
                 f"  Description: {cli._escape_markup(str(info['description']))}"
             )
         cli.console.print("  [yellow]Not installed[/yellow]")
-        cli.console.print(
-            f"\n  Install with: [cyan]specify workflow step add {safe_step_id}[/cyan]"
-        )
+        if info.get("_install_allowed", True):
+            cli.console.print(
+                f"\n  Install with: [cyan]specify workflow step add {safe_step_id}[/cyan]"
+            )
+        else:
+            cli.console.print(
+                "\n  [yellow]Discovery only; catalog installation is disabled.[/yellow]"
+            )
     else:
         cli.console.print(f"[red]Error:[/red] Step type '{safe_step_id}' not found")
         raise cli.typer.Exit(1)
