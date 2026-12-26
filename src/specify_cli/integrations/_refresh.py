@@ -166,6 +166,23 @@ def _check_protected(result: RefreshResult, path: Path) -> None:
         raise PreservedEditError(f"Preserving local edits in {path}")
 
 
+def _is_own_cache(agent: str | None, path: Path, cache: Path) -> bool:
+    """Whether *cache* is the file that a development install renders for *path*.
+
+    Commands are cached in ``.specify-dev/agent-commands/<agent>/`` and mirrored
+    extension skills in ``.specify-dev/extension-skills/``, both followed by the
+    path of the output below its agent directory.
+    """
+    parts = cache.parts
+    start = len(parts) - parts[::-1].index(DEV_CACHE_DIR)
+    kind, *output = parts[start:] or ("",)
+    if kind == "agent-commands" and output[:1] == [agent]:
+        output = output[1:]
+    elif kind != "extension-skills":
+        return False
+    return bool(output) and path.parts[-len(output):] == tuple(output)
+
+
 def _check_generated(
     result: RefreshResult, files: FileHelper, path: Path, content: bytes | None = None,
     *, follow: bool = False,
@@ -177,7 +194,7 @@ def _check_generated(
     cache content behind it, which edits made through the link change. Other
     project links are judged only if the operation writes through them
     (*follow*): replacing one leaves its target alone. A home-scoped output must
-    be a file or a development link.
+    be a file or the link that a development install created for it.
     """
     assert result.files is not None
     root = result.files.root
@@ -194,7 +211,9 @@ def _check_generated(
     except SymlinkDeniedError:
         target = linked_file(root, path)
         development = target is not None and DEV_CACHE_DIR in target.parts
-        if key.startswith("~/") and not development:
+        if key.startswith("~/") and not (
+            development and _is_own_cache(result.agent, path, target)
+        ):
             result.failed = True
             raise PreservedEditError(
                 f"Preserving {path}; it is a link that Spec Kit did not create. "

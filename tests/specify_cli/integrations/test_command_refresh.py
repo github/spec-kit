@@ -1795,6 +1795,38 @@ class TestRefreshOwnershipEdgeCases:
         assert "Preserving local edits" in _output(result)
         assert output.is_symlink() and output.read_bytes() == b"local edits"
 
+    @pytest.mark.parametrize("target", ["other output", "other agent"])
+    def test_hermes_keeps_a_user_link_to_another_generated_file(self, tmp_path, monkeypatch, target):
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+        project = _init_project(tmp_path, "hermes")
+        _run_ok(project, ["extension", "add", str(_extension_with_other(tmp_path)), "--dev"])
+        skills = home / ".hermes/skills"
+        skill, other = (skills / f"speckit-my-ext-{name}/SKILL.md" for name in ("hello", "other"))
+        if not skill.is_symlink():
+            pytest.skip("Development links are unavailable")
+        cache = other.resolve()
+        if target == "other agent":
+            # Recorded for another agent, so its content is known to be generated.
+            _run_ok(
+                project,
+                ["integration", "install", "claude", "--force", "--script", "sh"],
+                ["integration", "use", "claude"],
+                ["extension", "remove", "my-ext", "--force"],
+                ["extension", "add", str(tmp_path / "my-ext"), "--dev"],
+            )
+            cache = (project / ".claude/skills/speckit-my-ext-hello/SKILL.md").resolve()
+            skill.parent.mkdir(parents=True, exist_ok=True)
+        assert ".specify-dev" in cache.parts
+        skill.unlink(missing_ok=True)
+        skill.symlink_to(cache)
+
+        result = _run_in_project(project, ["integration", "refresh", "hermes"])
+        assert result.exit_code == 1, result.output
+        assert "it is a link that Spec Kit did not create" in _output(result)
+        assert skill.is_symlink() and skill.resolve() == cache
+
     def test_hermes_uninstall_revokes_home_output_records(self, tmp_path, monkeypatch):
         home = tmp_path / "home"
         home.mkdir()
