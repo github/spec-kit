@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from specify_cli.file_helper import FileHelper
+from specify_cli.file_helper import FileHelper, SymlinkDeniedError
 from specify_cli.integrations._file_changes import changing_file, unlink, write_text
 from specify_cli.integrations._outputs import (
     REGISTERED_OUTPUTS_FILE,
@@ -70,6 +70,33 @@ def test_completed_writes_are_recorded_when_the_operation_fails(project):
         write_text(project / ".agent/a.md", "generated")
         raise RuntimeError("later failure")
     assert load_output_hashes(project) == {".agent/a.md": digest(b"generated")}
+
+
+@pytest.mark.parametrize("error", [OSError, SymlinkDeniedError])
+def test_failed_save_only_warns(project, monkeypatch, capsys, error):
+    output = project / ".agent/a.md"
+    with recording_outputs(project):
+        write_text(output, "old")
+    before = (project / REGISTERED_OUTPUTS_FILE).read_bytes()
+
+    def refuse(*args, **kwargs):
+        raise error("no space left")
+
+    monkeypatch.setattr(FileHelper, "write_text", refuse)
+    with recording_outputs(project):
+        write_text(output, "new")
+    assert output.read_text(encoding="utf-8") == "new"
+    assert "Failed to record generated outputs: no space left" in " ".join(capsys.readouterr().out.split())
+    assert (project / REGISTERED_OUTPUTS_FILE).read_bytes() == before
+
+    # The warning must not replace the error of the operation itself.
+    with pytest.raises(RuntimeError, match="later failure"), recording_outputs(project):
+        write_text(output, "newer")
+        raise RuntimeError("later failure")
+    # The stale record is no proof, so refresh keeps the file and reports it.
+    with track_refresh("generic") as result, FileHelper(project) as files, refresh_files(files):
+        assert preserves_edit(output, "newest")
+    assert result.failed
 
 
 @pytest.mark.parametrize("content", [

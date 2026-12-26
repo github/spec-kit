@@ -19,6 +19,7 @@ from typing import Any
 
 import yaml
 
+from .._registration import records_outputs
 from ..base import IntegrationOption, SkillsIntegration
 from ..manifest import IntegrationManifest
 
@@ -225,6 +226,7 @@ class HermesIntegration(SkillsIntegration):
 
     # -- Uninstall ---------------------------------------------------------
 
+    @records_outputs
     def teardown(
         self,
         project_root: Path,
@@ -240,7 +242,8 @@ class HermesIntegration(SkillsIntegration):
 
         Global skills are always removed on teardown — this matches the
         standard integration behaviour where all files created by the
-        integration are removed on ``specify integration uninstall``.
+        integration are removed on ``specify integration uninstall``. Their
+        registered-output records are dropped with them.
         """
 
         # Delegate to manifest for project-local tracked files (scripts,

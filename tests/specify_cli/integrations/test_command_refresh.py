@@ -1770,6 +1770,52 @@ class TestRefreshOwnershipEdgeCases:
             assert "Preserving" in _output(result)
             assert skill.is_symlink() and skill.read_bytes() == before
 
+    def test_hermes_uninstall_revokes_home_output_records(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+        project = _init_project(tmp_path, "claude")
+        _run_ok(
+            project,
+            ["integration", "install", "hermes", "--force", "--script", "sh"],
+            ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
+            ["integration", "refresh", "hermes"],
+        )
+        claude = {key for key in _record(project) if key.startswith(".claude/")}
+        assert claude and "~/.hermes/skills/speckit-my-ext-hello/SKILL.md" in _record(project)
+
+        _run_ok(project, ["integration", "uninstall", "hermes"])
+        assert not list((home / ".hermes/skills").glob("speckit-*"))
+        remaining = _record(project)
+        assert claude <= set(remaining)
+        assert not any(key.startswith("~/") for key in remaining)
+
+    def test_unsaved_record_warns_and_keeps_completed_outputs(self, tmp_path):
+        project = _init_project(tmp_path, "claude")
+        _run_ok(project, ["integration", "install", "codex", "--script", "sh"])
+        record = project / ".specify/integrations/registered-outputs.json"
+        # A directory at the record's path makes saving fail on every platform.
+        record.unlink(missing_ok=True)
+        record.mkdir()
+
+        result = _run_in_project(
+            project, ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "Failed to record generated outputs" in _output(result)
+        assert (project / ".claude/skills/speckit-my-ext-hello/SKILL.md").is_file()
+
+        result = _run_in_project(project, ["integration", "refresh", "codex"])
+        assert result.exit_code == 1, result.output
+        assert "Failed to record generated outputs" in _output(result)
+        assert "Refresh incomplete" in _output(result)
+        assert (project / ".agents/skills/speckit-my-ext-hello/SKILL.md").is_file()
+
+        # Up-to-date outputs are adopted, so a retry repairs the record.
+        record.rmdir()
+        _run_ok(project, ["integration", "refresh", "codex"])
+        assert ".agents/skills/speckit-my-ext-hello/SKILL.md" in _record(project)
+
     @pytest.mark.parametrize("kind", ["extension", "preset", "integration"])
     def test_removal_revokes_output_records(self, tmp_path, tasks_preset_src, kind):
         project = _init_project(tmp_path, "claude")
