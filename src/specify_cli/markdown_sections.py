@@ -56,11 +56,11 @@ def validate_section_selector(strategy: str, selector: object, *, present: bool)
 
 
 _CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)")
-_INLINE_LINK = re.compile(r"\[([^\]]*)\]\(")
 
 
 def _link_labels(text: str) -> str:
     parts: list[str] = []
+    opening: int | None = None
     cursor = 0
     while cursor < len(text):
         code = _CODE_SPAN.match(text, cursor)
@@ -68,10 +68,12 @@ def _link_labels(text: str) -> str:
             parts.append(code[0])
             cursor = code.end()
             continue
-        link = _INLINE_LINK.match(text, cursor)
-        if link:
+        # Only brackets outside code spans can delimit a link label.
+        if text[cursor] == "[" and opening is None:
+            opening = len(parts)
+        if opening is not None and text.startswith("](", cursor):
             depth = 1
-            end = link.end()
+            end = cursor + 2
             while end < len(text) and depth:
                 if text[end] == "\\":
                     end += 2
@@ -82,9 +84,12 @@ def _link_labels(text: str) -> str:
                     depth -= 1
                 end += 1
             if depth == 0:
-                parts.append(link[1])
+                parts[opening] = ""
+                opening = None
                 cursor = end
                 continue
+        if text[cursor] == "]":
+            opening = None
         parts.append(text[cursor])
         cursor += 1
     return "".join(parts)
