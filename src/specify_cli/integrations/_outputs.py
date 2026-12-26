@@ -408,10 +408,11 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
     it is restored as it was, even if dangling, and so is the file behind it.
     Only files that this operation started to change are restored, and only if
     they are missing or hold all or the beginning of what it was writing. Any
-    other content was saved by someone else meanwhile and stays.
+    other content was saved by someone else meanwhile and stays. Likewise, only
+    empty directories that this operation made with ``make_directories`` go.
     """
-    from .._file_policy import is_absent, link_text, restore_link
-    from ._file_changes import changing_file, unlink, write_bytes
+    from .._file_policy import is_absent, link_text, remove_empty_directory, restore_link
+    from ._file_changes import changing_file, directory_creation_observer, unlink, write_bytes
     from ._refresh import trust_generated
 
     path = Path(os.path.abspath(path))
@@ -447,10 +448,6 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
                 previous = files.read_bytes(path)
             except FileNotFoundError:
                 absent = True
-        for parent in path.parents:
-            if files.directory_exists(parent):
-                break
-            created.append(parent)
     written = [item for item in (path, linked) if item is not None]
     record = _current.get()
     recorded = {
@@ -458,9 +455,17 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
         for key in (record_key(root, item) for item in written)
         if key is not None
     } if record is not None else {}
+    observer = directory_creation_observer.get()
+
+    def directory_created(directory: Path) -> None:
+        created.append(directory)
+        if observer is not None:
+            observer(directory)
+
     outer = _started.get()
     started: dict[Path, list[bytes]] = {}
     token = _started.set(started)
+    observer_token = directory_creation_observer.set(directory_created)
     try:
         yield
     except Exception:
@@ -482,15 +487,16 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
                     restore_link(path, link)
             if behind and linked_content is not None and is_own(linked, sum(behind, [])):
                 restore(linked, linked_content)
-        with suppress(OSError, FileHelperError), FileHelper(base, allow_symlinks=True) as files:
-            for directory in created:
-                files.delete(directory)
+        for directory in reversed(created):
+            with suppress(OSError):
+                remove_empty_directory(directory)
         if record is not None:
             # Restoring a file does not prove that its content was generated.
             for key, value in recorded.items():
                 record.set(key, value)
         raise
     finally:
+        directory_creation_observer.reset(observer_token)
         _started.reset(token)
         if outer is not None:
             for item, contents in started.items():

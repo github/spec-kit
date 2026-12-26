@@ -12,7 +12,9 @@ from pathlib import Path
 import pytest
 
 from specify_cli.file_helper import FileHelper, SymlinkDeniedError
-from specify_cli.integrations._file_changes import changing_file, unlink, write_bytes, write_text
+from specify_cli.integrations._file_changes import (
+    changing_file, directory_creation_observer, make_directories, unlink, write_bytes, write_text,
+)
 from specify_cli.integrations._outputs import (
     REGISTERED_OUTPUTS_FILE,
     digest,
@@ -267,7 +269,7 @@ def test_failed_write_is_undone(project, previous):
         output.parent.mkdir(parents=True)
         output.write_bytes(previous)
     with pytest.raises(OSError, match="disk full"), undo_failed_write(project, output):
-        output.parent.mkdir(parents=True, exist_ok=True)
+        make_directories(output.parent)
         with changing_file(output, content=b"truncated"):
             output.write_bytes(b"trunc")
             raise OSError("disk full")
@@ -277,10 +279,40 @@ def test_failed_write_is_undone(project, previous):
         assert output.read_bytes() == previous
 
 
+@pytest.mark.parametrize("other", ["file", "directory"])
+def test_failed_write_keeps_what_another_process_created_at_a_parent(project, other):
+    output = project / ".agent/new/a.md"
+    parent = output.parent
+    with pytest.raises(OSError), undo_failed_write(project, output):
+        if other == "file":
+            parent.write_bytes(b"keep")
+        else:
+            parent.mkdir()
+        make_directories(output.parent)
+        raise OSError("disk full")
+    if other == "file":
+        assert parent.read_bytes() == b"keep"
+    else:
+        assert list(parent.iterdir()) == []
+
+
+def test_failed_write_still_reports_created_directories_to_the_journal(project):
+    output = project / ".agent/new/a.md"
+    seen = []
+    token = directory_creation_observer.set(seen.append)
+    try:
+        with undo_failed_write(project, output):
+            make_directories(output.parent)
+    finally:
+        directory_creation_observer.reset(token)
+    assert seen == [output.parent]
+    assert output.parent.is_dir()
+
+
 def test_failed_write_keeps_unrelated_files_in_a_new_directory(project):
     output = project / ".agent/new/a.md"
     with pytest.raises(OSError), undo_failed_write(project, output):
-        output.parent.mkdir()
+        make_directories(output.parent)
         (output.parent / "user.md").write_bytes(b"keep")
         raise OSError("disk full")
     assert [path.name for path in output.parent.iterdir()] == ["user.md"]

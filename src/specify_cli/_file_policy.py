@@ -204,6 +204,11 @@ def link_text(path: Path) -> str | None:
         return None
 
 
+def remove_empty_directory(path: Path) -> None:
+    """Remove a directory, failing if it is a file, a link, or not empty."""
+    path.rmdir()
+
+
 def is_absent(path: Path) -> bool:
     """Whether nothing is at *path*, not even a dangling link."""
     return not os.path.lexists(path)
