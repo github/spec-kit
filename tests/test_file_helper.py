@@ -4925,6 +4925,25 @@ def test_destination_validator_receives_resolved_target(root, link):
         files.preflight_write("leaf.txt", validate_destination=seen.append)
         assert target.read_text(encoding="utf-8") == "before"
         files.write_text("leaf.txt", "after", validate_destination=seen.append)
-        assert seen == [files.canonical_root / "target.txt"] * 2
+        # Once for the preflight, then before staging and before publishing.
+        assert seen == [files.canonical_root / "target.txt"] * 3
     assert leaf.is_symlink()
     assert target.read_text(encoding="utf-8") == "after"
+
+
+def test_destination_validator_rejects_a_change_made_during_staging(root):
+    destination = root / "file.txt"
+    destination.write_text("before", encoding="utf-8")
+    seen = []
+
+    def validate(path):
+        seen.append(path.read_text(encoding="utf-8"))
+        if len(seen) > 1:
+            raise PermissionError("caller restriction")
+
+    with FileHelper(root) as files:
+        with pytest.raises(PermissionError, match="caller restriction"):
+            files.write_text("file.txt", "after", validate_destination=validate)
+    assert seen == ["before", "before"]
+    assert [path.name for path in root.iterdir()] == ["file.txt"]
+    assert destination.read_text(encoding="utf-8") == "before"

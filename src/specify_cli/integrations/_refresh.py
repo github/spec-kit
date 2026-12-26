@@ -406,6 +406,11 @@ def prompt_destination_guard(root: Path, prompt_rel: Path):
     def validate(destination: Path) -> None:
         try:
             _validate_destination(result, root, prompt_rel, destination)
+            if result.files is not None:
+                # The prompt may have been edited, or linked elsewhere, since its first check.
+                _check_generated(
+                    result, result.files, result.files.root / prompt_rel, follow=True,
+                )
         except (ValueError, OSError):
             result.failed = True
             raise

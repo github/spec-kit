@@ -673,7 +673,7 @@ class FileHelper:
                     os.close(fd)
                 if parent_fd is None:
                     stage.chmod(mode)
-                if self._path(path, allow_missing=True) != destination:
+                if self._write_destination(path, validate_destination) != destination:
                     raise FileHelperError(f"Destination changed during write: {path}")
                 if parent_fd is None:
                     os.replace(stage, destination)

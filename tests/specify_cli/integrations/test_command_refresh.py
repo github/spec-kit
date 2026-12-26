@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from specify_cli.file_helper import FileHelper
 from specify_cli.integrations._lifecycle import _journalled
 from specify_cli.integrations.manifest import IntegrationManifest
 from tests.conftest import strip_ansi
@@ -1598,6 +1599,59 @@ class TestRefreshOwnershipEdgeCases:
         assert first.is_symlink() and second.is_symlink()
         assert shared.read_bytes() == before
         assert not (project / ".github/agents/speckit.other-ext.hello.agent.md").exists()
+
+    @pytest.mark.parametrize("moment", ["checked", "staged"])
+    @pytest.mark.parametrize("change", ["relinked", "edited"])
+    def test_prompt_changed_after_its_check_is_kept(self, tmp_path, monkeypatch, moment, change):
+        project = _init_project(tmp_path, "claude")
+        _run_ok(
+            project,
+            ["integration", "install", "copilot", "--force", "--script", "sh",
+             "--integration-options", "--commands"],
+            ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
+            ["integration", "refresh", "copilot"],
+        )
+        _set_options(project, allow_symlinks=True)
+        prompt = project / ".github/prompts/speckit.my-ext.hello.prompt.md"
+        notes = project / "notes.md"
+        notes.write_bytes(b"notes")
+        _symlink_or_skip(tmp_path / "probe", notes)
+        changed = []
+
+        def change_prompt():
+            if change == "relinked":
+                prompt.unlink()
+                prompt.symlink_to(notes)
+            else:
+                prompt.write_bytes(b"notes")
+            changed.append(prompt)
+
+        with monkeypatch.context() as patch:
+            if moment == "checked":
+                write_bytes = FileHelper.write_bytes
+
+                def write(files, path, *args, **kwargs):
+                    if not changed and Path(path).name == prompt.name:
+                        change_prompt()
+                    return write_bytes(files, path, *args, **kwargs)
+
+                patch.setattr(FileHelper, "write_bytes", write)
+            else:
+                open_stage = FileHelper._open_atomic_stage
+
+                def stage(files, destination, *args):
+                    result = open_stage(files, destination, *args)
+                    if not changed and destination.name == prompt.name:
+                        change_prompt()
+                    return result
+
+                patch.setattr(FileHelper, "_open_atomic_stage", stage)
+            result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert changed
+        assert result.exit_code == 1, result.output
+        assert prompt.read_bytes() == notes.read_bytes() == b"notes"
+        assert prompt.is_symlink() is (change == "relinked")
+        assert not list(prompt.parent.glob(".*.tmp"))
 
     @pytest.mark.parametrize("to_skills", [True, False])
     def test_preset_keeps_owning_preserved_outputs_of_the_other_layout(

@@ -289,8 +289,8 @@ descriptor-relative or change their documented concurrency limitations.
   replacement with `os.replace`, not crash durability or protection from
   concurrent path changes.
   Both also accept `validate_destination`, a callback for caller-specific
-  restrictions. It runs after the policy and file-type checks and before any
-  staging. It receives the absolute destination with allowed links resolved,
+  restrictions. It runs after the policy and file-type checks, before any
+  staging and again right before the replacement. It receives the absolute destination with allowed links resolved,
   below `canonical_root`, not the spelling the caller supplied. An exception it
   raises propagates unchanged and leaves the destination untouched.
 - `canonical_root` is the resolved root that destinations passed to
