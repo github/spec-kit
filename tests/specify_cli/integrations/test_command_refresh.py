@@ -283,15 +283,26 @@ class TestIntegrationRefresh:
         edited_rel = ".agents/skills/speckit-plan/SKILL.md"
         before_plan_hash = IntegrationManifest.load("codex", project).files[edited_rel]
         (project / edited_rel).write_bytes(b"User-edited plan skill\n")
+        tasks_rel = ".agents/skills/speckit-tasks/SKILL.md"
+        before = {
+            rel: (digest, (project / rel).read_bytes())
+            for rel, digest in IntegrationManifest.load("codex", project).files.items()
+            if rel != tasks_rel
+        }
 
         result = _run_in_project(project, ["integration", "refresh", "codex"])
         assert result.exit_code == 0, result.output
 
-        tasks_rel = ".agents/skills/speckit-tasks/SKILL.md"
         content = (project / tasks_rel).read_bytes()
         assert b"Preset tasks body" in content
 
         manifest = IntegrationManifest.load("codex", project)
+        # Only the core command that the preset overrides is replaced.
+        assert before == {
+            rel: (digest, (project / rel).read_bytes())
+            for rel, digest in manifest.files.items()
+            if rel != tasks_rel
+        }
         assert manifest.files[tasks_rel] == hashlib.sha256(content).hexdigest()
         assert manifest.files[edited_rel] == before_plan_hash
         assert edited_rel in manifest.check_modified()

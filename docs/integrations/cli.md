@@ -270,6 +270,8 @@ specify integration refresh <key>
 
 Re-registers enabled extensions and presets for an installed integration without
 changing the project's default integration or overwriting core templates.
+Core commands are not reinstalled, but a preset that overrides a core command
+replaces that command's file for this integration, unless you edited it.
 Refresh preserves locally edited files tracked by the integration manifest, and
 stops without changing anything if that manifest is missing. Extension and
 preset files that still match what Spec Kit generated are updated; edited ones
