@@ -359,12 +359,21 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
     A failed output is not recorded, so a truncated file or an empty directory
     left here would look user-owned to the next attempt. If *path* is a link,
     it is restored as it was, even if dangling, and so is the file behind it.
+    During a refresh, content that this operation did not write is an edit and
+    stays, including one behind the link that made refresh refuse the write.
     """
     from .._file_policy import link_text, restore_link
     from ._file_changes import changing_file, unlink, write_bytes
-    from ._refresh import forget_unfinished_change, trust_unfinished_change
+    from ._refresh import (
+        edited_during_refresh, forget_unfinished_change, trust_unfinished_change,
+    )
 
     path = Path(os.path.abspath(path))
+
+    def restore(item: Path, content: bytes) -> None:
+        if read_output(root, item) != content and not edited_during_refresh(root, item):
+            write_bytes(item, content)
+
     base = _base(root, path)
     previous: bytes | None = None
     linked_content: bytes | None = None
@@ -401,8 +410,7 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
             for item in written:
                 trust_unfinished_change(item)
             if previous is not None:
-                if read_output(root, path) != previous:
-                    write_bytes(path, previous)
+                restore(path, previous)
             elif absent:
                 unlink(path, missing_ok=True)
             elif link is not None:
@@ -410,8 +418,8 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
                     unlink(path, missing_ok=True)
                     with changing_file(path):
                         restore_link(path, link)
-                if linked_content is not None and read_output(root, linked) != linked_content:
-                    write_bytes(linked, linked_content)
+                if linked_content is not None:
+                    restore(linked, linked_content)
         with suppress(OSError, FileHelperError), FileHelper(base, allow_symlinks=True) as files:
             for directory in created:
                 files.delete(directory)

@@ -212,6 +212,53 @@ def test_undo_keeps_an_edit_that_caused_a_refused_write(project):
     assert output.read_bytes() == b"local edits"
 
 
+def _dev_link(project):
+    cache = project / ".specify/extensions/x/.specify-dev/a.md"
+    cache.parent.mkdir(parents=True)
+    output = project / ".agent/a.md"
+    _symlink_or_skip(output, cache)
+    with recording_outputs(project):
+        write_text(cache, "cached")
+    return cache, output
+
+
+@pytest.mark.parametrize("cache_written", [False, True])
+def test_undo_keeps_an_edit_behind_a_link(project, cache_written):
+    cache, output = _dev_link(project)
+    with (
+        track_refresh() as result, recording_outputs(project),
+        FileHelper(project) as files, refresh_files(files),
+        pytest.raises(OSError, match="Preserving"), undo_failed_write(project, output),
+    ):
+        if cache_written:
+            write_text(cache, "new")
+        cache.write_bytes(b"local edits")
+        unlink(output)
+    assert result.failed
+    assert output.is_symlink()
+    assert cache.read_bytes() == b"local edits"
+
+
+@pytest.mark.parametrize("completed", [False, True])
+def test_failed_write_behind_a_link_is_undone_during_refresh(project, completed):
+    cache, output = _dev_link(project)
+    before = load_output_hashes(project)
+    with (
+        track_refresh() as result, recording_outputs(project),
+        FileHelper(project) as files, refresh_files(files),
+        pytest.raises(OSError, match="disk full"), undo_failed_write(project, output),
+    ):
+        unlink(output)
+        with changing_file(cache):
+            cache.write_bytes(b"trunc")
+            if not completed:
+                raise OSError("disk full")
+        raise OSError("disk full")
+    assert not result.failed
+    assert output.is_symlink() and cache.read_bytes() == b"cached"
+    assert load_output_hashes(project) == before
+
+
 @pytest.mark.parametrize("previous", [None, b"previous"])
 def test_failed_write_is_undone(project, previous):
     output = project / ".agent/new/nested/a.md"

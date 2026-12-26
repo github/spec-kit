@@ -85,9 +85,10 @@ def trust_generated(hashes: dict[str, str]) -> None:
 
 
 def _refreshed_key(result: RefreshResult | None, path: Path) -> str | None:
+    """Return the key under which *path*, an output or a cache file, is tracked."""
     if result is None or result.files is None:
         return None
-    return output_key(result.files.root, path)
+    return record_key(result.files.root, path)
 
 
 def _trust_current(result: RefreshResult, key: str, path: Path) -> None:

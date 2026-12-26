@@ -1770,6 +1770,31 @@ class TestRefreshOwnershipEdgeCases:
             assert "Preserving" in _output(result)
             assert skill.is_symlink() and skill.read_bytes() == before
 
+    def test_edit_behind_a_development_link_survives_a_refused_refresh(self, tmp_path, monkeypatch):
+        from specify_cli import agents
+
+        project = _init_project(tmp_path, "gemini")
+        _run_ok(project, ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"])
+        output = project / ".gemini/commands/speckit.my-ext.hello.toml"
+        if not output.is_symlink():
+            pytest.skip("Development links are unavailable")
+        (project / ".specify/extensions/my-ext/commands/hello.md").write_text(
+            "---\ndescription: New\n---\nUpdated body\n", encoding="utf-8"
+        )
+        write = agents.CommandRegistrar._write_registered_output
+
+        def edit_before_writing(*args, **kwargs):
+            output.write_bytes(b"local edits")
+            return write(*args, **kwargs)
+
+        monkeypatch.setattr(
+            agents.CommandRegistrar, "_write_registered_output", staticmethod(edit_before_writing)
+        )
+        result = _run_in_project(project, ["integration", "refresh", "gemini"])
+        assert result.exit_code == 1, result.output
+        assert "Preserving local edits" in _output(result)
+        assert output.is_symlink() and output.read_bytes() == b"local edits"
+
     def test_hermes_uninstall_revokes_home_output_records(self, tmp_path, monkeypatch):
         home = tmp_path / "home"
         home.mkdir()
