@@ -111,3 +111,23 @@ steps:
         # Non-string bool vs int preserves documented `(a == b) > 0` behavior.
         assert evaluate_condition("{{ (inputs.n == 1) > 0 }}", ctx) is True
         assert evaluate_condition("{{ (inputs.n == 2) > 0 }}", ctx) is False
+
+
+class TestNumericStringCoercion:
+    """Reject underscore string IDs and support decimal-less scientific notation."""
+
+    def test_underscore_separated_strings_are_not_coerced_to_numbers(self):
+        ctx = StepContext(inputs={"a": "1_0", "b": "10", "tag": "2026_01", "num": "202601"})
+        assert evaluate_expression("{{ inputs.a == inputs.b }}", ctx) is False
+        assert evaluate_expression("{{ inputs.tag == inputs.num }}", ctx) is False
+        assert evaluate_expression("{{ inputs.a == 10 }}", ctx) is False
+        # Lexicographic string comparison: "1_0" < "2" (not numeric 10 > 2).
+        assert evaluate_expression("{{ inputs.a > '2' }}", ctx) is False
+
+    def test_scientific_notation_strings_without_decimal_point_coerce(self):
+        ctx = StepContext(inputs={"sci": "1e5", "neg": "1E-2"})
+        assert evaluate_expression("{{ inputs.sci == 1e5 }}", ctx) is True
+        assert evaluate_expression("{{ inputs.sci == 100000 }}", ctx) is True
+        assert evaluate_expression("{{ inputs.sci > 10 }}", ctx) is True
+        assert evaluate_expression("{{ inputs.neg == 0.01 }}", ctx) is True
+
