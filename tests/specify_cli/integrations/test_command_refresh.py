@@ -1610,6 +1610,67 @@ class TestRefreshOwnershipEdgeCases:
             assert path.read_bytes() == edited
             assert owned() == [name]
 
+    @pytest.mark.parametrize("kept", [None, "resource", "note", "both"])
+    @pytest.mark.parametrize("integration", ["copilot", "generic"])
+    def test_leaving_skills_layout_keeps_files_that_are_not_generated(
+        self, tmp_path, integration, kept
+    ):
+        project = _init_project(tmp_path, "claude")
+        source = _make_dev_extension(tmp_path)
+        (source / "references").mkdir()
+        (source / "references/guide.md").write_bytes(b"guide")
+        (source / "references/other.md").write_bytes(b"other")
+        config = source / "extension.yml"
+        data = yaml.safe_load(config.read_bytes())
+        data["provides"]["commands"][0]["resources"] = [
+            "references/guide.md", "references/other.md",
+        ]
+        config.write_text(yaml.safe_dump(data), encoding="utf-8")
+        install = _COPILOT_SKILLS if integration == "copilot" else [
+            "integration", "install", "generic", "--force", "--script", "sh",
+            "--integration-options", "--commands-dir .agent/skills --skills",
+        ]
+        _run_ok(
+            project, install, ["extension", "add", str(source), "--dev"],
+            ["integration", "refresh", integration],
+        )
+        skills = project / (".github/skills" if integration == "copilot" else ".agent/skills")
+        skill = skills / "speckit-my-ext-hello"
+        guide, other = skill / "references/guide.md", skill / "references/other.md"
+        note = skill / "notes.md"
+        assert guide.read_bytes() == b"guide" and other.read_bytes() == b"other"
+        edited, noted = kept in ("resource", "both"), kept in ("note", "both")
+        if edited:
+            guide.write_bytes(b"my guide")
+        if noted:
+            note.write_bytes(b"mine")
+
+        state = project / ".specify/integration.json"
+        data = json.loads(state.read_bytes())
+        settings = data["integration_settings"][integration]
+        settings["raw_options"] = settings["raw_options"].replace("--skills", "").strip()
+        settings["parsed_options"].pop("skills")
+        if integration == "copilot":
+            settings.update(raw_options="--commands", parsed_options={"commands": True})
+        state.write_text(json.dumps(data), encoding="utf-8")
+
+        result = _run_in_project(project, ["integration", "refresh", integration])
+        # The user's own file was never an output, so keeping it is no conflict.
+        assert result.exit_code == int(edited), result.output
+        assert ("Preserved modified resource" in _output(result)) is edited
+        assert not (skill / "SKILL.md").exists() and not other.exists()
+        assert skill.exists() is (kept is not None)
+        assert guide.exists() is edited and note.exists() is noted
+        recorded = _extension_entry(project).get("skill_resource_hashes", {}).get("project", {})
+        prefix = skill.relative_to(project).as_posix()
+        assert [key for key in recorded if key.startswith(prefix)] == (
+            [f"{prefix}/references/guide.md"] if edited else []
+        )
+        if edited:
+            assert guide.read_bytes() == b"my guide"
+        if noted:
+            assert note.read_bytes() == b"mine"
+
     @pytest.mark.parametrize("proof", [True, False])
     def test_deleted_skill_is_recreated_only_in_a_generated_directory(self, tmp_path, proof):
         project = _init_project(tmp_path, "claude")

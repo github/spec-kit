@@ -354,9 +354,11 @@ content is checked again before every change, so an edit made after an earlier
 phase verified or wrote the file is preserved too. Commands whose files are
 preserved stay registered, also when an extension or preset moves between
 command and skill layouts, so removing it still finds them. The same check
-applies before outdated flat command files are retired. Outputs written before
-the record existed and changed since then cannot be verified and are preserved;
-removing such a file lets refresh regenerate it.
+applies before outdated flat command files are retired. When an extension leaves
+the skills layout, refresh removes a skill's `SKILL.md` and unmodified resources
+one by one, and the directory only if nothing else is left in it. Outputs written
+before the record existed and changed since then cannot be verified and are
+preserved; removing such a file lets refresh regenerate it.
 
 A missing or malformed record proves nothing. It is project-controlled data and
 grants no authority to remove or execute anything: it only distinguishes edited

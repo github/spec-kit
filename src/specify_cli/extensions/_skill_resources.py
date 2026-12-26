@@ -521,10 +521,18 @@ def retire_skill_resources(
     cleanup does; other records are left untouched.
 
     Unforced integration switches keep edited copies and their ownership
-    records so switching back cannot overwrite the user's edits (#5366).
+    records so switching back cannot overwrite the user's edits (#5366). An
+    explicit integration refresh does the same and reports each one.
     """
-    import warnings
+    from ..integrations._refresh import refresh_active, warn_or_report
 
+    def warn(message: str) -> None:
+        # 3: this helper, retire_skill_resources, then its caller.
+        warn_or_report(
+            message, ext_id, phase="retire skill resources for", kind="extension", stacklevel=3,
+        )
+
+    preserve_modified = preserve_modified or refresh_active()
     if not any(isinstance(hashes.get(b), dict) and hashes[b] for b in ("project", "home")):
         return
     names = [
@@ -557,16 +565,16 @@ def retire_skill_resources(
                     path = _validate_record_path(Path(key), trusted)
                 except (ValueError, OSError):
                     # A linked or unsafe path can't be compared with its record.
-                    warnings.warn(f"Preserved unverifiable resource {key}", stacklevel=2)
+                    warn(f"Preserved unverifiable resource {key}")
                     selected.pop(key)
                     continue
                 try:
                     if not path.is_file() or _sha256(path) == digest:
                         continue
-                    warnings.warn(f"Preserved modified resource {key}", stacklevel=2)
+                    warn(f"Preserved modified resource {key}")
                 except OSError:
                     # A copy that can't be read can't be shown to be unmodified.
-                    warnings.warn(f"Preserved unreadable resource {key}", stacklevel=2)
+                    warn(f"Preserved unreadable resource {key}")
                 selected.pop(key)
         if not selected:
             continue
@@ -575,7 +583,7 @@ def retire_skill_resources(
             ext_id, trusted, selected, stop_dirs=skill_dirs,
         )
         for path in skipped:
-            warnings.warn(f"Skipped unsafe skill resource {path}", stacklevel=2)
+            warn(f"Skipped unsafe skill resource {path}")
         for key in selected:
             records.pop(key, None)
         if not records:

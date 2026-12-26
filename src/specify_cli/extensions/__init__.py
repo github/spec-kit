@@ -2312,7 +2312,9 @@ class ExtensionManager:
         """Remove SKILL.md directories for extension skills.
 
         Called during extension removal to clean up skill files that
-        were created by ``_register_extension_skills()``.
+        were created by ``_register_extension_skills()``. An explicit
+        integration refresh removes only ``SKILL.md`` and an empty directory,
+        so files that Spec Kit did not generate are kept.
 
         When *skills_dir* is omitted, project-local agent skill directories
         are scanned. Home-scoped outputs require explicit agent provenance:
@@ -2330,7 +2332,8 @@ class ExtensionManager:
                 every configured agent's skills directory is scanned
                 instead of resolving just the currently active one.
         """
-        from ..integrations._file_changes import changing_file, unlink
+        from ..integrations._file_changes import changing_file, unlink, unlink_in_directory
+        from ..integrations._refresh import refresh_active
 
         generic_roots = {
             Path(path).parent.parent
@@ -2364,6 +2367,11 @@ class ExtensionManager:
                     except OSError:
                         pass
                     continue
+            if refresh_active():
+                # The caller verified SKILL.md and retired the recorded
+                # resources. Anything else in the directory is the user's.
+                unlink_in_directory(skill_file, root=skill_subdir.parent)
+                continue
             with changing_file(skill_subdir, removal=True):
                 shutil.rmtree(skill_subdir)
 
