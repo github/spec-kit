@@ -299,12 +299,13 @@ def validate_workflow(definition: WorkflowDefinition) -> list[str]:
             if not isinstance(input_def, dict):
                 errors.append(f"Input {input_name!r} must be a mapping.")
                 continue
-            input_type = input_def.get("type")
-            if input_type and input_type not in ("string", "number", "boolean"):
-                errors.append(
-                    f"Input {input_name!r} has invalid type {input_type!r}. "
-                    f"Must be 'string', 'number', or 'boolean'."
-                )
+            if "type" in input_def:
+                input_type = input_def["type"]
+                if input_type not in ("string", "number", "boolean"):
+                    errors.append(
+                        f"Input {input_name!r} has invalid type {input_type!r}. "
+                        f"Must be 'string', 'number', or 'boolean'."
+                    )
 
             # ``enum`` must be a list. Checked here — not only via the
             # ``_coerce_input`` call below — because that call is reached only
@@ -1496,6 +1497,12 @@ class WorkflowEngine:
     ) -> Any:
         """Coerce a provided input value to the declared type."""
         input_type = input_def.get("type", "string")
+        if input_type not in ("string", "number", "boolean"):
+            msg = (
+                f"Input {name!r} has invalid type {input_type!r}. "
+                f"Must be 'string', 'number', or 'boolean'."
+            )
+            raise ValueError(msg)
         enum_values = input_def.get("enum")
 
         # ``enum`` must be a list. A scalar (``enum: 5``, ``enum: true``) makes
@@ -1563,7 +1570,10 @@ class WorkflowEngine:
                 msg = f"Input {name!r} expected a string, got {value!r}."
                 raise ValueError(msg)
 
-        if enum_values is not None and value not in enum_values:
+        if enum_values is not None and not any(
+            isinstance(allowed, bool) == isinstance(value, bool) and allowed == value
+            for allowed in enum_values
+        ):
             msg = (
                 f"Input {name!r} value {value!r} not in allowed "
                 f"values: {enum_values}."
