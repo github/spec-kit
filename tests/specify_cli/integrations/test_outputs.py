@@ -188,8 +188,8 @@ def test_failed_write_is_undone_during_refresh(project, monkeypatch, previous):
     if previous is not None:
         output.write_bytes(previous)
 
-    def truncated(path, *_args, **_kwargs):
-        path.write_bytes(b"trunc")
+    def truncated(path, content, **_kwargs):
+        path.write_bytes(content[:2].encode())
         raise OSError("disk full")
 
     with track_refresh() as result, FileHelper(project) as files, refresh_files(files):
@@ -250,7 +250,7 @@ def test_failed_write_behind_a_link_is_undone_during_refresh(project, completed)
         pytest.raises(OSError, match="disk full"), undo_failed_write(project, output),
     ):
         unlink(output)
-        with changing_file(cache):
+        with changing_file(cache, content=b"truncated"):
             cache.write_bytes(b"trunc")
             if not completed:
                 raise OSError("disk full")
@@ -268,7 +268,7 @@ def test_failed_write_is_undone(project, previous):
         output.write_bytes(previous)
     with pytest.raises(OSError, match="disk full"), undo_failed_write(project, output):
         output.parent.mkdir(parents=True, exist_ok=True)
-        with changing_file(output):
+        with changing_file(output, content=b"truncated"):
             output.write_bytes(b"trunc")
             raise OSError("disk full")
     if previous is None:
@@ -326,6 +326,38 @@ def test_undo_keeps_edits_to_files_the_operation_did_not_change(project, refresh
         raise OSError("disk full")
     assert edited.read_bytes() == b"local edits"
     assert output.is_symlink() is (change != "file")
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+@pytest.mark.parametrize("completed", [False, True])
+@pytest.mark.parametrize("before", ["absent", "file", "link", "behind-link"])
+def test_undo_keeps_a_save_made_after_the_failing_write(project, refresh, completed, before):
+    output = project / ".agent/a.md"
+    changed = output
+    if before in ("link", "behind-link"):
+        cache, output = _dev_link(project)
+        if before == "behind-link":
+            changed = cache
+    elif before == "file":
+        with recording_outputs(project):
+            write_text(output, "previous")
+    with (
+        track_refresh() if refresh else contextlib.nullcontext(), recording_outputs(project),
+        FileHelper(project) as files, refresh_files(files),
+        pytest.raises(OSError, match="disk full"), undo_failed_write(project, output),
+    ):
+        if before == "link":
+            unlink(output)
+        with changing_file(changed, content=b"generated"):
+            changed.write_bytes(b"generated" if completed else b"gen")
+            if not completed:
+                changed.write_bytes(b"local edits")
+                raise OSError("disk full")
+        changed.write_bytes(b"local edits")
+        raise OSError("disk full")
+    assert changed.read_bytes() == b"local edits"
+    assert output.is_symlink() is (before == "behind-link")
+    assert digest(b"local edits") not in load_output_hashes(project).values()
 
 
 def test_nested_undo_reports_its_changes_to_the_outer_one(project):
@@ -401,7 +433,7 @@ def test_failed_write_restores_a_dangling_link(project, target):
         pytest.raises(OSError, match="disk full"), undo_failed_write(project, output),
     ):
         unlink(output)
-        with changing_file(output):
+        with changing_file(output, content=b"truncated"):
             output.write_bytes(b"trunc")
             raise OSError("disk full")
     assert os.readlink(output) == text

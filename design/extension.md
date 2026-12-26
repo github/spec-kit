@@ -304,7 +304,8 @@ If writing a command or skill fails, its previous content or link (including the
 cached content behind a development link) is restored,
 or the partial file and the directories created for it are removed. Outputs
 completed earlier stay registered, so a retry can continue from them. Files that
-the failed operation had not changed are left alone.
+the failed operation had not changed are left alone, and so is a file that holds
+something other than the start of what the operation was writing.
 
 ### Registered-output record
 

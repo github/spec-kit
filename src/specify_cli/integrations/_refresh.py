@@ -28,7 +28,6 @@ class RefreshResult:
     # key alone proves nothing: a file can be edited between two phases.
     proven: set[tuple[str, str]] = field(default_factory=set)
     # Output keys whose write has started but not completed.
-    changing: set[str] = field(default_factory=set)
     reported: set[Path] = field(default_factory=set)
 
 
@@ -91,14 +90,6 @@ def _refreshed_key(result: RefreshResult | None, path: Path) -> str | None:
     return record_key(result.files.root, path)
 
 
-def output_change_started(path: Path) -> None:
-    """Note that a permitted write or removal of an output is about to happen."""
-    result = _current.get()
-    key = _refreshed_key(result, path)
-    if result is not None and key is not None:
-        result.changing.add(key)
-
-
 def current_output_hash(path: Path) -> str | None:
     """Hash the output at *path* once for the record and the refresh, if one is active."""
     result = _current.get()
@@ -113,33 +104,8 @@ def output_change_completed(path: Path, content_hash: str | None) -> None:
     """Trust the bytes that this refresh has just written, if it wrote any."""
     result = _current.get()
     key = _refreshed_key(result, path)
-    if result is not None and key is not None:
-        result.changing.discard(key)
-        if content_hash is not None:
-            result.proven.add((key, content_hash))
-
-
-def forget_unfinished_change(path: Path) -> None:
-    result = _current.get()
-    key = _refreshed_key(result, path)
-    if result is not None and key is not None:
-        result.changing.discard(key)
-
-
-def trust_unfinished_change(path: Path) -> None:
-    """Let a failed write be undone although its partial content matches no proof.
-
-    A file whose change was refused, or never started, may hold an edit and
-    gains no permission here.
-    """
-    result = _current.get()
-    key = _refreshed_key(result, path)
-    if result is not None and key in result.changing:
-        result.changing.discard(key)
-        assert result.files is not None
-        content = read_output(result.files.root, path)
-        if content is not None:
-            result.proven.add((key, digest(content)))
+    if result is not None and key is not None and content_hash is not None:
+        result.proven.add((key, content_hash))
 
 
 def written_by_refresh(root: Path, path: Path, content_hash: str) -> bool:

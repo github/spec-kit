@@ -50,15 +50,20 @@ class OutputRecord:
 _current: ContextVar[OutputRecord | None] = ContextVar("registered_outputs", default=None)
 
 
-# Paths that the enclosing ``undo_failed_write`` scope has started to change.
-_started: ContextVar[set[Path] | None] = ContextVar("started_output_changes", default=None)
+# Paths that the enclosing ``undo_failed_write`` scope has started to change,
+# with the contents that it was about to write to them, if known.
+_started: ContextVar[dict[Path, list[bytes]] | None] = ContextVar(
+    "started_output_changes", default=None
+)
 
 
-def change_started(path: Path) -> None:
+def change_started(path: Path, content: bytes | None) -> None:
     """Note a permitted change for the enclosing ``undo_failed_write`` scope."""
     started = _started.get()
     if started is not None:
-        started.add(Path(os.path.abspath(path)))
+        contents = started.setdefault(Path(os.path.abspath(path)), [])
+        if content is not None:
+            contents.append(content)
 
 
 def digest(content: bytes) -> str:
@@ -400,20 +405,30 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
     A failed output is not recorded, so a truncated file or an empty directory
     left here would look user-owned to the next attempt. If *path* is a link,
     it is restored as it was, even if dangling, and so is the file behind it.
-    Only what this operation started to change is restored, so an edit that was
-    made meanwhile to an untouched file stays. During a refresh, so does any
-    content that the refresh did not write.
+    Only files that this operation started to change are restored, and only if
+    they are missing or hold all or the beginning of what it was writing. Any
+    other content was saved by someone else meanwhile and stays.
     """
     from .._file_policy import link_text, restore_link
     from ._file_changes import changing_file, unlink, write_bytes
-    from ._refresh import (
-        edited_during_refresh, forget_unfinished_change, trust_unfinished_change,
-    )
+    from ._refresh import trust_generated
 
     path = Path(os.path.abspath(path))
 
+    def is_own(item: Path, contents: list[bytes]) -> bool:
+        actual = read_output(root, item)
+        if actual is None:
+            return not os.path.lexists(item)
+        if not any(content.startswith(actual) for content in contents):
+            return False
+        key = record_key(root, item)
+        if key is not None:
+            # A partial write matches no other proof, but refresh may replace it.
+            trust_generated({key: digest(actual)})
+        return True
+
     def restore(item: Path, content: bytes) -> None:
-        if read_output(root, item) != content and not edited_during_refresh(root, item):
+        if read_output(root, item) != content:
             write_bytes(item, content)
 
     base = _base(root, path)
@@ -442,23 +457,20 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
         for key in (record_key(root, item) for item in written)
         if key is not None
     } if record is not None else {}
-    for item in written:
-        forget_unfinished_change(item)
     outer = _started.get()
-    started: set[Path] = set()
+    started: dict[Path, list[bytes]] = {}
     token = _started.set(started)
     try:
         yield
     except Exception:
         # Best effort: report the original failure, not a cleanup error.
         with suppress(Exception):
-            for item in written:
-                trust_unfinished_change(item)
             # Nothing writes through *path*, so only its own name counts for it.
-            changed = path in started
-            linked_changed = linked is not None and any(
-                resolved_path(root, item) == linked for item in started - {path}
-            )
+            changed = path in started and is_own(path, started[path])
+            behind = [
+                contents for item, contents in started.items()
+                if linked is not None and item != path and resolved_path(root, item) == linked
+            ]
             if changed and previous is not None:
                 restore(path, previous)
             elif changed and absent:
@@ -467,7 +479,7 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
                 unlink(path, missing_ok=True)
                 with changing_file(path):
                     restore_link(path, link)
-            if linked_changed and linked_content is not None:
+            if behind and linked_content is not None and is_own(linked, sum(behind, [])):
                 restore(linked, linked_content)
         with suppress(OSError, FileHelperError), FileHelper(base, allow_symlinks=True) as files:
             for directory in created:
@@ -480,4 +492,5 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
     finally:
         _started.reset(token)
         if outer is not None:
-            outer.update(started)
+            for item, contents in started.items():
+                outer.setdefault(item, []).extend(contents)

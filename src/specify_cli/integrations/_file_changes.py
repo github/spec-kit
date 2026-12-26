@@ -12,9 +12,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from ._outputs import change_started, digest, output_changed
-from ._refresh import (
-    check_refresh_destination, current_output_hash, output_change_completed, output_change_started,
-)
+from ._refresh import check_refresh_destination, current_output_hash, output_change_completed
 
 file_change_observer: ContextVar[Callable[[Path, bool, bool], None] | None] = ContextVar(
     "integration_file_change_observer", default=None
@@ -62,13 +60,20 @@ def directory_created(path: Path) -> None:
         observer(path)
 
 
-def before_file_change(path: Path, *, removal: bool = False) -> None:
+def before_file_change(
+    path: Path, *, removal: bool = False, content: bytes | None = None,
+) -> None:
+    """Check and report an upcoming change of *path*.
+
+    Pass the exact bytes about to be written as *content* if they are known.
+    Without them, ``undo_failed_write`` cannot tell a partial write from
+    someone else's file and leaves it.
+    """
     check_refresh_destination(path, removal=removal)
     observer = file_change_observer.get()
     if observer is not None:
         observer(path, True, removal)
-    change_started(path)
-    output_change_started(path)
+    change_started(path, content)
 
 
 def preflight_file_write(path: Path) -> None:
@@ -103,7 +108,7 @@ def changing_file(path: Path, *, removal: bool = False, content: bytes | None = 
 
     *content* is what the caller is about to write, if it knows the exact bytes.
     """
-    before_file_change(path, removal=removal)
+    before_file_change(path, removal=removal, content=content)
     yield
     after_file_change(
         path, content_hash=None if content is None else digest(content), removed=removal,

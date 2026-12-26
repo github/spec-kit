@@ -1382,7 +1382,7 @@ class TestRefreshOutputOwnership:
 
         def fail(path, content, *args, **kwargs):
             if path == failing:
-                original(path, "truncated", *args, **kwargs)
+                original(path, content[:9], *args, **kwargs)
                 raise OSError("simulated write failure")
             return original(path, content, *args, **kwargs)
 

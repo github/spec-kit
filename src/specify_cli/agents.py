@@ -1204,12 +1204,13 @@ class CommandRegistrar:
         from .integrations._file_changes import after_file_change, before_file_change, text_bytes
         from .integrations._outputs import digest
 
-        content_hash = digest(text_bytes(content))
+        output = text_bytes(content)
+        content_hash = digest(output)
         if dest_file.is_symlink():
             before_file_change(dest_file, removal=True)
             dest_file.unlink()
             after_file_change(dest_file, removed=True)
-        before_file_change(dest_file)
+        before_file_change(dest_file, content=output)
         if not link_outputs or (agent_config or {}).get("dev_no_symlink"):
             if dest_file.is_symlink():
                 dest_file.unlink()
@@ -1223,7 +1224,7 @@ class CommandRegistrar:
         CommandRegistrar._ensure_inside(cache_file, cache_root)
 
         try:
-            before_file_change(cache_file)
+            before_file_change(cache_file, content=output)
             cache_file.parent.mkdir(parents=True, exist_ok=True)
             cache_file.write_text(content, encoding="utf-8")
             after_file_change(cache_file, content_hash=content_hash)
