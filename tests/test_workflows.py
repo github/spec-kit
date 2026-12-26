@@ -7976,6 +7976,31 @@ steps:
             WorkflowEngine._coerce_input("scope", "x", {"type": "string"}) == "x"
         )
 
+    def test_validate_and_coerce_reject_falsy_invalid_input_types(self):
+        from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine, validate_workflow
+
+        for bad_type in ("", False, 0, [], {}, None):
+            definition = WorkflowDefinition({
+                "schema_version": "1.0",
+                "workflow": {"id": "bad-type", "name": "Bad Type", "version": "1.0.0"},
+                "inputs": {"x": {"type": bad_type, "default": {"not": "valid"}}},
+                "steps": [{"id": "s1", "type": "shell", "run": "echo hi"}],
+            })
+            errors = validate_workflow(definition)
+            assert any("invalid type" in e.lower() for e in errors), f"expected error for type={bad_type!r}"
+            with pytest.raises(ValueError, match="invalid type"):
+                WorkflowEngine._coerce_input("x", {"not": "valid"}, {"type": bad_type})
+
+    def test_coerce_input_enum_does_not_cross_match_bool_and_int(self):
+        from specify_cli.workflows.engine import WorkflowEngine
+
+        with pytest.raises(ValueError, match="not in allowed values"):
+            WorkflowEngine._coerce_input("flag", "true", {"type": "boolean", "enum": [1, 2]})
+        with pytest.raises(ValueError, match="not in allowed values"):
+            WorkflowEngine._coerce_input("n", 1, {"type": "number", "enum": [True, False]})
+        assert WorkflowEngine._coerce_input("flag", "true", {"type": "boolean", "enum": [True, False]}) is True
+        assert WorkflowEngine._coerce_input("n", 1, {"type": "number", "enum": [1.0, 2.0]}) == 1
+
     def test_validate_workflow_rejects_non_list_enum(self):
         """A non-list ``enum`` must be reported as an error, not crash
         ``validate_workflow``. The membership test would raise ``TypeError``,
