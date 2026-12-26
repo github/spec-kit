@@ -938,11 +938,12 @@ def test_init_force_saves_init_options_before_registering_extensions_in_skills_m
         for f in agents_dir.glob("speckit.git.*"):
             f.unlink()
 
-    # Re-initialize in skills mode (Copilot default).
+    # Re-initialize in skills mode (pass --skills explicitly to override the existing command-mode manifest).
     result = CliRunner().invoke(
         app,
         [
             "init", "--here", "--force", "--integration", "copilot",
+            "--integration-options", "--skills",
             "--script", "sh", "--non-interactive", "--ignore-agent-tools", "--offline",
         ],
     )
