@@ -323,6 +323,8 @@ development links point to (`.specify-dev/`) are recorded too, because several
 agents can link to the same one. The record covers
 commands, skills, aliases, Copilot prompts, resource copies, and development
 links, whether an extension, a preset, or a project override supplied them.
+The core skills that Hermes installs in the home directory are recorded as well,
+because the integration manifest lists project files only.
 Removing an extension, preset, or integration also removes the entries of the
 files it deletes. Entries for files that no longer exist are dropped on the next
 save, except for a deleted `SKILL.md` whose directory remains: the entry lets

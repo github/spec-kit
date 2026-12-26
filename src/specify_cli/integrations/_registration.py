@@ -19,7 +19,7 @@ def _root_getter(handler):
 
 
 def records_outputs(handler):
-    """Keep the registered-output record current for the agent files *handler* removes."""
+    """Keep the registered-output record current for the agent files *handler* writes or removes."""
     get_root = _root_getter(handler)
 
     @wraps(handler)

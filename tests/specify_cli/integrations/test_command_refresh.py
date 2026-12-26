@@ -2131,6 +2131,28 @@ class TestRefreshOwnershipEdgeCases:
         assert "it is a link that Spec Kit did not create" in _output(result)
         assert skill.is_symlink() and skill.resolve() == cache
 
+    @pytest.mark.parametrize("edited", [False, True])
+    def test_hermes_preset_replaces_an_unedited_core_skill(
+        self, tmp_path, monkeypatch, tasks_preset_src, edited
+    ):
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+        project = _init_project(tmp_path, "claude")
+        _run_ok(
+            project,
+            ["integration", "install", "hermes", "--force", "--script", "sh"],
+            ["preset", "add", "--dev", str(tasks_preset_src)],
+        )
+        # The manifest does not list skills in the home directory.
+        skill = home / ".hermes/skills/speckit-tasks/SKILL.md"
+        if edited:
+            skill.write_bytes(b"local edits")
+        result = _run_in_project(project, ["integration", "refresh", "hermes"])
+        assert result.exit_code == int(edited), result.output
+        content = skill.read_bytes()
+        assert content == b"local edits" if edited else b"Preset tasks body" in content
+
     def test_hermes_uninstall_revokes_home_output_records(self, tmp_path, monkeypatch):
         home = tmp_path / "home"
         home.mkdir()
