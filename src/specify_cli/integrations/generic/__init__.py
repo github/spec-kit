@@ -44,6 +44,11 @@ def _configured_commands_dir(project_root: Path) -> str:
     return commands_dir
 
 
+def configured_directory(project_root: Path) -> Path:
+    """Return the installed output root as it is spelled, whatever its links lead to."""
+    return Path(os.path.abspath(project_root / _configured_commands_dir(project_root)))
+
+
 def configured_directories(project_root: Path) -> list[Path]:
     """Return the installed output root without resolving links, for policy checks.
 
@@ -54,7 +59,7 @@ def configured_directories(project_root: Path) -> list[Path]:
 
     configured = project_root / _configured_commands_dir(project_root)
     if os.name == "nt":  # ``..`` is removed before links are followed.
-        return [Path(os.path.abspath(configured))]
+        return [configured_directory(project_root)]
     directories = []
     current = Path(configured.anchor)
     for part in configured.parts[len(current.parts):]:

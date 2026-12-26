@@ -293,6 +293,23 @@ def check_refresh_destination(
         raise
 
 
+def check_redirected_directory(configured: Path, destination: Path) -> None:
+    """Refuse an output root that links lead to state or output that is not its own.
+
+    Checking the resolved directory alone cannot tell that it was redirected.
+    """
+    result = _current.get()
+    if result is None or result.files is None:
+        return
+    root = result.files.root
+    relative = configured.relative_to(root) if configured.is_relative_to(root) else Path()
+    try:
+        _validate_destination(result, result.files.canonical_root, relative, destination)
+    except (ValueError, OSError):
+        result.failed = True
+        raise
+
+
 def _validate_destination(result: RefreshResult, root: Path, relative: Path, destination: Path) -> None:
     _check_protected(result, destination)
     if destination == root:
@@ -390,10 +407,10 @@ def _output_roots(root: Path, agent: str, *, lexical: bool = False) -> set[Path]
     """
     if agent == "generic":
         # Its directory is a stored option, not registrar configuration.
-        from .generic import configured_directories, registration_directory
+        from .generic import configured_directory, registration_directory
 
         # *root* is canonical here, as is the registration directory.
-        directory = configured_directories(root)[-1] if lexical else registration_directory(root)
+        directory = configured_directory(root) if lexical else registration_directory(root)
         inside = directory != root and directory.is_relative_to(root)
         return {directory.relative_to(root)} if inside else set()
 

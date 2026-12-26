@@ -41,7 +41,7 @@ def _refresh(key: str) -> None:
     from . import get_integration
     from .. import _require_specify_project
     from ._outputs import recording_outputs
-    from ._refresh import check_refresh_destination, refresh_files, trust_generated
+    from ._refresh import check_redirected_directory, check_refresh_destination, refresh_files, trust_generated
     from ..extensions._skill_outputs import registry_output_hashes
 
     project_root = _require_specify_project()
@@ -79,13 +79,18 @@ def _refresh(key: str) -> None:
         ),
     ):
         if key == "generic":
-            from .generic import configured_directories
+            from .generic import (
+                configured_directories, configured_directory, registration_directory,
+            )
 
             # Registration uses the resolved directory, so apply the project's
             # link policy to the configured one before anything is written.
             try:
                 for directory in configured_directories(project_root):
                     check_refresh_destination(directory)
+                check_redirected_directory(
+                    configured_directory(project_root), registration_directory(project_root)
+                )
             except (ValueError, OSError) as exc:
                 console.print(f"[red]Error:[/red] {escape(str(exc))}")
                 raise typer.Exit(1) from exc

@@ -1805,6 +1805,36 @@ class TestRefreshOwnershipEdgeCases:
         assert command.is_file() is allowed
         assert not (project / "commands").exists()
 
+    @pytest.mark.skipif(os.name == "nt", reason="Windows removes '..' before following links")
+    @pytest.mark.parametrize("target", [".claude/inner", ".specify/inner", ".other/inner"])
+    def test_commands_dir_cannot_reach_other_output_through_a_parent_reference(
+        self, tmp_path, target
+    ):
+        project = _init_project(tmp_path, "claude")
+        link = project / "link"
+        (project / ".other/inner").mkdir(parents=True)
+        _symlink_or_skip(link, project / ".other/inner")
+        _set_options(project, allow_symlinks=True)
+        _run_ok(
+            project,
+            ["integration", "install", "generic", "--force", "--script", "sh",
+             "--integration-options", "--commands-dir link/../skills --skills"],
+            ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
+        )
+        link.unlink()
+        (project / target).mkdir(exist_ok=True)
+        link.symlink_to(project / target)
+        if target == ".claude/inner":
+            shutil.rmtree(project / ".claude/skills/speckit-my-ext-hello")
+
+        result = _run_in_project(project, ["integration", "refresh", "generic"])
+        skill = (project / target).parent / "skills/speckit-my-ext-hello/SKILL.md"
+        allowed = target == ".other/inner"
+        assert result.exit_code == (0 if allowed else 1), result.output
+        assert skill.is_file() is allowed
+        if not allowed:
+            assert "Refusing to redirect" in " ".join(_output(result).split())
+
     def test_commands_dir_with_a_parent_reference_and_no_link(self, tmp_path):
         project = _init_project(tmp_path, "claude")
         _run_ok(
