@@ -65,7 +65,8 @@ def extension_disable(
         hook_executor.save_project_config(config)
 
     console.print(f"[green]✓[/green] Extension '{_escape_markup(str(display_name))}' disabled")
-    console.print("\nCommands will no longer be available. Hooks will not execute.")
+    console.print("\nThis extension's declarative hooks are disabled in .specify/extensions.yml.")
+    console.print("Command or skill files left on disk may still be usable.")
     console.print(f"To re-enable: specify extension enable {_escape_markup(str(extension_id))}")
 
     # #1: regenerate native event config so the disabled extension's events
