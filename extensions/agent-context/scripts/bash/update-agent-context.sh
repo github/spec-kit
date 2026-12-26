@@ -53,6 +53,28 @@ if [[ -z "$_python" ]]; then
   echo "  To resolve: pip install pyyaml (or install it into the environment used by python3)." >&2
   exit 0
 fi
+
+# Print a path in the form the selected Python can open. Git Bash converts
+# /c/... arguments for native Windows programs, but not when they contain
+# characters such as an apostrophe or a bracket, which are common in user and
+# folder names. A Cygwin or MSYS2 Python needs the POSIX form, so only convert
+# for a native one.
+_python_is_native_windows=0
+if command -v cygpath >/dev/null 2>&1 \
+  && "$_python" -c 'import os, sys; sys.exit(os.name != "nt")'; then
+  _python_is_native_windows=1
+fi
+_python_path() {
+  if (( _python_is_native_windows )); then
+    cygpath -m -- "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+# Bash accepts the converted form too, so every path built from these works in both.
+PROJECT_ROOT="$(_python_path "$PROJECT_ROOT")"
+EXT_CONFIG="$(_python_path "$EXT_CONFIG")"
+
 _case_insensitive_context_files=0
 case "$(uname -s 2>/dev/null || true)" in
   MINGW*|MSYS*|CYGWIN*) _case_insensitive_context_files=1 ;;
@@ -286,7 +308,7 @@ PY
       if [[ -f "$_candidate" ]]; then
         # Resolve symlinks before comparing so paths like /var/… vs /private/var/…
         # (macOS) are treated as equivalent. Mirrors the mtime-fallback approach.
-        PLAN_PATH="$("$_python" - "$PROJECT_ROOT" "$_candidate" <<'PY'
+        PLAN_PATH="$("$_python" - "$PROJECT_ROOT" "$(_python_path "$_candidate")" <<'PY'
 import sys
 from pathlib import Path
 root = Path(sys.argv[1]).resolve()
@@ -369,7 +391,7 @@ for CONTEXT_FILE in "${CONTEXT_FILES[@]}"; do
   CTX_PATH="$PROJECT_ROOT/$CONTEXT_FILE"
   mkdir -p "$(dirname "$CTX_PATH")"
 
-  "$_python" - "$CTX_PATH" "$MARKER_START" "$MARKER_END" "$TMP_SECTION" <<'PY'
+  "$_python" - "$CTX_PATH" "$MARKER_START" "$MARKER_END" "$(_python_path "$TMP_SECTION")" <<'PY'
 import os
 import re
 import sys

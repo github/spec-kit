@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -11,7 +12,10 @@ import pytest
 
 from tests.conftest import requires_bash
 from tests.extensions.test_extension_agent_context import (
+    BASH,
+    EXT_DIR,
     _bash_posix_path,
+    _bundled_script_env,
     _run_bash_agent_context_script,
     _run_powershell_agent_context_script,
 )
@@ -151,6 +155,50 @@ def test_bash_absolute_feature_dir_outside_project_root(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr + result.stdout
     ctx = (project / "CLAUDE.md").read_text(encoding="utf-8")
     assert _bash_posix_path(external) + "/plan.md" in ctx
+
+
+@requires_bash
+@pytest.mark.parametrize("project_dir", ["O'Brien", "my [v1]"])
+@pytest.mark.parametrize("feature_json", ["relative", "absolute", None])
+def test_bash_updates_context_in_project_path_with_special_characters(
+    tmp_path: Path, project_dir: str, feature_json: str | None
+) -> None:
+    """Git Bash does not convert such paths for a native Windows Python."""
+    project = tmp_path / project_dir
+    project.mkdir()
+    _setup_project(project)
+    active = _make_plan(project, "specs/001-active")
+    if feature_json is not None:
+        # The mtime fallback would pick this newer plan.
+        stale = _make_plan(project, "specs/000-stale")
+        now = time.time()
+        os.utime(active, (now - 10, now - 10))
+        os.utime(stale, (now, now))
+        # Convert tmp_path alone, because Git Bash drops the apostrophe here too.
+        prefix = (
+            f"{_bash_posix_path(tmp_path)}/{project_dir}/"
+            if feature_json == "absolute"
+            else ""
+        )
+        _write_feature_json(project, f"{prefix}specs/001-active")
+
+    # Git Bash drops apostrophes from its own arguments, so pass paths in the
+    # environment instead of using _run_bash_agent_context_script.
+    env = _bundled_script_env(project, for_bash=True)
+    env["TEST_PROJECT"] = project.as_posix()
+    env["TEST_SCRIPT"] = (
+        EXT_DIR / "scripts" / "bash" / "update-agent-context.sh"
+    ).as_posix()
+    result = subprocess.run(
+        [BASH, "-lc", 'cd "$TEST_PROJECT" && "$TEST_SCRIPT"'],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    ctx = (project / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "at specs/001-active/plan.md" in ctx
 
 
 @pytest.mark.skipif(not PWSH, reason="no PowerShell available")
