@@ -6,14 +6,25 @@ so an alternative engine can reuse these operators unchanged.
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+# Strict numeric-string grammar matching expression literals (ASCII digits,
+# optional decimal point and/or exponent; rejects PEP 515 underscores and
+# special float words like "inf"/"nan").
+_NUMERIC_STRING_RE = re.compile(
+    r"^\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$",
+    re.ASCII,
+)
 
 
 def _coerce_number(value: Any) -> Any:
     """Return *value* as int/float if it is a numeric string, else unchanged."""
     if isinstance(value, str):
+        if not _NUMERIC_STRING_RE.match(value):
+            return value
         try:
-            return float(value) if "." in value else int(value)
+            return float(value) if ("." in value or "e" in value.lower()) else int(value)
         except ValueError:
             return value
     return value
