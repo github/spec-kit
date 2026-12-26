@@ -1201,18 +1201,20 @@ class CommandRegistrar:
         agent_config: dict[str, Any] | None = None,
     ) -> None:
         """Write a rendered agent artifact, optionally as a dev-mode symlink."""
-        from .integrations._file_changes import after_file_change, before_file_change
+        from .integrations._file_changes import after_file_change, before_file_change, text_bytes
+        from .integrations._outputs import digest
 
+        content_hash = digest(text_bytes(content))
         if dest_file.is_symlink():
             before_file_change(dest_file, removal=True)
             dest_file.unlink()
-            after_file_change(dest_file)
+            after_file_change(dest_file, removed=True)
         before_file_change(dest_file)
         if not link_outputs or (agent_config or {}).get("dev_no_symlink"):
             if dest_file.is_symlink():
                 dest_file.unlink()
             dest_file.write_text(content, encoding="utf-8")
-            after_file_change(dest_file)
+            after_file_change(dest_file, content_hash=content_hash)
             return
 
         rel_output = Path(f"{output_name}{extension}")
@@ -1224,7 +1226,7 @@ class CommandRegistrar:
             before_file_change(cache_file)
             cache_file.parent.mkdir(parents=True, exist_ok=True)
             cache_file.write_text(content, encoding="utf-8")
-            after_file_change(cache_file)
+            after_file_change(cache_file, content_hash=content_hash)
             if dest_file.exists() or dest_file.is_symlink():
                 dest_file.unlink()
             target = os.path.relpath(cache_file, dest_file.parent)
@@ -1236,7 +1238,7 @@ class CommandRegistrar:
             if dest_file.is_symlink():
                 dest_file.unlink()
             dest_file.write_text(content, encoding="utf-8")
-        after_file_change(dest_file)
+        after_file_change(dest_file, content_hash=content_hash)
 
     @staticmethod
     def _copilot_prompt_content(cmd_name: str) -> str:
@@ -1283,10 +1285,11 @@ class CommandRegistrar:
                 if files is not None
                 else stack.enter_context(project_files(project_root))
             )
-            with changing_file(prompt_file):
+            content = CommandRegistrar._copilot_prompt_content(cmd_name).encode("utf-8")
+            with changing_file(prompt_file, content=content):
                 owner.mkdir(prompt_rel.parent, parents=True, exist_ok=True)
-                owner.write_text(
-                    prompt_rel, CommandRegistrar._copilot_prompt_content(cmd_name),
+                owner.write_bytes(
+                    prompt_rel, content,
                     validate_destination=prompt_destination_guard(owner.canonical_root, prompt_rel),
                 )
 
@@ -1730,7 +1733,7 @@ class CommandRegistrar:
 
                             before_file_change(cmd_file, removal=True)
                             cmd_file.unlink()
-                            after_file_change(cmd_file)
+                            after_file_change(cmd_file, removed=True)
                             # For SKILL.md agents each command lives in its own
                             # subdirectory (e.g. .agents/skills/speckit-ext-cmd/
                             # SKILL.md).  Remove the parent dir when it becomes
@@ -1753,7 +1756,7 @@ class CommandRegistrar:
 
                         before_file_change(prompt_file, removal=True)
                         prompt_file.unlink()
-                        after_file_change(prompt_file)
+                        after_file_change(prompt_file, removed=True)
 
 
 # Populate AGENT_CONFIGS after class definition.

@@ -1,5 +1,6 @@
 """Tests for the registered-output record in ``integrations/_outputs.py``."""
 
+import contextlib
 import contextvars
 import json
 import multiprocessing
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from specify_cli.file_helper import FileHelper, SymlinkDeniedError
-from specify_cli.integrations._file_changes import changing_file, unlink, write_text
+from specify_cli.integrations._file_changes import changing_file, unlink, write_bytes, write_text
 from specify_cli.integrations._outputs import (
     REGISTERED_OUTPUTS_FILE,
     digest,
@@ -267,8 +268,9 @@ def test_failed_write_is_undone(project, previous):
         output.write_bytes(previous)
     with pytest.raises(OSError, match="disk full"), undo_failed_write(project, output):
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(b"trunc")
-        raise OSError("disk full")
+        with changing_file(output):
+            output.write_bytes(b"trunc")
+            raise OSError("disk full")
     if previous is None:
         assert list((project / ".agent").iterdir()) == []
     else:
@@ -293,11 +295,100 @@ def test_failed_write_restores_a_link(project, replaced):
     _symlink_or_skip(output, cache)
     with pytest.raises(OSError), undo_failed_write(project, output):
         if replaced:
-            output.unlink()
-            output.write_bytes(b"trunc")
+            unlink(output)
+            write_text(output, "trunc")
         raise OSError("disk full")
     assert output.is_symlink()
     assert output.read_bytes() == b"cached"
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+@pytest.mark.parametrize("change", ["none", "link", "file"])
+def test_undo_keeps_edits_to_files_the_operation_did_not_change(project, refresh, change):
+    # Neither recorded nor tracked, so only the undo itself can protect it.
+    target = project / ".specify/templates/custom-local.md"
+    target.parent.mkdir()
+    target.write_bytes(b"previous")
+    output = project / ".agent/a.md"
+    if change == "file":
+        output.write_bytes(b"previous")
+    else:
+        _symlink_or_skip(output, target)
+    edited = output if change == "file" else target
+    with (
+        track_refresh() if refresh else contextlib.nullcontext(),
+        FileHelper(project) as files, refresh_files(files),
+        pytest.raises(OSError, match="disk full"), undo_failed_write(project, output),
+    ):
+        if change == "link":
+            unlink(output)
+        edited.write_bytes(b"local edits")
+        raise OSError("disk full")
+    assert edited.read_bytes() == b"local edits"
+    assert output.is_symlink() is (change != "file")
+
+
+def test_nested_undo_reports_its_changes_to_the_outer_one(project):
+    cache, output = _dev_link(project)
+    with pytest.raises(OSError, match="disk full"), undo_failed_write(project, output):
+        with undo_failed_write(project, cache):
+            write_text(cache, "new")
+        raise OSError("disk full")
+    assert output.is_symlink() and cache.read_bytes() == b"cached"
+
+
+@pytest.mark.parametrize("write", [
+    lambda path: write_text(path, "one\ntwo\n"),
+    lambda path: write_bytes(path, b"one\ntwo\n"),
+])
+def test_save_right_after_a_write_is_an_edit(project, monkeypatch, write):
+    output = project / ".agent/a.md"
+
+    def saved_again(original):
+        def replacement(path, *args, **kwargs):
+            result = original(path, *args, **kwargs)
+            with path.open("wb") as file:
+                file.write(b"local edits")
+            return result
+
+        return replacement
+
+    with (
+        track_refresh() as result, recording_outputs(project),
+        FileHelper(project) as files, refresh_files(files),
+    ):
+        with monkeypatch.context() as patch:
+            for name in ("write_text", "write_bytes"):
+                patch.setattr(Path, name, saved_again(getattr(Path, name)))
+            write(output)
+        assert not result.failed
+        assert preserves_edit(output, "later phase")
+    assert output.read_bytes() == b"local edits"
+    assert load_output_hashes(project)[".agent/a.md"] != digest(b"local edits")
+
+
+def test_recorded_text_hash_matches_the_written_file(project):
+    output = project / ".agent/a.md"
+    with recording_outputs(project):
+        write_text(output, "one\ntwo \u00e9\n")
+    assert load_output_hashes(project) == {".agent/a.md": digest(output.read_bytes())}
+
+
+def test_file_recreated_right_after_its_removal_is_not_recorded(project, monkeypatch):
+    output = project / ".agent/a.md"
+    with recording_outputs(project):
+        write_text(output, "generated")
+    remove = Path.unlink
+
+    def recreated(path, *args, **kwargs):
+        remove(path, *args, **kwargs)
+        path.write_bytes(b"mine")
+
+    with recording_outputs(project), monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", recreated)
+        unlink(output)
+    assert output.read_bytes() == b"mine"
+    assert load_output_hashes(project) == {}
 
 
 @pytest.mark.parametrize("target", ["cache.md", "missing/cache.md"])

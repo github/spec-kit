@@ -225,13 +225,17 @@ class IntegrationManifest:
         # ``record_file`` writes *produced* content, so any prior
         # recovered marker for this path is no longer accurate.
         self._recovered_files.discard(normalized)
-        after_file_change(abs_path)
+        after_file_change(abs_path, content_hash=self._files[normalized])
         return abs_path
 
     def record_existing(
         self, rel_path: str | Path, *, recovered: bool = False, ownership: str | None = None,
+        content_hash: str | None = None,
     ) -> None:
         """Record the hash of an already-existing regular file at *rel_path*.
+
+        Pass *content_hash* if the caller has already hashed and accepted the
+        content; the file is then not read again, so a later edit stays visible.
 
         When ``recovered=True``, the path is also marked in the manifest's
         ``recovered_files`` list to signal that the file's on-disk hash was
@@ -262,7 +266,7 @@ class IntegrationManifest:
                 f"Manifest path is not a regular file: {rel}"
             )
         normalized = abs_path.relative_to(self.project_root).as_posix()
-        self._files[normalized] = _sha256(abs_path)
+        self._files[normalized] = content_hash or _sha256(abs_path)
         if ownership is not None:
             self._ownership_modes[normalized] = ownership
         if recovered:
@@ -274,7 +278,7 @@ class IntegrationManifest:
             # transition. ``discard`` is a no-op when the key is absent.
             self._recovered_files.discard(normalized)
         if not recovered:
-            after_file_change(abs_path)
+            after_file_change(abs_path, content_hash=self._files[normalized])
 
     def remove(self, rel_path: str | Path) -> bool:
         """Drop *rel_path* from the tracked file set and any recovered marker.
@@ -453,7 +457,7 @@ class IntegrationManifest:
                 skipped.append(path)
                 continue
             removed.append(path)
-            after_file_change(path)
+            after_file_change(path, removed=True)
             # Clean up empty parent directories up to project root or stop_dirs
             parent = path.parent
             while parent not in stop_set:

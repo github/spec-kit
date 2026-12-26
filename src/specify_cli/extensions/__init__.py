@@ -1611,7 +1611,7 @@ class ExtensionManager:
         from ..agents import CommandRegistrar
         from ..integrations import get_integration
         from ..integrations.base import IntegrationBase
-        from ..integrations._file_changes import make_directories, unlink, write_text
+        from ..integrations._file_changes import make_directories, text_bytes, unlink, write_text
         from ..integrations._outputs import (
             link_output, output_key, recorded_hash, undo_failed_write,
         )
@@ -1803,7 +1803,7 @@ class ExtensionManager:
                             write_text(cache_file, skill_content, encoding="utf-8")
                         if skill_file.exists() or skill_file.is_symlink():
                             unlink(skill_file)
-                        link_output(skill_file, cache_file)
+                        link_output(skill_file, cache_file, text_bytes(skill_content))
                     except (OSError, ValueError):
                         if skill_file.is_symlink():
                             unlink(skill_file)

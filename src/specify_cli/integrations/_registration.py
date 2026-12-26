@@ -24,10 +24,10 @@ def records_outputs(handler):
 
     @wraps(handler)
     def invoke(*args, **kwargs):
-        from ._outputs import recording_active, recording_outputs
+        from ._outputs import recording_outputs, recording_root
 
         # A nested cleanup may be rooted elsewhere, such as at the user's home.
-        if recording_active():
+        if recording_root() is not None:
             return handler(*args, **kwargs)
         with recording_outputs(get_root(args, kwargs)):
             return handler(*args, **kwargs)

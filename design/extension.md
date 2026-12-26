@@ -303,13 +303,14 @@ skill that a preset currently supplies to the preset phase.
 If writing a command or skill fails, its previous content or link (including the
 cached content behind a development link) is restored,
 or the partial file and the directories created for it are removed. Outputs
-completed earlier stay registered, so a retry can continue from them.
+completed earlier stay registered, so a retry can continue from them. Files that
+the failed operation had not changed are left alone.
 
 ### Registered-output record
 
 Integration manifests do not list extension and preset outputs. While
-registration runs, every agent file it writes is recorded with its SHA-256 in
-`.specify/integrations/registered-outputs.json`:
+registration runs, every agent file it writes is recorded with the SHA-256 of
+the written bytes in `.specify/integrations/registered-outputs.json`:
 
 ```json
 {"version": 1, "outputs": {".claude/skills/speckit-demo/SKILL.md": "<sha256>"}}

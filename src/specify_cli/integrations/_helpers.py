@@ -601,6 +601,7 @@ def _resync_manifest_after_registration(
     not abort the surrounding upgrade/use/switch transaction.
     """
     try:
+        from ._refresh import written_by_refresh
         from .manifest import _sha256, _validate_record_path
 
         changed = False
@@ -614,11 +615,15 @@ def _resync_manifest_after_registration(
                 # Only re-hash bytes registration changed: record_existing()
                 # also clears a file's recovered marker. Check the path the
                 # way record_existing() does before reading it.
-                if unmodified_files is not None and _sha256(
-                    _validate_record_path(Path(rel), new_manifest.project_root)
-                ) == expected_hash:
-                    continue
-                new_manifest.record_existing(rel)
+                actual = None
+                if unmodified_files is not None:
+                    actual = _sha256(_validate_record_path(Path(rel), new_manifest.project_root))
+                    # An edit made while registration ran must not be recorded as ours.
+                    if actual == expected_hash or not written_by_refresh(
+                        new_manifest.project_root, abs_path, actual
+                    ):
+                        continue
+                new_manifest.record_existing(rel, content_hash=actual)
                 changed = True
             except (ValueError, OSError, RuntimeError) as file_err:
                 from .. import _print_cli_warning
@@ -690,13 +695,6 @@ def _reregister_integration_artifacts(
             files=active_files,
         )
         if manifest is not None:
-            from ._refresh import edited_during_refresh
-
-            # An edit made while registration ran must not be recorded as ours.
-            unmodified_files = {
-                rel for rel in unmodified_files
-                if not edited_during_refresh(manifest.project_root, manifest.project_root / rel)
-            }
             _resync_manifest_after_registration(
                 manifest,
                 agent_key,

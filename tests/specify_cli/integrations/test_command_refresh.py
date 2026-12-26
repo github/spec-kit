@@ -307,6 +307,36 @@ class TestIntegrationRefresh:
         assert manifest.files[edited_rel] == before_plan_hash
         assert edited_rel in manifest.check_modified()
 
+    def test_edit_during_manifest_resync_is_not_recorded_as_generated(
+        self, tmp_path, tasks_preset_src, monkeypatch
+    ):
+        from specify_cli.integrations import manifest as manifest_module
+
+        project = _init_project(tmp_path, "claude")
+        _run_ok(
+            project, ["integration", "install", "codex", "--script", "sh"],
+            ["preset", "add", "--dev", str(tasks_preset_src)],
+        )
+        rel = ".agents/skills/speckit-tasks/SKILL.md"
+        tasks = project / rel
+        sha256 = manifest_module._sha256
+        generated = []
+
+        def edit_after_hashing(path):
+            result = sha256(path)
+            if not generated and path.samefile(tasks) and b"Preset tasks body" in path.read_bytes():
+                generated.append(result)
+                path.write_bytes(b"local edits")
+            return result
+
+        monkeypatch.setattr(manifest_module, "_sha256", edit_after_hashing)
+        _run_in_project(project, ["integration", "refresh", "codex"])
+        monkeypatch.undo()
+        assert tasks.read_bytes() == b"local edits"
+        manifest = IntegrationManifest.load("codex", project)
+        assert [manifest.files[rel]] == generated
+        assert rel in manifest.check_modified()
+
     def test_preset_add_and_remove_preserve_active_manifest(self, tmp_path, tasks_preset_src):
         project = _init_project(tmp_path, "codex")
         rel = ".agents/skills/speckit-tasks/SKILL.md"

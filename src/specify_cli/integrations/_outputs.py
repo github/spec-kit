@@ -50,6 +50,17 @@ class OutputRecord:
 _current: ContextVar[OutputRecord | None] = ContextVar("registered_outputs", default=None)
 
 
+# Paths that the enclosing ``undo_failed_write`` scope has started to change.
+_started: ContextVar[set[Path] | None] = ContextVar("started_output_changes", default=None)
+
+
+def change_started(path: Path) -> None:
+    """Note a permitted change for the enclosing ``undo_failed_write`` scope."""
+    started = _started.get()
+    if started is not None:
+        started.add(Path(os.path.abspath(path)))
+
+
 def digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
@@ -289,21 +300,22 @@ def recording_outputs(root: Path) -> Iterator[None]:
                 _print_cli_warning("record", "generated outputs", None, exc)
 
 
-def recording_active() -> bool:
-    return _current.get() is not None
+def recording_root() -> Path | None:
+    """Return the project whose outputs are being recorded, if any."""
+    record = _current.get()
+    return None if record is None else record.root
 
 
-def output_changed(path: Path) -> None:
-    """Record the current bytes of a file that registration wrote or removed."""
+def output_changed(path: Path, content_hash: str | None) -> None:
+    """Record the hash of a file that registration wrote or, for None, removed."""
     record = _current.get()
     if record is None:
         return
     key = record_key(record.root, path)
     if key is None:
         return
-    content = read_output(record.root, path)
-    record.set(key, None if content is None else digest(content))
-    if content is None and not _directory_exists(record.root, path, allow_symlinks=True):
+    record.set(key, content_hash)
+    if content_hash is None and not _directory_exists(record.root, path, allow_symlinks=True):
         # A whole skill directory may have been removed at once.
         record.removed.add(key)
         for nested in [item for item in record.hashes if item.startswith(f"{key}/")]:
@@ -331,6 +343,15 @@ def _link_target(files: FileHelper, path: Path) -> Path | None:
     return target if target != lexical else None
 
 
+def resolved_path(root: Path, path: Path) -> Path:
+    """Follow contained links in *path*, or return it as it is if they are unsafe."""
+    try:
+        with FileHelper(_base(root, path), allow_symlinks=True) as files:
+            return files.resolved_file(path)[0]
+    except (OSError, FileHelperError):
+        return path
+
+
 def linked_file(root: Path, path: Path) -> Path | None:
     """Return what the link at *path* resolves to inside its own tree or the project."""
     from .._file_policy import resolve_link
@@ -355,14 +376,20 @@ def dev_link_target(root: Path, path: Path) -> Path | None:
     return target if target is not None and DEV_CACHE_DIR in target.parts else None
 
 
-def link_output(path: Path, target: Path) -> None:
-    """Link a generated output to *target*, below their nearest common directory."""
+def link_output(path: Path, target: Path, content: bytes | None = None) -> None:
+    """Link a generated output to *target*, below their nearest common directory.
+
+    *content* is what the caller has written to *target*, if known.
+    """
     from ._file_changes import changing_file
 
     path, target = Path(os.path.abspath(path)), Path(os.path.abspath(target))
     relative = os.path.relpath(target, path.parent)
     root = Path(os.path.commonpath([path, target]))
-    with changing_file(path), FileHelper(root, allow_symlinks=True) as files:
+    with (
+        changing_file(path, content=content),
+        FileHelper(root, allow_symlinks=True) as files,
+    ):
         files.symlink(relative, path)
 
 
@@ -373,8 +400,9 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
     A failed output is not recorded, so a truncated file or an empty directory
     left here would look user-owned to the next attempt. If *path* is a link,
     it is restored as it was, even if dangling, and so is the file behind it.
-    During a refresh, content that this operation did not write is an edit and
-    stays, including one behind the link that made refresh refuse the write.
+    Only what this operation started to change is restored, so an edit that was
+    made meanwhile to an untouched file stays. During a refresh, so does any
+    content that the refresh did not write.
     """
     from .._file_policy import link_text, restore_link
     from ._file_changes import changing_file, unlink, write_bytes
@@ -416,6 +444,9 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
     } if record is not None else {}
     for item in written:
         forget_unfinished_change(item)
+    outer = _started.get()
+    started: set[Path] = set()
+    token = _started.set(started)
     try:
         yield
     except Exception:
@@ -423,17 +454,21 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
         with suppress(Exception):
             for item in written:
                 trust_unfinished_change(item)
-            if previous is not None:
+            # Nothing writes through *path*, so only its own name counts for it.
+            changed = path in started
+            linked_changed = linked is not None and any(
+                resolved_path(root, item) == linked for item in started - {path}
+            )
+            if changed and previous is not None:
                 restore(path, previous)
-            elif absent:
+            elif changed and absent:
                 unlink(path, missing_ok=True)
-            elif link is not None:
-                if link_text(path) != link:
-                    unlink(path, missing_ok=True)
-                    with changing_file(path):
-                        restore_link(path, link)
-                if linked_content is not None:
-                    restore(linked, linked_content)
+            elif changed and link is not None and link_text(path) != link:
+                unlink(path, missing_ok=True)
+                with changing_file(path):
+                    restore_link(path, link)
+            if linked_changed and linked_content is not None:
+                restore(linked, linked_content)
         with suppress(OSError, FileHelperError), FileHelper(base, allow_symlinks=True) as files:
             for directory in created:
                 files.delete(directory)
@@ -442,3 +477,7 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
             for key, value in recorded.items():
                 record.set(key, value)
         raise
+    finally:
+        _started.reset(token)
+        if outer is not None:
+            outer.update(started)
