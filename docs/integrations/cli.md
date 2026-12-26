@@ -291,6 +291,8 @@ If a destination conflicts with local edits or registration fails, refresh
 continues with the remaining extensions and presets, keeps successful changes,
 and exits with status 1. Review the warnings, resolve conflicts, and rerun
 the command.
+When the layout changes between commands and skills, a skill that is no longer
+needed but is reached through a linked directory is reported instead of removed.
 
 ## Upgrade an Integration
 

@@ -16,7 +16,9 @@ from .._init_options import (
 )
 from ..extensions import ExtensionRegistry
 from ..integrations._file_changes import make_directories, write_text as _write_text
-from ..integrations._refresh import preserves_edit, refresh_active, report_registration_error, warn_or_report
+from ..integrations._refresh import (
+    preserves_edit, refresh_active, report_registration_error, reports_unremoved, warn_or_report,
+)
 from ..integrations._registration import records_outputs
 from ._manifest import PresetManifest
 from ._resolver import PresetResolver
@@ -693,21 +695,28 @@ class _PresetCommandMethods:
                 for skill_name in fully_replaced
                 if skill_name in skill_to_primary
             }
-            self._unregister_skills(
-                {agent_name: fully_replaced},
-                pack_dir,
-                additional_owned_sources=override_sources,
-            )
-            # Keep owning edited files that refresh preserved.
-            skills_dir = self._safe_skills_dir_for_agent(agent_name)
-            if skills_dir is not None:
-                remaining_stale = [
-                    skill_name
-                    for skill_name in stale_skill_names
-                    if skill_name in remaining_stale
-                    or self._is_safe_registry_skill_name(skill_name)
-                    and preserves_edit(skills_dir / skill_name / "SKILL.md")
-                ]
+            retired = {
+                name
+                for _, names in self._unregister_skills(
+                    {agent_name: fully_replaced},
+                    pack_dir,
+                    additional_owned_sources=override_sources,
+                ).values()
+                for name in names
+            }
+            # Keep owning files that refresh preserved or could not remove.
+            skills_dir = self._resolve_agent_skills_dir(agent_name)
+            remaining_stale = [
+                skill_name
+                for skill_name in stale_skill_names
+                if skill_name in remaining_stale
+                or skill_name not in retired
+                and self._is_safe_registry_skill_name(skill_name)
+                and (
+                    preserves_edit(skills_dir / skill_name / "SKILL.md")
+                    or reports_unremoved(skills_dir / skill_name / "SKILL.md")
+                )
+            ]
             if remaining_stale:
                 merged_skills[agent_name] = remaining_stale
             else:

@@ -4172,7 +4172,7 @@ class ExtensionManager:
             return
 
         from .. import load_init_options
-        from ..integrations._refresh import preserves_edit
+        from ..integrations._refresh import preserves_edit, reports_unremoved
         from ._skill_resources import (
             recorded_resource_hashes,
             retire_skill_resources,
@@ -4451,6 +4451,14 @@ class ExtensionManager:
                                 remaining = self._extension_owned_skill_names(
                                     existing_skills, ext_id
                                 )
+                                unremoved = {
+                                    name for name in to_remove
+                                    if reports_unremoved(agent_skills_dir / name / "SKILL.md")
+                                }
+                                remaining = [
+                                    name for name in existing_skills
+                                    if name in remaining or name in unremoved
+                                ]
                                 if remaining != existing_skills:
                                     updates["registered_skills"] = remaining
 

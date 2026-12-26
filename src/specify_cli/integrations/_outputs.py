@@ -165,7 +165,8 @@ def _record_path(root: Path, key: str) -> Path:
     return Path.home() / key[2:] if key.startswith("~/") else root / key
 
 
-def _directory_exists(root: Path, path: Path, *, allow_symlinks: bool = False) -> bool:
+def output_directory_exists(root: Path, path: Path, *, allow_symlinks: bool = False) -> bool:
+    """Whether a directory exists below the project or home, by default without links."""
     try:
         with FileHelper(_base(root, path), allow_symlinks=allow_symlinks) as files:
             return files.directory_exists(path)
@@ -182,7 +183,7 @@ def _keeps_record(root: Path, key: str) -> bool:
     path = _record_path(root, key)
     if read_output(root, path) is not None:
         return True
-    return path.name == "SKILL.md" and _directory_exists(root, path.parent)
+    return path.name == "SKILL.md" and output_directory_exists(root, path.parent)
 
 
 @contextmanager
@@ -320,7 +321,7 @@ def output_changed(path: Path, content_hash: str | None) -> None:
     if key is None:
         return
     record.set(key, content_hash)
-    if content_hash is None and not _directory_exists(record.root, path, allow_symlinks=True):
+    if content_hash is None and not output_directory_exists(record.root, path, allow_symlinks=True):
         # A whole skill directory may have been removed at once.
         record.removed.add(key)
         for nested in [item for item in record.hashes if item.startswith(f"{key}/")]:

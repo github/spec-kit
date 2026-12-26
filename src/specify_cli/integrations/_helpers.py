@@ -619,9 +619,7 @@ def _resync_manifest_after_registration(
                 if unmodified_files is not None:
                     actual = _sha256(_validate_record_path(Path(rel), new_manifest.project_root))
                     # An edit made while registration ran must not be recorded as ours.
-                    if actual == expected_hash or not written_by_refresh(
-                        new_manifest.project_root, abs_path, actual
-                    ):
+                    if actual == expected_hash or not written_by_refresh(abs_path, actual):
                         continue
                 new_manifest.record_existing(rel, content_hash=actual)
                 changed = True

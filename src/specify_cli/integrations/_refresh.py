@@ -8,8 +8,8 @@ from pathlib import Path
 
 from ..file_helper import FileHelper, FileHelperError, SymlinkDeniedError, UnsupportedPathError
 from ._outputs import (
-    DEV_CACHE_DIR, digest, linked_file, output_key, read_output, record_key, recorded_hash,
-    recorded_keys, recording_root,
+    DEV_CACHE_DIR, digest, linked_file, output_directory_exists, output_key, read_output,
+    record_key, recorded_hash, recorded_keys, recording_root,
 )
 
 
@@ -108,19 +108,34 @@ def output_change_completed(path: Path, content_hash: str | None) -> None:
         result.proven.add((key, content_hash))
 
 
-def written_by_refresh(root: Path, path: Path, content_hash: str) -> bool:
-    """Whether this refresh can prove that it generated content; True outside a refresh."""
+def written_by_refresh(path: Path, content_hash: str) -> bool:
+    """Whether this refresh wrote the content; True outside a refresh.
+
+    Refresh writes only agent outputs. A manifest file that is not one, such as
+    an integration's script below ``.specify``, was changed by someone else.
+    """
     result = _current.get()
-    key = _refreshed_key(result, path)
-    if result is None or key is None:
-        return True
-    return (key, content_hash) in result.proven or content_hash == recorded_hash(root, key)
+    return result is None or (_refreshed_key(result, path), content_hash) in result.proven
 
 
-def edited_during_refresh(root: Path, path: Path) -> bool:
-    """Whether an existing output holds content that this refresh cannot prove."""
-    content = read_output(root, path)
-    return content is not None and not written_by_refresh(root, path, digest(content))
+def reports_unremoved(path: Path) -> bool:
+    """Report an unneeded output that refresh left because a link leads to its directory.
+
+    Cleanup never follows such links. Callers keep owning the file, which nothing
+    would track otherwise.
+    """
+    result = _current.get()
+    if (
+        result is None or result.files is None
+        or read_output(result.files.root, path) is None
+        or output_directory_exists(result.files.root, path.parent)
+    ):
+        return False
+    report_registration_error(result.agent or "", ValueError(
+        f"Could not remove {path}, which is no longer needed, because its directory is "
+        f"reached through a link. Remove it and rerun the command"
+    ))
+    return True
 
 
 @contextmanager
@@ -375,10 +390,10 @@ def _output_roots(root: Path, agent: str, *, lexical: bool = False) -> set[Path]
     """
     if agent == "generic":
         # Its directory is a stored option, not registrar configuration.
-        from .generic import configured_directory, registration_directory
+        from .generic import configured_directories, registration_directory
 
         # *root* is canonical here, as is the registration directory.
-        directory = configured_directory(root) if lexical else registration_directory(root)
+        directory = configured_directories(root)[-1] if lexical else registration_directory(root)
         inside = directory != root and directory.is_relative_to(root)
         return {directory.relative_to(root)} if inside else set()
 

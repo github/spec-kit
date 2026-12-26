@@ -79,12 +79,13 @@ def _refresh(key: str) -> None:
         ),
     ):
         if key == "generic":
-            from .generic import configured_directory
+            from .generic import configured_directories
 
             # Registration uses the resolved directory, so apply the project's
             # link policy to the configured one before anything is written.
             try:
-                check_refresh_destination(configured_directory(project_root))
+                for directory in configured_directories(project_root):
+                    check_refresh_destination(directory)
             except (ValueError, OSError) as exc:
                 console.print(f"[red]Error:[/red] {escape(str(exc))}")
                 raise typer.Exit(1) from exc

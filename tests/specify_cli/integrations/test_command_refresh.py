@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -337,6 +338,31 @@ class TestIntegrationRefresh:
         manifest = IntegrationManifest.load("codex", project)
         assert [manifest.files[rel]] == generated
         assert rel in manifest.check_modified()
+
+    def test_script_edited_during_refresh_is_not_recorded_as_generated(
+        self, tmp_path, monkeypatch
+    ):
+        from specify_cli.integrations import _helpers
+
+        project = _init_project(tmp_path, "claude")
+        _run_ok(project, ["integration", "install", "codex", "--script", "sh"])
+        rel = ".specify/integrations/codex/scripts/update.sh"
+        script = project / rel
+        manifest = IntegrationManifest.load("codex", project)
+        manifest.record_file(rel, b"generated")
+        manifest.save()
+        generated = manifest.files[rel]
+        register = _helpers._register_presets_for_agent
+
+        def edit_then_register(*args, **kwargs):
+            script.write_bytes(b"local edits")
+            return register(*args, **kwargs)
+
+        monkeypatch.setattr(_helpers, "_register_presets_for_agent", edit_then_register)
+        _run_ok(project, ["integration", "refresh", "codex"])
+        manifest = IntegrationManifest.load("codex", project)
+        assert manifest.files[rel] == generated
+        assert manifest.check_modified() == [rel]
 
     def test_preset_add_and_remove_preserve_active_manifest(self, tmp_path, tasks_preset_src):
         project = _init_project(tmp_path, "codex")
@@ -1652,6 +1678,100 @@ class TestRefreshOwnershipEdgeCases:
         assert prompt.read_bytes() == notes.read_bytes() == b"notes"
         assert prompt.is_symlink() is (change == "relinked")
         assert not list(prompt.parent.glob(".*.tmp"))
+
+    @pytest.mark.parametrize("linked", ["skill", "root"])
+    @pytest.mark.parametrize("source", ["extension", "preset"])
+    def test_unneeded_skill_behind_a_link_is_reported_and_stays_owned(
+        self, tmp_path, tasks_preset_src, linked, source
+    ):
+        project = _init_project(tmp_path, "claude")
+        if source == "extension":
+            name = "speckit-my-ext-hello"
+            add = ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"]
+        else:
+            # Not a core command, whose linked skill the manifest already protects.
+            name = "speckit-extra"
+            add = ["preset", "add", "--dev", str(tasks_preset_src)]
+            manifest = tasks_preset_src / "preset.yml"
+            manifest.write_text(
+                manifest.read_text(encoding="utf-8").replace("speckit.tasks", "speckit.extra"),
+                encoding="utf-8",
+            )
+            (tasks_preset_src / "commands/speckit.tasks.md").rename(
+                tasks_preset_src / "commands/speckit.extra.md"
+            )
+        _run_ok(
+            project,
+            ["integration", "install", "copilot", "--force", "--script", "sh",
+             "--integration-options", "--skills"],
+            add,
+            ["integration", "refresh", "copilot"],
+        )
+        _set_options(project, allow_symlinks=True)
+        directory = project / ".github/skills"
+        if linked == "skill":
+            directory /= name
+        directory.rename(project / "moved")
+        _symlink_or_skip(directory, project / "moved")
+        state = project / ".specify/integration.json"
+        data = json.loads(state.read_text(encoding="utf-8"))
+        data["integration_settings"]["copilot"].update(
+            raw_options="--commands", parsed_options={"commands": True}
+        )
+        state.write_text(json.dumps(data), encoding="utf-8")
+
+        def owned():
+            registry = json.loads(
+                (project / f".specify/{source}s/.registry").read_text(encoding="utf-8")
+            )
+            (entry,) = registry[f"{source}s"].values()
+            skills = entry["registered_skills"]
+            return skills if source == "extension" else skills.get("copilot", [])
+
+        skill = project / ".github/skills" / name / "SKILL.md"
+        before = skill.read_bytes()
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert result.exit_code == 1, result.output
+        assert "reached through a link" in " ".join(_output(result).split())
+        assert skill.read_bytes() == before
+        assert owned() == [name]
+
+        # Following the advice completes the refresh.
+        skill.unlink()
+        result = _run_in_project(project, ["integration", "refresh", "copilot"])
+        assert "reached through a link" not in " ".join(_output(result).split())
+        assert owned() == []
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows removes '..' before following links")
+    @pytest.mark.parametrize("allowed", [True, False])
+    def test_commands_dir_that_leaves_a_link_through_its_parent(self, tmp_path, allowed):
+        project = _init_project(tmp_path, "claude")
+        (project / "real/inner").mkdir(parents=True)
+        _symlink_or_skip(project / "link", project / "real/inner")
+        _set_options(project, allow_symlinks=allowed)
+        _run_ok(
+            project,
+            ["integration", "install", "generic", "--force", "--script", "sh",
+             "--integration-options", "--commands-dir link/../commands"],
+            ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
+        )
+        assert (project / "real/commands/speckit.tasks.md").is_file()
+        result = _run_in_project(project, ["integration", "refresh", "generic"])
+        assert result.exit_code == (0 if allowed else 1), result.output
+        command = project / "real/commands/speckit.my-ext.hello.md"
+        assert command.is_file() is allowed
+        assert not (project / "commands").exists()
+
+    def test_commands_dir_with_a_parent_reference_and_no_link(self, tmp_path):
+        project = _init_project(tmp_path, "claude")
+        _run_ok(
+            project,
+            ["integration", "install", "generic", "--force", "--script", "sh",
+             "--integration-options", "--commands-dir other/../commands"],
+            ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
+            ["integration", "refresh", "generic"],
+        )
+        assert (project / "commands/speckit.my-ext.hello.md").is_file()
 
     @pytest.mark.parametrize("to_skills", [True, False])
     def test_preset_keeps_owning_preserved_outputs_of_the_other_layout(
