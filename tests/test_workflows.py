@@ -7983,7 +7983,7 @@ steps:
             definition = WorkflowDefinition({
                 "schema_version": "1.0",
                 "workflow": {"id": "bad-type", "name": "Bad Type", "version": "1.0.0"},
-                "inputs": {"x": {"type": bad_type, "default": {"not": "valid"}}},
+                "inputs": {"x": {"type": bad_type}},
                 "steps": [{"id": "s1", "type": "shell", "run": "echo hi"}],
             })
             errors = validate_workflow(definition)
