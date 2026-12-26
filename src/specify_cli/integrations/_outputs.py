@@ -409,7 +409,7 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
     they are missing or hold all or the beginning of what it was writing. Any
     other content was saved by someone else meanwhile and stays.
     """
-    from .._file_policy import link_text, restore_link
+    from .._file_policy import is_absent, link_text, restore_link
     from ._file_changes import changing_file, unlink, write_bytes
     from ._refresh import trust_generated
 
@@ -418,7 +418,7 @@ def undo_failed_write(root: Path, path: Path) -> Iterator[None]:
     def is_own(item: Path, contents: list[bytes]) -> bool:
         actual = read_output(root, item)
         if actual is None:
-            return not os.path.lexists(item)
+            return is_absent(item)
         if not any(content.startswith(actual) for content in contents):
             return False
         key = record_key(root, item)

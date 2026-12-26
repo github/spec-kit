@@ -204,6 +204,11 @@ def link_text(path: Path) -> str | None:
         return None
 
 
+def is_absent(path: Path) -> bool:
+    """Whether nothing is at *path*, not even a dangling link."""
+    return not os.path.lexists(path)
+
+
 def restore_link(path: Path, text: str) -> None:
     """Recreate a file link that :func:`link_text` described, even if it dangles."""
     path.symlink_to(text)
