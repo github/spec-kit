@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from specify_cli.extensions import ExtensionManager
 from specify_cli.file_helper import FileHelper
 from specify_cli.integrations._lifecycle import _journalled
 from specify_cli.integrations.manifest import IntegrationManifest
@@ -2130,6 +2131,35 @@ class TestRefreshOwnershipEdgeCases:
         assert result.exit_code == 1, result.output
         assert "it is a link that Spec Kit did not create" in _output(result)
         assert skill.is_symlink() and skill.resolve() == cache
+
+    @pytest.mark.parametrize("skills", [False, True])
+    def test_generic_edit_during_refresh_is_not_recorded_as_owned(
+        self, tmp_path, monkeypatch, skills
+    ):
+        project = _init_project(tmp_path, "claude")
+        options = "--commands-dir tools" + (" --skills" if skills else "")
+        _run_ok(
+            project,
+            ["integration", "install", "generic", "--force", "--script", "sh",
+             "--integration-options", options],
+            ["extension", "add", str(_make_dev_extension(tmp_path)), "--dev"],
+        )
+        rel = "tools/speckit-my-ext-hello/SKILL.md" if skills else "tools/speckit.my-ext.hello.md"
+        output = project / rel
+        collect = ExtensionManager._generic_artifact_hashes
+
+        def edit_then_collect(*args, **kwargs):
+            output.write_bytes(b"local edits")
+            return collect(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ExtensionManager, "_generic_artifact_hashes", edit_then_collect)
+            _run_in_project(project, ["integration", "refresh", "generic"])
+        metadata = ExtensionManager(project).registry.get("my-ext")
+        edited = hashlib.sha256(b"local edits").hexdigest()
+        assert edited not in (metadata.get("generic_artifact_hashes") or {}).values()
+        _run_in_project(project, ["integration", "refresh", "generic"])
+        assert output.read_bytes() == b"local edits"
 
     @pytest.mark.parametrize("edited", [False, True])
     def test_hermes_preset_replaces_an_unedited_core_skill(

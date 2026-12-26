@@ -1938,6 +1938,7 @@ class ExtensionManager:
         previous: Optional[Dict[str, str]] = None,
     ) -> Dict[str, str]:
         """Record generic-owned output by path and hash for safe later removal."""
+        from ..integrations._refresh import written_by_refresh
         from ..integrations.generic import registration_directory
         from ..shared_infra import _validate_safe_shared_directory
 
@@ -1959,7 +1960,8 @@ class ExtensionManager:
                 continue
             relative = path.relative_to(root).as_posix()
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            hashes[relative] = digest
+            if written_by_refresh(path, digest):  # Not an edit made meanwhile.
+                hashes[relative] = digest
         return hashes
 
     def _snapshot_generic_refresh_artifacts(
