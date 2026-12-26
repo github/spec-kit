@@ -517,6 +517,51 @@ def test_removal_revokes_a_record_saved_by_an_overlapping_registration(project):
     assert load_output_hashes(project) == {}
 
 
+@pytest.mark.parametrize("later", ["user", "registration", "same operation"])
+def test_removed_directory_revokes_records_saved_by_an_overlapping_registration(project, later):
+    skill = project / ".agent/skills/a/SKILL.md"
+    kept = project / ".agent/skills/ab/SKILL.md"
+
+    def register(path, content):
+        def write():
+            with recording_outputs(project):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                write_text(path, content)
+
+        contextvars.Context().run(write)
+
+    with recording_outputs(project):
+        # Saved after this operation loaded the record, so it is unknown here.
+        register(skill, "generated")
+        register(kept, "kept")
+        with changing_file(skill.parent, removal=True):
+            shutil.rmtree(skill.parent)
+        if later == "user":
+            skill.parent.mkdir()
+        elif later == "registration":
+            register(skill, "newer")
+        else:
+            skill.parent.mkdir()
+            write_text(skill, "newer")
+    expected = {".agent/skills/ab/SKILL.md": digest(b"kept")}
+    if later != "user":
+        expected[".agent/skills/a/SKILL.md"] = digest(b"newer")
+    assert load_output_hashes(project) == expected
+
+
+def test_change_to_an_existing_directory_keeps_the_records_below_it(project):
+    skill = project / ".agent/skills/a/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    with recording_outputs(project):
+        write_text(skill, "generated")
+    before = load_output_hashes(project)
+    skill.unlink()
+    with recording_outputs(project), changing_file(skill.parent):
+        pass
+    # The directory was not removed, so refresh may still recreate the skill.
+    assert load_output_hashes(project) == before
+
+
 def test_removing_a_directory_revokes_the_records_below_it(project):
     skill = project / ".agent/skills/a/SKILL.md"
     skill.parent.mkdir(parents=True)

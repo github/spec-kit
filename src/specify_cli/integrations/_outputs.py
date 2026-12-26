@@ -16,7 +16,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ..file_helper import FileHelper, FileHelperError
 
@@ -31,6 +31,12 @@ class OutputRecord:
     hashes: dict[str, str] = field(default_factory=dict)
     # What this operation recorded or, for None, removed.
     changes: dict[str, str | None] = field(default_factory=dict)
+    # Keys that no longer exist, even as a directory. Another process may have
+    # recorded files below one of them.
+    removed: set[str] = field(default_factory=set)
+
+    def below_removed(self, key: str) -> bool:
+        return any(str(parent) in self.removed for parent in PurePosixPath(key).parents)
 
     def set(self, key: str, value: str | None) -> None:
         if value is not None:
@@ -143,6 +149,14 @@ def _record_path(root: Path, key: str) -> Path:
     return Path.home() / key[2:] if key.startswith("~/") else root / key
 
 
+def _directory_exists(root: Path, path: Path, *, allow_symlinks: bool = False) -> bool:
+    try:
+        with FileHelper(_base(root, path), allow_symlinks=allow_symlinks) as files:
+            return files.directory_exists(path)
+    except (OSError, FileHelperError):
+        return False
+
+
 def _keeps_record(root: Path, key: str) -> bool:
     """Whether a record is still useful: its file exists, or its skill directory does.
 
@@ -152,13 +166,7 @@ def _keeps_record(root: Path, key: str) -> bool:
     path = _record_path(root, key)
     if read_output(root, path) is not None:
         return True
-    if path.name != "SKILL.md":
-        return False
-    try:
-        with FileHelper(_base(root, path)) as files:
-            return files.directory_exists(path.parent)
-    except (OSError, FileHelperError):
-        return False
+    return path.name == "SKILL.md" and _directory_exists(root, path.parent)
 
 
 @contextmanager
@@ -208,13 +216,18 @@ def _save(root: Path, update: Callable[[dict[str, str]], dict[str, str | None]])
 
 
 def _latest_changes(
-    root: Path, changes: dict[str, str | None], current: dict[str, str],
+    root: Path, record: OutputRecord, current: dict[str, str],
 ) -> dict[str, str | None]:
-    """Drop changes that an overlapping operation has already superseded.
+    """Reconcile this operation's changes with what overlapping ones have saved.
 
-    Both may have written or removed one file. The last to save need not be the
-    last that changed it, so a saved record that matches the file stays.
+    Removing a directory also revokes records below it that were saved in the
+    meantime. Several operations may have written or removed one file. The last
+    to save need not be the last that changed it, so a saved record that matches
+    the file stays.
     """
+    changes = {
+        **{key: None for key in current if record.below_removed(key)}, **record.changes,
+    }
     latest: dict[str, str | None] = {}
     for key, value in changes.items():
         saved = current.get(key)
@@ -269,7 +282,7 @@ def recording_outputs(root: Path) -> Iterator[None]:
         _current.reset(token)
         if record.changes:
             try:
-                _save(root, partial(_latest_changes, root, record.changes))
+                _save(root, partial(_latest_changes, root, record))
             except (OSError, ValueError) as exc:
                 from .. import _print_cli_warning
 
@@ -290,8 +303,9 @@ def output_changed(path: Path) -> None:
         return
     content = read_output(record.root, path)
     record.set(key, None if content is None else digest(content))
-    if content is None:
+    if content is None and not _directory_exists(record.root, path, allow_symlinks=True):
         # A whole skill directory may have been removed at once.
+        record.removed.add(key)
         for nested in [item for item in record.hashes if item.startswith(f"{key}/")]:
             if read_output(record.root, _record_path(record.root, nested)) is None:
                 record.set(nested, None)
