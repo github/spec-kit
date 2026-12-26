@@ -903,3 +903,55 @@ def test_init_force_registers_extensions_in_the_new_generic_commands_dir(tmp_pat
         path.name for path in old_artifacts
     ]
     assert not list((project / ".old" / "commands").glob("speckit.git.*"))
+
+
+def test_init_force_saves_init_options_before_registering_extensions_in_skills_mode(
+    tmp_path, monkeypatch
+):
+    """Regression test for #5321: ``init --here --force`` in skills mode must persist
+    ``init-options.json`` (including ``ai_skills=True``) before re-registering extensions,
+    so installed extensions register as skills rather than legacy command files.
+    """
+    project = tmp_path / "proj"
+    project.mkdir()
+    monkeypatch.chdir(project)
+
+    # First initialize in command mode and add the bundled git extension.
+    result = CliRunner().invoke(
+        app,
+        [
+            "init", "--here", "--force", "--integration", "copilot",
+            "--integration-options", "--commands",
+            "--script", "sh", "--non-interactive", "--ignore-agent-tools", "--offline",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    result = CliRunner().invoke(app, ["extension", "add", "git"])
+    assert result.exit_code == 0, result.output
+
+    # Remove init-options.json (exact #5321 repro) and remove old command-mode agent files.
+    init_options = project / ".specify" / "init-options.json"
+    if init_options.exists():
+        init_options.unlink()
+    agents_dir = project / ".github" / "agents"
+    if agents_dir.exists():
+        for f in agents_dir.glob("speckit.git.*"):
+            f.unlink()
+
+    # Re-initialize in skills mode (Copilot default).
+    result = CliRunner().invoke(
+        app,
+        [
+            "init", "--here", "--force", "--integration", "copilot",
+            "--script", "sh", "--non-interactive", "--ignore-agent-tools", "--offline",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+    saved = json.loads(init_options.read_text(encoding="utf-8"))
+    assert saved.get("ai_skills") is True
+    assert list((project / ".github" / "skills").glob("speckit-git-*/SKILL.md")), (
+        "expected extension skills to be registered in skills mode"
+    )
+    assert not list(agents_dir.glob("speckit.git.*")) if agents_dir.exists() else True
+
