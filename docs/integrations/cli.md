@@ -98,6 +98,10 @@ automatically only when all involved integrations are declared safe. Otherwise,
 use `switch` to replace the default or `--force` to opt in to multi-install.
 Failed setup triggers rollback.
 
+A command file that already exists with other content, such as one you edited,
+is preserved and listed; `specify integration upgrade <key> --force` replaces
+it. Merged files such as RovoDev's `prompts.yml` are still updated.
+
 **Catalog history is metadata only.** `integration install` still resolves
 registered built-in implementations directly, or the current external adapter
 release from an install-enabled catalog, not historical catalog records.
@@ -246,6 +250,9 @@ Switching to an already-installed adapter still validates its existing trust.
 The flag does not bypass that validation or a catalog's discovery-only policy.
 See [catalog-installed external adapters](#catalog-installed-external-adapters)
 for the trust requirements.
+
+`switch` preserves a differing command file of the target integration in the
+same way as `install`, including with `--force`.
 
 ## Use an Installed Integration
 

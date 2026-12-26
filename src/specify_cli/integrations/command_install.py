@@ -154,7 +154,6 @@ def integration_install(
                 raw_options=raw_options,
                 events=events_map,
             )
-        kept.restore()
         _report_kept_files(kept.paths, integration.key)
         manifest.save()
         new_installed = _dedupe_integration_keys([*installed_keys, integration.key])
@@ -181,26 +180,28 @@ def integration_install(
 
     except Exception as exc:
         if not lifecycle_owns_rollback():
+            kept.release(manifest)
             try:
-                integration.teardown(project_root, manifest, force=True)
-            except Exception as rollback_err:
-                # Suppress so the original setup error remains the primary failure
-                from .. import _print_cli_warning
-                _print_cli_warning(
-                    "rollback",
-                    "integration",
-                    key,
-                    rollback_err,
-                    continuing="The original install failure is still the primary error.",
-                )
-            if installed_keys:
-                _write_integration_json(
-                    project_root, default_key, installed_keys, _integration_settings(current)
-                )
-            else:
-                _remove_integration_json(project_root)
-            # setup() failure or the rollback above may have taken user files.
-            kept.restore()
+                try:
+                    integration.teardown(project_root, manifest, force=True)
+                except Exception as rollback_err:
+                    # Suppress so the original setup error remains the primary failure
+                    from .. import _print_cli_warning
+                    _print_cli_warning(
+                        "rollback",
+                        "integration",
+                        key,
+                        rollback_err,
+                        continuing="The original install failure is still the primary error.",
+                    )
+                if installed_keys:
+                    _write_integration_json(
+                        project_root, default_key, installed_keys, _integration_settings(current)
+                    )
+                else:
+                    _remove_integration_json(project_root)
+            finally:
+                kept.restore()
         console.print(
             f"[red]Error:[/red] Failed to {_cli_phase_label('install', 'integration', key)}: "
             f"{_cli_error_detail(exc)}"

@@ -136,6 +136,7 @@ class RovodevIntegration(SkillsIntegration):
                 prompts_dir / prompt_filename,
                 project_root,
                 manifest,
+                preserve_existing=True,
             )
             created.append(prompt_file)
 
@@ -232,7 +233,6 @@ class RovodevIntegration(SkillsIntegration):
         )
         return self.write_file_and_record(
             content, prompts_yml, project_root, manifest,
-            preserve_existing=False,
         )
 
     # -- setup() -----------------------------------------------------------

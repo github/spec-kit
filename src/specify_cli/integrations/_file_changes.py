@@ -25,24 +25,26 @@ _kept_files: ContextVar[KeptFiles | None] = ContextVar(
 
 
 class KeptFiles:
-    """Existing files to put back after an integration generates them again.
+    """Edited command files that ``install`` and ``switch`` leave in place.
 
-    ``IntegrationBase`` writers report each destination while ``capturing()``
-    is active. ``restore()`` can be repeated, after any later step that
-    rewrites or removes those files. The manifest keeps the hash of the
-    generated content, so a restored file counts as modified: ``upgrade`` asks
-    for ``--force`` and ``uninstall`` preserves it.
+    While ``capturing()`` is active, a command writer asks ``keep()`` before
+    writing. An existing file with other content is not written; the manifest
+    records the hash of the generated content instead, so the file counts as
+    modified: ``upgrade`` asks for ``--force`` and ``uninstall`` preserves it.
+    ``restore()`` covers later steps that rewrite or remove those files.
+
+    Keys are project-relative paths with links resolved, as manifests use.
     """
 
     def __init__(self, project_root: Path) -> None:
         self._root = project_root
-        self._originals: dict[Path, tuple[bytes, int]] = {}
-        self._restored: set[Path] = set()
+        self._visited: set[str] = set()
+        self._generated: dict[str, bytes] = {}
+        self._originals: dict[str, tuple[bytes, int]] = {}
 
     @property
     def paths(self) -> list[str]:
-        """Project-relative paths that ``restore()`` had to put back."""
-        return sorted(p.relative_to(self._root).as_posix() for p in self._restored)
+        return sorted(self._originals)
 
     @contextmanager
     def capturing(self):
@@ -52,35 +54,71 @@ class KeptFiles:
         finally:
             _kept_files.reset(token)
 
-    def remember(self, path: Path) -> None:
-        if path in self._originals:
-            return
+    def _key(self, path: Path) -> str | None:
         with project_files(self._root) as files:
-            try:
-                mode = stat.S_IMODE(files.stat(path).st_mode)
-                content = files.read_bytes(path)
-            except FileNotFoundError:
-                return
-        self._originals[path] = (content, mode)
+            relative = files.resolved_relative(path)
+        # Outside the project is left to the writer's own check.
+        return None if relative is None else relative.as_posix()
+
+    def keep(self, path: Path, generated: bytes) -> str | None:
+        """Return the key of *path* if it must not be overwritten."""
+        key = self._key(path)
+        if key is None:
+            return None
+        if key not in self._visited:
+            # Only what was there before the first visit can be the user's.
+            self._visited.add(key)
+            with project_files(self._root) as files:
+                try:
+                    mode = stat.S_IMODE(files.stat(key).st_mode)
+                    content = files.read_bytes(key)
+                except FileNotFoundError:
+                    return None
+            if content != generated:
+                self._originals[key] = (content, mode)
+        if key not in self._originals:
+            return None
+        self._generated[key] = generated
+        return key
+
+    def generated(self, path: Path) -> tuple[str, bytes] | None:
+        """Return the key and generated content of a kept *path*."""
+        key = self._key(path)
+        if key not in self._originals:
+            return None
+        return key, self._generated[key]
+
+    def release(self, manifest) -> None:
+        """Untrack kept files so that a rollback's teardown leaves them."""
+        for key in self._originals:
+            manifest.remove(key)
 
     def restore(self) -> None:
-        with project_files(self._root) as files:
-            for path, (content, mode) in self._originals.items():
-                try:
-                    if files.read_bytes(path) == content:
-                        continue
-                except FileNotFoundError:
-                    files.mkdir(path.parent, parents=True, exist_ok=True)
-                with changing_file(path):
-                    files.write_bytes(path, content, mode=mode)
-                self._restored.add(path)
+        """Put back kept files that changed. Warns instead of raising."""
+        for key, (content, mode) in self._originals.items():
+            try:
+                with project_files(self._root) as files:
+                    try:
+                        if files.read_bytes(key) == content:
+                            continue
+                    except FileNotFoundError:
+                        files.mkdir(Path(key).parent, parents=True, exist_ok=True)
+                    with changing_file(self._root / key):
+                        files.write_bytes(key, content, mode=mode)
+            except Exception as exc:  # noqa: BLE001 - must not hide a primary failure
+                from .. import _print_cli_warning
+
+                _print_cli_warning(
+                    "restore",
+                    "file",
+                    key,
+                    exc,
+                    continuing="Your edits to it may have been lost.",
+                )
 
 
-def remember_existing_file(path: Path) -> None:
-    """Call before generating *path*, so existing content can be put back."""
-    kept = _kept_files.get()
-    if kept is not None:
-        kept.remember(path)
+def current_kept_files() -> KeptFiles | None:
+    return _kept_files.get()
 
 
 def make_directories(path: Path) -> None:
@@ -143,6 +181,9 @@ def write_text(path: Path, content: str, *, encoding: str = "utf-8", errors: str
 
 
 def write_bytes(path: Path, content: bytes) -> int:
+    kept = _kept_files.get()
+    if kept is not None and kept.generated(path) is not None:
+        return len(content)  # post-processing must not touch a kept file
     with changing_file(path):
         return path.write_bytes(content)
 

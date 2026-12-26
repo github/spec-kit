@@ -4833,3 +4833,12 @@ def test_temporary_directory_propagates_cleanup_failure_after_success(root, monk
         with pytest.raises(PermissionError, match="cleanup failed"):
             with files.temporary_directory("."):
                 monkeypatch.setattr(FileHelper, "delete", fail_cleanup)
+
+
+def test_resolved_relative_names_targets_inside_the_root_only(tmp_path):
+    root = tmp_path / "project"
+    (root / "real").mkdir(parents=True)
+    files = FileHelper(root)
+
+    assert files.resolved_relative(root / "real" / "new.md") == Path("real/new.md")
+    assert files.resolved_relative(tmp_path / "outside.md") is None
