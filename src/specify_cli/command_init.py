@@ -801,6 +801,27 @@ def register(app: typer.Typer) -> None:
                         integration_settings,
                     )
 
+                # Persist init-options before re-registering extensions and presets
+                # so registration sees the active integration, ai_skills, and script
+                # from this init rather than stale or missing options (#5321).
+                init_opts = {
+                    **previous_init_options,
+                    "ai": selected_ai,
+                    "integration": resolved_integration.key,
+                    "here": here,
+                    "script": selected_script,
+                    "feature_numbering": previous_init_options.get("feature_numbering", "sequential"),
+                    "speckit_version": get_speckit_version(),
+                    "allow_symlinks": allow_symlinks,
+                }
+                if resolved_integration.is_skills_mode(
+                    integration_parsed_options or None, project_root=project_path
+                ):
+                    init_opts["ai_skills"] = True
+                else:
+                    init_opts.pop("ai_skills", None)
+                save_init_options(project_path, init_opts)
+
                 # Re-registration is best effort, so it runs after the commit.
                 if force:
                     from .integrations._helpers import (
@@ -904,24 +925,6 @@ def register(app: typer.Typer) -> None:
                 except Exception as wf_err:
                     sanitized_wf = str(wf_err).replace("\n", " ").strip()
                     tracker.error("workflow", f"install failed: {sanitized_wf[:120]}")
-
-                init_opts = {
-                    **previous_init_options,
-                    "ai": selected_ai,
-                    "integration": resolved_integration.key,
-                    "here": here,
-                    "script": selected_script,
-                    "feature_numbering": previous_init_options.get("feature_numbering", "sequential"),
-                    "speckit_version": get_speckit_version(),
-                    "allow_symlinks": allow_symlinks,
-                }
-                if resolved_integration.is_skills_mode(
-                    integration_parsed_options or None, project_root=project_path
-                ):
-                    init_opts["ai_skills"] = True
-                else:
-                    init_opts.pop("ai_skills", None)
-                save_init_options(project_path, init_opts)
 
                 ensure_executable_scripts(project_path, tracker=tracker)
 
