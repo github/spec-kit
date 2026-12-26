@@ -15,6 +15,7 @@ from .._init_options import is_ai_skills_enabled, resolve_active_agent_for_regis
 from .._install_ignore import load_install_ignore
 from .._utils import version_satisfies
 from ..extensions import REINSTALL_COMMAND, normalize_priority
+from ..integrations._registration import records_outputs
 from ..shared_infra import (
     _ensure_safe_shared_destination,
     _ensure_safe_shared_directory,
@@ -164,9 +165,10 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
         self.presets_dir = project_root / ".specify" / "presets"
         self.registry = PresetRegistry(self.presets_dir)
 
-    def _command_registrar(self):
+    def _command_registrar(self, *, files: Any = None):
         from ..agents import CommandRegistrar
-        return CommandRegistrar(self.project_root, include_generic=False)
+        active_files = files if files is not None else getattr(self, "_registration_files", None)
+        return CommandRegistrar(self.project_root, include_generic=False, files=active_files)
 
     def check_compatibility(
         self,
@@ -669,6 +671,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             expected_version=expected_version,
         )
 
+    @records_outputs
     def remove(self, pack_id: str) -> bool:
         """Remove an installed preset.
 

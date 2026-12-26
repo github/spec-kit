@@ -15,7 +15,11 @@ from .._init_options import (
     resolve_active_agent_for_registration,
 )
 from ..extensions import ExtensionRegistry
-from ..integrations._file_changes import write_text as _write_text
+from ..integrations._file_changes import make_directories, write_text as _write_text
+from ..integrations._refresh import (
+    preserves_edit, refresh_active, report_registration_error, reports_unremoved, warn_or_report,
+)
+from ..integrations._registration import records_outputs
 from ._manifest import PresetManifest
 from ._resolver import PresetResolver
 
@@ -76,12 +80,12 @@ def _substitute_core_template(
     try:
         core_content = core_file.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        import warnings
-
-        warnings.warn(
+        warn_or_report(
             f"Ignoring core template for command '{cmd_name}': could not read "
             f"'{core_file.name}' ({exc.__class__.__name__}: {exc}).",
-            stacklevel=2,
+            cmd_name,
+            phase="compose preset",
+            kind="command",
         )
         return body, {}
 
@@ -148,7 +152,7 @@ class _PresetCommandMethods:
                     if composed is not None:
                         if composed_dir is None:
                             composed_dir = preset_dir / ".composed"
-                            composed_dir.mkdir(parents=True, exist_ok=True)
+                            make_directories(composed_dir)
                         composed_file = composed_dir / f"{cmd['name']}.md"
                         _write_text(composed_file, composed, encoding="utf-8")
                         commands_to_register.append({
@@ -163,14 +167,14 @@ class _PresetCommandMethods:
                         # "composed is None" branch in
                         # _reconcile_composed_commands so command-mode and
                         # reconciliation behave identically.
-                        import warnings
-                        warnings.warn(
+                        warn_or_report(
                             f"Command '{cmd['name']}' uses '{strategy}' "
                             f"strategy but no base command layer exists to "
                             f"compose onto; skipping. Provide a lower-priority "
                             f"preset, extension, or core command for it before "
                             f"using composition strategies.",
-                            stacklevel=2,
+                            manifest.id,
+                            kind="preset",
                         )
                         continue
                 else:
@@ -233,7 +237,18 @@ class _PresetCommandMethods:
             version=manifest.version,
         )
 
-    def register_enabled_presets_for_agent(self, agent_name: str) -> None:
+    def register_enabled_presets_for_agent(
+        self, agent_name: str, *, files: Any = None
+    ) -> None:
+        """Re-register enabled presets' command overrides and skills for ``agent_name``."""
+        previous_files = getattr(self, "_registration_files", None)
+        self._registration_files = files
+        try:
+            self._register_enabled_presets_for_agent(agent_name)
+        finally:
+            self._registration_files = previous_files
+
+    def _register_enabled_presets_for_agent(self, agent_name: str) -> None:
         """Re-register enabled presets' command overrides and skills for ``agent_name``.
 
         Mirrors ``ExtensionManager.register_enabled_extensions_for_agent`` for
@@ -328,6 +343,7 @@ class _PresetCommandMethods:
             pack_dir = self.presets_dir / pack_id
             manifest = resolver._get_manifest(pack_dir)
             if manifest is None:
+                report_registration_error(agent_name, ValueError(f"Missing or invalid {pack_id}/preset.yml"))
                 continue
 
             # Registration can write one command and then fail on a later
@@ -337,6 +353,19 @@ class _PresetCommandMethods:
                 name = tmpl.get("name")
                 if tmpl.get("type") == "command" and isinstance(name, str):
                     affected_cmd_names.add(name)
+
+            if agent_name == "generic" and any(
+                tmpl.get("type") == "command" for tmpl in manifest.templates
+            ):
+                # Presets never render into the generic output directory, so
+                # an explicit refresh must not claim that they were applied.
+                report_registration_error(
+                    agent_name,
+                    ValueError(
+                        f"Preset '{pack_id}' provides command overrides, which the generic "
+                        f"integration does not support; they were not generated"
+                    ),
+                )
 
             # Isolate per-preset failures: one preset that fails to register
             # must not abort registration of the remaining enabled presets.
@@ -555,14 +584,13 @@ class _PresetCommandMethods:
                     list(affected_cmd_names), target_agent=agent_name
                 )
             except Exception as exc:
-                import warnings
-
-                warnings.warn(
+                command = "refresh" if refresh_active() else "use"
+                warn_or_report(
                     f"Post-rescaffold reconciliation failed for '{agent_name}': "
                     f"{exc}. Agent command files may be stale; re-run "
-                    f"'specify integration use {agent_name}' or reinstall "
+                    f"'specify integration {command} {agent_name}' or reinstall "
                     f"affected presets to refresh.",
-                    stacklevel=2,
+                    agent_name,
                 )
 
         successfully_replaced_winners = {
@@ -603,6 +631,15 @@ class _PresetCommandMethods:
                 if command_name not in fully_replaced
             ]
             self._unregister_commands({agent_name: fully_replaced})
+            # Keep owning edited files that refresh preserved.
+            preserved = self._command_registrar().existing_outputs(
+                agent_name, fully_replaced, self.project_root
+            )
+            remaining_stale = [
+                command_name
+                for command_name in stale_command_names
+                if command_name in remaining_stale or command_name in preserved
+            ]
             if remaining_stale:
                 merged_commands[agent_name] = remaining_stale
             else:
@@ -658,11 +695,28 @@ class _PresetCommandMethods:
                 for skill_name in fully_replaced
                 if skill_name in skill_to_primary
             }
-            self._unregister_skills(
-                {agent_name: fully_replaced},
-                pack_dir,
-                additional_owned_sources=override_sources,
-            )
+            retired = {
+                name
+                for _, names in self._unregister_skills(
+                    {agent_name: fully_replaced},
+                    pack_dir,
+                    additional_owned_sources=override_sources,
+                ).values()
+                for name in names
+            }
+            # Keep owning files that refresh preserved or could not remove.
+            skills_dir = self._resolve_agent_skills_dir(agent_name)
+            remaining_stale = [
+                skill_name
+                for skill_name in stale_skill_names
+                if skill_name in remaining_stale
+                or skill_name not in retired
+                and self._is_safe_registry_skill_name(skill_name)
+                and (
+                    preserves_edit(skills_dir / skill_name / "SKILL.md")
+                    or reports_unremoved(skills_dir / skill_name / "SKILL.md")
+                )
+            ]
             if remaining_stale:
                 merged_skills[agent_name] = remaining_stale
             else:
@@ -671,6 +725,7 @@ class _PresetCommandMethods:
                 pack_id, {"registered_skills": merged_skills}
             )
 
+    @records_outputs
     def unregister_agent_artifacts(self, agent_name: str) -> None:
         """Remove ``agent_name``'s tracked preset command/skill artifacts.
 
@@ -1083,11 +1138,12 @@ class _PresetCommandMethods:
                 if composed is None:
                     # Composition no longer possible (e.g. base layer removed).
                     # Unregister any stale command file from non-skill agents.
-                    import warnings
-                    warnings.warn(
+                    warn_or_report(
                         f"Cannot compose command '{cmd_name}': no base layer. "
                         f"Stale command files may remain.",
-                        stacklevel=2,
+                        cmd_name,
+                        phase="compose preset",
+                        kind="command",
                     )
                     registrar._ensure_configs()
                     # Include aliases from the top layer's manifest
@@ -1132,7 +1188,7 @@ class _PresetCommandMethods:
                     for tmpl in manifest.templates:
                         if tmpl.get("name") == cmd_name and tmpl.get("type") == "command":
                             composed_dir = pack_dir / ".composed"
-                            composed_dir.mkdir(parents=True, exist_ok=True)
+                            make_directories(composed_dir)
                             composed_file = composed_dir / f"{cmd_name}.md"
                             _write_text(composed_file, composed, encoding="utf-8")
                             written = self._register_for_non_skill_agents(
@@ -1152,7 +1208,7 @@ class _PresetCommandMethods:
                     # No preset owns this composed command — write to a
                     # shared .composed dir and register from the top layer.
                     shared_composed = self.presets_dir / ".composed"
-                    shared_composed.mkdir(parents=True, exist_ok=True)
+                    make_directories(shared_composed)
                     composed_file = shared_composed / f"{cmd_name}.md"
                     _write_text(composed_file, composed, encoding="utf-8")
                     source = layers[0]["source"]

@@ -300,6 +300,33 @@ descriptor-relative or change their documented concurrency limitations.
   hard-link identity are not preserved. Atomic means same-filesystem
   replacement with `os.replace`, not crash durability or protection from
   concurrent path changes.
+  Both also accept `validate_destination`, a callback for caller-specific
+  restrictions. It runs after the policy and file-type checks, before any
+  staging and again right before the replacement. It receives the absolute destination with allowed links resolved,
+  below `canonical_root`, not the spelling the caller supplied. An exception it
+  raises propagates unchanged and leaves the destination untouched.
+- `canonical_root` is the resolved root that destinations passed to
+  `validate_destination` are below.
+- `preflight_write(path, validate_destination=None)` runs the same checks as
+  `write_bytes` without writing. It does not require existing parents and
+  reserves nothing, so the later write checks again.
+- `change_destination(path, removal=False)` checks a mutation that the caller
+  performs itself and returns its absolute destination, which may not exist.
+  By default it follows allowed links and raises `UnsupportedPathError` for a
+  regular file with more than one hard link, because an in-place change would
+  also be visible under its other names. That refusal applies only here:
+  `write_bytes` replaces the name and `overwrite_text` keeps hard-link identity.
+  With `removal=True` only the parent is resolved. The lexical leaf is returned
+  without being followed or inspected, so unlinking it removes a link rather
+  than its target, even in deny mode. The root itself and paths containing `..`
+  raise `PathEscapeError`.
+- `file_identity(path)` returns `(st_dev, st_ino)` for an existing regular file
+  without following a leaf link. A missing path, link, directory, other
+  non-regular entry, or filesystem without inode numbers gives `None`. Like
+  removal, it rejects the root with `PathEscapeError`.
+- `resolved_file(path)` follows allowed links and returns the destination with
+  the same identity value, or `None` in its place when the target is missing or
+  not a regular file. Denied and escaping links raise their usual policy errors.
 - `overwrite_text(path, content, encoding="utf-8")` is a **non-atomic** text
   upsert with existing parents, used for configuration compatibility. It uses
   the same accessed-path/link/containment checks as other operations, follows

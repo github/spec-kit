@@ -64,8 +64,8 @@ def test_unlink_in_directory_tolerates_expected_errors(tmp_path, monkeypatch, fa
         if stage == "rmdir" and path == directory:
             reference.write_bytes(b"Concurrent user file")
 
-    def after_change(path):
-        after(path)
+    def after_change(path, **kwargs):
+        after(path, **kwargs)
         if stage == "scan" and path == skill_file:
             directory.rmdir()
 
@@ -170,9 +170,9 @@ def test_unlink_in_directory_preserves_concurrent_replacements(tmp_path, monkeyp
             directory.mkdir()
             swapped = True
 
-    def after_change(path):
+    def after_change(path, **kwargs):
         nonlocal swapped
-        after(path)
+        after(path, **kwargs)
         if path == skill_file and swap_at == "after_unlink":
             directory.rename(tmp_path / "retained")
             directory.mkdir()

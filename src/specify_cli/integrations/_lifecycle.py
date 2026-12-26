@@ -25,7 +25,7 @@ from ..integration_state import (
     try_read_integration_json,
 )
 from . import BUILTIN_INTEGRATION_KEYS, INTEGRATION_REGISTRY, installer
-from ._file_changes import directory_creation_observer, file_change_observer
+from ._file_changes import directory_creation_observer, file_change_observer, file_write_validator
 
 _init_directory: ContextVar[tuple[Path, bool, list[Path]] | None] = ContextVar(
     "external_integration_init_directory", default=None
@@ -453,6 +453,9 @@ def _journalled(
     try:
         journal = _FileJournal(root, paths, backup, initial, tuple(home_scopes))
         token = file_change_observer.set(journal.observe)
+        validator_token = file_write_validator.set(
+            lambda path: journal.safe_path(path, allow_leaf_symlink=False)
+        )
         directory_token = directory_creation_observer.set(journal.directory_created)
         try:
             yield
@@ -484,6 +487,7 @@ def _journalled(
                 ) from operation_error
             raise
         finally:
+            file_write_validator.reset(validator_token)
             if token is not None:
                 file_change_observer.reset(token)
             if directory_token is not None:
@@ -724,7 +728,10 @@ def external_lifecycle(operation: str):
                             installer._pending_root = None
                             installer.unload_installed_integrations()
                             installer.persist_package(root, key, *candidate)
-                        for removed in records.keys() - set(remaining):
+                        # Refresh only re-registers artifacts. In particular,
+                        # it leaves any unrelated package records intact.
+                        removed_adapters = records.keys() - set(remaining) if operation != "refresh" else ()
+                        for removed in removed_adapters:
                             # The uninstall command cleans up its own key. A stale
                             # record's contributions must go here, while its adapter
                             # is still loaded.

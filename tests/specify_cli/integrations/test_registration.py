@@ -36,6 +36,7 @@ def test_integration_commands_registered_once_in_stable_order():
         "list",
         "status",
         "use",
+        "refresh",
         "search",
         "info",
         "scaffold",

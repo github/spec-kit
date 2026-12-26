@@ -240,7 +240,9 @@ agent outputs. Selecting, switching, upgrading, or removing integrations
 reconciles enabled extension outputs for the affected active agent through the
 integration lifecycle. Those post-commit reconciliation steps are
 best-effort and surface warnings rather than rolling back a successful
-integration operation.
+integration operation. `integration refresh <key>` runs the same registration
+for any installed integration without selecting it, keeps completed outputs,
+and exits with status 1 if any output was skipped or failed.
 
 ### Update
 
@@ -287,12 +289,87 @@ renders primary names and aliases, so integrations whose native command format
 is `SKILL.md` create separate primary and alias skill directories. Non-generic
 native registration writes its selected destination and may replace an
 existing file; the generic integration applies its ownership checks first.
+An explicit refresh never replaces a file that it cannot prove was generated;
+see [Registered-output record](#registered-output-record).
 
 Command-backed integrations configured to use skills take a separate
 supplemental path. That path renders only primary commands as
 `speckit-<extension>-<command>/SKILL.md`. A normal install skips an existing
-unverified skill file or directory, while an expected development symlink or a
-forced integration refresh may be replaced.
+unverified skill file or directory, while an expected development symlink may
+be replaced, as may any skill when an integration switch or upgrade forces
+registration. An explicit refresh replaces only proven output, and leaves a
+skill that a preset currently supplies to the preset phase.
+
+If writing a command or skill fails, its previous content or link (including the
+cached content behind a development link) is restored,
+or the partial file and the directories created for it are removed. Outputs
+completed earlier stay registered, so a retry can continue from them. Files that
+the failed operation had not changed are left alone, and so is a file that holds
+something other than the start of what the operation was writing.
+
+### Registered-output record
+
+Integration manifests do not list extension and preset outputs. While
+registration runs, every agent file it writes is recorded with the SHA-256 of
+the written bytes in `.specify/integrations/registered-outputs.json`:
+
+```json
+{"version": 1, "outputs": {".claude/skills/speckit-demo/SKILL.md": "<sha256>"}}
+```
+
+Keys are project-relative, or start with `~/` for home-scoped integrations.
+Spec Kit's own files below `.specify/` are not outputs, but the caches that
+development links point to (`.specify-dev/`) are recorded too, because several
+agents can link to the same one. The record covers
+commands, skills, aliases, Copilot prompts, resource copies, and development
+links, whether an extension, a preset, or a project override supplied them.
+The core skills that Hermes installs in the home directory are recorded as well,
+because the integration manifest lists project files only.
+Removing an extension, preset, or integration also removes the entries of the
+files it deletes. Entries for files that no longer exist are dropped on the next
+save, except for a deleted `SKILL.md` whose directory remains: the entry lets
+refresh recreate it there. Each save merges only its own changes under an
+inter-process lock, so concurrent registrations by one user keep each other's
+entries. If two of them changed the same file, an entry that matches the file on
+disk is not replaced by one that does not. The lock file is in a private
+per-user temporary directory, not in the project. A rolled-back
+`extension update` restores the record along with the files.
+
+`integration refresh` replaces or removes an existing regular file only if one
+of these proves that it is generated:
+
+1. its hash matches the record;
+2. the target integration's manifest tracks it with a matching hash that was
+   not merely recovered;
+3. its hash matches `generic_artifact_hashes` or `skill_resource_hashes` in the
+   extension registry; or
+4. it already equals the new output, ignoring line-ending differences.
+
+Refresh replaces a development link with a copy. It never writes the cache
+behind it, which outputs of other agents may link to.
+For a development link, the content behind the link is what must be proven, so
+edits made through it are kept as well. The same holds for a permitted link that
+is written through, such as a linked Copilot prompt. Replacing any other link
+leaves its target alone and needs no proof, except in the home directory, where
+refresh keeps links that Spec Kit did not create.
+
+Any other file is preserved, reported once, and makes the refresh exit with
+status 1. The extension, preset, and reconciliation phases share this check, so
+a file preserved by one phase is not overwritten by a later one. The current
+content is checked again before every change, so an edit made after an earlier
+phase verified or wrote the file is preserved too. Commands whose files are
+preserved stay registered, also when an extension or preset moves between
+command and skill layouts, so removing it still finds them. The same check
+applies before outdated flat command files are retired. When an extension leaves
+the skills layout, refresh removes a skill's `SKILL.md` and unmodified resources
+one by one, and the directory only if nothing else is left in it. Outputs written
+before the record existed and changed since then cannot be verified and are
+preserved; removing such a file lets refresh regenerate it.
+
+A missing or malformed record proves nothing. It is project-controlled data and
+grants no authority to remove or execute anything: it only distinguishes edited
+files from generated ones. Other commands maintain the record but keep their
+existing overwrite rules.
 
 ### Skill resource lifecycle
 

@@ -512,6 +512,39 @@ context-file handling to the CLI. `specify init` does not enable the extension
 implicitly. Extensions and presets register command or skill overrides for the
 current default integration, not every installed integration.
 
+`integration refresh <key>` is the explicit exception. It registers enabled
+extensions and presets for one installed integration, whether or not it is the
+default, and does not change the default, `init-options.json`, or shared
+templates. It never reinstalls core commands from their templates. An enabled
+preset that overrides a core command still replaces that command's file for the
+target, as it does for the default integration. Its behavior is:
+
+- **Scope:** the target, its stored options, and its script type apply in memory
+  for the duration of the command only. Rendering options are context-local, so
+  they do not affect another project rendered at the same time.
+- **Precondition:** the target's manifest must exist and be readable. Otherwise
+  refresh stops before writing, because edited files cannot be recognized.
+- **Edits:** tracked files that were edited or merely recovered, and any other
+  output that cannot be proven generated, are preserved and reported. See the
+  [registered-output record](extension.md#registered-output-record).
+- **Links:** the project's `allow_symlinks` policy applies. A permitted link
+  still cannot redirect a write to project state, shared Spec Kit files, a
+  tracked or registered output, or another installed integration's output
+  directory. This includes a linked generic `--commands-dir`. Home-scoped
+  outputs never follow links.
+- **Partial failure:** refresh continues with the remaining extensions and
+  presets, keeps completed outputs and their registration, and exits with
+  status 1.
+- **Manifest:** hashes of tracked files that registration replaced, such as a
+  core command that a preset overrides, are updated. Other tracked files keep
+  their content and hash.
+- **Journaling:** if an external adapter is installed, refresh runs in the same
+  lifecycle journal as `use`, which also covers the registered-output record.
+  An error that aborts the command is rolled back; a reported partial failure is
+  not. Refresh does not replace adapter packages, so package files, provenance
+  records, and trust grants of the target and of unrelated adapters are left
+  unchanged.
+
 ## Integration delivery boundary
 
 Integration-specific behavior belongs in the integration package. Its delivery

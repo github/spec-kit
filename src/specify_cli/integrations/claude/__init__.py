@@ -348,7 +348,7 @@ class ClaudeIntegration(SkillsIntegration):
         updated = super().post_process_skill_content(content)
         updated = self._inject_frontmatter_flag(updated, "user-invocable")
         name = self._skill_name_from_content(updated)
-        disable = self._disable_model_invocation and self._is_core_command_skill(name)
+        disable = self.model_invocation_disabled and self._is_core_command_skill(name)
         updated = self._inject_frontmatter_flag(
             updated, "disable-model-invocation", "true" if disable else "false"
         )

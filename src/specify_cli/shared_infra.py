@@ -355,7 +355,7 @@ def _write_shared_bytes(
     from .integrations._file_changes import changing_file
 
     # Shared infrastructure refuses links even in projects that opt in elsewhere.
-    with FileHelper(project_path) as files, changing_file(dest):
+    with FileHelper(project_path) as files, changing_file(dest, content=content):
         try:
             files.write_bytes(_shared_relative_path(project_path, dest), content, mode=mode)
         except SymlinkDeniedError as exc:

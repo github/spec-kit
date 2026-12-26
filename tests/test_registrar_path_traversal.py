@@ -147,6 +147,93 @@ class TestCopilotPromptTraversal:
 
         _assert_no_stray_files(tmp_path, Path(bad_name).name.replace("/", ""))
 
+    @staticmethod
+    def _symlink_or_skip(link: Path, target: Path, *, directory: bool = False) -> None:
+        try:
+            link.symlink_to(target, target_is_directory=directory)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+
+    def test_refuses_symlinked_prompt_file_outside_project(self, tmp_path):
+        project = tmp_path / "project"
+        prompts_dir = project / ".github" / "prompts"
+        prompts_dir.mkdir(parents=True)
+        outside = tmp_path / "outside.txt"
+        outside.write_text("keep me\n", encoding="utf-8")
+        self._symlink_or_skip(prompts_dir / "speckit.demo.run.prompt.md", outside)
+
+        with pytest.raises(ValueError, match="[Ss]ymlink"):
+            CommandRegistrar.write_copilot_prompt(project, "speckit.demo.run")
+
+        assert outside.read_text(encoding="utf-8") == "keep me\n"
+
+    def test_refuses_symlinked_prompts_directory_outside_project(self, tmp_path):
+        project = tmp_path / "project"
+        (project / ".github").mkdir(parents=True)
+        outside_dir = tmp_path / "outside-prompts"
+        outside_dir.mkdir()
+        self._symlink_or_skip(
+            project / ".github" / "prompts", outside_dir, directory=True
+        )
+
+        with pytest.raises(ValueError, match="[Ss]ymlink"):
+            CommandRegistrar.write_copilot_prompt(project, "speckit.demo.run")
+
+        assert list(outside_dir.iterdir()) == []
+
+    def test_writes_prompt_when_no_symlinks(self, tmp_path):
+        project = tmp_path / "project"
+        project.mkdir()
+
+        CommandRegistrar.write_copilot_prompt(project, "speckit.demo.run")
+
+        prompt = project / ".github" / "prompts" / "speckit.demo.run.prompt.md"
+        assert prompt.read_text(encoding="utf-8") == "---\nagent: speckit.demo.run\n---\n"
+
+    def test_refuses_escaping_prompt_symlink_even_when_allow_symlinks_enabled(self, tmp_path):
+        import json
+
+        project = tmp_path / "project"
+        (project / ".specify").mkdir(parents=True)
+        (project / ".specify" / "init-options.json").write_text(
+            json.dumps({"allow_symlinks": True}), encoding="utf-8"
+        )
+        prompts_dir = project / ".github" / "prompts"
+        prompts_dir.mkdir(parents=True)
+        outside = tmp_path / "outside.txt"
+        outside.write_text("keep me\n", encoding="utf-8")
+        self._symlink_or_skip(prompts_dir / "speckit.demo.run.prompt.md", outside)
+
+        with pytest.raises(ValueError, match="outside root"):
+            CommandRegistrar.write_copilot_prompt(project, "speckit.demo.run")
+
+        assert outside.read_text(encoding="utf-8") == "keep me\n"
+
+    def test_register_commands_passes_explicit_file_helper_to_copilot_prompt(self, tmp_path):
+        from specify_cli.file_helper import FileHelper
+
+        project, ext_dir = _project_and_source(tmp_path)
+        (project / ".github" / "agents").mkdir(parents=True)
+        prompts_dir = project / ".github" / "prompts"
+        prompts_dir.mkdir(parents=True)
+        contained = project / ".github" / "contained.prompt.md"
+        contained.write_text("before\n", encoding="utf-8")
+        self._symlink_or_skip(prompts_dir / "speckit.myext.ok.prompt.md", contained)
+
+        registrar = CommandRegistrar()
+        with FileHelper(project, allow_symlinks=True) as files:
+            registered = registrar.register_commands(
+                "copilot",
+                [_cmd("speckit.myext.ok")],
+                "myext",
+                ext_dir,
+                project,
+                files=files,
+            )
+
+        assert registered == ["speckit.myext.ok"]
+        assert contained.read_text(encoding="utf-8") == "---\nagent: speckit.myext.ok\n---\n"
+
 
 ABS_OUTSIDE = "__ABS_OUTSIDE__"
 
@@ -459,3 +546,26 @@ class TestReadSkipWarning:
                 / "prompts"
                 / f"{command_name}.prompt.md"
             ).exists()
+
+
+def test_prompt_write_rechecks_target_and_removal_only_unlinks_prompt(tmp_path: Path) -> None:
+    from specify_cli.agents import CommandRegistrar
+    from specify_cli.file_helper import FileHelper
+    from specify_cli.integrations._file_changes import unlink
+    from specify_cli.integrations._refresh import protect_edits, refresh_files, track_refresh
+    from tests.specify_cli.integrations._helpers import _symlink_or_skip
+
+    project = tmp_path.resolve()
+    prompt = project / ".github/prompts/speckit.demo.prompt.md"
+    prompt.parent.mkdir(parents=True)
+    target = project / "edited.md"
+    target.write_bytes(b"local edits")
+    with track_refresh(), FileHelper(project, allow_symlinks=True) as files, refresh_files(files):
+        protect_edits(project, {"edited.md"})
+        files.preflight_write(prompt)
+        _symlink_or_skip(prompt, target)
+        with pytest.raises(OSError, match="Preserving local edits"):
+            CommandRegistrar.write_copilot_prompt(project, "speckit.demo", files=files)
+        unlink(prompt)
+        assert not prompt.is_symlink()
+        assert target.read_bytes() == b"local edits"

@@ -19,8 +19,8 @@ from ..base import IntegrationOption, MarkdownIntegration, SkillsIntegration
 from ..manifest import IntegrationManifest
 
 
-def registration_directory(project_root: Path) -> Path:
-    """Resolve the installed generic output root, never the class-level placeholder."""
+def _configured_commands_dir(project_root: Path) -> str:
+    """Return the installed ``--commands-dir`` value."""
     from ...integration_state import (
         INTEGRATION_STATE_SCHEMA,
         integration_setting,
@@ -41,8 +41,40 @@ def registration_directory(project_root: Path) -> Path:
     )
     if not isinstance(commands_dir, str):
         raise ValueError("Invalid --commands-dir in generic integration settings")
+    return commands_dir
+
+
+def configured_directory(project_root: Path) -> Path:
+    """Return the installed output root as it is spelled, whatever its links lead to."""
+    return Path(os.path.abspath(project_root / _configured_commands_dir(project_root)))
+
+
+def configured_directories(project_root: Path) -> list[Path]:
+    """Return the installed output root without resolving links, for policy checks.
+
+    It comes last. Before it are the directories that the configured path leaves
+    again through ``..``: a link among them decides where the path leads.
+    """
+    from ..._file_policy import resolve_link
+
+    configured = project_root / _configured_commands_dir(project_root)
+    if os.name == "nt":  # ``..`` is removed before links are followed.
+        return [configured_directory(project_root)]
+    directories = []
+    current = Path(configured.anchor)
+    for part in configured.parts[len(current.parts):]:
+        if part == "..":
+            directories.append(current)
+            current = (resolve_link(current) or current).parent
+        else:
+            current /= part
+    return [*directories, current]
+
+
+def registration_directory(project_root: Path) -> Path:
+    """Resolve the installed generic output root, never the class-level placeholder."""
     root = project_root.resolve()
-    destination = (project_root / commands_dir).resolve()
+    destination = configured_directories(project_root)[-1].resolve()
     if not destination.is_relative_to(root):
         raise ValueError(f"Generic command directory {destination} escapes project root {root}")
     return destination

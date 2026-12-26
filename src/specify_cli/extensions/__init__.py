@@ -55,7 +55,7 @@ from ..integration_state import (
     integration_setting,
     try_read_integration_json,
 )
-from ..integrations._registration import project_registration
+from ..integrations._registration import project_registration, records_outputs
 from ..shared_infra import verify_archive_sha256
 
 _FALLBACK_CORE_COMMAND_NAMES = frozenset(
@@ -1566,6 +1566,7 @@ class ExtensionManager:
         *, previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        completed: Optional[List[str]] = None,
     ) -> List[str]:
         """Generate SKILL.md files for extension commands as agent skills.
 
@@ -1584,6 +1585,8 @@ class ExtensionManager:
                 ``setup()`` has just freshly regenerated core-template skill
                 files and the skip guard would otherwise prevent extension
                 content from being layered on top.
+            completed: Receives each written skill name, so the caller keeps
+                ownership of them if a later skill fails.
 
         Returns:
             List of skill names that were created (for registry storage).
@@ -1608,9 +1611,16 @@ class ExtensionManager:
         from ..agents import CommandRegistrar
         from ..integrations import get_integration
         from ..integrations.base import IntegrationBase
-        from ..integrations._file_changes import changing_file, unlink, write_text
+        from ..integrations._file_changes import make_directories, text_bytes, unlink, write_text
+        from ..integrations._outputs import (
+            link_output, output_key, recorded_hash, undo_failed_write,
+        )
+        from ..integrations._refresh import (
+            preserves_edit, refresh_active, report_registration_error,
+        )
+        from ._skill_outputs import skill_replaced_by_preset
 
-        written: List[str] = []
+        written: List[str] = completed if completed is not None else []
         opts = load_init_options(self.project_root)
         if not isinstance(opts, dict):
             opts = {}
@@ -1621,6 +1631,8 @@ class ExtensionManager:
         agent_config = registrar.AGENT_CONFIGS.get(selected_ai, {})
         integration = get_integration(selected_ai)
         ai_skills_enabled = is_ai_skills_enabled(opts)
+        # Native SKILL.md agents write skills through command registration.
+        mirrors_commands = agent_config.get("extension") != "/SKILL.md"
 
         def _resolve_command_ref_tokens(body: str) -> str:
             """Resolve explicit command-ref tokens with the active skill style."""
@@ -1653,15 +1665,18 @@ class ExtensionManager:
             # the resolved file stays within the extension directory.
             cmd_path = Path(cmd_file_rel)
             if cmd_path.is_absolute():
+                report_registration_error(selected_ai, ValueError(f"Absolute command source: {cmd_file_rel}"))
                 continue
             try:
                 ext_root = extension_dir.resolve()
                 source_file = (ext_root / cmd_path).resolve()
                 source_file.relative_to(ext_root)  # raises ValueError if outside
-            except (OSError, ValueError):
+            except (OSError, ValueError, RuntimeError) as exc:
+                report_registration_error(selected_ai, ValueError(f"Invalid command source '{cmd_file_rel}': {exc}"))
                 continue
 
             if not source_file.is_file():
+                report_registration_error(selected_ai, FileNotFoundError(f"Missing command source '{cmd_file_rel}'"))
                 continue
 
             # Derive skill name from command name using the same hyphenated
@@ -1694,28 +1709,35 @@ class ExtensionManager:
                 # path (force=True) the file was just written by setup(), so
                 # overwriting it with the composed extension content is correct.
                 if not is_expected_dev_symlink and not force:
-                    continue
-            elif skill_dir_preexists and not force:
+                    # An explicit refresh also updates output that it can prove
+                    # was generated; that is checked once the skill is rendered.
+                    if not refresh_active() or not mirrors_commands:
+                        continue
+            elif skill_dir_preexists and not force and not (
+                # Refresh recreates a deleted SKILL.md in a directory that the
+                # output record proves was generated.
+                refresh_active()
+                and not skill_subdir.is_symlink()
+                and recorded_hash(self.project_root, output_key(self.project_root, skill_file))
+                is not None
+            ):
                 # Never add files to a pre-existing user directory. Without a
                 # verifiable SKILL.md ownership marker, rollback/removal cannot
                 # distinguish our output from unrelated user artifacts.
                 # Skipped when force=True (upgrade path).
+                if mirrors_commands:
+                    report_registration_error(
+                        selected_ai,
+                        ValueError(f"Preserving existing directory without a SKILL.md: {skill_subdir}"),
+                    )
                 continue
 
-            # Create skill directory; track whether we created it so we can clean
-            # up safely if reading the source file subsequently fails.
-            created_now = not skill_subdir.exists()
-            skill_subdir.mkdir(parents=True, exist_ok=True)
-
-            # Parse the command file — guard against IsADirectoryError / decode errors
             try:
                 content = source_file.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                if created_now:
-                    try:
-                        skill_subdir.rmdir()  # undo the mkdir; dir is empty at this point
-                    except OSError:
-                        pass  # best-effort cleanup
+            except (OSError, UnicodeDecodeError) as exc:
+                report_registration_error(
+                    selected_ai, ValueError(f"Could not read command source '{cmd_file_rel}': {exc}")
+                )
                 continue
             frontmatter, body = registrar.parse_frontmatter(content)
             copy_mode = bool(cmd_info.get("resources"))
@@ -1763,23 +1785,33 @@ class ExtensionManager:
             ):
                 skill_content = integration.post_process_skill_content(skill_content)
 
-            if use_dev_symlink:
-                try:
-                    cache_file.parent.mkdir(parents=True, exist_ok=True)
-                    write_text(cache_file, skill_content, encoding="utf-8")
-                    if skill_file.exists() or skill_file.is_symlink():
-                        unlink(skill_file)
-                    target = os.path.relpath(cache_file, skill_file.parent)
-                    with changing_file(skill_file):
-                        os.symlink(target, skill_file)
-                except (OSError, ValueError):
+            if preserves_edit(skill_file, skill_content):
+                continue
+            if refresh_active() and not force and skill_replaced_by_preset(
+                self.project_root, skill_file
+            ):
+                # The preset phase that follows refreshes this skill.
+                continue
+
+            with undo_failed_write(self.project_root, skill_file):
+                make_directories(skill_subdir)
+                if use_dev_symlink:
+                    try:
+                        # Other agents' skills may link to the same cache.
+                        with undo_failed_write(self.project_root, cache_file):
+                            make_directories(cache_file.parent)
+                            write_text(cache_file, skill_content, encoding="utf-8")
+                        if skill_file.exists() or skill_file.is_symlink():
+                            unlink(skill_file)
+                        link_output(skill_file, cache_file, text_bytes(skill_content))
+                    except (OSError, ValueError):
+                        if skill_file.is_symlink():
+                            unlink(skill_file)
+                        write_text(skill_file, skill_content, encoding="utf-8")
+                else:
                     if skill_file.is_symlink():
                         unlink(skill_file)
                     write_text(skill_file, skill_content, encoding="utf-8")
-            else:
-                if skill_file.is_symlink():
-                    unlink(skill_file)
-                write_text(skill_file, skill_content, encoding="utf-8")
             written.append(skill_name)
             if copy_mode:
                 assert resource_hashes is not None
@@ -1906,6 +1938,7 @@ class ExtensionManager:
         previous: Optional[Dict[str, str]] = None,
     ) -> Dict[str, str]:
         """Record generic-owned output by path and hash for safe later removal."""
+        from ..integrations._refresh import written_by_refresh
         from ..integrations.generic import registration_directory
         from ..shared_infra import _validate_safe_shared_directory
 
@@ -1927,7 +1960,8 @@ class ExtensionManager:
                 continue
             relative = path.relative_to(root).as_posix()
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            hashes[relative] = digest
+            if written_by_refresh(path, digest):  # Not an edit made meanwhile.
+                hashes[relative] = digest
         return hashes
 
     def _snapshot_generic_refresh_artifacts(
@@ -2280,7 +2314,9 @@ class ExtensionManager:
         """Remove SKILL.md directories for extension skills.
 
         Called during extension removal to clean up skill files that
-        were created by ``_register_extension_skills()``.
+        were created by ``_register_extension_skills()``. An explicit
+        integration refresh removes only ``SKILL.md`` and an empty directory,
+        so files that Spec Kit did not generate are kept.
 
         When *skills_dir* is omitted, project-local agent skill directories
         are scanned. Home-scoped outputs require explicit agent provenance:
@@ -2298,7 +2334,8 @@ class ExtensionManager:
                 every configured agent's skills directory is scanned
                 instead of resolving just the currently active one.
         """
-        from ..integrations._file_changes import changing_file, unlink
+        from ..integrations._file_changes import changing_file, unlink, unlink_in_directory
+        from ..integrations._refresh import refresh_active
 
         generic_roots = {
             Path(path).parent.parent
@@ -2332,6 +2369,11 @@ class ExtensionManager:
                     except OSError:
                         pass
                     continue
+            if refresh_active():
+                # The caller verified SKILL.md and retired the recorded
+                # resources. Anything else in the directory is the user's.
+                unlink_in_directory(skill_file, root=skill_subdir.parent)
+                continue
             with changing_file(skill_subdir, removal=True):
                 shutil.rmtree(skill_subdir)
 
@@ -3634,6 +3676,7 @@ class ExtensionManager:
             expected_version=expected_version,
         )
 
+    @records_outputs
     def remove(self, extension_id: str, keep_config: bool = False) -> bool:
         """Remove an installed extension.
 
@@ -3747,6 +3790,7 @@ class ExtensionManager:
 
         return True
 
+    @records_outputs
     def disable_generic_extension_artifacts(self, extension_id: str) -> None:
         """Disable and retire generic invocations without removing sources."""
         metadata = self.registry.get(extension_id)
@@ -3863,6 +3907,7 @@ class ExtensionManager:
             return []
         return [item for item in value if isinstance(item, str)]
 
+    @records_outputs
     def unregister_agent_artifacts(
         self,
         agent_name: str,
@@ -4081,6 +4126,9 @@ class ExtensionManager:
         if legacy_root is None or skills_root is None or not legacy_root.is_dir():
             return []
 
+        from ..integrations._file_changes import unlink
+        from ..integrations._refresh import preserves_edit
+
         removed: List[Path] = []
         for command_name in command_names:
             if (
@@ -4099,13 +4147,20 @@ class ExtensionManager:
 
             legacy_file = legacy_root / f"{command_name}{legacy_extension}"
             if legacy_file.is_symlink() or legacy_file.is_file():
-                legacy_file.unlink()
+                if preserves_edit(legacy_file):
+                    continue
+                unlink(legacy_file)
                 removed.append(legacy_file)
 
         return removed
 
     def register_enabled_extensions_for_agent(
-        self, agent_name: str, *, force: bool = False, overwrite_modified: bool = False,
+        self,
+        agent_name: str,
+        *,
+        force: bool = False,
+        overwrite_modified: bool = False,
+        files: Any = None,
     ) -> None:
         """Register installed, enabled extensions for ``agent_name``.
 
@@ -4119,6 +4174,7 @@ class ExtensionManager:
             return
 
         from .. import load_init_options
+        from ..integrations._refresh import preserves_edit, refresh_active, reports_unremoved
         from ._skill_resources import (
             recorded_resource_hashes,
             retire_skill_resources,
@@ -4126,7 +4182,7 @@ class ExtensionManager:
             written_resource_hashes,
         )
 
-        registrar = CommandRegistrar(self.project_root)
+        registrar = CommandRegistrar(self.project_root, files=files)
         agent_config = registrar.AGENT_CONFIGS.get(agent_name)
         init_options = load_init_options(self.project_root)
         if not isinstance(init_options, dict):
@@ -4163,6 +4219,9 @@ class ExtensionManager:
 
             manifest = self.get_extension(ext_id)
             if manifest is None:
+                from ..integrations._refresh import report_registration_error
+
+                report_registration_error(agent_name, ValueError(f"Missing or invalid {ext_id}/extension.yml"))
                 continue
 
             ext_dir = self.extensions_dir / ext_id
@@ -4190,6 +4249,7 @@ class ExtensionManager:
 
                 registered: List[str] = []
                 registered_skills: List[str] = []
+                completed_skills: List[str] = []
                 # Set when a command -> skills toggle for this same agent
                 # defers stale command-mode cleanup until the skills
                 # replacement below confirms success (#2948).
@@ -4200,6 +4260,7 @@ class ExtensionManager:
                         agent_name, manifest, ext_dir, self.project_root,
                         previous_resource_hashes=previous_resource_hashes,
                         resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+                        files=files,
                     )
                     if agent_name == "generic":
                         registered = self._complete_generic_refresh(
@@ -4213,13 +4274,28 @@ class ExtensionManager:
                     if not isinstance(registered_commands, dict):
                         registered_commands = {}
                     new_registered = copy.deepcopy(registered_commands)
-                    if registered:
-                        new_registered[agent_name] = registered
+                    # A skipped command (e.g. a missing source file) keeps the
+                    # output of an earlier registration, so keep owning it.
+                    tracked = registered + (
+                        registrar.existing_outputs(
+                            agent_name,
+                            [
+                                name
+                                for name in self._valid_name_list(
+                                    registered_commands.get(agent_name)
+                                )
+                                if name not in registered
+                            ],
+                            self.project_root,
+                        )
+                        if agent_name != "generic" else []
+                    )
+                    if tracked:
+                        new_registered[agent_name] = tracked
                     else:
-                        # Registration returned empty list (e.g., corrupted
-                        # manifest pointing at missing command files).  Clear
-                        # stale entry so later cleanup doesn't try to remove
-                        # files that were never written.
+                        # Nothing was registered and no earlier output is left.
+                        # Clear the stale entry so later cleanup doesn't try to
+                        # remove files that were never written.
                         new_registered.pop(agent_name, None)
                     if new_registered != registered_commands:
                         updates["registered_commands"] = new_registered
@@ -4261,6 +4337,7 @@ class ExtensionManager:
                             manifest, ext_dir, force=force,
                             previous_resource_hashes=resource_hashes,
                             resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+                            completed=completed_skills,
                         )
                         if agent_name == "generic" and skills_mode_active:
                             registered_skills = self._complete_generic_refresh(
@@ -4279,6 +4356,12 @@ class ExtensionManager:
                         # find those command files.
                         if agent_name == "generic":
                             raise
+                        # Keep owning the skills written before the failure too.
+                        if completed_skills:
+                            updates["registered_skills"] = list(dict.fromkeys(
+                                self._valid_name_list(metadata.get("registered_skills", []))
+                                + completed_skills
+                            ))
                         from .. import _print_cli_warning
 
                         _print_cli_warning(
@@ -4333,6 +4416,7 @@ class ExtensionManager:
                             to_remove = [
                                 name for name in owned_here
                                 if name in replaced_skill_names
+                                and not preserves_edit(agent_skills_dir / name / "SKILL.md")
                             ]
                             if agent_name == "generic":
                                 to_remove = self._generic_owned_names(
@@ -4369,6 +4453,18 @@ class ExtensionManager:
                                 remaining = self._extension_owned_skill_names(
                                     existing_skills, ext_id
                                 )
+                                if refresh_active():
+                                    # The scan misses a skill behind a link and an
+                                    # edited one that lost its marker.
+                                    kept = {
+                                        name for name in owned_here
+                                        if name not in to_remove
+                                        or reports_unremoved(agent_skills_dir / name / "SKILL.md")
+                                    }
+                                    remaining = [
+                                        name for name in existing_skills
+                                        if name in remaining or name in kept
+                                    ]
                                 if remaining != existing_skills:
                                     updates["registered_skills"] = remaining
 
@@ -4438,6 +4534,13 @@ class ExtensionManager:
                                 registrar.unregister_commands(
                                     {agent_name: fully_replaced}, self.project_root
                                 )
+                                # Keep owning edited files that refresh preserved.
+                                preserved = registrar.existing_outputs(
+                                    agent_name, fully_replaced, self.project_root
+                                )
+                                fully_replaced = [
+                                    name for name in fully_replaced if name not in preserved
+                                ]
                                 registered_commands = metadata.get(
                                     "registered_commands", {}
                                 )
@@ -4479,8 +4582,28 @@ class ExtensionManager:
                 # Best-effort per extension: warn and move on so a single bad
                 # extension cannot silently drop the others. See #2950.
                 from .. import _print_cli_warning
+                from ..agents import PartialCommandRegistrationError
 
-                if generic_snapshot is None:
+                retained = False
+                if generic_snapshot is None and isinstance(ext_err, PartialCommandRegistrationError):
+                    previous = metadata.get("registered_commands")
+                    commands = dict(previous) if isinstance(previous, dict) else {}
+                    owned = self._valid_name_list(commands.get(agent_name))
+                    commands[agent_name] = list(dict.fromkeys(owned + ext_err.names))
+                    try:
+                        # The registrar delivers resources only after publishing
+                        # and recording each command. Keep both together.
+                        partial = {"registered_commands": commands}
+                        if resource_hashes != previous_resource_hashes:
+                            partial["skill_resource_hashes"] = resource_hashes
+                        self.registry.update(ext_id, partial)
+                        retained = True
+                    except Exception as error:
+                        ext_err = ExtensionError(
+                            f"{ext_err}; failed to record partial registration: {error}"
+                        )
+
+                if generic_snapshot is None and not retained:
                     # No snapshot to restore: remove the resource copies this
                     # attempt created, or the next refresh would skip them as
                     # unowned and removal could never clean them up.
@@ -4624,10 +4747,18 @@ class CommandRegistrar:
 
     AGENT_CONFIGS = _AgentRegistrar.AGENT_CONFIGS
 
-    def __init__(self, project_root: Path | None = None, *, include_generic: bool = True):
+    def __init__(
+        self,
+        project_root: Path | None = None,
+        *,
+        include_generic: bool = True,
+        files: Any = None,
+    ):
         from ..agents import CommandRegistrar as _Registrar
 
-        self._registrar = _Registrar(project_root, include_generic=include_generic)
+        self._registrar = _Registrar(
+            project_root, include_generic=include_generic, files=files
+        )
         self.AGENT_CONFIGS = self._registrar.AGENT_CONFIGS
 
     # Delegate static/utility methods
@@ -4644,10 +4775,18 @@ class CommandRegistrar:
         return _Registrar.render_frontmatter(fm)
 
     @staticmethod
-    def _write_copilot_prompt(project_root, cmd_name: str) -> None:
+    def _write_copilot_prompt(
+        project_root, cmd_name: str, *, files: Any = None
+    ) -> None:
         from ..agents import CommandRegistrar as _Registrar
 
-        _Registrar.write_copilot_prompt(project_root, cmd_name)
+        _Registrar.write_copilot_prompt(project_root, cmd_name, files=files)
+
+    def existing_outputs(
+        self, agent_name: str, names: List[str], project_root: Path
+    ) -> List[str]:
+        """Return the command names that still have generated output on disk."""
+        return self._registrar.existing_outputs(agent_name, names, project_root)
 
     def _render_markdown_command(self, frontmatter, body, ext_id):
         # Preserve extension-specific comment format for backward compatibility
@@ -4674,6 +4813,7 @@ class CommandRegistrar:
         *, previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        files: Any = None,
     ) -> List[str]:
         """Register extension commands for a specific agent."""
         if agent_name not in self.AGENT_CONFIGS:
@@ -4692,6 +4832,7 @@ class CommandRegistrar:
             version=manifest.version,
             previous_resource_hashes=previous_resource_hashes,
             resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+            files=files,
         )
 
     def register_commands_for_all_agents(
@@ -4705,6 +4846,7 @@ class CommandRegistrar:
         *, previous_resource_hashes: Optional[dict] = None,
         resource_hashes: Optional[dict] = None,
         overwrite_modified: bool = False,
+        files: Any = None,
     ) -> Dict[str, List[str]]:
         """Register extension commands for all detected agents."""
         context_note = f"\n<!-- Extension: {manifest.id} -->\n<!-- Config: .specify/extensions/{manifest.id}/ -->\n"
@@ -4722,6 +4864,7 @@ class CommandRegistrar:
             version=manifest.version,
             previous_resource_hashes=previous_resource_hashes,
             resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+            files=files,
         )
 
     def unregister_commands(

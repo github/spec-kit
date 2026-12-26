@@ -126,8 +126,8 @@ self: check, upgrade
 extension: add, disable, enable, info, list, remove, search, set-priority,
   update
 extension.catalog: add, list, remove
-integration: install, uninstall, switch, upgrade, list, status, use, search,
-  info, scaffold
+integration: install, uninstall, switch, upgrade, list, status, use, refresh,
+  search, info, scaffold
 integration.catalog: add, list, remove
 event: run
 preset: list, add, remove, update, search, resolve, info, set-priority, enable,

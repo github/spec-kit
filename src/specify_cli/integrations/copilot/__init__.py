@@ -647,7 +647,7 @@ class CopilotIntegration(IntegrationBase):
         omitted, which VS Code treats as ``false``.
         """
         updated = _CopilotSkillsHelper().post_process_skill_content(content)
-        if self._disable_model_invocation and self._is_core_command_skill(
+        if self.model_invocation_disabled and self._is_core_command_skill(
             self._skill_name_from_content(updated)
         ):
             updated = self._inject_frontmatter_flag(

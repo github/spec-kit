@@ -16,6 +16,7 @@ from rich.markup import escape as _escape_markup
 
 from .._console import console
 from .._init_options import is_ai_skills_enabled
+from ..integrations._outputs import load_output_hashes, restore_output_hashes
 from . import _commands
 from ._command_update_artifacts import preflight_update_archive
 from ._command_update_discovery import discover_updates
@@ -111,6 +112,7 @@ def run_update_command(extension: str | None) -> None:
             # Store backup state
             backup_registry_entry = None  # None means registry entry not yet captured
             backup_generic_artifacts = None
+            backup_output_hashes = {}
             backup_installed = UNSET  # Original installed list from extensions.yml
             backup_hooks = None  # None means backup step 4 not yet reached; {} or {...} means backup was captured
             backed_up_command_files = {}
@@ -576,6 +578,7 @@ def run_update_command(extension: str | None) -> None:
                     )
 
                     # 7. Remove old extension (handles command file cleanup and registry removal)
+                    backup_output_hashes = load_output_hashes(project_root)
                     installation_modified = True
                     manager.remove(extension_id, keep_config=True)
 
@@ -906,6 +909,10 @@ def run_update_command(extension: str | None) -> None:
                     # Restore registry entry (use restore() since entry was removed)
                     if backup_registry_entry:
                         manager.registry.restore(extension_id, backup_registry_entry)
+
+                    # The restored files must match their records again, or the
+                    # next refresh would report them as edited.
+                    restore_output_hashes(project_root, backup_output_hashes)
 
                     # Backup cleanup is post-rollback housekeeping. A locked
                     # file (notably on Windows) must not turn successfully

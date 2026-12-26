@@ -14,6 +14,7 @@ from .._invocation_style import get_invocation_prefix
 from .._utils import dump_frontmatter
 from ..file_helper import FileHelper
 from ..integrations._file_changes import unlink_in_directory
+from ..integrations._refresh import preserves_edit, report_registration_error, warn_or_report
 from ..integrations.base import IntegrationBase
 from ..integrations._registration import project_registration
 from ._manager_commands import _substitute_core_template
@@ -337,6 +338,8 @@ class _PresetSkillMethods:
                                     skill_content
                                 )
                             )
+                        if preserves_edit(skill_subdir / "SKILL.md", skill_content):
+                            continue
                         _write_shared_text(
                             skills_dir,
                             skill_subdir / "SKILL.md",
@@ -351,8 +354,9 @@ class _PresetSkillMethods:
                         )
                     ):
                         reconciled_skill_commands.add(cmd_name)
-                except Exception:
-                    pass  # best-effort override skill restoration
+                except Exception as exc:
+                    # Best effort, but an explicit refresh reports the failure.
+                    report_registration_error(dir_agent or "", exc)
 
             # Register skills only for the specific commands being
             # reconciled, not all commands in each winning preset's
@@ -455,7 +459,7 @@ class _PresetSkillMethods:
                     stale_dir = active_skills_dir / stale_skill
                     if self._validate_skill_subdir(
                         stale_dir, create=False, skills_root=active_skills_dir
-                    ):
+                    ) and not preserves_edit(stale_dir / "SKILL.md"):
                         # Only the generated file: anything else the user
                         # keeps in the directory stays.
                         unlink_in_directory(
@@ -809,6 +813,9 @@ class _PresetSkillMethods:
             cmd_file_rel = cmd_tmpl["file"]
             source_file = preset_dir / cmd_file_rel
             if not source_file.exists():
+                report_registration_error(
+                    selected_ai, FileNotFoundError(f"Missing preset source '{manifest.id}/{cmd_file_rel}'")
+                )
                 continue
 
             # Use composed content if available (written by _register_commands
@@ -902,6 +909,10 @@ class _PresetSkillMethods:
                 if not self._validate_skill_subdir(
                     skill_subdir, create=True, skills_root=skills_dir
                 ):
+                    report_registration_error(
+                        selected_ai,
+                        ValueError(f"Unsafe or unusable skill directory: {skill_subdir}"),
+                    )
                     continue
                 frontmatter_data = registrar.build_skill_frontmatter(
                     selected_ai,
@@ -925,6 +936,8 @@ class _PresetSkillMethods:
                     )
 
                 skill_file = skill_subdir / "SKILL.md"
+                if preserves_edit(skill_file, skill_content):
+                    continue
                 _write_shared_text(
                     skills_dir, skill_file, skill_content
                 )
@@ -1380,7 +1393,7 @@ class _PresetSkillMethods:
             override_source = override_sources.get(skill_name)
             if override_source:
                 owned_sources.add(override_source)
-            if source in owned_sources:
+            if source in owned_sources and not preserves_edit(skill_file):
                 from ..integrations._file_changes import unlink_in_directory
 
                 unlink_in_directory(
@@ -1401,15 +1414,15 @@ class _PresetSkillMethods:
         it because the name is left out of ``mutated_names``. Name the skill
         and the source so the condition is actionable instead of silent.
         """
-        import warnings
-
-        warnings.warn(
+        warn_or_report(
             f"Skill '{skill_name}' still contains the removed preset's content: "
             f"its restore source '{source_file}' could not be read "
             f"({exc.__class__.__name__}: {exc}). The skill was left in place "
             f"rather than deleted. Fix or remove that file and re-run "
             f"'specify preset add'/'specify preset remove' to refresh it.",
-            stacklevel=2,
+            skill_name,
+            phase="restore",
+            kind="skill",
         )
 
     @staticmethod
@@ -1422,9 +1435,7 @@ class _PresetSkillMethods:
         no longer resolve. As for an unreadable source, leaving the skill in
         place is the safe recovery, so say what is wrong and where to fix it.
         """
-        import warnings
-
-        warnings.warn(
+        warn_or_report(
             f"Skill '{skill_name}' still contains the removed preset's content: "
             f"the resources declared by its extension command could not be "
             f"resolved in '{extension_dir}' ({exc.__class__.__name__}: {exc}). "
@@ -1432,7 +1443,9 @@ class _PresetSkillMethods:
             f"missing resource in that extension or fix its 'resources' in "
             f"extension.yml, then re-run 'specify preset add'/'specify preset "
             f"remove' to refresh it.",
-            stacklevel=2,
+            skill_name,
+            phase="restore",
+            kind="skill",
         )
 
     @project_registration
@@ -1507,6 +1520,8 @@ class _PresetSkillMethods:
                 continue
             if not skill_file.is_file():
                 # Only manage directories that contain the expected skill entrypoint.
+                continue
+            if preserves_edit(skill_file):
                 continue
             if pack_id is not None:
                 try:

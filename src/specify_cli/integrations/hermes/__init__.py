@@ -19,6 +19,7 @@ from typing import Any
 
 import yaml
 
+from .._registration import records_outputs
 from ..base import IntegrationOption, SkillsIntegration
 from ..manifest import IntegrationManifest
 
@@ -75,6 +76,7 @@ class HermesIntegration(SkillsIntegration):
 
     # -- Setup -------------------------------------------------------------
 
+    @records_outputs
     def setup(
         self,
         project_root: Path,
@@ -90,7 +92,8 @@ class HermesIntegration(SkillsIntegration):
         created — the global directory is the single source of truth.
         A project-local marker (``.hermes/skills/`` empty) is created
         so extension commands (e.g. git) can detect Hermes as an active
-        integration.
+        integration. The manifest covers only project files, so the
+        registered-output record is what proves these skills generated.
         """
         templates = self.list_command_templates()
         if not templates:
@@ -202,12 +205,12 @@ class HermesIntegration(SkillsIntegration):
             # Write directly to global ~/.hermes/skills/speckit-<name>/SKILL.md
             skill_dir = global_skills_dir / skill_name
             skill_file = skill_dir / "SKILL.md"
-            normalized = skill_content.replace("\r\n", "\n")
+            output = skill_content.replace("\r\n", "\n").encode("utf-8")
             from .._file_changes import changing_file
 
-            with changing_file(skill_file):
+            with changing_file(skill_file, content=output):
                 skill_dir.mkdir(parents=True, exist_ok=True)
-                skill_file.write_bytes(normalized.encode("utf-8"))
+                skill_file.write_bytes(output)
             created.append(skill_file)
 
 
@@ -225,6 +228,7 @@ class HermesIntegration(SkillsIntegration):
 
     # -- Uninstall ---------------------------------------------------------
 
+    @records_outputs
     def teardown(
         self,
         project_root: Path,
@@ -240,7 +244,8 @@ class HermesIntegration(SkillsIntegration):
 
         Global skills are always removed on teardown — this matches the
         standard integration behaviour where all files created by the
-        integration are removed on ``specify integration uninstall``.
+        integration are removed on ``specify integration uninstall``. Their
+        registered-output records are dropped with them.
         """
 
         # Delegate to manifest for project-local tracked files (scripts,

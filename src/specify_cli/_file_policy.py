@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
+import tempfile
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -155,3 +157,63 @@ def prepare_init_root(target: Path) -> Path:
     with FileHelper(_existing_init_parent(target)) as files:
         files.mkdir(target, parents=True, exist_ok=True)
     return target
+
+
+def user_lock_root() -> Path:
+    """Return a private per-user directory for locks that must not touch a project.
+
+    It lives in the temporary directory: a lock file inside the project would
+    survive a rolled-back operation, and a ``.specify`` directory in the user's
+    home would look like a project. Raises ``OSError`` if the directory belongs
+    to someone else, who could otherwise hold the lock forever.
+    """
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    root = Path(tempfile.gettempdir()).resolve() / f"specify-cli-{'user' if uid is None else uid}"
+    for directory in (root, root / ".specify"):
+        try:
+            directory.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or uid is not None and (
+            info.st_uid != uid or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        ):
+            raise OSError(f"Refusing to use lock directory not private to this user: {directory}")
+    return root
+
+
+def resolve_link(path: Path) -> Path | None:
+    """Return where the link at *path* finally points, or None if it is not a link.
+
+    The result is unconfined, so callers must check it before using it.
+    """
+    try:
+        return path.resolve() if path.is_symlink() else None
+    except (OSError, RuntimeError):
+        return None
+
+
+def link_text(path: Path) -> str | None:
+    """Return the target stored in the link at *path*, or None if it is not a link.
+
+    Unlike :func:`resolve_link`, this also describes a dangling link exactly.
+    """
+    try:
+        return os.readlink(path) if path.is_symlink() else None
+    except OSError:
+        return None
+
+
+def remove_empty_directory(path: Path) -> None:
+    """Remove a directory, failing if it is a file, a link, or not empty."""
+    path.rmdir()
+
+
+def is_absent(path: Path) -> bool:
+    """Whether nothing is at *path*, not even a dangling link."""
+    return not os.path.lexists(path)
+
+
+def restore_link(path: Path, text: str) -> None:
+    """Recreate a file link that :func:`link_text` described, even if it dangles."""
+    path.symlink_to(text)

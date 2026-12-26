@@ -21,7 +21,9 @@ import shutil
 import subprocess
 import sys
 from abc import ABC
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -36,6 +38,11 @@ from ._capture import run_captured
 
 if TYPE_CHECKING:
     from .manifest import IntegrationManifest
+
+# ``(integration key, disabled)`` while stored rendering options are in scope.
+_scoped_model_invocation: ContextVar[tuple[str, bool] | None] = ContextVar(
+    "scoped_model_invocation", default=None
+)
 
 _HOOK_COMMAND_NOTE = (
     "- When constructing command invocations from hook command names, "
@@ -487,6 +494,42 @@ class IntegrationBase(ABC):
         override it to honor their own flag.
         """
         return bool((parsed_options or {}).get("skills"))
+
+    @contextmanager
+    def scoped_rendering_options(
+        self,
+        parsed_options: dict[str, Any] | None = None,
+        project_root: Path | None = None,
+    ) -> Iterator[None]:
+        """Apply stored options that affect skill rendering without ``setup()``.
+
+        Integrations are process-wide singletons whose rendering state is
+        normally set by ``setup()``. An operation that only re-renders skills
+        uses this to honor the installed options. They apply to the current
+        context only, so another project rendering at the same time is not
+        affected.
+        """
+        disabled = (
+            (parsed_options or {}).get("no_model_invocation") is True
+            and self.is_skills_mode(parsed_options, project_root=project_root)
+        )
+        token = _scoped_model_invocation.set((self.key, disabled))
+        try:
+            yield
+        finally:
+            _scoped_model_invocation.reset(token)
+
+    @property
+    def model_invocation_disabled(self) -> bool:
+        """Whether core skills being rendered must opt out of model invocation.
+
+        Integrations that offer ``--no-model-invocation`` keep the value set by
+        ``setup()`` in ``_disable_model_invocation``.
+        """
+        scoped = _scoped_model_invocation.get()
+        if scoped is not None and scoped[0] == self.key:
+            return scoped[1]
+        return bool(getattr(self, "_disable_model_invocation", False))
 
     def build_exec_args(
         self,
