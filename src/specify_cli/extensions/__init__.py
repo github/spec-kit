@@ -6335,7 +6335,7 @@ class HookExecutor:
         condition = condition.strip()
 
         # Pattern: "config.key.path is set"
-        if match := re.match(
+        if match := re.fullmatch(
             r"config\.([a-z0-9_.]+)\s+is\s+set", condition, re.IGNORECASE
         ):
             key_path = match.group(1)
@@ -6346,20 +6346,23 @@ class HookExecutor:
             return config_manager.has_value(key_path)
 
         # Pattern: "config.key.path == 'value'" or "config.key.path != 'value'"
-        if match := re.match(
-            r'config\.([a-z0-9_.]+)\s*(==|!=)\s*["\']([^"\']+)["\']',
+        if match := re.fullmatch(
+            r'config\.([a-z0-9_.]+)\s*(==|!=)\s*(["\'])((?:(?!\3).)*)\3',
             condition,
             re.IGNORECASE,
         ):
             key_path = match.group(1)
             operator = match.group(2)
-            expected_value = match.group(3)
+            expected_value = match.group(4)
 
             if not extension_id:
                 return False
 
             config_manager = ConfigManager(self.project_root, extension_id)
             actual_value = config_manager.get_value(key_path)
+
+            if actual_value is None:
+                return operator == "!="
 
             # Normalize boolean values to lowercase for comparison
             # (YAML True/False vs condition strings 'true'/'false')
@@ -6374,19 +6377,19 @@ class HookExecutor:
                 return normalized_value != expected_value
 
         # Pattern: "env.VAR_NAME is set"
-        if match := re.match(r"env\.([A-Z0-9_]+)\s+is\s+set", condition, re.IGNORECASE):
+        if match := re.fullmatch(r"env\.([A-Z0-9_]+)\s+is\s+set", condition, re.IGNORECASE):
             var_name = match.group(1).upper()
             return var_name in os.environ
 
         # Pattern: "env.VAR_NAME == 'value'" or "env.VAR_NAME != 'value'"
-        if match := re.match(
-            r'env\.([A-Z0-9_]+)\s*(==|!=)\s*["\']([^"\']+)["\']',
+        if match := re.fullmatch(
+            r'env\.([A-Z0-9_]+)\s*(==|!=)\s*(["\'])((?:(?!\3).)*)\3',
             condition,
             re.IGNORECASE,
         ):
             var_name = match.group(1).upper()
             operator = match.group(2)
-            expected_value = match.group(3)
+            expected_value = match.group(4)
 
             actual_value = os.environ.get(var_name, "")
 
