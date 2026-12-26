@@ -1742,6 +1742,49 @@ class TestRefreshOwnershipEdgeCases:
         assert "reached through a link" not in " ".join(_output(result).split())
         assert owned() == []
 
+    @pytest.mark.parametrize("edit", ["body", "whole-file"])
+    @pytest.mark.parametrize("integration, skills_options, options, parsed, directory", [
+        ("copilot", "--skills", "--commands", {"commands": True}, ".github/skills"),
+        ("generic", "--commands-dir tools --skills", "--commands-dir tools",
+         {"commands_dir": "tools"}, "tools"),
+    ])
+    def test_preserved_skill_stays_owned_when_others_are_retired(
+        self, tmp_path, integration, skills_options, options, parsed, directory, edit
+    ):
+        project = _init_project(tmp_path, "claude")
+        _run_ok(
+            project,
+            ["integration", "install", integration, "--force", "--script", "sh",
+             "--integration-options", skills_options],
+            ["extension", "add", str(_extension_with_other(tmp_path)), "--dev"],
+            ["integration", "refresh", integration],
+        )
+        skills = project / directory
+        edited = skills / "speckit-my-ext-hello/SKILL.md"
+        # A rewritten file no longer has the marker that names its extension.
+        content = (edited.read_bytes() if edit == "body" else b"") + b"local edits\n"
+        edited.write_bytes(content)
+        state = project / ".specify/integration.json"
+        data = json.loads(state.read_text(encoding="utf-8"))
+        data["integration_settings"][integration].update(
+            raw_options=options, parsed_options=parsed
+        )
+        state.write_text(json.dumps(data), encoding="utf-8")
+
+        for _ in range(2):
+            result = _run_in_project(project, ["integration", "refresh", integration])
+            assert result.exit_code == 1, result.output
+            assert "Preserving local edits" in " ".join(_output(result).split())
+            assert edited.read_bytes() == content
+            assert not (skills / "speckit-my-ext-other").exists()
+            registry = json.loads(
+                (project / ".specify/extensions/.registry").read_text(encoding="utf-8")
+            )
+            assert registry["extensions"]["my-ext"]["registered_skills"] == ["speckit-my-ext-hello"]
+
+        edited.unlink()
+        _run_ok(project, ["integration", "refresh", integration])
+
     @pytest.mark.skipif(os.name == "nt", reason="Windows removes '..' before following links")
     @pytest.mark.parametrize("allowed", [True, False])
     def test_commands_dir_that_leaves_a_link_through_its_parent(self, tmp_path, allowed):
