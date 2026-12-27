@@ -778,24 +778,29 @@ class Execution:
     @staticmethod
     def record(config, result, context):
         output = result.output
+        kind = config.get("type", "command")
+
+        def dispatch_value(key, default):
+            # A dispatch expression can resolve to None or "". Falling back to
+            # its source would pass the raw template to downstream steps.
+            if kind in ("command", "prompt") and key in output:
+                return output[key]
+            return output.get(key) or config.get(key) or default
+
         data = {
-            "type": config.get("type", "command"),
-            "integration": output.get("integration")
-            or config.get("integration")
-            or context.default_integration,
-            "model": output.get("model")
-            or config.get("model")
-            or context.default_model,
+            "type": kind,
+            "integration": dispatch_value("integration", context.default_integration),
+            "model": dispatch_value("model", context.default_model),
             "options": output.get("options") or config.get("options", {}),
             "input": output.get("input") or config.get("input", {}),
             "output": output,
             "status": result.status.value,
             "error": result.error,
         }
-        if config.get("type") == "workflow":
+        if kind == "workflow":
             # A call result exposes neither caller defaults nor private inputs (4.3).
             data.update(integration=None, model=None, options={}, input={})
-        if data["type"] == "command" and "integration_args" in output:
+        if kind == "command" and "integration_args" in output:
             data.update(
                 integration_args=output["integration_args"],
                 integration_options=output["integration_options"],
