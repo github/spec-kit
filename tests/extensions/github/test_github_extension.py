@@ -1246,7 +1246,7 @@ class TestResolverOverrides:
         feature = _add_feature(project, "003-absolute")
         absolute = feature.as_posix()
         if twin == "sh":
-            # Bash, like core's common.sh, treats only a leading "/" as
+            # Unlike core's common.sh, this copy treats only a leading "/" as
             # absolute, so give it the path in its own terms (on Git Bash a
             # Windows drive path would otherwise be joined to the root).
             absolute = subprocess.run(

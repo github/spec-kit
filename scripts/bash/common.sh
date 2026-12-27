@@ -122,9 +122,10 @@ read_feature_json_feature_directory() {
     if [[ -z "$_fd" ]]; then
         # Last-resort single-line grep/sed fallback. The `|| true` guards against
         # grep returning 1 (no match) aborting under `set -e` / `pipefail`.
+        # JSON escapes each backslash of a Windows path, so undo that here.
         _fd=$( { grep -E '"feature_directory"[[:space:]]*:' "$fj" 2>/dev/null || true; } \
             | head -n 1 \
-            | sed -E 's/^[^:]*:[[:space:]]*"([^"]*)".*$/\1/' )
+            | sed -E -e 's/^[^:]*:[[:space:]]*"([^"]*)".*$/\1/' -e 's/\\\\/\\/g' )
     fi
 
     printf '%s' "$_fd"
@@ -194,8 +195,6 @@ get_feature_paths() {
     local feature_dir
     if [[ -n "${SPECIFY_FEATURE_DIRECTORY:-}" ]]; then
         feature_dir="$SPECIFY_FEATURE_DIRECTORY"
-        # Normalize relative paths to absolute under repo root
-        [[ "$feature_dir" != /* ]] && feature_dir="$repo_root/$feature_dir"
         # Persist to feature.json so future sessions without the env var still
         # work — unless the caller opted out for read-only resolution (#3025).
         if [[ "$no_persist" != true ]]; then
@@ -206,8 +205,6 @@ get_feature_paths() {
         _fd=$(read_feature_json_feature_directory "$repo_root")
         if [[ -n "$_fd" ]]; then
             feature_dir="$_fd"
-            # Normalize relative paths to absolute under repo root
-            [[ "$feature_dir" != /* ]] && feature_dir="$repo_root/$feature_dir"
         else
             echo "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or ensure .specify/feature.json contains feature_directory." >&2
             return 1
@@ -216,6 +213,16 @@ get_feature_paths() {
         echo "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or run the specify command to create .specify/feature.json." >&2
         return 1
     fi
+
+    # Normalize relative paths to absolute under repo root. Git Bash reports
+    # OSTYPE as msys or cygwin depending on its version; there C:\dir and
+    # \\server\dir are absolute too.
+    local absolute='^/'
+    if [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+        feature_dir="${feature_dir//\\//}"
+        absolute='^([A-Za-z]:)?/'
+    fi
+    [[ "$feature_dir" =~ $absolute ]] || feature_dir="$repo_root/$feature_dir"
 
     # When no branch context exists (no SPECIFY_FEATURE, feature resolved via
     # SPECIFY_FEATURE_DIRECTORY or feature.json), fall back to the feature
