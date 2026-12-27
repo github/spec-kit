@@ -3489,6 +3489,33 @@ class ExtensionManager:
         return current.is_dir()
 
     @staticmethod
+    def _next_numbered_backup(backup_dir: Path, name: str) -> Path:
+        """Return a free ``<backup_dir>/<n>/<name>`` path, creating ``<n>/``.
+
+        ``n`` is one above the highest subfolder already holding ``name``, so a
+        higher number is always a more recent copy, even after the user deletes
+        some of them.
+        """
+        held = [
+            int(entry.name)
+            for entry in backup_dir.iterdir()
+            if entry.name.isascii()
+            and entry.name.isdigit()
+            and entry.is_dir()
+            and not entry.is_symlink()
+            and os.path.lexists(entry / name)
+        ]
+        number = max(held, default=0) + 1
+        while True:
+            slot = backup_dir / str(number)
+            if not os.path.lexists(slot):
+                slot.mkdir()
+                return slot / name
+            if slot.is_dir() and not slot.is_symlink() and not os.path.lexists(slot / name):
+                return slot / name
+            number += 1
+
+    @staticmethod
     def _target_follows_preserved_convention(target_name: str) -> bool:
         """True when a scaffold target survives remove/backup/restore.
 
@@ -3732,6 +3759,25 @@ class ExtensionManager:
                 )
                 for config_file in config_files:
                     backup_path = backup_dir / config_file.name
+                    # A backup left by an earlier remove may hold settings the
+                    # user changed before a reinstall reset them. Move it into
+                    # a numbered subfolder instead of overwriting it. The
+                    # --force reinstall restore reads only top-level files, so
+                    # it never brings a numbered copy back as a live config.
+                    # Local overrides can hold credentials, so their backup is
+                    # still replaced rather than kept as older copies.
+                    is_local_override = config_file.name == "local-config.yml" or (
+                        config_file.name.endswith("-config.local.yml")
+                    )
+                    if (
+                        not is_local_override
+                        and backup_path.is_file()
+                        and not backup_path.is_symlink()
+                        and backup_path.read_bytes() != config_file.read_bytes()
+                    ):
+                        backup_path.rename(
+                            self._next_numbered_backup(backup_dir, config_file.name)
+                        )
                     shutil.copy2(config_file, backup_path)
 
             # Remove extension directory

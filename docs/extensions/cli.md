@@ -62,7 +62,7 @@ specify extension remove <name>
 | `--keep-config` | Preserve configuration files during removal    |
 | `--force`       | Skip confirmation prompt                       |
 
-Removes an installed extension. Configuration files are backed up by default; use `--keep-config` to leave them in place or `--force` to skip the confirmation.
+Removes an installed extension. Configuration files are backed up by default; use `--keep-config` to leave them in place or `--force` to skip the confirmation. If `.specify/extensions/.backup/<extension>/` already holds an earlier backup of a file with different content, that copy moves into a numbered subfolder (`1/`, `2/`, and so on; the highest number is the most recent) instead of being overwritten. Local overrides (`local-config.yml` and `*-config.local.yml`) can hold credentials, so their backup is still replaced and no older copies are kept. `specify extension add --force` still clears the whole backup folder, numbered copies included.
 
 ## List Installed Extensions
 

@@ -3401,6 +3401,68 @@ class TestExtensionManager:
         assert backup_file.exists()
         assert backup_file.read_text() == "test: config"
 
+    def test_second_remove_keeps_earlier_config_backup(self, extension_dir, project_dir):
+        """A later remove must not overwrite an earlier backup that differs."""
+        manager = ExtensionManager(project_dir)
+        ext_dir = project_dir / ".specify" / "extensions" / "test-ext"
+        backup_dir = project_dir / ".specify" / "extensions" / ".backup" / "test-ext"
+
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        (ext_dir / "test-ext-config.yml").write_text("edited: by user")
+        manager.remove("test-ext", keep_config=False)
+
+        # Reinstall leaves the backup alone; the new config starts from defaults.
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        (ext_dir / "test-ext-config.yml").write_text("default: value")
+        manager.remove("test-ext", keep_config=False)
+
+        assert (backup_dir / "test-ext-config.yml").read_text() == "default: value"
+        assert (backup_dir / "1" / "test-ext-config.yml").read_text() == "edited: by user"
+
+        # A third cycle keeps both earlier copies; the higher number is newer.
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        (ext_dir / "test-ext-config.yml").write_text("third: value")
+        manager.remove("test-ext", keep_config=False)
+
+        assert (backup_dir / "test-ext-config.yml").read_text() == "third: value"
+        assert (backup_dir / "1" / "test-ext-config.yml").read_text() == "edited: by user"
+        assert (backup_dir / "2" / "test-ext-config.yml").read_text() == "default: value"
+
+    def test_local_override_backup_is_replaced_not_kept(self, extension_dir, project_dir):
+        """Local overrides can hold credentials, so no older copies are kept."""
+        manager = ExtensionManager(project_dir)
+        ext_dir = project_dir / ".specify" / "extensions" / "test-ext"
+        backup_dir = project_dir / ".specify" / "extensions" / ".backup" / "test-ext"
+
+        for token in ("secret-one", "secret-two"):
+            manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+            (ext_dir / "local-config.yml").write_text(f"token: {token}")
+            (ext_dir / "test-ext-config.local.yml").write_text(f"token: {token}")
+            (ext_dir / "test-ext-config.yml").write_text(f"shared: {token}")
+            manager.remove("test-ext", keep_config=False)
+
+        assert (backup_dir / "local-config.yml").read_text() == "token: secret-two"
+        assert (backup_dir / "test-ext-config.local.yml").read_text() == "token: secret-two"
+        kept = [p for p in backup_dir.rglob("*") if p.is_file()]
+        assert not [p for p in kept if p.read_text() == "token: secret-one"]
+        # The shared config still keeps its earlier copy.
+        assert (backup_dir / "1" / "test-ext-config.yml").read_text() == "shared: secret-one"
+        assert sorted(p.name for p in (backup_dir / "1").iterdir()) == ["test-ext-config.yml"]
+
+    def test_repeated_remove_with_same_config_adds_no_copy(self, extension_dir, project_dir):
+        """An unchanged config is backed up in place without numbered copies."""
+        manager = ExtensionManager(project_dir)
+        ext_dir = project_dir / ".specify" / "extensions" / "test-ext"
+        backup_dir = project_dir / ".specify" / "extensions" / ".backup" / "test-ext"
+
+        for _ in range(2):
+            manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+            (ext_dir / "test-ext-config.yml").write_text("same: value")
+            manager.remove("test-ext", keep_config=False)
+
+        assert sorted(p.name for p in backup_dir.iterdir()) == ["test-ext-config.yml"]
+        assert (backup_dir / "test-ext-config.yml").read_text() == "same: value"
+
 
 # ===== CommandRegistrar Tests =====
 
