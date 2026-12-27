@@ -1332,6 +1332,24 @@ class TestFeatureDirectoryResolution:
             expected = repo_root + expected.removeprefix("/repo")
         assert resolved == [expected, f"{expected}/spec.md"]
 
+    @pytest.mark.parametrize("ostype", ["msys", "linux-gnu"])
+    @requires_bash
+    def test_env_var_keeps_trailing_newline(self, git_repo: Path, ostype: str):
+        """A trailing newline is part of the name, so it must not be dropped."""
+        script = (
+            f'source "{COMMON_SH}"; OSTYPE={ostype}; '
+            'eval "$(get_feature_paths --no-persist)"; '
+            '[[ "$FEATURE_DIR" == "$(get_repo_root)/$SPECIFY_FEATURE_DIRECTORY" ]]'
+        )
+        result = subprocess.run(
+            ["bash", "-c", script],
+            cwd=git_repo,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "SPECIFY_FEATURE_DIRECTORY": "specs/001-pay\n"},
+        )
+        assert result.returncode == 0, result.stderr
+
     @requires_bash
     def test_errors_without_env_var_or_feature_json(self, git_repo: Path):
         """Without env var or feature.json, get_feature_paths now errors."""

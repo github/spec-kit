@@ -164,22 +164,6 @@ _persist_feature_json() {
     fi
 }
 
-# Print a feature directory as an absolute path. Relative values are resolved
-# against the repo root. Git Bash reports OSTYPE as msys or cygwin depending on
-# its version; there C:\dir and \\server\dir are absolute too.
-_absolute_feature_dir() {
-    local repo_root="$1" feature_dir="$2"
-    if [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
-        feature_dir="${feature_dir//\\//}"
-        if [[ "$feature_dir" == [A-Za-z]:/* ]]; then
-            printf '%s\n' "$feature_dir"
-            return
-        fi
-    fi
-    [[ "$feature_dir" != /* ]] && feature_dir="$repo_root/$feature_dir"
-    printf '%s\n' "$feature_dir"
-}
-
 get_feature_paths() {
     # Read-only callers (e.g. check-prerequisites.sh --paths-only) pass
     # --no-persist so pure path resolution never writes .specify/feature.json,
@@ -210,7 +194,7 @@ get_feature_paths() {
     #   3. Error — no feature context available
     local feature_dir
     if [[ -n "${SPECIFY_FEATURE_DIRECTORY:-}" ]]; then
-        feature_dir=$(_absolute_feature_dir "$repo_root" "$SPECIFY_FEATURE_DIRECTORY")
+        feature_dir="$SPECIFY_FEATURE_DIRECTORY"
         # Persist to feature.json so future sessions without the env var still
         # work — unless the caller opted out for read-only resolution (#3025).
         if [[ "$no_persist" != true ]]; then
@@ -220,7 +204,7 @@ get_feature_paths() {
         local _fd
         _fd=$(read_feature_json_feature_directory "$repo_root")
         if [[ -n "$_fd" ]]; then
-            feature_dir=$(_absolute_feature_dir "$repo_root" "$_fd")
+            feature_dir="$_fd"
         else
             echo "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or ensure .specify/feature.json contains feature_directory." >&2
             return 1
@@ -229,6 +213,16 @@ get_feature_paths() {
         echo "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or run the specify command to create .specify/feature.json." >&2
         return 1
     fi
+
+    # Normalize relative paths to absolute under repo root. Git Bash reports
+    # OSTYPE as msys or cygwin depending on its version; there C:\dir and
+    # \\server\dir are absolute too.
+    local absolute='^/'
+    if [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+        feature_dir="${feature_dir//\\//}"
+        absolute='^([A-Za-z]:)?/'
+    fi
+    [[ "$feature_dir" =~ $absolute ]] || feature_dir="$repo_root/$feature_dir"
 
     # When no branch context exists (no SPECIFY_FEATURE, feature resolved via
     # SPECIFY_FEATURE_DIRECTORY or feature.json), fall back to the feature
