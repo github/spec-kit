@@ -69,6 +69,7 @@ def _register_builtins() -> None:
     from .agy import AgyIntegration
     from .alquimia import AlquimiaAIIntegration
     from .amp import AmpIntegration
+    from .atomcode import AtomcodeIntegration
     from .auggie import AuggieIntegration
     from .bob import BobIntegration
     from .claude import ClaudeIntegration
@@ -114,6 +115,7 @@ def _register_builtins() -> None:
     _register(AgyIntegration())
     _register(AlquimiaAIIntegration())
     _register(AmpIntegration())
+    _register(AtomcodeIntegration())
     _register(AuggieIntegration())
     _register(BobIntegration())
     _register(ClaudeIntegration())

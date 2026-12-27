@@ -16,6 +16,7 @@ ISSUE_TEMPLATE_AGENT_KEYS = [
     "alquimia",
     "amp",
     "agy",
+    "atomcode",
     "auggie",
     "claude",
     "cline",

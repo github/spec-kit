@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-09-24T23:51:45Z",
+  "updated_at": "2026-12-27T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/integrations/catalog.json",
   "integrations": {
     "none": {
@@ -182,6 +182,15 @@
       "author": "spec-kit-core",
       "repository": "https://github.com/github/spec-kit",
       "tags": ["cli", "jetbrains"]
+    },
+    "atomcode": {
+      "id": "atomcode",
+      "name": "AtomCode",
+      "version": "1.0.0",
+      "description": "AtomCode CLI skills-based integration",
+      "author": "spec-kit-core",
+      "repository": "https://github.com/github/spec-kit",
+      "tags": ["cli", "skills"]
     },
     "auggie": {
       "id": "auggie",
