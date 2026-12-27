@@ -1,5 +1,6 @@
 """Tests for BobIntegration."""
 
+import json
 import os
 import warnings
 
@@ -15,6 +16,10 @@ class TestBobIntegrationRegistration:
     def test_registered(self):
         assert "bob" in INTEGRATION_REGISTRY
         assert get_integration("bob") is not None
+
+    def test_multi_install_safe(self):
+        """Bob writes only under .bob/, so it is declared multi-install safe."""
+        assert get_integration("bob").multi_install_safe is True
 
     def test_is_integration_base_not_skills_integration(self):
         """BobIntegration extends IntegrationBase directly — not SkillsIntegration.
@@ -417,6 +422,47 @@ class TestBobInitFlowDefault:
             assert (project / ".bob" / "skills" / f"speckit-{cmd}" / "SKILL.md").exists(), (
                 f"Missing .bob/skills/speckit-{cmd}/SKILL.md"
             )
+
+
+class TestBobMultiInstallSafety:
+    """Bob confines its output to .bob/, so it is multi-install safe."""
+
+    def test_install_beside_claude_without_force(self, tmp_path):
+        from typer.testing import CliRunner
+
+        from specify_cli import app
+
+        target = tmp_path / "multi-proj"
+        runner = CliRunner()
+        init = runner.invoke(app, [
+            "init", str(target), "--integration", "claude",
+            "--ignore-agent-tools", "--script", "sh",
+        ])
+        assert init.exit_code == 0, f"init --integration claude failed: {init.output}"
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(target)
+            result = runner.invoke(app, [
+                "integration", "install", "bob", "--script", "sh",
+            ], catch_exceptions=False)
+        finally:
+            os.chdir(old_cwd)
+        assert result.exit_code == 0, result.output
+        assert (target / ".bob" / "skills" / "speckit-plan" / "SKILL.md").exists()
+        assert not (target / ".bob" / "commands").exists()
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(target)
+            status = runner.invoke(app, ["integration", "status", "--json"])
+        finally:
+            os.chdir(old_cwd)
+        assert status.exit_code == 0, status.output
+        payload = json.loads(status.output)
+        assert payload["status"] == "ok"
+        assert payload["multi_install_safe"] is True
+        assert "bob" in payload["installed_integrations"]
 
 
 class TestBobInitFlowLegacy:
