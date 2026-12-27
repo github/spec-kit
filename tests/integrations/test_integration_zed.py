@@ -139,6 +139,8 @@ class TestSlashSkillsSets:
         ("ai", "ai_skills", "expected"),
         [
             # ALWAYS_SLASH_AGENTS — unconditional on ai_skills
+            ("atomcode", True, "/speckit-plan"),
+            ("atomcode", False, "/speckit-plan"),
             ("devin", True, "/speckit-plan"),
             ("devin", False, "/speckit-plan"),
             ("grok", True, "/speckit-plan"),

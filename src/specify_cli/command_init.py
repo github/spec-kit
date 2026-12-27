@@ -1164,6 +1164,7 @@ def register(app: typer.Typer) -> None:
         kimi_skill_mode = selected_ai == "kimi"
         mcode_skill_mode = selected_ai == "mcode" and _is_skills_integration
         agy_skill_mode = selected_ai == "agy" and _is_skills_integration
+        atomcode_skill_mode = selected_ai == "atomcode" and _is_skills_integration
         trae_skill_mode = selected_ai == "trae"
         cursor_agent_skill_mode = (
             selected_ai == "cursor-agent" and _is_skills_integration
@@ -1182,6 +1183,7 @@ def register(app: typer.Typer) -> None:
             or kimi_skill_mode
             or mcode_skill_mode
             or agy_skill_mode
+            or atomcode_skill_mode
             or trae_skill_mode
             or cursor_agent_skill_mode
             or copilot_skill_mode
@@ -1246,6 +1248,11 @@ def register(app: typer.Typer) -> None:
         if mcode_skill_mode:
             steps_lines.append(
                 f"{step_num}. Start MiniMax Code in this project directory; spec-kit skills were installed to [cyan].minimax/skills[/cyan]"
+            )
+            step_num += 1
+        if atomcode_skill_mode:
+            steps_lines.append(
+                f"{step_num}. Start AtomCode in this project directory; spec-kit skills were installed to [cyan].atomcode/skills[/cyan]"
             )
             step_num += 1
         usage_label = "skills" if native_skill_mode else "slash commands"

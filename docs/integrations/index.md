@@ -97,6 +97,7 @@ agent's chat window in your IDE. Each page links to the agent's installation doc
 | [Alquimia AI](alquimia.md) | `alquimia` |
 | [Amp](amp.md) | `amp` |
 | [Antigravity](agy.md) | `agy` |
+| [AtomCode](atomcode.md) | `atomcode` |
 | [Auggie CLI](auggie.md) | `auggie` |
 | [Claude Code](claude.md) | `claude` |
 | [Cline](cline.md) | `cline` |
