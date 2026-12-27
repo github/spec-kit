@@ -600,6 +600,17 @@ class TestCreateFeatureBranchParity:
         assert p.returncode == 1
         assert "already exists" in p.stderr
 
+    def test_generated_name_of_current_branch_still_fails(self, tmp_path: Path):
+        bash_proj, py_proj = _twin_projects(tmp_path)
+        for proj in (bash_proj, py_proj):
+            subprocess.run(["git", "checkout", "-q", "-b", "001-login"], cwd=proj, check=True)
+        args = ("--json", "--number", "1", "--short-name", "login", "desc word")
+        b = _run_bash("create-new-feature-branch.sh", bash_proj, *args)
+        p = _run_py("create-new-feature-branch", py_proj, *args)
+        _assert_parity(b, p)
+        assert p.returncode == 1
+        assert "already exists" in p.stderr
+
     def test_git_branch_name_override_persist_hint_matches_bash(
         self, tmp_path: Path
     ):
