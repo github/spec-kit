@@ -1,9 +1,9 @@
 ---
 description: Generate a custom checklist for the current feature based on user requirements.
 scripts:
-  sh: scripts/bash/check-prerequisites.sh --json --template checklist-template
-  ps: scripts/powershell/check-prerequisites.ps1 -Json -Template checklist-template
-  py: scripts/python/check_prerequisites.py --json --template checklist-template
+  sh: scripts/bash/check-prerequisites.sh --json --require-spec --template checklist-template
+  ps: scripts/powershell/check-prerequisites.ps1 -Json -RequireSpec -Template checklist-template
+  py: scripts/python/check_prerequisites.py --json --require-spec --template checklist-template
 ---
 
 ## Checklist Purpose: "Unit Tests for English"
@@ -127,7 +127,7 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 5. **Load feature context**: Read from FEATURE_DIR:
    - spec.md: Feature requirements and scope
-   - plan.md (if exists): Technical details, dependencies
+   - plan.md: Technical details, dependencies
    - tasks.md (if exists): Implementation tasks
 
    **Context Loading Strategy**:

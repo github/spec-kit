@@ -19,10 +19,10 @@ from . import _commands
 
 @_commands.extension_app.command("add")
 def extension_add(
-    extension: str = typer.Argument(help="Extension name or path"),
+    extension: Optional[str] = typer.Argument(None, help="Extension name or path (optional when --from is given)"),
     dev: bool = typer.Option(False, "--dev", help="Install from local directory"),
     from_url: Optional[str] = typer.Option(None, "--from", help="Install from custom URL"),
-    force: bool = typer.Option(False, "--force", help="Overwrite if already installed"),
+    force: bool = typer.Option(False, "--force", help="Overwrite if already installed, and overwrite modified or unowned skill resource copies (generic replaces only recorded resources)"),
     priority: int = typer.Option(10, "--priority", help="Resolution priority (lower = higher precedence, default 10)"),
     version: Optional[str] = typer.Option(None, "--version", help="Install an exact version from a catalog"),
 ):
@@ -33,6 +33,26 @@ def extension_add(
     # Typer supplies its OptionInfo object instead of a parsed option value.
     if not isinstance(version, str):
         version = None
+    # Same for the optional positional name when a caller omits it.
+    if not isinstance(extension, str):
+        extension = None
+
+    # The name is optional only for URL installs (``--from <url>``), where the
+    # archive's manifest supplies the extension ID. ``--dev`` needs a local
+    # path, and a catalog install needs a name to look up.
+    if extension is None and (dev or not from_url):
+        if dev:
+            console.print("[red]Error:[/red] --dev requires the path to a local extension directory.")
+        else:
+            console.print(
+                "[red]Error:[/red] Missing extension name or source. "
+                "Provide an extension name, or install from a URL with --from <url>."
+            )
+        console.print("\nUsage:")
+        console.print("  specify extension add <name>")
+        console.print("  specify extension add --from <url>")
+        console.print("  specify extension add --dev <path>")
+        raise typer.Exit(1)
 
     project_root = _commands._require_specify_project()
     # Validate priority
@@ -47,7 +67,7 @@ def extension_add(
     speckit_version = _commands.get_speckit_version()
 
     if force:
-        console.print("[yellow]--force:[/yellow] Will overwrite if already installed")
+        console.print("[yellow]--force:[/yellow] Will overwrite if already installed and overwrite modified or unowned skill resource copies (generic replaces only recorded resources)")
 
     # Prompt for URL-based installs BEFORE the spinner so the user can
     # actually see and respond to the confirmation (the Rich status
@@ -99,7 +119,8 @@ def extension_add(
             console.print("Cancelled")
             raise typer.Exit(0)
 
-    safe_extension = _escape_markup(extension)
+    # With ``--from`` and no name, describe the install by its source URL.
+    safe_extension = _escape_markup(extension if extension is not None else str(from_url))
 
     try:
         with console.status(f"[cyan]Installing extension: {safe_extension}[/cyan]"):
@@ -116,7 +137,7 @@ def extension_add(
                     raise typer.Exit(1)
 
                 if force:
-                    console.print(f"[yellow]--force:[/yellow] Installing from [cyan]{safe_source_path}[/cyan] (will overwrite if already installed)...")
+                    console.print(f"[yellow]--force:[/yellow] Installing from [cyan]{safe_source_path}[/cyan] (will overwrite if already installed and overwrite modified or unowned skill resource copies; generic replaces only recorded resources)...")
 
                 manifest = manager.install_from_directory(
                     source_path,
@@ -264,7 +285,7 @@ def extension_add(
 
                         # Download extension archive (use the resolved catalog ID).
                         extension_id = ext_info['id']
-                        console.print(f"Downloading {_escape_markup(str(ext_info['name']))} v{_escape_markup(str(ext_info.get('version', 'unknown')))}...")
+                        console.print(f"Downloading {_escape_markup(str(ext_info.get('name', extension_id)))} v{_escape_markup(str(ext_info.get('version', 'unknown')))}...")
                         archive_path = (
                             catalog.download_extension_info(ext_info)
                             if version is not None
@@ -297,10 +318,24 @@ def extension_add(
         for warning in manifest.warnings:
             console.print(f"\n[yellow]⚠  Compatibility warning:[/yellow] {_escape_markup(str(warning))}")
 
-        console.print("\n[bold cyan]Provided commands:[/bold cyan]")
+        extension_dir = manager.extensions_dir / manifest.id
+        provided_commands = []
+        missing_commands = []
         for cmd in manifest.commands:
-            cmd_name = _commands._registered_command_name(project_root, cmd['name'])
-            console.print(f"  • {_escape_markup(str(cmd_name))} - {_escape_markup(str(cmd.get('description', '')))}")
+            if (extension_dir / cmd["file"]).is_file():
+                provided_commands.append(cmd)
+            else:
+                missing_commands.append(cmd)
+
+        if provided_commands:
+            console.print("\n[bold cyan]Provided commands:[/bold cyan]")
+            for cmd in provided_commands:
+                cmd_name = _commands._registered_command_name(project_root, cmd["name"])
+                console.print(f"  • {_escape_markup(str(cmd_name))} - {_escape_markup(str(cmd.get('description', '')))}")
+        if missing_commands:
+            console.print("\n[yellow]Warning:[/yellow] Command files missing:")
+            for cmd in missing_commands:
+                console.print(f"  • {_escape_markup(cmd['name'])} ({_escape_markup(cmd['file'])})")
 
         # Report agent skills registration
         reg_meta = manager.registry.get(manifest.id)
@@ -327,11 +362,6 @@ def extension_add(
                 "Verify the extension manifest and template files."
             )
 
-        # Only warn when configuration is actually unresolved. Scaffolding that
-        # deployed or preserved every template has already answered this, and an
-        # extension without provides.config has nothing to configure; the blanket
-        # warning contradicted the output directly above it.
-        if failed or not (deployed or skipped):
             console.print("\n[yellow]⚠[/yellow]  Configuration may be required")
             console.print(f"   Check: {config_home}/")
 

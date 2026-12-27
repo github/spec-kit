@@ -1,0 +1,20 @@
+.extension-controls {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.extension-controls .workflow-reset {
+  width: auto;
+  justify-self: start;
+}
+
+@media (max-width: 900px) {
+  .extension-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .extension-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

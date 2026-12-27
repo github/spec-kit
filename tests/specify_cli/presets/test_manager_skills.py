@@ -1,6 +1,8 @@
 """Tests for preset skill artifacts in specify_cli.presets._manager_skills."""
 
+import os
 import shutil
+import warnings
 from pathlib import Path
 
 import pytest
@@ -40,6 +42,12 @@ class TestPresetSkills(PresetArtifactTestHelpers):
         content = skill_file.read_text()
         assert "preset:self-test" in content, "Skill should reference preset source"
         assert "disable-model-invocation: false" in content
+        from specify_cli.presets import PresetManifest
+
+        preset_manifest = PresetManifest(
+            project_dir / ".specify" / "presets" / "self-test" / "preset.yml"
+        )
+        assert yaml.safe_load(content.split("---", 2)[1])["metadata"]["version"] == preset_manifest.version
 
         # Verify it was recorded in registry, keyed by the active agent
         metadata = manager.registry.get("self-test")
@@ -401,6 +409,7 @@ class TestPresetSkills(PresetArtifactTestHelpers):
         assert "override:speckit.specify" in content, "skill should be restored from the project override"
         assert "__SPECKIT_COMMAND_" not in content, "raw command token leaked on reconcile"
         assert "/speckit-plan" in content
+        assert "version" not in yaml.safe_load(content.split("---", 2)[1])["metadata"]
 
     def test_extension_restore_resolves_command_refs(self, project_dir, temp_dir):
         """Extension-backed skill restore must resolve command tokens (issue #2717).
@@ -461,12 +470,12 @@ class TestPresetSkills(PresetArtifactTestHelpers):
         """Preset skill overrides for core commands should keep preset frontmatter descriptions."""
         self._write_init_options(project_dir, ai="claude")
         skills_dir = project_dir / ".claude" / "skills"
-        self._create_skill(skills_dir, "speckit-taskstoissues")
+        self._create_skill(skills_dir, "speckit-tasks")
 
-        preset_dir = temp_dir / "taskstoissues-description"
+        preset_dir = temp_dir / "tasks-description"
         preset_dir.mkdir()
         (preset_dir / "commands").mkdir()
-        (preset_dir / "commands" / "speckit.repro.taskstoissues.md").write_text(
+        (preset_dir / "commands" / "speckit.repro.tasks.md").write_text(
             "---\n"
             "description: COMMAND-FRONTMATTER-DESCRIPTION\n"
             "---\n\n"
@@ -475,8 +484,8 @@ class TestPresetSkills(PresetArtifactTestHelpers):
         manifest_data = {
             "schema_version": "1.0",
             "preset": {
-                "id": "taskstoissues-description",
-                "name": "Taskstoissues Description",
+                "id": "tasks-description",
+                "name": "Tasks Description",
                 "version": "1.0.0",
                 "description": "Test",
             },
@@ -485,10 +494,10 @@ class TestPresetSkills(PresetArtifactTestHelpers):
                 "templates": [
                     {
                         "type": "command",
-                        "name": "speckit.taskstoissues",
-                        "file": "commands/speckit.repro.taskstoissues.md",
+                        "name": "speckit.tasks",
+                        "file": "commands/speckit.repro.tasks.md",
                         "description": "MANIFEST-DESCRIPTION",
-                        "replaces": "speckit.taskstoissues",
+                        "replaces": "speckit.tasks",
                         "strategy": "replace",
                     }
                 ]
@@ -500,76 +509,76 @@ class TestPresetSkills(PresetArtifactTestHelpers):
         manager = PresetManager(project_dir)
         manager.install_from_directory(preset_dir, "0.1.5")
 
-        skill_file = skills_dir / "speckit-taskstoissues" / "SKILL.md"
+        skill_file = skills_dir / "speckit-tasks" / "SKILL.md"
         content = skill_file.read_text()
         assert "description: COMMAND-FRONTMATTER-DESCRIPTION" in content
-        assert "Convert tasks from tasks.md into GitHub issues." not in content
-        assert "source: preset:taskstoissues-description" in content
+        assert "Break down implementation plans into actionable task lists." not in content
+        assert "source: preset:tasks-description" in content
 
     def test_core_skill_restore_uses_core_command_description(self, project_dir, temp_dir):
         """Core skill restore should keep core command frontmatter descriptions."""
         self._write_init_options(project_dir, ai="claude")
         skills_dir = project_dir / ".claude" / "skills"
-        self._create_skill(skills_dir, "speckit-taskstoissues")
+        self._create_skill(skills_dir, "speckit-tasks")
 
         core_cmds = project_dir / ".specify" / "templates" / "commands"
         core_cmds.mkdir(parents=True, exist_ok=True)
-        (core_cmds / "taskstoissues.md").write_text(
+        (core_cmds / "tasks.md").write_text(
             "---\n"
             "description: CORE-FRONTMATTER-DESCRIPTION\n"
             "---\n\n"
-            "core taskstoissues body\n"
+            "core tasks body\n"
         )
         preset_dir = self._create_command_preset(
             temp_dir,
-            "taskstoissues-restore",
-            "speckit.taskstoissues",
+            "tasks-restore",
+            "speckit.tasks",
             "PRESET-FRONTMATTER-DESCRIPTION",
-            "preset taskstoissues body\n",
+            "preset tasks body\n",
         )
 
         manager = PresetManager(project_dir)
         manager.install_from_directory(preset_dir, "0.1.5")
-        manager.remove("taskstoissues-restore")
+        manager.remove("tasks-restore")
 
-        skill_file = skills_dir / "speckit-taskstoissues" / "SKILL.md"
+        skill_file = skills_dir / "speckit-tasks" / "SKILL.md"
         content = skill_file.read_text()
         assert "description: CORE-FRONTMATTER-DESCRIPTION" in content
-        assert "Convert tasks from tasks.md into GitHub issues." not in content
-        assert "source: templates/commands/taskstoissues.md" in content
-        assert "core taskstoissues body" in content
+        assert "Break down implementation plans into actionable task lists." not in content
+        assert "source: templates/commands/tasks.md" in content
+        assert "core tasks body" in content
 
     def test_override_skill_reconcile_uses_override_command_description(self, project_dir, temp_dir):
         """Override skill reconciliation should keep override frontmatter descriptions."""
         self._write_init_options(project_dir, ai="claude")
         skills_dir = project_dir / ".claude" / "skills"
-        self._create_skill(skills_dir, "speckit-taskstoissues")
+        self._create_skill(skills_dir, "speckit-tasks")
 
         overrides_dir = project_dir / ".specify" / "templates" / "overrides"
         overrides_dir.mkdir(parents=True)
-        (overrides_dir / "speckit.taskstoissues.md").write_text(
+        (overrides_dir / "speckit.tasks.md").write_text(
             "---\n"
             "description: OVERRIDE-FRONTMATTER-DESCRIPTION\n"
             "---\n\n"
-            "override taskstoissues body\n"
+            "override tasks body\n"
         )
         preset_dir = self._create_command_preset(
             temp_dir,
-            "taskstoissues-reconcile",
-            "speckit.taskstoissues",
+            "tasks-reconcile",
+            "speckit.tasks",
             "PRESET-FRONTMATTER-DESCRIPTION",
-            "preset taskstoissues body\n",
+            "preset tasks body\n",
         )
 
         manager = PresetManager(project_dir)
         manager.install_from_directory(preset_dir, "0.1.5")
 
-        skill_file = skills_dir / "speckit-taskstoissues" / "SKILL.md"
+        skill_file = skills_dir / "speckit-tasks" / "SKILL.md"
         content = skill_file.read_text()
         assert "description: OVERRIDE-FRONTMATTER-DESCRIPTION" in content
-        assert "Convert tasks from tasks.md into GitHub issues." not in content
-        assert "source: override:speckit.taskstoissues" in content
-        assert "override taskstoissues body" in content
+        assert "Break down implementation plans into actionable task lists." not in content
+        assert "source: override:speckit.tasks" in content
+        assert "override tasks body" in content
 
     def test_skill_not_updated_when_ai_skills_disabled(self, project_dir, temp_dir):
         """When skills mode was NOT used, preset install should not touch skills."""
@@ -616,8 +625,10 @@ class TestPresetSkills(PresetArtifactTestHelpers):
         file_content = skill_file.read_text()
         assert "untouched" in file_content
 
-    def test_skill_restored_on_preset_remove(self, project_dir, temp_dir):
+    @pytest.mark.parametrize("version", ["9.8.7", "unknown"])
+    def test_skill_restored_on_preset_remove(self, project_dir, temp_dir, monkeypatch, version):
         """When a preset is removed, skills should be restored from core templates."""
+        monkeypatch.setattr("specify_cli.get_speckit_version", lambda: version)
         self._write_init_options(project_dir, ai="claude")
         skills_dir = project_dir / ".claude" / "skills"
         self._create_skill(skills_dir, "speckit-specify")
@@ -645,6 +656,11 @@ class TestPresetSkills(PresetArtifactTestHelpers):
         assert "preset:self-test" not in content, "Preset content should be gone"
         assert "templates/commands/specify.md" in content, "Should reference core template"
         assert "disable-model-invocation: false" in content
+        metadata = yaml.safe_load(content.split("---", 2)[1])["metadata"]
+        if version == "unknown":
+            assert "version" not in metadata
+        else:
+            assert metadata["version"] == version
 
     def test_skill_restored_on_preset_remove_without_project_core_templates(self, project_dir):
         """Removing a preset must restore core skills even when the project
@@ -677,6 +693,9 @@ class TestPresetSkills(PresetArtifactTestHelpers):
         assert "preset:self-test" not in content
         assert "templates/commands/specify.md" in content
         assert "Create or update the feature specification" in content
+        from specify_cli import get_speckit_version
+
+        assert yaml.safe_load(content.split("---", 2)[1])["metadata"]["version"] == get_speckit_version()
 
     def test_extension_wins_over_bundled_core_on_preset_remove(
         self, project_dir, monkeypatch
@@ -742,6 +761,7 @@ class TestPresetSkills(PresetArtifactTestHelpers):
         assert "source: extension:fakeext" in content
         assert "extension:fakeext specify body" in content
         assert "templates/commands/specify.md" not in content
+        assert "version" not in yaml.safe_load(content.split("---", 2)[1])["metadata"]
 
     def test_skill_restored_on_remove_resolves_script_placeholders(self, project_dir):
         """Core restore should resolve {SCRIPT}/{ARGS} placeholders like other skill paths."""
@@ -869,7 +889,7 @@ class TestPresetSkills(PresetArtifactTestHelpers):
                 "id": "fakeext",
                 "name": "Fake Extension",
                 "author": "acme-corp",
-                "version": "1.0.0",
+                "version": "2.3.4",
                 "description": "Test",
             },
             "requires": {"speckit_version": ">=0.1.0"},
@@ -936,6 +956,7 @@ class TestPresetSkills(PresetArtifactTestHelpers):
         assert "# Fakeext Cmd Skill" in content
 
         assert yaml.safe_load(content.split("---", 2)[1])["metadata"]["author"] == "acme-corp"
+        assert yaml.safe_load(content.split("---", 2)[1])["metadata"]["version"] == "2.3.4"
 
     def test_skill_composed_over_extension_base_rewrites_subdir_paths(
         self, project_dir, temp_dir
@@ -1897,6 +1918,455 @@ class TestPresetSkills(PresetArtifactTestHelpers):
             "---\nname: speckit-specify\n---\n\nUser-owned body\n"
         )
 
+    def _install_composed_specify_stack(self, project_dir, temp_dir, layers):
+        """Install ``(preset_id, body, strategy, priority)`` layers for speckit.specify."""
+        self._write_init_options(project_dir, ai="claude", ai_skills=True)
+        self._create_skill(project_dir / ".claude" / "skills", "speckit-specify")
+        (project_dir / ".specify" / "templates" / "commands" / "specify.md").write_text(
+            "---\ndescription: Core specify\n---\n\nCore specify body\n",
+            encoding="utf-8",
+        )
+        manager = PresetManager(project_dir)
+        for preset_id, body, strategy, priority in layers:
+            preset_dir = self._create_command_preset(
+                temp_dir, preset_id, "speckit.specify", preset_id, body
+            )
+            if strategy != "replace":
+                manifest_path = preset_dir / "preset.yml"
+                manifest = yaml.safe_load(manifest_path.read_text())
+                manifest["provides"]["templates"][0]["strategy"] = strategy
+                manifest_path.write_text(yaml.dump(manifest))
+            manager.install_from_directory(preset_dir, "0.1.5", priority=priority)
+        return manager, project_dir / ".claude" / "skills" / "speckit-specify" / "SKILL.md"
+
+    def _install_unbacked_custom_stack(self, project_dir, temp_dir):
+        """Base + append presets for ``speckit.custom``, which has no core template."""
+        self._write_init_options(project_dir, ai="claude", ai_skills=True)
+        self._create_skill(project_dir / ".claude" / "skills", "speckit-custom")
+        manager = PresetManager(project_dir)
+        for preset_id, body, strategy, priority in [
+            ("base-preset", "Base preset body", "replace", 10),
+            ("append-preset", "Appended body", "append", 5),
+        ]:
+            preset_dir = self._create_command_preset(
+                temp_dir, preset_id, "speckit.custom", preset_id, body
+            )
+            if strategy != "replace":
+                manifest_path = preset_dir / "preset.yml"
+                manifest = yaml.safe_load(manifest_path.read_text())
+                manifest["provides"]["templates"][0]["strategy"] = strategy
+                manifest_path.write_text(yaml.dump(manifest))
+            manager.install_from_directory(preset_dir, "0.1.5", priority=priority)
+        skill_file = project_dir / ".claude" / "skills" / "speckit-custom" / "SKILL.md"
+        assert "Base preset body" in skill_file.read_text(encoding="utf-8")
+        return manager, skill_file
+
+    def test_remove_sole_base_preset_retires_stale_composed_skill(
+        self, project_dir, temp_dir
+    ):
+        """With no core or extension fallback, removing the only base leaves
+        nothing to compose onto: the composed skill and its cache must not
+        keep serving the removed preset's instructions."""
+        manager, skill_file = self._install_unbacked_custom_stack(project_dir, temp_dir)
+        cache = manager.presets_dir / "append-preset" / ".composed" / "speckit.custom.md"
+
+        with pytest.warns(UserWarning, match="no base layer"):
+            assert manager.remove("base-preset") is True
+
+        assert not skill_file.exists()
+        assert not cache.exists()
+
+    def test_remove_sole_base_preset_keeps_hand_edited_skill(
+        self, project_dir, temp_dir
+    ):
+        manager, skill_file = self._install_unbacked_custom_stack(project_dir, temp_dir)
+        edited = "---\nname: speckit-custom\n---\n\nUser-owned body\n"
+        skill_file.write_text(edited, encoding="utf-8")
+
+        with pytest.warns(UserWarning, match="no base layer"):
+            assert manager.remove("base-preset") is True
+
+        assert skill_file.read_text(encoding="utf-8") == edited
+
+    def test_remove_base_preset_recomposes_surviving_composed_skill(
+        self, project_dir, temp_dir
+    ):
+        """Removing a composition's base layer must recompose the surviving skill.
+
+        The appending preset owns the composed SKILL.md, so removing the
+        replace preset beneath it restored nothing in the active skills
+        directory and reconciliation skipped it: the skill kept the removed
+        preset's body while command-file agents were recomposed onto core.
+        """
+        manager, skill_file = self._install_composed_specify_stack(
+            project_dir,
+            temp_dir,
+            [
+                ("base-preset", "Base preset body", "replace", 10),
+                ("append-preset", "Appended body", "append", 5),
+            ],
+        )
+        content = skill_file.read_text(encoding="utf-8")
+        assert "Base preset body" in content and "Appended body" in content
+
+        assert manager.remove("base-preset") is True
+
+        content = skill_file.read_text(encoding="utf-8")
+        assert "Base preset body" not in content
+        assert "Core specify body" in content
+        assert "Appended body" in content
+        assert "preset:append-preset" in content
+
+    def test_remove_middle_preset_drops_its_layer_from_composed_skill(
+        self, project_dir, temp_dir
+    ):
+        """Removing a middle composing layer must drop its fragment from the skill."""
+        manager, skill_file = self._install_composed_specify_stack(
+            project_dir,
+            temp_dir,
+            [
+                ("base-preset", "Base preset body", "replace", 10),
+                ("middle-preset", "Middle body", "append", 7),
+                ("top-preset", "Top body", "append", 5),
+            ],
+        )
+        assert "Middle body" in skill_file.read_text(encoding="utf-8")
+
+        assert manager.remove("middle-preset") is True
+
+        content = skill_file.read_text(encoding="utf-8")
+        assert "Middle body" not in content
+        assert "Base preset body" in content
+        assert "Top body" in content
+
+    def test_remove_base_preset_preserves_hand_edited_composed_skill(
+        self, project_dir, temp_dir
+    ):
+        """Recomposition after removal must not overwrite a hand-edited skill."""
+        manager, skill_file = self._install_composed_specify_stack(
+            project_dir,
+            temp_dir,
+            [
+                ("base-preset", "Base preset body", "replace", 10),
+                ("append-preset", "Appended body", "append", 5),
+            ],
+        )
+        edited = "---\nname: speckit-specify\n---\n\nUser-owned body\n"
+        skill_file.write_text(edited, encoding="utf-8")
+
+        assert manager.remove("base-preset") is True
+
+        assert skill_file.read_text(encoding="utf-8") == edited
+
+    def test_remove_base_preset_preserves_user_owned_legacy_skill(
+        self, project_dir, temp_dir
+    ):
+        """Recomposition writes only the skill name that still carries the
+        winning preset's marker, not a user-owned legacy sibling."""
+        manager, skill_file = self._install_composed_specify_stack(
+            project_dir,
+            temp_dir,
+            [
+                ("base-preset", "Base preset body", "replace", 10),
+                ("append-preset", "Appended body", "append", 5),
+            ],
+        )
+        legacy_file = skill_file.parent.parent / "speckit.specify" / "SKILL.md"
+        legacy_file.parent.mkdir(parents=True, exist_ok=True)
+        legacy = "---\nname: speckit.specify\n---\n\nUser-owned legacy body\n"
+        legacy_file.write_text(legacy, encoding="utf-8")
+
+        assert manager.remove("base-preset") is True
+
+        assert legacy_file.read_text(encoding="utf-8") == legacy
+        content = skill_file.read_text(encoding="utf-8")
+        assert "Base preset body" not in content
+        assert "Appended body" in content
+
+    @pytest.mark.parametrize(
+        "corrupt_target",
+        ["core_base", "composing_layer", "base_oserror"],
+    )
+    def test_remove_preset_preserves_outputs_when_surviving_layer_unreadable(
+        self, project_dir, temp_dir, monkeypatch, corrupt_target
+    ):
+        """An unreadable surviving base or composing layer must not cause
+        removal of another preset to delete the survivor's cache or SKILL.md."""
+        if corrupt_target == "composing_layer":
+            manager, skill_file = self._install_composed_specify_stack(
+                project_dir,
+                temp_dir,
+                [
+                    ("base-preset", "Base preset body", "replace", 10),
+                    ("middle-preset", "Middle body", "append", 7),
+                    ("top-preset", "Top body", "append", 5),
+                ],
+            )
+            winner_id = "top-preset"
+            removed_id = "middle-preset"
+            unreadable_path = (
+                manager.presets_dir / winner_id / "commands" / "speckit.specify.md"
+            )
+        else:
+            manager, skill_file = self._install_composed_specify_stack(
+                project_dir,
+                temp_dir,
+                [
+                    ("base-preset", "Base preset body", "replace", 10),
+                    ("append-preset", "Appended body", "append", 5),
+                ],
+            )
+            winner_id = "append-preset"
+            removed_id = "base-preset"
+            unreadable_path = (
+                project_dir / ".specify" / "templates" / "commands" / "specify.md"
+            )
+
+        cache = manager.presets_dir / winner_id / ".composed" / "speckit.specify.md"
+        original_skill = skill_file.read_text(encoding="utf-8")
+        original_cache = cache.read_text(encoding="utf-8")
+
+        if corrupt_target == "base_oserror":
+            original_read_text = Path.read_text
+
+            def failing_read_text(self_path, *args, **kwargs):
+                if self_path == unreadable_path:
+                    raise PermissionError(13, "Permission denied")
+                return original_read_text(self_path, *args, **kwargs)
+
+            monkeypatch.setattr(Path, "read_text", failing_read_text)
+        else:
+            unreadable_path.write_bytes(
+                b"---\ndescription: \xff\xfe invalid utf-8\n---\n\nUnreadable\n"
+            )
+
+        with pytest.warns(UserWarning, match="no base layer"):
+            assert manager.remove(removed_id) is True
+
+        monkeypatch.undo()
+
+        assert skill_file.read_text(encoding="utf-8") == original_skill
+        assert cache.read_text(encoding="utf-8") == original_cache
+
+    def test_remove_override_preset_keeps_cached_composition_for_unreadable_stack(
+        self, project_dir, temp_dir
+    ):
+        """Removing a higher-priority replace preset over an unreadable
+        composing stack must keep the survivor's cache and render the skill
+        from it, as a rescaffold does, not fall back to the core template
+        while a replace base is still installed."""
+        manager, skill_file = self._install_composed_specify_stack(
+            project_dir,
+            temp_dir,
+            [
+                ("base-preset", "Base preset body", "replace", 20),
+                ("append-preset", "Appended body", "append", 10),
+                ("override-preset", "Override body", "replace", 5),
+            ],
+        )
+        cache = manager.presets_dir / "append-preset" / ".composed" / "speckit.specify.md"
+        original_cache = cache.read_text(encoding="utf-8")
+        assert "Override body" in skill_file.read_text(encoding="utf-8")
+
+        (
+            manager.presets_dir / "append-preset" / "commands" / "speckit.specify.md"
+        ).write_bytes(
+            b"---\ndescription: \xff\xfe invalid utf-8\n---\n\nAppended\n"
+        )
+
+        with pytest.warns(UserWarning, match="no base layer") as caught:
+            assert manager.remove("override-preset") is True
+
+        assert all(
+            "Post-removal reconciliation failed" not in str(w.message)
+            for w in caught
+        )
+        assert cache.read_text(encoding="utf-8") == original_cache
+        restored = skill_file.read_text(encoding="utf-8")
+        assert "Base preset body" in restored
+        assert "Appended body" in restored
+        assert "Override body" not in restored
+        assert "Core specify body" not in restored
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            manager.register_enabled_presets_for_agent("claude")
+        assert skill_file.read_text(encoding="utf-8") == restored
+
+    def _install_custom_command_stack(
+        self, project_dir, temp_dir, layers, *, ai="copilot", command_name="speckit.custom"
+    ):
+        """Install ``(preset_id, body, strategy, priority)`` layers for a custom command."""
+        self._write_init_options(project_dir, ai=ai, ai_skills=True)
+        manager = PresetManager(project_dir)
+        preset_dirs = {}
+        for preset_id, body, strategy, priority in layers:
+            preset_dir = self._create_command_preset(
+                temp_dir, preset_id, command_name, preset_id, body
+            )
+            if strategy != "replace":
+                manifest_path = preset_dir / "preset.yml"
+                manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+                manifest["provides"]["templates"][0]["strategy"] = strategy
+                manifest_path.write_text(yaml.dump(manifest), encoding="utf-8")
+            manager.install_from_directory(preset_dir, "0.1.5", priority=priority)
+            preset_dirs[preset_id] = preset_dir
+        skills_dir = manager._get_skills_dir()
+        assert skills_dir is not None
+        skill_name, _legacy = manager._skill_names_for_command(command_name)
+        return manager, skills_dir / skill_name / "SKILL.md", preset_dirs
+
+    def test_remove_base_in_three_layer_custom_stack_invalidates_all_caches_before_rescaffold(
+        self, project_dir, temp_dir
+    ):
+        """Removing the sole replace base of a 3-layer custom stack must
+        invalidate every surviving preset's .composed cache so a subsequent
+        Copilot skills-mode rescaffold cannot resurrect the removed skill."""
+        manager, skill_file, preset_dirs = self._install_custom_command_stack(
+            project_dir,
+            temp_dir,
+            [
+                ("base-preset", "Base preset body", "replace", 20),
+                ("middle-preset", "Middle body", "append", 10),
+                ("top-preset", "Top body", "append", 5),
+            ],
+            ai="copilot",
+        )
+        middle_cache = (
+            manager.presets_dir / "middle-preset" / ".composed" / "speckit.custom.md"
+        )
+        top_cache = (
+            manager.presets_dir / "top-preset" / ".composed" / "speckit.custom.md"
+        )
+        unrelated_cache = (
+            manager.presets_dir / "middle-preset" / ".composed" / "speckit.other.md"
+        )
+        unrelated_cache.write_text("unrelated cached content\n", encoding="utf-8")
+
+        initial_skill = skill_file.read_text(encoding="utf-8")
+        assert "Base preset body" in initial_skill
+        assert "Middle body" in initial_skill
+        assert "Top body" in initial_skill
+        assert "preset:top-preset" in initial_skill
+        assert middle_cache.exists()
+        assert top_cache.exists()
+
+        with pytest.warns(UserWarning, match="no base layer"):
+            assert manager.remove("base-preset") is True
+
+        assert not skill_file.exists()
+        assert not top_cache.exists()
+        assert not middle_cache.exists()
+        assert unrelated_cache.read_text(encoding="utf-8") == "unrelated cached content\n"
+
+        with pytest.warns(UserWarning, match="no base"):
+            manager.register_enabled_presets_for_agent("copilot")
+
+        assert not skill_file.exists()
+        assert not top_cache.exists()
+        assert not middle_cache.exists()
+
+        # Re-installing a replace base must cleanly re-compose the surviving stack.
+        manager.install_from_directory(preset_dirs["base-preset"], "0.1.5", priority=20)
+        reinstalled = skill_file.read_text(encoding="utf-8")
+        assert "Base preset body" in reinstalled
+        assert "Middle body" in reinstalled
+        assert "Top body" in reinstalled
+        assert "preset:top-preset" in reinstalled
+
+    def test_remove_override_over_baseless_three_layer_stack_invalidates_all_caches(
+        self, project_dir, temp_dir
+    ):
+        """Removing a higher-priority replace overlay after the lower base was
+        removed must drop stale caches across the entire surviving baseless stack."""
+        manager, skill_file, _preset_dirs = self._install_custom_command_stack(
+            project_dir,
+            temp_dir,
+            [
+                ("base-preset", "Base preset body", "replace", 30),
+                ("middle-preset", "Middle prepend body", "prepend", 20),
+                ("top-preset", "Top append body", "append", 10),
+                ("override-preset", "Override body", "replace", 5),
+            ],
+            ai="copilot",
+        )
+        middle_cache = (
+            manager.presets_dir / "middle-preset" / ".composed" / "speckit.custom.md"
+        )
+        top_cache = (
+            manager.presets_dir / "top-preset" / ".composed" / "speckit.custom.md"
+        )
+        assert middle_cache.exists()
+        assert top_cache.exists()
+        assert "Override body" in skill_file.read_text(encoding="utf-8")
+
+        assert manager.remove("base-preset") is True
+        assert "Override body" in skill_file.read_text(encoding="utf-8")
+
+        with pytest.warns(UserWarning, match="no base layer"):
+            assert manager.remove("override-preset") is True
+
+        assert not skill_file.exists()
+        assert not top_cache.exists()
+        assert not middle_cache.exists()
+
+        with pytest.warns(UserWarning, match="no base"):
+            manager.register_enabled_presets_for_agent("copilot")
+
+        assert not skill_file.exists()
+
+    def test_remove_override_keeps_caches_in_unreadable_three_layer_stack(
+        self, project_dir, temp_dir
+    ):
+        """When a replace base still exists underneath an unreadable 3-layer
+        composing stack, removing a higher-priority replace preset must preserve
+        all caches and render from the winner's cached composition."""
+        manager, skill_file, _preset_dirs = self._install_custom_command_stack(
+            project_dir,
+            temp_dir,
+            [
+                ("base-preset", "Base preset body", "replace", 30),
+                ("middle-preset", "Middle body", "append", 20),
+                ("top-preset", "Top body", "append", 10),
+                ("override-preset", "Override body", "replace", 5),
+            ],
+            ai="copilot",
+        )
+        middle_cache = (
+            manager.presets_dir / "middle-preset" / ".composed" / "speckit.custom.md"
+        )
+        top_cache = (
+            manager.presets_dir / "top-preset" / ".composed" / "speckit.custom.md"
+        )
+        original_middle_cache = middle_cache.read_text(encoding="utf-8")
+        original_top_cache = top_cache.read_text(encoding="utf-8")
+
+        (
+            manager.presets_dir / "middle-preset" / "commands" / "speckit.custom.md"
+        ).write_bytes(
+            b"---\ndescription: \xff\xfe invalid utf-8\n---\n\nMiddle\n"
+        )
+
+        with pytest.warns(UserWarning, match="no base layer") as caught:
+            assert manager.remove("override-preset") is True
+
+        assert all(
+            "Post-removal reconciliation failed" not in str(w.message)
+            for w in caught
+        )
+        assert middle_cache.read_text(encoding="utf-8") == original_middle_cache
+        assert top_cache.read_text(encoding="utf-8") == original_top_cache
+        restored = skill_file.read_text(encoding="utf-8")
+        assert "Base preset body" in restored
+        assert "Middle body" in restored
+        assert "Top body" in restored
+        assert "Override body" not in restored
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            manager.register_enabled_presets_for_agent("copilot")
+        assert skill_file.read_text(encoding="utf-8") == restored
+
     def test_shared_skills_dir_restored_once_using_active_agent(
         self, project_dir, temp_dir
     ):
@@ -2003,6 +2473,10 @@ class TestPresetSkills(PresetArtifactTestHelpers):
             temp_dir, "skills-preset-b", "speckit.specify",
             "Preset B", "preset B body",
         )
+        manifest_path = preset_b_dir / "preset.yml"
+        manifest = yaml.safe_load(manifest_path.read_text())
+        manifest["preset"]["version"] = "3.2.1"
+        manifest_path.write_text(yaml.safe_dump(manifest))
 
         manager = PresetManager(project_dir)
         # Lower priority number = higher precedence.
@@ -2024,6 +2498,7 @@ class TestPresetSkills(PresetArtifactTestHelpers):
             "not fall back to core/extension content (#2948)"
         )
         assert "preset:skills-preset-a" not in content
+        assert yaml.safe_load(content.split("---", 2)[1])["metadata"]["version"] == "3.2.1"
 
     def test_remove_reconciles_skill_for_every_historical_agent(
         self, project_dir, temp_dir
@@ -2747,6 +3222,26 @@ class TestPresetSkills(PresetArtifactTestHelpers):
                 "intended skills subtree (#2948)"
             )
 
+    @pytest.mark.parametrize("operation", ["remove", "switch"])
+    @pytest.mark.parametrize("fallback", [False, True])
+    def test_preset_skill_cleanup_uses_global_boundary(self, project_dir, tmp_path, monkeypatch, operation, fallback):
+        home = tmp_path / "home"
+        monkeypatch.setattr(Path, "home", lambda: home)
+        skills_root = home / ".hermes/skills"
+        skill_dir = skills_root / "speckit-custom"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text("---\nmetadata:\n  source: preset:global-preset\n---\nGenerated skill\n")
+        if fallback:
+            monkeypatch.setattr(os, "supports_dir_fd", set())
+        manager = PresetManager(project_dir)
+        if operation == "switch":
+            manager._delete_agent_preset_skills("hermes", [skill_dir.name], "global-preset")
+        else:
+            manager._unregister_skills_in_dir([skill_dir.name], skills_root, "hermes", pack_id="global-preset")
+
+        assert not (skill_dir / "SKILL.md").exists()
+        assert not skill_dir.exists()
+
 
 class TestWrapStrategy:
     """Skill registration with inherited wrap metadata."""
@@ -2805,3 +3300,85 @@ class TestWrapStrategy:
 
         # Preset's scripts must not be overwritten by core
         assert preset_fm["scripts"] == {"sh": "preset-run.sh"}
+
+
+def test_preset_remove_restores_extension_copy_mode_resources(project_dir, temp_dir):
+    from specify_cli.extensions import ExtensionManager
+
+    (project_dir / ".specify/init-options.json").write_text('{"ai":"claude","ai_skills":true,"script":"sh"}')
+    (project_dir / ".claude/skills").mkdir(parents=True, exist_ok=True)
+    ext = temp_dir / "resource-ext"
+    (ext / "commands").mkdir(parents=True)
+    (ext / "references").mkdir()
+    (ext / "references/r.md").write_text("resource")
+    (ext / "commands/run.md").write_text(
+        '---\ndescription: Resource\nscripts:\n  sh: scripts/run.sh --json\n---\n\nRun {SCRIPT}; read references/r.md'
+    )
+    (ext / "extension.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0", "extension": {"id": "res", "name": "Res", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"commands": [{"name": "speckit.res.run", "file": "commands/run.md", "resources": ["references/r.md"]}]},
+    }))
+    extensions = ExtensionManager(project_dir)
+    extensions.install_from_directory(ext, "0.1.0")
+    preset = temp_dir / "override"
+    (preset / "commands").mkdir(parents=True)
+    (preset / "commands/run.md").write_text("---\ndescription: Override\n---\n\noverride")
+    (preset / "preset.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0", "preset": {"id": "override", "name": "Override", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"templates": [{"type": "command", "name": "speckit.res.run", "file": "commands/run.md"}]},
+    }))
+    manager = PresetManager(project_dir)
+    manager.install_from_directory(preset, "0.1.0")
+    skill = project_dir / ".claude/skills/speckit-res-run"
+    assert "override" in (skill / "SKILL.md").read_text()
+    resource = skill / "references/r.md"
+    resource.unlink()
+    manager.remove("override")
+    content = (skill / "SKILL.md").read_text()
+    assert "Run scripts/run.sh --json; read references/r.md" in content
+    assert ".specify/extensions/res" not in content
+    assert resource.read_text() == "resource"
+    assert resource.relative_to(project_dir).as_posix() in ExtensionManager(project_dir).registry.get("res")["skill_resource_hashes"]["project"]
+
+
+def test_preset_remove_warns_when_extension_resource_missing(project_dir, temp_dir):
+    from specify_cli.extensions import ExtensionManager
+
+    (project_dir / ".specify/init-options.json").write_text('{"ai":"claude","ai_skills":true}')
+    (project_dir / ".claude/skills").mkdir(parents=True, exist_ok=True)
+    ext = temp_dir / "resource-ext"
+    (ext / "commands").mkdir(parents=True)
+    (ext / "references").mkdir()
+    (ext / "references/r.md").write_text("resource")
+    (ext / "commands/run.md").write_text("---\ndescription: Resource\n---\n\nread references/r.md")
+    (ext / "extension.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0", "extension": {"id": "res", "name": "Res", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"commands": [{"name": "speckit.res.run", "file": "commands/run.md", "resources": ["references/r.md"]}]},
+    }))
+    ExtensionManager(project_dir).install_from_directory(ext, "0.1.0")
+    preset = temp_dir / "override"
+    (preset / "commands").mkdir(parents=True)
+    (preset / "commands/run.md").write_text("---\ndescription: Override\n---\n\noverride")
+    (preset / "preset.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0", "preset": {"id": "override", "name": "Override", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"templates": [{"type": "command", "name": "speckit.res.run", "file": "commands/run.md"}]},
+    }))
+    manager = PresetManager(project_dir)
+    manager.install_from_directory(preset, "0.1.0")
+    skill_file = project_dir / ".claude/skills/speckit-res-run/SKILL.md"
+    preset_content = skill_file.read_text()
+    (project_dir / ".specify/extensions/res/references/r.md").unlink()
+
+    with pytest.warns(UserWarning, match=r"speckit-res-run.*ValidationError.*references/r.md") as caught:
+        manager.remove("override")
+    message = str(caught[0].message)
+    assert "resources declared by its extension command" in message
+    assert str((project_dir / ".specify/extensions/res").resolve()) in message
+    assert "could not be read" not in message  # the command file itself was read fine
+    assert "Fix or remove that file" not in message
+    assert skill_file.read_text() == preset_content
+    assert manager.registry.get("override") is None

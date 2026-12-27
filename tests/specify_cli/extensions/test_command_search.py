@@ -22,6 +22,39 @@ from specify_cli.extensions import (
 class TestExtensionSearchCLI:
     """CLI tests for ``specify extension search``."""
 
+    @pytest.mark.parametrize(
+        ("downloads", "stars", "expected"),
+        [(0, 0, False), (12, 3, True)],
+    )
+    def test_search_omits_unmeasured_statistics(
+        self, project_dir, downloads, stars, expected
+    ):
+        entry = {
+            "id": "example", "name": "Example", "version": "1.0.0",
+            "description": "Example extension", "_catalog_name": "community",
+            "downloads": downloads, "stars": stars,
+        }
+        with patch.object(ExtensionCatalog, "_get_merged_extensions", return_value=[entry]), \
+                patch("specify_cli.extensions._commands._require_specify_project",
+                      return_value=project_dir):
+            result = CliRunner().invoke(app, ["extension", "search", "Example"])
+
+        assert result.exit_code == 0, result.output
+        assert ("Downloads:" in result.output) is expected
+        assert ("Stars:" in result.output) is expected
+
+    def test_search_shows_incomplete_catalog_entry(self, incomplete_catalog_entry):
+        result = CliRunner().invoke(app, ["extension", "search"])
+
+        assert result.exit_code == 0, result.output
+        assert incomplete_catalog_entry in result.output
+        assert "Healthy (v2.0.0)" in result.output
+
+        filtered = CliRunner().invoke(app, ["extension", "search", "Healthy"])
+        assert filtered.exit_code == 0, filtered.output
+        assert "Example" not in filtered.output
+        assert "Healthy (v2.0.0)" in filtered.output
+
     @pytest.mark.parametrize("install_allowed", [True, False])
     @pytest.mark.parametrize(
         ("extension_id", "command_id"),

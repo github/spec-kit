@@ -4,6 +4,8 @@
 
 This guide will help you get started with Spec-Driven Development using Spec Kit. Throughout, we illustrate each step with a running example: **Taskify**, a small team productivity platform.
 
+For a printable overview, see the [Spec Kit cheat sheet](cheat-sheet.md).
+
 Use SDD to build a feature or application from a specification. For a repair,
 follow the [bug-fixing quickstart](guides/bugfix.md); to decide whether an idea
 deserves investment, follow the [idea assessment quickstart](guides/assessment.md).
@@ -11,6 +13,7 @@ These are independent processes, not prerequisites for this guide.
 
 > [!NOTE]
 > Automation scripts are provided as Bash (`.sh`), PowerShell (`.ps1`), and Python (`.py`) variants. Interactive `specify init` prompts you to choose one; non-interactive runs (no TTY, or `--non-interactive`) default to a shell variant for your OS. Pass `--script sh|ps|py` to select explicitly.
+> Running the PowerShell scripts requires [PowerShell 7+](installation.md#installing-powershell-7-or-later).
 
 The process steps here use GitHub Copilot's default skills mode (`/speckit-*`).
 For other agents or modes, see
@@ -64,7 +67,7 @@ cd taskify
 > [!NOTE]
 > Prefer `pipx`, one-time `uvx` runs, a pinned release, or an offline/air-gapped setup? See the [Installation Guide](installation.md) for all supported methods.
 > Adding Spec Kit to a repository that already contains code? Follow
-> [Adopting Spec Kit in an Existing Project](guides/existing-projects.md) before
+> [Adopting Spec Kit in an Existing Project](how-to/existing-projects.md) before
 > starting the workflow below.
 
 Launch your coding agent in the project directory. Invoke the following skills
@@ -174,7 +177,7 @@ Checks the codebase against the spec, plan, and tasks. If it finds gaps, it appe
 ## Next Steps
 
 - See the [Agentic SDD](reference/agentic-sdd.md) reference for full detail on every command
-- Learn how to [customize the process](guides/customization.md) with extensions, presets, workflows, and bundles
+- Learn how to [customize the process](how-to/customization.md) with extensions, presets, workflows, and bundles
 - Read the [complete methodology](https://github.com/github/spec-kit/blob/main/spec-driven.md) for in-depth guidance
 - Compare the [core templates](https://github.com/github/spec-kit/tree/main/templates) with
   [community walkthroughs](community/walkthroughs.md) to see how Spec-Driven Development is used in real projects

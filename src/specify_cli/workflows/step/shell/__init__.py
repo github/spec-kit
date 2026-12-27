@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import io
 import json
 import locale
@@ -13,6 +14,41 @@ from typing import Any
 
 from specify_cli.workflows.base import StepBase, StepContext, StepResult, StepStatus
 from specify_cli.workflows.expressions import evaluate_expression
+
+
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
+def _read_text(data: bytes, encoding: str) -> str:
+    # TextIOWrapper applies the same universal-newline translation as text=True.
+    with io.TextIOWrapper(io.BytesIO(data), encoding=encoding) as stream:
+        return stream.read()
+
+
+def _decode_output(data: bytes, encoding: str) -> str:
+    """Decode captured output with *encoding*, as ``text=True`` would.
+
+    In Python's UTF-8 mode (``PYTHONUTF8=1``, and the default from Python 3.15)
+    the preferred encoding is always UTF-8, but cmd.exe and other native
+    programs still write in the locale code page, e.g. cp936 on Chinese
+    Windows. If the output is not valid in *encoding*, retry with the locale
+    encoding that ``text=True`` used outside UTF-8 mode.
+    """
+    try:
+        return _read_text(data, encoding)
+    except UnicodeDecodeError as exc:
+        fallback = locale.getencoding()
+        try:
+            same = codecs.lookup(fallback).name == codecs.lookup(encoding).name
+        except LookupError:
+            same = True
+        if same:
+            raise
+        try:
+            return _read_text(data, fallback)
+        except UnicodeDecodeError:
+            raise exc from None
 
 
 class ShellStep(StepBase):
@@ -52,11 +88,20 @@ class ShellStep(StepBase):
                 output={"exit_code": -1, "stdout": "", "stderr": "invalid timeout"},
             )
 
+        output_encoding = config.get("output_encoding")
+        encoding_error = self._output_encoding_error(config)
+        if encoding_error is not None:
+            return StepResult(
+                status=StepStatus.FAILED,
+                error=encoding_error,
+                output={"exit_code": -1, "stdout": "", "stderr": "invalid output encoding"},
+            )
+
         env = {**os.environ}
         for name, template in config.get("env", {}).items():
             try:
                 value = evaluate_expression(template, context)
-            except ValueError as exc:
+            except (ValueError, IndexError, TypeError) as exc:
                 return StepResult(
                     status=StepStatus.FAILED,
                     error=f"Shell step {config.get('id', '?')!r}: env {name!r}: {exc}",
@@ -91,15 +136,22 @@ class ShellStep(StepBase):
             )
             # Decode in this thread so malformed output becomes a step
             # failure on Windows too, where subprocess uses reader threads.
-            # Preserve text=True's locale encoding and universal newlines.
+            # An explicit output_encoding is strict; otherwise keep the
+            # locale-first decoding and fallback of text mode, and preserve
+            # universal newlines.
             output = {"exit_code": proc.returncode, "stdout": "", "stderr": ""}
             encoding = locale.getpreferredencoding(False)
             decode_errors = []
             for name in ("stdout", "stderr"):
                 try:
-                    with io.TextIOWrapper(io.BytesIO(getattr(proc, name)), encoding=encoding) as stream:
-                        output[name] = stream.read()
-                except UnicodeDecodeError as exc:
+                    data = getattr(proc, name)
+                    output[name] = (
+                        _decode_output(data, encoding)
+                        if output_encoding is None
+                        else _read_text(data, output_encoding)
+                    )
+                # A missing UTF-16/32 byte-order mark raises plain UnicodeError.
+                except UnicodeError as exc:
                     decode_errors.append(f"Shell command {name} could not be decoded: {exc}")
             if decode_errors:
                 return StepResult(
@@ -119,8 +171,8 @@ class ShellStep(StepBase):
                 # (e.g. a fan-out's ``items:``). A parse failure fails the
                 # step — declaring ``output_format: json`` is a contract.
                 try:
-                    output["data"] = json.loads(output["stdout"])
-                except json.JSONDecodeError as exc:
+                    output["data"] = json.loads(output["stdout"], parse_constant=_reject_json_constant)
+                except ValueError as exc:
                     return StepResult(
                         status=StepStatus.FAILED,
                         error=(
@@ -193,6 +245,30 @@ class ShellStep(StepBase):
         return errors
 
     @staticmethod
+    def _output_encoding_error(config: dict[str, Any]) -> str | None:
+        """Return an error message if ``config['output_encoding']`` is invalid, else None.
+
+        Shared by execute() and validate() so an unknown or non-string codec
+        fails before a process is launched instead of raising LookupError from
+        the decoder.
+        """
+        if "output_encoding" not in config:
+            return None
+        encoding = config["output_encoding"]
+        prefix = f"Shell step {config.get('id', '?')!r}: "
+        if not isinstance(encoding, str):
+            return prefix + (
+                f"'output_encoding' must be a string, got {type(encoding).__name__}."
+            )
+        try:
+            info = codecs.lookup(encoding)
+        except (LookupError, ValueError):
+            return prefix + f"'output_encoding' {encoding!r} is not a known text encoding."
+        if not getattr(info, "_is_text_encoding", True):
+            return prefix + f"'output_encoding' {encoding!r} is not a known text encoding."
+        return None
+
+    @staticmethod
     def _timeout_error(config: dict[str, Any]) -> str | None:
         """Return an error message if ``config['timeout']`` is invalid, else None.
 
@@ -248,6 +324,9 @@ class ShellStep(StepBase):
                 f"Shell step {config.get('id', '?')!r}: 'output_format' must "
                 f"be 'json' when present, got {output_format!r}."
             )
+        output_encoding_error = self._output_encoding_error(config)
+        if output_encoding_error is not None:
+            errors.append(output_encoding_error)
         timeout_error = self._timeout_error(config)
         if timeout_error is not None:
             errors.append(timeout_error)
