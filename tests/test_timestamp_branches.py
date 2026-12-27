@@ -1217,11 +1217,11 @@ class TestFeatureDirectoryResolution:
             env={**os.environ, "SPECIFY_FEATURE_DIRECTORY": str(custom_dir)},
         )
         assert result.returncode == 0, result.stderr
-        assert str(custom_dir) in result.stdout
+        assert custom_dir.as_posix() in result.stdout
         for line in result.stdout.splitlines():
             if line.startswith("FEATURE_DIR="):
                 val = line.split("=", 1)[1].strip("'\"")
-                assert val == str(custom_dir)
+                assert val == custom_dir.as_posix()
                 break
         else:
             pytest.fail("FEATURE_DIR not found in output")
@@ -1248,7 +1248,7 @@ class TestFeatureDirectoryResolution:
         for line in result.stdout.splitlines():
             if line.startswith("FEATURE_DIR="):
                 val = line.split("=", 1)[1].strip("'\"")
-                assert val == str(custom_dir)
+                assert val == custom_dir.as_posix()
                 break
         else:
             pytest.fail("FEATURE_DIR not found in output")
@@ -1278,10 +1278,59 @@ class TestFeatureDirectoryResolution:
         for line in result.stdout.splitlines():
             if line.startswith("FEATURE_DIR="):
                 val = line.split("=", 1)[1].strip("'\"")
-                assert val == str(env_dir)
+                assert val == env_dir.as_posix()
                 break
         else:
             pytest.fail("FEATURE_DIR not found in output")
+
+    @pytest.mark.parametrize(
+        ("ostype", "feature_dir", "expected"),
+        [
+            ("msys", r"C:\shared\001-pay", "C:/shared/001-pay"),
+            ("cygwin", "C:/shared/001-pay", "C:/shared/001-pay"),
+            ("msys", r"\\server\specs\001-pay", "//server/specs/001-pay"),
+            ("msys", r"specs\001-pay", "/repo/specs/001-pay"),
+            ("msys", "specs/001-pay", "/repo/specs/001-pay"),
+            ("msys", "/shared/001-pay", "/shared/001-pay"),
+            # A backslash or a colon is an ordinary file name character elsewhere.
+            ("linux-gnu", r"C:\shared\001-pay", r"/repo/C:\shared\001-pay"),
+            ("linux-gnu", "C:/shared/001-pay", "/repo/C:/shared/001-pay"),
+        ],
+    )
+    @pytest.mark.parametrize("source", ["env", "feature_json", "feature_json_sed"])
+    @requires_bash
+    def test_windows_absolute_path_is_not_joined_to_repo_root(
+        self, git_repo: Path, ostype: str, feature_dir: str, expected: str, source: str
+    ):
+        """OSTYPE is set in the script so that every platform covers Git Bash."""
+        env = dict(os.environ)
+        if source == "env":
+            env["SPECIFY_FEATURE_DIRECTORY"] = feature_dir
+        else:
+            (git_repo / ".specify" / "feature.json").write_text(
+                json.dumps({"feature_directory": feature_dir}), encoding="utf-8"
+            )
+        # Failing parsers select the grep/sed reader, as in a stock Git Bash.
+        no_parsers = "jq() { return 1; }; python3() { return 1; }; "
+        # The first line of output is the repo root as this bash spells it.
+        script = (
+            f'source "{COMMON_SH}"; OSTYPE={ostype}; get_repo_root; '
+            f'{no_parsers if source == "feature_json_sed" else ""}'
+            'eval "$(get_feature_paths --no-persist)"; '
+            'printf "%s\\n" "$FEATURE_DIR" "$FEATURE_SPEC"'
+        )
+        result = subprocess.run(
+            ["bash", "-c", script],
+            cwd=git_repo,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        repo_root, *resolved = result.stdout.splitlines()
+        if expected.startswith("/repo/"):
+            expected = repo_root + expected.removeprefix("/repo")
+        assert resolved == [expected, f"{expected}/spec.md"]
 
     @requires_bash
     def test_errors_without_env_var_or_feature_json(self, git_repo: Path):

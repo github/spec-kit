@@ -122,9 +122,10 @@ read_feature_json_feature_directory() {
     if [[ -z "$_fd" ]]; then
         # Last-resort single-line grep/sed fallback. The `|| true` guards against
         # grep returning 1 (no match) aborting under `set -e` / `pipefail`.
+        # JSON escapes each backslash of a Windows path, so undo that here.
         _fd=$( { grep -E '"feature_directory"[[:space:]]*:' "$fj" 2>/dev/null || true; } \
             | head -n 1 \
-            | sed -E 's/^[^:]*:[[:space:]]*"([^"]*)".*$/\1/' )
+            | sed -E -e 's/^[^:]*:[[:space:]]*"([^"]*)".*$/\1/' -e 's/\\\\/\\/g' )
     fi
 
     printf '%s' "$_fd"
@@ -163,6 +164,22 @@ _persist_feature_json() {
     fi
 }
 
+# Print a feature directory as an absolute path. Relative values are resolved
+# against the repo root. Git Bash reports OSTYPE as msys or cygwin depending on
+# its version; there C:\dir and \\server\dir are absolute too.
+_absolute_feature_dir() {
+    local repo_root="$1" feature_dir="$2"
+    if [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+        feature_dir="${feature_dir//\\//}"
+        if [[ "$feature_dir" == [A-Za-z]:/* ]]; then
+            printf '%s\n' "$feature_dir"
+            return
+        fi
+    fi
+    [[ "$feature_dir" != /* ]] && feature_dir="$repo_root/$feature_dir"
+    printf '%s\n' "$feature_dir"
+}
+
 get_feature_paths() {
     # Read-only callers (e.g. check-prerequisites.sh --paths-only) pass
     # --no-persist so pure path resolution never writes .specify/feature.json,
@@ -193,9 +210,7 @@ get_feature_paths() {
     #   3. Error — no feature context available
     local feature_dir
     if [[ -n "${SPECIFY_FEATURE_DIRECTORY:-}" ]]; then
-        feature_dir="$SPECIFY_FEATURE_DIRECTORY"
-        # Normalize relative paths to absolute under repo root
-        [[ "$feature_dir" != /* ]] && feature_dir="$repo_root/$feature_dir"
+        feature_dir=$(_absolute_feature_dir "$repo_root" "$SPECIFY_FEATURE_DIRECTORY")
         # Persist to feature.json so future sessions without the env var still
         # work — unless the caller opted out for read-only resolution (#3025).
         if [[ "$no_persist" != true ]]; then
@@ -205,9 +220,7 @@ get_feature_paths() {
         local _fd
         _fd=$(read_feature_json_feature_directory "$repo_root")
         if [[ -n "$_fd" ]]; then
-            feature_dir="$_fd"
-            # Normalize relative paths to absolute under repo root
-            [[ "$feature_dir" != /* ]] && feature_dir="$repo_root/$feature_dir"
+            feature_dir=$(_absolute_feature_dir "$repo_root" "$_fd")
         else
             echo "ERROR: Feature directory not found. Set SPECIFY_FEATURE_DIRECTORY or ensure .specify/feature.json contains feature_directory." >&2
             return 1
