@@ -1229,6 +1229,34 @@ class TestWorkflowDefaults:
 class TestEngineWiring:
     DEFAULTS = {"reasoning_effort": "high", "context_size": "long_context"}
 
+    @pytest.mark.parametrize("selection", [None, "", "claude"], ids=["missing", "empty", "set"])
+    @pytest.mark.parametrize(
+        ("field", "reuse"),
+        [
+            ("model", "{{ steps.ask.model | default('gemini') }}"),
+            ("integration", "{{ steps.ask.integration | default('gemini') }}"),
+        ],
+        ids=["model", "integration"],
+    )
+    def test_next_step_sees_resolved_dispatch_value(
+        self, kind, project_dir, cli, field, reuse, selection
+    ):
+        # An empty integration fails dispatch. Let the next step choose a fallback.
+        ask = _config(kind, continue_on_error=True, **{field: "{{ inputs.pick }}"})
+        review = _config(kind, id="review", **{field: reuse})
+        definition = _workflow(
+            [ask, review],
+            defaults={"integration": "claude", "model": "inherited"},
+            inputs={"pick": {"type": "string"}},
+        )
+        inputs = {} if selection is None else {"pick": selection}
+        state = WorkflowEngine(project_dir).execute(definition, inputs)
+
+        assert state.status is RunStatus.COMPLETED, state.error
+        result = state.step_results["ask"]
+        assert result[field] == result["output"][field] == selection
+        assert state.step_results["review"]["output"][field] == (selection or "gemini")
+
     def test_run_passes_workflow_defaults_and_records_them(
         self, kind, project_dir, register, cli
     ):
