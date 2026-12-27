@@ -132,10 +132,14 @@ class BobIntegration(IntegrationBase):
     (``skills_mode_active`` becomes ``True`` because ``ai_skills=True`` and
     ``extension != "/SKILL.md"``) and receive extension skills instead.
     ``invoke_separator = "-"`` matches the default (skills) layout.
+
+    Bob confines all output to the unique ``.bob/`` root (skills or legacy
+    commands), so it is declared ``multi_install_safe``.
     """
 
     key = "bob"
     invoke_separator = "-"
+    multi_install_safe = True
     config = {
         "name": "IBM Bob",
         "folder": ".bob/",
