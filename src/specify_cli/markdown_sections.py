@@ -6,6 +6,7 @@ import base64
 import json
 import re
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict
 
@@ -56,22 +57,28 @@ def validate_section_selector(strategy: str, selector: object, *, present: bool)
 
 
 _CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)")
-_INLINE_LINK = re.compile(r"\[([^\]]*)\]\(")
 
 
-def _link_labels(text: str) -> str:
+def _link_labels(text: str, protect_code: Callable[[re.Match[str]], str]) -> str:
     parts: list[str] = []
+    opening: int | None = None
     cursor = 0
     while cursor < len(text):
+        if text[cursor] == "\\":
+            parts.append(text[cursor:cursor + 2])
+            cursor += 2
+            continue
         code = _CODE_SPAN.match(text, cursor)
         if code:
-            parts.append(code[0])
+            parts.append(protect_code(code))
             cursor = code.end()
             continue
-        link = _INLINE_LINK.match(text, cursor)
-        if link:
+        # Only brackets outside code spans can delimit a link label.
+        if text[cursor] == "[" and opening is None:
+            opening = len(parts)
+        if opening is not None and text.startswith("](", cursor):
             depth = 1
-            end = link.end()
+            end = cursor + 2
             while end < len(text) and depth:
                 if text[end] == "\\":
                     end += 2
@@ -82,16 +89,18 @@ def _link_labels(text: str) -> str:
                     depth -= 1
                 end += 1
             if depth == 0:
-                parts.append(link[1])
+                parts[opening] = ""
+                opening = None
                 cursor = end
                 continue
+        if text[cursor] == "]":
+            opening = None
         parts.append(text[cursor])
         cursor += 1
     return "".join(parts)
 
 
 def _anchor(text: str) -> str:
-    text = _link_labels(text)
     # Stripping markup cannot create a token with more NULs than the input contains.
     prefix = "\0" * (text.count("\0") + 1)
     code_contents: list[str] = []
@@ -100,7 +109,8 @@ def _anchor(text: str) -> str:
         code_contents.append(match[2])
         return f"{prefix}{len(code_contents) - 1}Z"
 
-    text = _CODE_SPAN.sub(protect_code, text)
+    # Protect spans as we scan so escaped backticks cannot pair up on a second pass.
+    text = _link_labels(text, protect_code)
     text = re.sub(r"(\*{1,2}|~~)(.*?)\1", r"\2", text)
     while True:
         normalized = re.sub(r"(?<!\w)(_+)(?!_)(.*?)(?<!_)\1(?!\w)", r"\2", text)

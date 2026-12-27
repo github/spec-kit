@@ -129,6 +129,11 @@ def test_powershell_section_legacy_native_argument_passing(tmp_path):
         ("# Missing\n", "target", "", None, "SECTION_NOT_FOUND"),
         ("## Target\n### TARGET!\n", "target", "", None, "SECTION_AMBIGUOUS"),
         ("## Target\n## ___Target___\n", "target", "", None, "SECTION_AMBIGUOUS"),
+        pytest.param(
+            "## [`list[str]`](types.md)\nfirst\n## `list[str]`\nsecond\n",
+            "liststr", "new\n", None, "SECTION_AMBIGUOUS",
+            id="linked-and-unlinked-code-anchors",
+        ),
         ("~~~\n## Target\n", "target", "", None, "SECTION_NOT_FOUND"),
         ("## Target\nold", None, "", None, "selector"),
         ("## Target\nold", "", "", None, "selector"),
