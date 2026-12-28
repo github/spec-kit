@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,8 @@ from typing import Any
 import yaml
 
 from .._download_security import MAX_JSON_CATALOG_BYTES, read_response_limited
+from .._file_policy import ProjectPolicyError, project_files
+from ..file_helper import FileHelper, FileHelperError
 from ._catalog_cache import read_cache_json, write_cache_json
 
 logger = logging.getLogger(__name__)
@@ -25,6 +28,10 @@ class PackageCatalogError(Exception):
 
 class PackageCatalogValidationError(PackageCatalogError):
     """Validation error for package catalog config or package data."""
+
+
+class _CatalogFetchError(PackageCatalogError):
+    """A download failure eligible for stale-cache fallback during discovery."""
 
 
 class _DuplicateCatalogField(PackageCatalogError):
@@ -107,12 +114,40 @@ class PackageCatalog:
             )
 
     def _read_config(self, path: Path) -> Any:
-        return yaml.safe_load(path.read_text(encoding="utf-8"))
+        try:
+            if path == self.project_root / ".specify" / self.config_name:
+                with project_files(self.project_root) as files:
+                    relative = path.relative_to(self.project_root)
+                    try:
+                        return yaml.safe_load(files.read_text(relative))
+                    except FileNotFoundError:
+                        # An allowed but dangling link must not select a lower layer.
+                        if files.allow_symlinks:
+                            with FileHelper(self.project_root) as no_links:
+                                no_links.stat(relative)
+                        raise
+            home = Path.home()
+            with FileHelper(home) as files:
+                return yaml.safe_load(files.read_text(path.relative_to(home)))
+        except (ProjectPolicyError, FileHelperError) as exc:
+            raise PackageCatalogValidationError(str(exc)) from exc
 
     def _write_config(self, path: Path, data: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as stream:
-            yaml.dump(data, stream, default_flow_style=False, sort_keys=False, allow_unicode=True)
+        try:
+            with project_files(self.project_root) as files:
+                files.mkdir(".specify", exist_ok=True)
+                files.write_text(
+                    path.relative_to(self.project_root),
+                    yaml.safe_dump(data, sort_keys=False, allow_unicode=True),
+                )
+        except (ProjectPolicyError, FileHelperError) as exc:
+            raise PackageCatalogValidationError(str(exc)) from exc
+
+    def _parse_install_allowed(self, value: Any, index: int) -> bool:
+        """Preserve the original step catalog coercion rules."""
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "yes", "1")
+        return bool(value)
 
     def _load_catalog_config(
         self, config_path: Path
@@ -185,19 +220,7 @@ class PackageCatalog:
                     f"'{item.get('name', idx + 1)}': "
                     f"expected integer, got {raw_priority!r}"
                 )
-            raw_install = item.get("install_allowed", False)
-            if isinstance(raw_install, (list, dict, set)):
-                raise PackageCatalogValidationError(
-                    f"Invalid install_allowed for catalog at index {idx}: expected a boolean."
-                )
-            if isinstance(raw_install, str):
-                install_allowed = raw_install.strip().lower() in (
-                    "true",
-                    "yes",
-                    "1",
-                )
-            else:
-                install_allowed = bool(raw_install)
+            install_allowed = self._parse_install_allowed(item.get("install_allowed", False), idx)
             entries.append(
                 (
                     idx,
@@ -305,6 +328,35 @@ class PackageCatalog:
                 # Ignore invalid/unreadable cache and fall back to fetching from source.
                 pass
 
+        try:
+            data = self._download_catalog(entry)
+        except _CatalogFetchError:
+            try:
+                cached = read_cache_json(
+                    self.project_root, cache_file, object_pairs_hook=_unique_json_fields,
+                )
+                if isinstance(cached, dict):
+                    return cached
+            except _DuplicateCatalogField:
+                raise
+            except (UnicodeError, json.JSONDecodeError, ValueError, OSError):
+                # Stale-cache read failed; let the original fetch error propagate.
+                pass
+            raise
+
+        try:
+            write_cache_json(self.project_root, cache_file, data, indent=2)
+            write_cache_json(
+                self.project_root, meta_file,
+                {"url": entry.url, "fetched_at": time.time()},
+            )
+        except OSError as exc:
+            logger.warning("Could not safely cache %s catalog %s: %s", self.KIND, entry.url, exc)
+
+        return data
+
+    def _download_catalog(self, entry: PackageCatalogEntry) -> dict[str, Any]:
+        """Fetch from the configured HTTPS source without consulting project caches."""
         from urllib.parse import urlparse
 
         from specify_cli.authentication.http import URLPolicyError, open_url as _open_url
@@ -364,18 +416,7 @@ class PackageCatalog:
                 f"Failed to fetch catalog from {entry.url}: {exc.reason}"
             ) from exc
         except Exception as exc:
-            try:
-                cached = read_cache_json(
-                    self.project_root, cache_file, object_pairs_hook=_unique_json_fields,
-                )
-                if isinstance(cached, dict):
-                    return cached
-            except _DuplicateCatalogField:
-                raise
-            except (UnicodeError, json.JSONDecodeError, ValueError, OSError):
-                # Stale-cache read failed; let the original fetch error propagate.
-                pass
-            raise PackageCatalogError(
+            raise _CatalogFetchError(
                 f"Failed to fetch catalog from {entry.url}: {exc}"
             ) from exc
 
@@ -383,15 +424,6 @@ class PackageCatalog:
             raise PackageCatalogError(
                 f"Catalog from {entry.url} is not a valid JSON object."
             )
-
-        try:
-            write_cache_json(self.project_root, cache_file, data, indent=2)
-            write_cache_json(
-                self.project_root, meta_file,
-                {"url": entry.url, "fetched_at": time.time()},
-            )
-        except OSError as exc:
-            logger.warning("Could not safely cache %s catalog %s: %s", self.KIND, entry.url, exc)
 
         return data
 
@@ -411,36 +443,42 @@ class PackageCatalog:
             except PackageCatalogError:
                 fetch_errors += 1
                 continue
-            packages = data.get(f"{self.KIND}s", {})
-            if isinstance(packages, dict):
-                for package_id, record in packages.items():
-                    if not isinstance(record, dict):
-                        continue
-                    merged[package_id] = {
-                        **record, "_catalog_name": entry.name, "_install_allowed": entry.install_allowed,
-                    }
-            elif isinstance(packages, list):
-                seen_in_source: set[str] = set()
-                for record in packages:
-                    if not isinstance(record, dict):
-                        continue
-                    raw_package_id = record.get("id")
-                    if raw_package_id is None:
-                        continue
-                    package_id = str(raw_package_id).strip()
-                    if package_id:
-                        if package_id in seen_in_source:
-                            raise PackageCatalogError(
-                                f"Duplicate {self.KIND} ID '{package_id}' in catalog '{entry.name}'."
-                            )
-                        seen_in_source.add(package_id)
-                        merged[package_id] = {
-                            **record, "id": package_id,
-                            "_catalog_name": entry.name, "_install_allowed": entry.install_allowed,
-                        }
+            merged.update(self._source_packages(data, entry))
         if fetch_errors == len(catalogs) and catalogs:
             raise PackageCatalogError(f"All configured {self.KIND} catalogs failed to fetch.")
         return merged
+
+    def _iter_records(
+        self, data: dict[str, Any], entry: PackageCatalogEntry
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Retain the permissive step reader for legacy catalogs."""
+        packages = data.get(f"{self.KIND}s")
+        if isinstance(packages, dict):
+            for package_id, record in packages.items():
+                if isinstance(record, dict):
+                    yield package_id, record
+        elif isinstance(packages, list):
+            for record in packages:
+                if not isinstance(record, dict) or record.get("id") is None:
+                    continue
+                package_id = str(record["id"]).strip()
+                if package_id:
+                    yield package_id, {**record, "id": package_id}
+
+    def _source_packages(
+        self, data: dict[str, Any], entry: PackageCatalogEntry
+    ) -> dict[str, dict[str, Any]]:
+        """Attach policy from the configured source, never from its payload."""
+        result: dict[str, dict[str, Any]] = {}
+        for package_id, record in self._iter_records(data, entry):
+            if package_id in result:
+                raise PackageCatalogError(
+                    f"Duplicate {self.KIND} ID '{package_id}' in catalog '{entry.name}'."
+                )
+            result[package_id] = {
+                **record, "_catalog_name": entry.name, "_install_allowed": entry.install_allowed,
+            }
+        return result
 
     def get_catalog_configs(self) -> list[dict[str, Any]]:
         """Return current catalog configuration as a list of dicts."""
@@ -510,8 +548,8 @@ class PackageCatalog:
 
         max_priority = max(
             (
-                _coerce_priority(cat.get("priority", 0))
-                for cat in catalogs
+                _coerce_priority(cat.get("priority", idx + 1))
+                for idx, cat in enumerate(catalogs)
                 if isinstance(cat, dict)
             ),
             default=0,

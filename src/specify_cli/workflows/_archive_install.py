@@ -32,6 +32,7 @@ class ArchiveRequest:
     url: str
     force: bool = False
     expected_sha256: str | None = None
+    catalog_authorized: bool = False
 
 
 @dataclass(frozen=True)
@@ -111,7 +112,9 @@ def install_from_archive_url(
         raise error(f"Invalid URL: {from_url}") from None
     if not hostname:
         raise error(f"Invalid URL: {from_url}")
-    if request.expected_sha256 is not None and parsed.scheme != "https":
+    if request.catalog_authorized and request.expected_sha256 is None:
+        raise error("Catalog packages require a SHA-256 digest.")
+    if request.catalog_authorized and parsed.scheme != "https":
         raise error("Catalog package URLs must use HTTPS.")
     if not cli.is_https_or_localhost_http(from_url):
         raise error(
@@ -124,12 +127,12 @@ def install_from_archive_url(
 
     # Direct URLs require consent before the first request. Catalog callers
     # have already checked install_allowed and supply a mandatory digest.
-    if request.expected_sha256 is None:
+    if not request.catalog_authorized:
         _confirm_direct_download(spec, from_url)
 
     def check_redirect(old_url: str, new_url: str) -> None:
         cli._reject_insecure_download_redirect(old_url, new_url)
-        if request.expected_sha256 is not None and urlparse(new_url).scheme != "https":
+        if request.catalog_authorized and urlparse(new_url).scheme != "https":
             raise error("Catalog package redirects must use HTTPS.")
 
     download_url = from_url
@@ -156,7 +159,7 @@ def install_from_archive_url(
             redirect_validator=check_redirect,
         ) as resp:
             final_url = resp.geturl()
-            if request.expected_sha256 is not None and urlparse(final_url).scheme != "https":
+            if request.catalog_authorized and urlparse(final_url).scheme != "https":
                 raise error("Catalog package redirects must use HTTPS.")
             if not cli.is_https_or_localhost_http(final_url):
                 raise error(f"URL redirected to non-HTTPS: {final_url}")

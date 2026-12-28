@@ -11834,36 +11834,28 @@ class TestStepCatalog:
 
     def test_add_catalog_wraps_write_oserror(self, project_dir, monkeypatch):
         from specify_cli.workflows.step.catalog import StepCatalog, StepValidationError
-        import builtins
+        from specify_cli.file_helper import FileHelper
 
         catalog = StepCatalog(project_dir)
-        config_path = project_dir / ".specify" / "step-catalogs.yml"
-        real_open = builtins.open
 
-        def _raising_open(file, mode="r", *args, **kwargs):
-            if Path(file) == config_path and "w" in mode:
-                raise OSError("simulated write failure")
-            return real_open(file, mode, *args, **kwargs)
+        def fail_write(*args, **kwargs):
+            raise OSError("simulated write failure")
 
-        monkeypatch.setattr(builtins, "open", _raising_open)
+        monkeypatch.setattr(FileHelper, "write_text", fail_write)
         with pytest.raises(StepValidationError, match="Failed to write catalog config"):
             catalog.add_catalog("https://example.com/new-steps.json", "my-steps")
 
     def test_remove_catalog_wraps_write_oserror(self, project_dir, monkeypatch):
         from specify_cli.workflows.step.catalog import StepCatalog, StepValidationError
-        import builtins
+        from specify_cli.file_helper import FileHelper
 
         catalog = StepCatalog(project_dir)
         catalog.add_catalog("https://example.com/s1.json", "first")
-        config_path = project_dir / ".specify" / "step-catalogs.yml"
-        real_open = builtins.open
 
-        def _raising_open(file, mode="r", *args, **kwargs):
-            if Path(file) == config_path and "w" in mode:
-                raise OSError("simulated write failure")
-            return real_open(file, mode, *args, **kwargs)
+        def fail_write(*args, **kwargs):
+            raise OSError("simulated write failure")
 
-        monkeypatch.setattr(builtins, "open", _raising_open)
+        monkeypatch.setattr(FileHelper, "write_text", fail_write)
         with pytest.raises(StepValidationError, match="Failed to write catalog config"):
             catalog.remove_catalog(0)
 

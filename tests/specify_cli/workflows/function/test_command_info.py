@@ -1,5 +1,11 @@
 """Catalog details and installed metadata."""
 
+import shlex
+
+import pytest
+
+from specify_cli.workflows.function import FunctionRegistry
+
 from .helpers import write_package
 
 
@@ -27,3 +33,26 @@ def test_installed_catalog_metadata_is_offline(function_cli, catalog_server):
     result = function_cli("info", "text")
     assert result.exit_code == 0 and "env-override" in result.output
     assert "Installed" in result.output and not calls
+
+
+@pytest.mark.parametrize("record", ["broken", [], None])
+def test_invalid_registry_entry_is_reported_offline(function_cli, project_dir, catalog_server, record):
+    _, calls, _ = catalog_server
+    registry = FunctionRegistry(project_dir)
+    registry.data["functions"]["text"] = record
+    registry.save()
+    result = function_cli("info", "text")
+    assert result.exit_code == 1 and "Invalid registry entry" in result.output
+    assert not calls
+
+
+@pytest.mark.parametrize("fid", ["two words", "-option", "-two words", "it's text"])
+def test_install_hint_passes_one_literal_id(function_cli, catalog_server, fid):
+    entry, _, responses = catalog_server
+    responses["https://example.test/functions.json"] = {"functions": {fid: entry}}
+    result = function_cli("info", "--", fid)
+    assert result.exit_code == 0, result.output
+    command = result.output.split("Install with: ", 1)[1]
+    args = shlex.split(command)
+    assert args[:4] == ["specify", "workflow", "function", "add"]
+    assert args[4:] == (["--", fid] if fid.startswith("-") else [fid])

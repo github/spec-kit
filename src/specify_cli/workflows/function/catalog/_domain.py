@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
-import yaml
 from packaging.version import InvalidVersion, Version
 
-from ...._file_policy import ProjectPolicyError, project_files
-from ....file_helper import FileHelperError
 from ..._package_catalog import (
     PackageCatalog,
+    PackageCatalogEntry,
     PackageCatalogError,
     PackageCatalogValidationError,
 )
@@ -78,33 +76,56 @@ class FunctionCatalog(PackageCatalog):
         "https://raw.githubusercontent.com/github/spec-kit/main/workflows/function-catalog.community.json"
     )
 
-    def _read_config(self, path: Path) -> Any:
-        if path.parent.parent != self.project_root:
-            return super()._read_config(path)
-        try:
-            with project_files(self.project_root) as files:
-                return yaml.safe_load(files.read_text(path.relative_to(self.project_root)))
-        except (ProjectPolicyError, FileHelperError) as exc:
-            raise PackageCatalogValidationError(str(exc)) from exc
+    def _parse_install_allowed(self, value: Any, index: int) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str) and value.strip().lower() in ("true", "yes", "1", "false", "no", "0"):
+            return super()._parse_install_allowed(value, index)
+        raise PackageCatalogValidationError(
+            f"Invalid install_allowed for catalog at index {index}: expected a boolean."
+        )
 
-    def _write_config(self, path: Path, data: dict[str, Any]) -> None:
-        try:
-            with project_files(self.project_root) as files:
-                files.mkdir(".specify", exist_ok=True)
-                files.write_text(
-                    path.relative_to(self.project_root),
-                    yaml.safe_dump(data, sort_keys=False, allow_unicode=True),
-                )
-        except (ProjectPolicyError, FileHelperError) as exc:
-            raise PackageCatalogValidationError(str(exc)) from exc
-
-    def _parse_entry(self, fid: str, entry: dict[str, Any]) -> FunctionInfo:
+    @staticmethod
+    def _validate_record(fid: Any, record: Any) -> None:
+        if not isinstance(record, dict):
+            raise PackageCatalogError("Expected a mapping for each function record.")
+        if not isinstance(fid, str):
+            raise PackageCatalogError("Expected a string function ID.")
         try:
             _validate_function_id(fid)
         except WorkflowFunctionError as exc:
             raise PackageCatalogError(str(exc)) from exc
-        if entry.get("id", fid) != fid:
+        if record.get("id", fid) != fid:
             raise PackageCatalogError(f"Function '{fid}' has a mismatched catalog ID.")
+
+    def _iter_records(
+        self, data: dict[str, Any], entry: PackageCatalogEntry
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        # A malformed preferred source must not expose a less trusted copy.
+        functions = data.get("functions")
+        if isinstance(functions, dict):
+            for fid, record in functions.items():
+                self._validate_record(fid, record)
+                yield fid, record
+        elif isinstance(functions, list):
+            for record in functions:
+                fid = record.get("id") if isinstance(record, dict) else None
+                self._validate_record(fid, record)
+                yield fid, record
+        else:
+            raise PackageCatalogError(f"Invalid functions collection in catalog '{entry.name}'.")
+
+    def resolve_install(self, function_id: str, version: str | None) -> FunctionRelease:
+        """Only live sources may authorize installing executable Python."""
+        _validate_function_id(function_id)
+        for entry in self.get_active_catalogs():
+            packages = self._source_packages(self._download_catalog(entry), entry)
+            if function_id in packages:
+                return self._parse_entry(function_id, packages[function_id]).select(version)
+        raise PackageCatalogError(f"Function package '{function_id}' not found in catalogs.")
+
+    def _parse_entry(self, fid: str, entry: dict[str, Any]) -> FunctionInfo:
+        self._validate_record(fid, entry)
         catalog = entry["_catalog_name"]
         history = entry.get("releases", {})
         if not isinstance(history, dict):

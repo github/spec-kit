@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shlex
+
 from .. import _commands as cli
 from .._package_catalog import PackageCatalogError
 from . import function_app
@@ -18,8 +20,11 @@ def workflow_function_info(
     root = cli._require_specify_project()
     try:
         if not versions:
-            installed = FunctionRegistry(root).get(function_id)
-            if installed:
+            registry = FunctionRegistry(root)
+            if registry.is_installed(function_id):
+                installed = registry.get(function_id)
+                if not isinstance(installed, dict):
+                    raise WorkflowFunctionError(f"Invalid registry entry for function package '{function_id}'.")
                 source = installed.get("catalog_name") or installed.get("source", "")
                 cli.console.print(
                     f"{installed.get('name', function_id)} ({function_id})\n"
@@ -46,4 +51,7 @@ def workflow_function_info(
     if info.description:
         cli.console.print(info.description, markup=False)
     if info.install_allowed:
-        cli.console.print(f"Install with: specify workflow function add {info.id}", markup=False)
+        argument = shlex.quote(info.id)
+        if info.id.startswith("-"):
+            argument = f"-- {argument}"
+        cli.console.print(f"Install with: specify workflow function add {argument}", markup=False)

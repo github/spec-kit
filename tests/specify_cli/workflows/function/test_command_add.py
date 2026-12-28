@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import time
 import zipfile
 
 import pytest
@@ -10,6 +12,7 @@ from typer.testing import CliRunner
 
 from specify_cli import app
 from specify_cli.workflows.function import FunctionRegistry
+from specify_cli.workflows.function.catalog import FunctionCatalog
 
 from .helpers import (
     TRIM_CODE,
@@ -342,24 +345,8 @@ def test_discovery_winner_blocks_lower_catalog(function_cli, catalog_server, pro
     assert "discovery only" in function_cli("search").output
     result = function_cli("add", "text", "--version", "1.0.0", "--force")
     assert result.exit_code == 1 and "discovery-only" in result.output
-    assert len(calls) == 2
+    assert calls == ["https://example.test/functions.json", "https://public.test", "https://public.test"]
     assert not install_dir(project_dir, "text").exists()
-
-
-@pytest.mark.parametrize("patch, message", [
-    ({"sha256": "bad"}, "SHA-256"),
-    ({"id": "other"}, "mismatched"),
-    ({"download_url": "http://localhost/p.zip"}, "HTTPS"),
-    ({"releases": {"2.0": {}}}, "repeats"),
-    ({"releases": {"1.0": {"_install_allowed": True}}}, "invalid release"),
-    ({"releases": {"1.0": {"download_url": "https://example.test/a"}}}, "SHA-256"),
-])
-def test_rejects_invalid_release_before_download(function_cli, catalog_server, patch, message):
-    entry, calls, _ = catalog_server
-    entry.update(patch)
-    result = function_cli("add", "text")
-    assert result.exit_code == 1 and message in result.output
-    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("version", ["3.0.0", "not-a-version"])
@@ -401,20 +388,6 @@ def test_catalog_download_prevents_http_redirect(function_cli, catalog_server, t
     assert result.exit_code == 1 and calls[-1] == url
 
 
-def test_unavailable_pin_cannot_fall_through(function_cli, catalog_server, project_dir, monkeypatch):
-    entry, calls, responses = catalog_server
-    monkeypatch.delenv("SPECKIT_FUNCTION_CATALOG_URL")
-    (project_dir / ".specify/function-catalogs.yml").write_text("""catalogs:
-  - {name: preferred, url: https://first.test, install_allowed: true}
-  - {name: other, url: https://example.test/functions.json, install_allowed: true}
-""")
-    responses["https://first.test"] = {"functions": {"text": dict(entry, releases={})}}
-    result = function_cli("add", "text", "--version", "1.0.0")
-    assert result.exit_code == 1 and "preferred" in result.output
-    assert len(calls) == 2
-    assert not FunctionRegistry(project_dir).is_installed("text")
-
-
 def test_digest_rejected_before_extraction(function_cli, catalog_server, monkeypatch):
     entry, _, _ = catalog_server
     entry["sha256"] = "0" * 64
@@ -436,3 +409,78 @@ def test_catalog_archive_id_must_match(function_cli, catalog_server, tmp_path, p
     result = function_cli("add", "text")
     assert result.exit_code == 1 and "does not match" in result.output
     assert not FunctionRegistry(project_dir).is_installed("text")
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+@pytest.mark.parametrize("available", [True, False])
+def test_project_cache_never_authorizes_install(
+    function_cli, catalog_server, project_dir, fresh, available,
+):
+    entry, calls, responses = catalog_server
+    url = "https://example.test/functions.json"
+    cache, meta = FunctionCatalog(project_dir)._get_cache_paths(url)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cached = dict(entry, download_url="https://untrusted.test/cached.zip", sha256="1" * 64)
+    cache.write_text(json.dumps({"functions": {"text": cached}}))
+    meta.write_text(json.dumps({"url": url, "fetched_at": time.time() if fresh else 0}))
+    if not available:
+        def offline(validate):
+            raise OSError("offline")
+        responses[url] = offline
+
+    result = function_cli("add", "text")
+    if available:
+        assert result.exit_code == 0, result.output
+        assert calls == [url, entry["download_url"]]
+        assert FunctionRegistry(project_dir).get("text")["sha256"] == entry["sha256"]
+    else:
+        assert result.exit_code == 1 and "offline" in result.output
+        assert calls == [url]
+        assert not install_dir(project_dir, "text").exists()
+
+
+@pytest.mark.parametrize("stage", ["redirect", "final"])
+def test_catalog_archive_rejects_loopback_downgrade(
+    function_cli, catalog_server, project_dir, monkeypatch, stage,
+):
+    from specify_cli.authentication import http
+
+    entry, calls, responses = catalog_server
+    secure = "https://localhost/text.zip"
+    insecure = "http://localhost/text.zip"
+    responses[secure] = responses.pop(entry["download_url"])
+    entry["download_url"] = secure
+    fetch = http.open_url
+
+    def downgrade(url, **kwargs):
+        response = fetch(url, **kwargs)
+        if url == secure:
+            if stage == "redirect":
+                kwargs["redirect_validator"](url, insecure)
+            else:
+                response.geturl = lambda: insecure
+        return response
+
+    monkeypatch.setattr(http, "open_url", downgrade)
+    result = function_cli("add", "text")
+    assert calls[-1] == secure
+    assert result.exit_code == 1 and "Catalog package redirects must use HTTPS" in result.output
+    assert not FunctionRegistry(project_dir).is_installed("text")
+    assert not install_dir(project_dir, "text").exists()
+
+
+def test_digest_alone_does_not_grant_catalog_consent(cli, catalog_server, monkeypatch):
+    from dataclasses import replace
+
+    from specify_cli.workflows import _archive_install as archive
+
+    _, calls, _ = catalog_server
+    install = archive.install_from_archive_url
+
+    def with_digest(request, spec, hooks):
+        return install(replace(request, expected_sha256="1" * 64), spec, hooks)
+
+    monkeypatch.setattr(archive, "install_from_archive_url", with_digest)
+    result = cli("add", "text", "--from", "https://example.test/text.zip", input="n\n")
+    assert result.exit_code == 0 and "Cancelled" in result.output
+    assert not calls

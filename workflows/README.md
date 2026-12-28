@@ -15,10 +15,12 @@ the [workflow documentation](https://github.github.io/spec-kit/workflows/overvie
 | `catalog.community.json` | Community workflow catalog |
 | `step-catalog.json` | First-party custom-step catalog |
 | `step-catalog.community.json` | Community custom-step catalog |
+| `function-catalog.json` | First-party workflow function catalog |
+| `function-catalog.community.json` | Community workflow function catalog |
 
 Community catalogs are discovery channels, not code-review or safety
 endorsements. Users must vet workflow definitions, referenced scripts,
-custom step packages, and overlays before installation and use.
+custom step packages, function packages, and overlays before installation and use.
 
 ## See also
 
@@ -29,5 +31,6 @@ custom step packages, and overlays before installation and use.
 - [Publishing workflows](https://github.github.io/spec-kit/workflows/publishing.html)
 - [Workflow steps](https://github.github.io/spec-kit/workflow-steps/overview.html)
 - [Step catalogs](https://github.github.io/spec-kit/workflow-steps/catalogs.html)
+- [Function catalogs](https://github.github.io/spec-kit/workflows/functions.html#function-catalogs)
 - [Community workflows](https://github.github.io/spec-kit/community/workflows.html)
 - [Community step types](https://github.github.io/spec-kit/community/workflow-steps.html)

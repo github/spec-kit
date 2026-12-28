@@ -128,10 +128,19 @@ removal mechanics instead of each owning a copy:
   atomically written JSON registry with rollback of in-memory state on a failed
   write. `StepRegistry` and `FunctionRegistry` only name their file, directory,
   record key and error type.
-- `workflows/_archive_install.py` is the CLI flow for `--from`: URL validation,
-  the untrusted-source prompt, GitHub asset resolution, download, archive
-  format agreement, safe extraction and cleanup. `_commands._print_package_error`
-  renders failures, including advisory notes as warnings.
+- `workflows/_package_catalog.py` provides `PackageCatalog` for source
+  selection, scoped configuration, HTTPS fetching, per-kind discovery caches
+  and priority merging. Steps retain their per-file release metadata.
+  Functions select a single archive from the first live catalog containing
+  the ID. Installation stops on a source error, a discovery-only winner or
+  a missing requested version. Project cache contents cannot authorize it.
+- `workflows/_archive_install.py` handles direct URLs and function catalog
+  archives, including GitHub asset resolution, format checks, extraction and
+  cleanup. Direct URLs require confirmation even with a digest. A catalog
+  install requires explicit authorization, HTTPS at every hop and a matching
+  SHA-256 before extraction. The installer checks the manifest ID and version
+  before publishing. `_commands._print_package_error` renders failures and
+  advisory notes.
 
 A new package kind supplies a `PackageSpec`, `PackageRules`, a registry subclass
 and its manifest parser; it should not copy any of the above. The step

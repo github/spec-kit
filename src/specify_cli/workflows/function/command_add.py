@@ -21,7 +21,10 @@ def _install_from_url(
     else:
         url, digest, provenance = source, None, "url"
     return archive.install_from_archive_url(
-        archive.ArchiveRequest(project_root, function_id, url, force, expected_sha256=digest),
+        archive.ArchiveRequest(
+            project_root, function_id, url, force,
+            catalog_authorized=isinstance(source, FunctionRelease), expected_sha256=digest,
+        ),
         installer._function_spec(),
         archive.ArchiveHooks(
             preflight=lambda root, fid, force: installer.check_installable(
@@ -67,8 +70,8 @@ def workflow_function_add(
         elif from_url is not None:
             _install_from_url(project_root, function_id, from_url, force)
         else:
-            info = FunctionCatalog(project_root).get_function_info(function_id)
-            release = info.select(version)
+            installer.check_installable(project_root, function_id, force=force)
+            release = FunctionCatalog(project_root).resolve_install(function_id, version)
             _install_from_url(project_root, function_id, release, force)
     except (installer.WorkflowFunctionError, PackageCatalogError) as exc:
         cli._print_package_error(exc)
