@@ -72,7 +72,9 @@ The first configured level supplies the entire stack, in this order.
 
 `catalog add` creates an install-allowed project entry. For a discovery-only
 source, set `install_allowed: false` in the YAML file. This is also the default
-when that field is omitted in a hand-written entry.
+when that field is omitted in a hand-written entry. Before saving, `catalog add`
+checks the whole project configuration, even when an environment override is
+active. If validation fails, the file stays unchanged.
 
 ```yaml
 catalogs:

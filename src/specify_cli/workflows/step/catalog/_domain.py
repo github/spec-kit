@@ -62,6 +62,8 @@ class StepCatalog(PackageCatalog):
         "workflows/step-catalog.community.json"
     )
     KIND = "step"
+    # Legacy step add tolerates unusable priorities in existing sources.
+    VALIDATE_CONFIG_ON_ADD = False
     LABEL = "step types"
     ENV_VAR = "SPECKIT_STEP_CATALOG_URL"
 

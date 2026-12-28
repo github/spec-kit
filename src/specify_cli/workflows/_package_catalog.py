@@ -82,6 +82,7 @@ class PackageCatalog:
     DEFAULT_CATALOG_URL: str
     COMMUNITY_CATALOG_URL: str
     CACHE_DURATION = 3600
+    VALIDATE_CONFIG_ON_ADD = True
     # Step discovery historically skips malformed responses from a source.
     STRICT_PAYLOAD = False
 
@@ -230,6 +231,7 @@ class PackageCatalog:
         entries: list[tuple[int, PackageCatalogEntry]] = []
         for idx, item in enumerate(catalogs_data):
             self._validate_source_fields(item, idx)
+            install_allowed = self._parse_install_allowed(item.get("install_allowed", False), idx)
             url = item.get("url", "").strip()
             if not url:
                 continue
@@ -241,7 +243,6 @@ class PackageCatalog:
                 raise PackageCatalogValidationError(
                     f"Invalid priority for catalog at index {idx}: expected integer."
                 ) from None
-            install_allowed = self._parse_install_allowed(item.get("install_allowed", False), idx)
             entries.append(
                 (
                     idx,
@@ -553,7 +554,7 @@ class PackageCatalog:
                 generated_name = f"catalog-{idx + 1}"
                 existing_name = (cat.get("name") or generated_name).strip()
                 if not normalized_name or existing_name == normalized_name:
-                    self._load_catalog_config(config_path)
+                    self._parse_catalog_config(data, config_path)
                     return "unchanged"
                 raise PackageCatalogValidationError(
                     f"Catalog URL already configured: {url}"
@@ -586,6 +587,10 @@ class PackageCatalog:
             }
         )
         data["catalogs"] = catalogs
+        if self.VALIDATE_CONFIG_ON_ADD:
+            # Validate the exact project stack being saved, even when an
+            # environment override selects a different stack for discovery.
+            self._parse_catalog_config(data, config_path)
 
         try:
             self._write_config(config_path, data)
