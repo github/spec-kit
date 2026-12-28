@@ -34,16 +34,20 @@ def test_bundled_delivery():
 
 
 @pytest.mark.parametrize(
-    ("skills", "output_path"),
+    ("ai", "skills", "output_path", "invocation"),
     [
-        (False, ".github/agents/speckit.spec-size.assess.agent.md"),
-        (True, ".github/skills/speckit-spec-size-assess/SKILL.md"),
+        ("copilot", False, ".github/agents/speckit.spec-size.assess.agent.md", "/speckit.specify"),
+        ("copilot", True, ".github/skills/speckit-spec-size-assess/SKILL.md", "/speckit-specify"),
+        ("gemini", False, ".gemini/commands/speckit.spec-size.assess.toml", "/speckit.specify"),
+        ("codex", True, ".agents/skills/speckit-spec-size-assess/SKILL.md", "$speckit-specify"),
     ],
 )
-def test_install_and_remove(tmp_path: Path, monkeypatch, skills: bool, output_path: str):
+def test_install_and_remove(
+    tmp_path: Path, monkeypatch, ai: str, skills: bool, output_path: str, invocation: str
+):
     (tmp_path / ".specify").mkdir()
-    (tmp_path / ".github/agents").mkdir(parents=True)
-    write_listing_project_options(tmp_path, {"ai": "copilot", "ai_skills": skills})
+    (tmp_path / Path(*Path(output_path).parts[:2])).mkdir(parents=True)
+    write_listing_project_options(tmp_path, {"ai": ai, "ai_skills": skills})
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
 
@@ -58,6 +62,8 @@ def test_install_and_remove(tmp_path: Path, monkeypatch, skills: bool, output_pa
     command = (tmp_path / output_path).read_text(encoding="utf-8")
     assert ".specify/extensions/spec-size/policy/sizing-rules.md" in command
     assert ".specify/extensions/spec-size/checks/assess.md" in command
+    assert f"`{invocation}`" in command
+    assert "__SPECKIT_COMMAND_" not in command
     config_path = tmp_path / ".specify/extensions.yml"
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     hook, = config["hooks"]["before_specify"]

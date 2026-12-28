@@ -54,6 +54,11 @@ For a hook invocation, use the enclosing specify run's feature description.
 Keep the original prompt verbatim; include it in any saved split plan per the
 policy.
 
+## Saved prompt invocation
+
+In this project, core specify is invoked as `__SPECKIT_COMMAND_SPECIFY__`. Use
+exactly that as the `<specify invocation>` in every saved slice prompt.
+
 ## Flow
 
 1. Read `.specify/extensions/spec-size/policy/sizing-rules.md` and
@@ -201,7 +206,7 @@ This section applies only after steps 5-8 are complete, never in place of
 them. From here, core's specify command is the sole authority: follow every
 stage, check, hook, and its Completion Report exactly as written, as if sizing
 did not exist. That includes core's readiness line for the next phase
-(`/speckit.clarify` or `/speckit.plan`). Do not drop, narrow, or choose between
+(`__SPECKIT_COMMAND_CLARIFY__` or `__SPECKIT_COMMAND_PLAN__`). Do not drop, narrow, or choose between
 core's next-step options because of the sizing verdict, the scope chosen,
 pending slices, a saved split plan, or a passing checklist. Do not describe
 the scope as "approved" or "validated" on sizing's behalf. The hook's

@@ -152,6 +152,9 @@ File rules:
   report, tables, verdicts, rule IDs, metadata, or rationale.
 - Prompts name one outcome and one release unit, are grounded in the request,
   and invent no requirements or command options. Label unknowns as unknown.
+- Replace `<specify invocation>` with the one under "Saved prompt invocation" in
+  the assess command. Never guess an integration's syntax or save a
+  placeholder; if none is available, report the error and stop.
 - Verify the saved prompt matches the input exactly; correct any mismatch
   before proceeding, or report the error and stop if verification fails.
 
@@ -165,7 +168,7 @@ File rules:
 ## <n>. <slice title>
 
 ```text
-/speckit-specify <short plain-language description of the slice's outcome>
+<specify invocation> <short plain-language description of the slice's outcome>
   - Include:
     - <key behavior and constraints in this slice>
   - Release unit: <release unit>

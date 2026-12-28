@@ -77,6 +77,8 @@ Accept and Save write the original user prompt, preserved verbatim without
 any changes, followed by the ordered slice prompts to
 `.specify/spec-sizing-split-plans/<short-name>.md`. The original prompt is kept
 for reference only; Accept still passes only slice 1 to core.
+Saved slice prompts use the active integration's specify invocation; a plan
+saved before switching integrations keeps the earlier one.
 Before saving, the agent checks that the destination is inside the project and
 has no symlinks or junctions in its path. An unsafe destination stops the run
 without writing or starting core.
