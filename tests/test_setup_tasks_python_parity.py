@@ -8,6 +8,7 @@ import pytest
 
 from tests.conftest import HAS_BASH, requires_bash
 from tests.parity_helpers import (
+    PROJECT_ROOT,
     _bash_posix_path,
     bash_cmd,
     break_wrap_layer,
@@ -124,11 +125,25 @@ def test_installed_python_json_preserves_stock_tasks_template(
     assert payload["AVAILABLE_DOCS"] == []
 
 
-def _setup_repo(tmp_path: Path) -> Path:
+@pytest.mark.parametrize("feature_directory", ["specs/001-my-feature", "docs/features/001-my-feature"])
+def test_stock_tasks_template_links_to_feature_directory(tmp_path: Path, feature_directory: str) -> None:
+    repo = _setup_repo(tmp_path, feature_directory)
+    template = PROJECT_ROOT / "templates" / "tasks-template.md"
+    (repo / ".specify/templates/tasks-template.md").write_bytes(template.read_bytes())
+
+    result = run(py_cmd(repo, SCRIPT, "--json"), repo)
+
+    assert result.returncode == 0, result.stderr
+    payload = json_stdout(result)
+    assert Path(payload["FEATURE_DIR"]) == (repo / feature_directory).resolve()
+    assert "**Input**: [Design documents](./)" in payload["TASKS_TEMPLATE_CONTENT"].splitlines()
+
+
+def _setup_repo(tmp_path: Path, feature_directory: str = "specs/001-my-feature") -> Path:
     repo = make_repo(tmp_path)
     install_scripts(repo, SCRIPT)
-    write_feature_json(repo)
-    feature = repo / "specs" / "001-my-feature"
+    write_feature_json(repo, feature_directory)
+    feature = repo / feature_directory
     feature.mkdir(parents=True)
     (feature / "plan.md").write_text("# plan\n", encoding="utf-8")
     (feature / "spec.md").write_text("# spec\n", encoding="utf-8")

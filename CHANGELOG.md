@@ -2,6 +2,35 @@
 
 <!-- insert new changelog below this comment -->
 
+## [1.5.1] - 2026-12-15
+
+### Deprecation
+
+PowerShell 5.1 support is deprecated. The next minor release will require PowerShell 7 or later.
+
+### Changed
+
+- Update Architecture Governance preset to v0.6.6 (#5864)
+- fix(workflows): preserve bracketed step IDs in status (#5841)
+- fix(extensions): link the git extension README by URL in the github extension README (#5847)
+- Add Wiremark Wireframes extension to community catalog (#5844)
+- Update iSAQB Architecture Governance preset to v0.2.6 (#5845)
+- Update Checkwright extension to v0.85.0 (#5843)
+- Update Checkwright extension to v0.80.0 (#5819)
+- fix(extensions): show installed version and disabled state in extension info (#5817)
+- docs: clarify when installation requires Git (#5816)
+- fix(self-upgrade): recognize uvx environments in relocated caches (#5801)
+- fix(bash): preserve Windows registry layer priority (#5812)
+- chore(deps): bump astral-sh/setup-uv from 10.4.0 to 10.4.2 (#5808)
+- feat(file-helper): add public stat and in-place byte rewrite (#5493)
+- Update Checkwright extension to v0.79.0 (#5814)
+- docs: replace retiring gpt-5 in integration examples (#5802)
+- fix: link implementation plans to their feature spec (#5806)
+- docs: require PowerShell 7 for Spec Kit scripts (#5795)
+- Update Intake Review Governance preset to v0.2.9 (#5807)
+- test: run PowerShell coverage on pwsh only (#5794)
+- chore: release 1.5.0, begin 1.5.1.dev0 development (#5793)
+
 ## [1.5.0] - 2026-12-09
 
 ### Changed
