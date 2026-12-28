@@ -117,6 +117,8 @@ class CommandRegistrar:
         # body. Match on line boundaries instead, mirroring the line-anchored
         # scan in ``VibeIntegration._inject_frontmatter_flag``.
         lines = text.splitlines(keepends=True)
+        if lines[0].rstrip() != "---":
+            return {}, content
         end_line = next(
             (i for i in range(1, len(lines)) if lines[i].rstrip() == "---"),
             None,
