@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-16T00:00:00Z",
+  "updated_at": "2026-12-17T00:00:00Z",
   "catalog_url": "https://raw.githubusercontent.com/github/spec-kit/main/extensions/catalog.community.json",
   "extensions": {
     "ado": {
@@ -328,6 +328,51 @@
       "stars": 0,
       "created_at": "2026-12-07T00:00:00Z",
       "updated_at": "2026-12-07T00:00:00Z"
+    },
+    "agent-evidence": {
+      "name": "Agent Evidence",
+      "id": "agent-evidence",
+      "description": "Makes an agent prove its work: fresh-context blind review, labelled claims, cold reads, confidence scores and approvals bound to a hash of what was shown.",
+      "author": "nkdAgility",
+      "version": "1.2.0",
+      "download_url": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/releases/download/v1.2.0/agent-evidence-1.2.0.zip",
+      "sha256": "5fb760d25795c85ecc4ab9082320874b725baa91c3ba24896aa324649c1f74ff",
+      "repository": "https://github.com/nkdAgility/spec-kit-definition-of-workflow",
+      "homepage": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/tree/main/extensions/agent-evidence",
+      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/tree/main/docs",
+      "changelog": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.5,<1.6",
+        "tools": [
+          {
+            "name": "pwsh",
+            "version": ">=7.4",
+            "required": true
+          },
+          {
+            "name": "git",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 6,
+        "hooks": 0
+      },
+      "tags": [
+        "governance",
+        "review",
+        "evidence",
+        "quality"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-17T00:00:00Z",
+      "updated_at": "2026-12-17T00:00:00Z"
     },
     "agent-governance": {
       "name": "Agent Governance",
@@ -978,12 +1023,12 @@
       "id": "attacktree",
       "description": "Attack trees with attacker profiles, AND/OR path simulation, control roadmaps, and control-to-test traceability",
       "author": "hupe1980",
-      "version": "0.1.0",
-      "download_url": "https://github.com/hupe1980/spec-kit-attacktree/archive/refs/tags/v0.1.0.zip",
-      "sha256": "84e53a92be77ba387b851c39da621223e3a98927f392af3cdcec2828367cfd3e",
+      "version": "0.2.0",
+      "download_url": "https://github.com/hupe1980/spec-kit-attacktree/archive/refs/tags/v0.2.0.zip",
+      "sha256": "65dcb310ab868da225c0932476c43833265b8868911d1324b6252b1d2ad20471",
       "repository": "https://github.com/hupe1980/spec-kit-attacktree",
       "homepage": "https://hupe1980.github.io/spec-kit-attacktree/",
-      "documentation": "https://hupe1980.github.io/spec-kit-attacktree/docs/",
+      "documentation": "https://hupe1980.github.io/spec-kit-attacktree/",
       "changelog": "https://github.com/hupe1980/spec-kit-attacktree/blob/main/CHANGELOG.md",
       "license": "MIT",
       "category": "process",
@@ -992,16 +1037,17 @@
         "speckit_version": ">=1.0.0",
         "tools": [
           {
-            "name": "python + pyyaml (or uv instead)",
-            "version": ">=3.11",
+            "name": "python",
+            "version": ">=3.9",
             "required": true
           },
           {
-            "name": "uv (instead of python + pyyaml)",
-            "required": false
+            "name": "pyyaml",
+            "version": ">=6,<7",
+            "required": true
           },
           {
-            "name": "jsonschema (python package, full schema validation)",
+            "name": "uv",
             "required": false
           }
         ]
@@ -1021,7 +1067,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-10-06T00:00:00Z",
-      "updated_at": "2026-10-06T00:00:00Z"
+      "updated_at": "2026-12-17T00:00:00Z"
     },
     "axi": {
       "name": "Axi Extension",
@@ -1495,13 +1541,13 @@
       "id": "checkwright",
       "description": "Deterministic gates over your specs and code: broken links, dangling citations, unclosed fences, missing scripts and ticked tasks naming absent files fail CI; a pre-commit hook catches them early.",
       "author": "Checkwright",
-      "version": "0.89.0",
-      "download_url": "https://github.com/checkwright/checkwright/releases/download/v0.89.0/checkwright-companion-0.89.0.zip",
-      "sha256": "45615458b0a31f1b67b3b53dd131b3712cb5f73f94a95ca9b69a00c601ac4eca",
+      "version": "0.92.0",
+      "download_url": "https://github.com/checkwright/checkwright/releases/download/v0.92.0/checkwright-companion-0.92.0.zip",
+      "sha256": "aee49aa88d8da78a9106565c8d9933200cf7f683029ed31577dc5401c241f6ab",
       "repository": "https://github.com/checkwright/checkwright",
       "homepage": "https://checkwright.dev",
       "documentation": "https://checkwright.dev/speckit.html",
-      "changelog": "https://github.com/checkwright/checkwright/releases/tag/v0.89.0",
+      "changelog": "https://github.com/checkwright/checkwright/releases/tag/v0.92.0",
       "license": "Apache-2.0",
       "category": "process",
       "effect": "read-write",
@@ -1527,7 +1573,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-12-04T00:00:00Z",
-      "updated_at": "2026-12-16T00:00:00Z"
+      "updated_at": "2026-12-17T00:00:00Z"
     },
     "charter": {
       "name": "Charter",
@@ -7685,12 +7731,12 @@
       "id": "threatspec",
       "description": "STRIDE and AI/ML threat modeling with threat-to-test traceability and security convergence",
       "author": "hupe1980",
-      "version": "0.1.0",
-      "download_url": "https://github.com/hupe1980/spec-kit-threatspec/archive/refs/tags/v0.1.0.zip",
-      "sha256": "6003b667e01e51a4637e4b6c2f2cea644674449f5bd2e7ed9301d3459a5a9c40",
+      "version": "0.5.0",
+      "download_url": "https://github.com/hupe1980/spec-kit-threatspec/archive/refs/tags/v0.5.0.zip",
+      "sha256": "ce60d8f235fcf279289b28f333915f37477126c2c326ad62afe45ab5e0987637",
       "repository": "https://github.com/hupe1980/spec-kit-threatspec",
       "homepage": "https://github.com/hupe1980/spec-kit-threatspec",
-      "documentation": "https://github.com/hupe1980/spec-kit-threatspec/blob/main/README.md",
+      "documentation": "https://hupe1980.github.io/spec-kit-threatspec/",
       "changelog": "https://github.com/hupe1980/spec-kit-threatspec/blob/main/CHANGELOG.md",
       "license": "MIT",
       "category": "process",
@@ -7700,7 +7746,7 @@
         "tools": [
           {
             "name": "python",
-            "version": ">=3.8",
+            "version": ">=3.9",
             "required": true
           },
           {
@@ -7709,10 +7755,6 @@
           },
           {
             "name": "uv",
-            "required": false
-          },
-          {
-            "name": "jsonschema",
             "required": false
           }
         ]
@@ -7732,7 +7774,7 @@
       "downloads": 0,
       "stars": 0,
       "created_at": "2026-09-23T00:00:00Z",
-      "updated_at": "2026-09-23T00:00:00Z"
+      "updated_at": "2026-12-17T00:00:00Z"
     },
     "tldr": {
       "name": "Spec Kit TLDR",
@@ -8408,6 +8450,55 @@
       "stars": 0,
       "created_at": "2026-11-05T00:00:00Z",
       "updated_at": "2026-11-06T00:00:00Z"
+    },
+    "workflow-gates": {
+      "name": "Workflow Gates",
+      "id": "workflow-gates",
+      "description": "Holds AI coding agents to a Definition of Workflow: every state move checked in code, a guard before every tool call, WIP limits and recorded evidence.",
+      "author": "nkdAgility",
+      "version": "1.2.0",
+      "download_url": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/releases/download/v1.2.0/workflow-gates-1.2.0.zip",
+      "sha256": "758b95b25d1e64ea9c987b01a1931dbbc5fcacefecbf0cfb31283c366775cb88",
+      "repository": "https://github.com/nkdAgility/spec-kit-definition-of-workflow",
+      "homepage": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/tree/main/extensions/workflow-gates",
+      "documentation": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/tree/main/docs",
+      "changelog": "https://github.com/nkdAgility/spec-kit-definition-of-workflow/blob/main/CHANGELOG.md",
+      "license": "MIT",
+      "category": "process",
+      "effect": "read-write",
+      "requires": {
+        "speckit_version": ">=1.5,<1.6",
+        "tools": [
+          {
+            "name": "pwsh",
+            "version": ">=7.4",
+            "required": true
+          },
+          {
+            "name": "git",
+            "required": true
+          },
+          {
+            "name": "gh",
+            "required": true
+          }
+        ]
+      },
+      "provides": {
+        "commands": 19,
+        "hooks": 0
+      },
+      "tags": [
+        "governance",
+        "workflow",
+        "wip-limits",
+        "guardrails"
+      ],
+      "verified": false,
+      "downloads": 0,
+      "stars": 0,
+      "created_at": "2026-12-17T00:00:00Z",
+      "updated_at": "2026-12-17T00:00:00Z"
     },
     "workiq": {
       "name": "Work IQ",
