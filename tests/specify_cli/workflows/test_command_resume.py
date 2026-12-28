@@ -88,6 +88,18 @@ steps:
         with patch.object(Path, "cwd", return_value=project_dir):
             return runner.invoke(app, args, catch_exceptions=False)
 
+    def test_resume_preserves_fan_out_step_ids(self, project_dir, package_workflow):
+        run = self._invoke(project_dir, ["workflow", "run", str(package_workflow), "--json"])
+        paused = json.loads(run.stdout)
+        assert paused["status"] == "paused"
+
+        resumed = self._invoke(
+            project_dir, ["workflow", "resume", paused["run_id"], "-i", "verdict=approve"]
+        )
+        assert resumed.exit_code == 0, resumed.output
+        assert "[release:package:0]" in resumed.stdout
+        assert "[release:package:1]" in resumed.stdout
+
     def test_resume_json(self, project_dir):
         wf = self._write_wf(project_dir, self._WF, "gated3")
         rid = json.loads(

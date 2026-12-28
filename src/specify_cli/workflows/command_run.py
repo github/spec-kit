@@ -65,7 +65,8 @@ def workflow_run(
         # in workflow_info below.
         engine.on_step_start = lambda sid, label: cli.console.print(
             f"  \u25b8 \\[{cli._escape_markup(str(sid))}] "
-            f"{cli._escape_markup(str(label))} \u2026"
+            f"{cli._escape_markup(str(label))} \u2026",
+            emoji=False,
         )
 
     err = cli._error_console(json_output)

@@ -93,6 +93,18 @@ steps:
         assert payload["current_step_id"] == step_id
         assert payload["steps"][step_id] == "paused"
 
+    def test_status_preserves_fan_out_step_ids(self, project_dir, package_workflow):
+        run = self._invoke(
+            project_dir,
+            ["workflow", "run", str(package_workflow), "-i", "verdict=approve", "--json"],
+        )
+        run_id = json.loads(run.stdout)["run_id"]
+        status = self._invoke(project_dir, ["workflow", "status", run_id])
+        assert status.exit_code == 0, status.output
+        assert "Current:  release:package:1" in status.stdout
+        assert "release:package:0: completed" in status.stdout
+        assert "release:package:1: completed" in status.stdout
+
     def test_status_json_single_and_list(self, project_dir):
         wf = self._write_wf(project_dir, self._WF, "gated2")
         run = json.loads(

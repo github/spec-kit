@@ -27,6 +27,32 @@ def project_dir(temp_dir):
 
 
 @pytest.fixture
+def package_workflow(project_dir):
+    """Fan-out generates IDs like release:package:0, which contain a Rich emoji code."""
+    path = project_dir / "release.yml"
+    path.write_text(
+        """\
+schema_version: "1.0"
+workflow: {id: release, name: Release, version: "1.0.0"}
+inputs:
+  verdict: {type: string, default: ""}
+steps:
+  - id: review
+    type: gate
+    message: "Release?"
+    options: [approve, reject]
+    verdict_input: verdict
+  - id: release
+    type: fan-out
+    items: [linux, mac]
+    step: {id: package, type: shell, run: "echo done"}
+""",
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.fixture
 def sample_workflow_yaml():
     """Return a valid minimal workflow YAML string."""
     return """
