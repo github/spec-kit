@@ -236,6 +236,8 @@ def test_strict_rejects_run_expressions_before_execution(monkeypatch, run):
     ({"env": {"VALUE": False}}, "must be a string"),
     ({"env": {"VALUE": []}}, "must be a string"),
     ({"env": {"VALUE": "nul\x00value"}}, "NUL"),
+    ({"run": "echo a\x00b"}, "NUL"),
+    ({"strict": True, "run": "echo a\x00b"}, "NUL"),
 ])
 def test_invalid_shell_bindings_fail_validation_and_execution(monkeypatch, options, message):
     def unexpected_run(*args, **kwargs):
@@ -300,6 +302,38 @@ def test_environment_expression_error_fails_before_execution(monkeypatch):
     assert result.status == StepStatus.FAILED
     assert "VALUE" in result.error
     assert "upper" in result.error
+
+
+@pytest.mark.parametrize("continue_on_error", [False, True], ids=["halt", "continue"])
+def test_nul_in_rendered_run_respects_continue_on_error(project_dir, continue_on_error):
+    # A NUL-delimited file list, as produced by git ls-files -z.
+    seed = _python_run(project_dir, r"print('spec.md\x00', end='')")
+    definition = WorkflowDefinition.from_string(yaml.safe_dump({
+        "schema_version": "1.0",
+        "workflow": {"id": "nul-run", "name": "NUL in run", "version": "1.0.0"},
+        "steps": [
+            {"id": "seed", "type": "shell", "run": seed},
+            {
+                "id": "report", "type": "shell",
+                "run": "echo {{ steps.seed.output.stdout }}",
+                "continue_on_error": continue_on_error,
+            },
+            {"id": "after", "type": "shell", "run": "echo after"},
+        ],
+    }))
+    engine = WorkflowEngine(project_dir)
+    assert engine.validate(definition) == []
+    state = engine.execute(definition)
+    failure = state.step_results["report"]
+    assert failure["status"] == "failed"
+    assert "NUL" in failure["error"] and "spec.md" not in failure["error"]
+    assert failure["output"]["exit_code"] == -1
+    if continue_on_error:
+        assert state.status == RunStatus.COMPLETED
+        assert state.step_results["after"]["status"] == "completed"
+    else:
+        assert state.status == RunStatus.FAILED
+        assert "after" not in state.step_results
 
 
 @pytest.mark.parametrize(
