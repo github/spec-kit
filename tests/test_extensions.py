@@ -3401,6 +3401,194 @@ class TestExtensionManager:
         assert backup_file.exists()
         assert backup_file.read_text() == "test: config"
 
+    def test_second_remove_keeps_earlier_config_backup(self, extension_dir, project_dir):
+        """A later remove must not overwrite an earlier backup that differs."""
+        manager = ExtensionManager(project_dir)
+        ext_dir = project_dir / ".specify" / "extensions" / "test-ext"
+        backup_dir = project_dir / ".specify" / "extensions" / ".backup" / "test-ext"
+
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        (ext_dir / "test-ext-config.yml").write_text("edited: by user")
+        manager.remove("test-ext", keep_config=False)
+
+        # Reinstall leaves the backup alone; the new config starts from defaults.
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        (ext_dir / "test-ext-config.yml").write_text("default: value")
+        manager.remove("test-ext", keep_config=False)
+
+        assert (backup_dir / "test-ext-config.yml").read_text() == "default: value"
+        assert (backup_dir / "1" / "test-ext-config.yml").read_text() == "edited: by user"
+
+        # A third cycle keeps both earlier copies; the higher number is newer.
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        (ext_dir / "test-ext-config.yml").write_text("third: value")
+        manager.remove("test-ext", keep_config=False)
+
+        assert (backup_dir / "test-ext-config.yml").read_text() == "third: value"
+        assert (backup_dir / "1" / "test-ext-config.yml").read_text() == "edited: by user"
+        assert (backup_dir / "2" / "test-ext-config.yml").read_text() == "default: value"
+
+    # Case-insensitive disks load local-config.yml in any case.
+    @pytest.mark.parametrize("local_name", ["local-config.yml", "Local-config.yml"])
+    def test_local_override_backup_is_replaced_not_kept(
+        self, extension_dir, project_dir, local_name
+    ):
+        """Local overrides can hold credentials, so no older copies are kept."""
+        manager = ExtensionManager(project_dir)
+        ext_dir = project_dir / ".specify" / "extensions" / "test-ext"
+        backup_dir = project_dir / ".specify" / "extensions" / ".backup" / "test-ext"
+
+        for token in ("secret-one", "secret-two"):
+            manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+            (ext_dir / local_name).write_text(f"token: {token}")
+            (ext_dir / "test-ext-config.local.yml").write_text(f"token: {token}")
+            (ext_dir / "test-ext-config.yml").write_text(f"shared: {token}")
+            manager.remove("test-ext", keep_config=False)
+
+        assert (backup_dir / local_name).read_text() == "token: secret-two"
+        assert (backup_dir / "test-ext-config.local.yml").read_text() == "token: secret-two"
+        kept = [p for p in backup_dir.rglob("*") if p.is_file()]
+        assert not [p for p in kept if p.read_text() == "token: secret-one"]
+        # The shared config still keeps its earlier copy.
+        assert (backup_dir / "1" / "test-ext-config.yml").read_text() == "shared: secret-one"
+        assert sorted(p.name for p in (backup_dir / "1").iterdir()) == ["test-ext-config.yml"]
+
+    def test_repeated_remove_with_same_config_adds_no_copy(self, extension_dir, project_dir):
+        """An unchanged config is backed up in place without numbered copies."""
+        manager = ExtensionManager(project_dir)
+        ext_dir = project_dir / ".specify" / "extensions" / "test-ext"
+        backup_dir = project_dir / ".specify" / "extensions" / ".backup" / "test-ext"
+
+        for _ in range(2):
+            manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+            (ext_dir / "test-ext-config.yml").write_text("same: value")
+            manager.remove("test-ext", keep_config=False)
+
+        assert sorted(p.name for p in backup_dir.iterdir()) == ["test-ext-config.yml"]
+        assert (backup_dir / "test-ext-config.yml").read_text() == "same: value"
+
+    @staticmethod
+    def _remove_over_earlier_backup(extension_dir, project_dir, prepare):
+        """Remove with an earlier backup present, after ``prepare(backup_dir)``."""
+        manager = ExtensionManager(project_dir)
+        extensions = project_dir / ".specify" / "extensions"
+        backup_dir = extensions / ".backup" / "test-ext"
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        (extensions / "test-ext" / "test-ext-config.yml").write_text("live: value")
+        backup_dir.mkdir(parents=True)
+        (backup_dir / "test-ext-config.yml").write_text("earlier: value")
+        prepare(backup_dir)
+        assert manager.remove("test-ext", keep_config=False)
+        assert (backup_dir / "test-ext-config.yml").read_text() == "live: value"
+        return backup_dir
+
+    def test_numbered_backup_skips_regular_file_slot(self, extension_dir, project_dir):
+        """A regular file named like a slot is kept, and the next number is used."""
+        backup_dir = self._remove_over_earlier_backup(
+            extension_dir, project_dir, lambda d: (d / "1").write_text("user file")
+        )
+        assert (backup_dir / "1").read_text() == "user file"
+        assert (backup_dir / "2" / "test-ext-config.yml").read_text() == "earlier: value"
+
+    @pytest.mark.parametrize("where", ["outside", "inside", "dangling"])
+    @pytest.mark.parametrize("allow_symlinks", [False, True])
+    def test_numbered_backup_skips_symlinked_slot(
+        self, extension_dir, project_dir, where, allow_symlinks
+    ):
+        """A linked slot is never written through, whatever the project policy."""
+        if not can_create_symlink(project_dir):
+            pytest.skip("Current platform/user cannot create symlinks")
+        (project_dir / ".specify" / "init-options.json").write_text(
+            json.dumps({"allow_symlinks": allow_symlinks})
+        )
+        backups = project_dir / ".specify" / "extensions" / ".backup" / "test-ext"
+        target = (backups if where == "inside" else project_dir) / "link-target"
+
+        def prepare(backup_dir):
+            if where != "dangling":
+                target.mkdir()
+                (target / "keep.txt").write_text("user file")
+            (backup_dir / "1").symlink_to(target, target_is_directory=True)
+
+        backup_dir = self._remove_over_earlier_backup(extension_dir, project_dir, prepare)
+        assert (backup_dir / "1").is_symlink()
+        assert (backup_dir / "2" / "test-ext-config.yml").read_text() == "earlier: value"
+        if where == "dangling":
+            assert not target.exists()
+        else:
+            assert [p.name for p in target.iterdir()] == ["keep.txt"]
+
+    def test_numbered_backup_reuses_folder_without_this_config(self, extension_dir, project_dir):
+        """A slot holding only another config still has room for this one."""
+        def prepare(backup_dir):
+            (backup_dir / "1").mkdir()
+            (backup_dir / "1" / "other-config.yml").write_text("other: value")
+
+        backup_dir = self._remove_over_earlier_backup(extension_dir, project_dir, prepare)
+        assert (backup_dir / "1" / "test-ext-config.yml").read_text() == "earlier: value"
+        assert (backup_dir / "1" / "other-config.yml").read_text() == "other: value"
+        assert not (backup_dir / "2").exists()
+
+    def test_numbered_backup_continues_after_gap(self, extension_dir, project_dir):
+        """Deleted lower numbers stay free, so the highest is always the newest."""
+        def prepare(backup_dir):
+            for number in ("9", "11"):
+                (backup_dir / number).mkdir()
+                (backup_dir / number / "test-ext-config.yml").write_text(f"old: {number}")
+
+        backup_dir = self._remove_over_earlier_backup(extension_dir, project_dir, prepare)
+        assert sorted(p.name for p in backup_dir.iterdir() if p.is_dir()) == ["11", "12", "9"]
+        assert (backup_dir / "9" / "test-ext-config.yml").read_text() == "old: 9"
+        assert (backup_dir / "11" / "test-ext-config.yml").read_text() == "old: 11"
+        assert (backup_dir / "12" / "test-ext-config.yml").read_text() == "earlier: value"
+
+    def test_numbered_backup_not_repeated_after_failed_remove(self, extension_dir, project_dir):
+        """Retrying a remove that failed after keeping the copy adds no second one."""
+        def prepare(backup_dir):
+            (backup_dir / "1").mkdir()
+            (backup_dir / "1" / "test-ext-config.yml").write_text("earlier: value")
+
+        backup_dir = self._remove_over_earlier_backup(extension_dir, project_dir, prepare)
+        assert sorted(p.name for p in backup_dir.iterdir()) == ["1", "test-ext-config.yml"]
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+    def test_numbered_backup_keeps_private_mode(self, extension_dir, project_dir):
+        """A numbered copy is no more readable than the backup it came from."""
+        backup_dir = self._remove_over_earlier_backup(
+            extension_dir, project_dir, lambda d: (d / "test-ext-config.yml").chmod(0o600)
+        )
+        assert (backup_dir / "1" / "test-ext-config.yml").stat().st_mode & 0o777 == 0o600
+
+    def test_symlinked_config_still_keeps_earlier_backup(self, extension_dir, project_dir):
+        """A linked config can still be removed, and the earlier backup survives."""
+        if not can_create_symlink(project_dir):
+            pytest.skip("Current platform/user cannot create symlinks")
+        shared = project_dir / "shared.yml"
+        shared.write_text("live: value")
+
+        def prepare(backup_dir):
+            config = backup_dir.parent.parent / "test-ext" / "test-ext-config.yml"
+            config.unlink()
+            config.symlink_to(shared)
+
+        backup_dir = self._remove_over_earlier_backup(extension_dir, project_dir, prepare)
+        assert (backup_dir / "1" / "test-ext-config.yml").read_text() == "earlier: value"
+        assert shared.read_text() == "live: value"
+
+    def test_symlinked_earlier_backup_does_not_stop_remove(self, extension_dir, project_dir):
+        """A linked top-level backup is not copied to a number, and remove works."""
+        if not can_create_symlink(project_dir):
+            pytest.skip("Current platform/user cannot create symlinks")
+        shared = project_dir / "shared.yml"
+        shared.write_text("earlier: value")
+
+        def prepare(backup_dir):
+            (backup_dir / "test-ext-config.yml").unlink()
+            (backup_dir / "test-ext-config.yml").symlink_to(shared)
+
+        backup_dir = self._remove_over_earlier_backup(extension_dir, project_dir, prepare)
+        assert [p.name for p in backup_dir.iterdir()] == ["test-ext-config.yml"]
+
 
 # ===== CommandRegistrar Tests =====
 

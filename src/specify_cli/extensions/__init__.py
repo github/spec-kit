@@ -49,6 +49,7 @@ from .._invocation_style import is_dollar_skills_agent, is_slash_skills_agent
 from .._utils import dump_frontmatter, relative_extension_path_violation, version_satisfies
 from ..catalogs import CatalogEntry as BaseCatalogEntry
 from ..catalogs import CatalogStackBase
+from ..file_helper import FileHelper, FileHelperError
 from ..integration_state import (
     INTEGRATION_STATE_SCHEMA,
     default_integration_key,
@@ -3489,6 +3490,56 @@ class ExtensionManager:
         return current.is_dir()
 
     @staticmethod
+    def _keep_earlier_backup(backup_dir: Path, config_file: Path) -> None:
+        """Copy a differing earlier backup of ``config_file`` to ``<n>/``.
+
+        ``n`` is above every subfolder already holding that file, so a higher
+        number is always a more recent copy, even after the user deletes some
+        of them. Links are never followed here: a linked backup is not copied
+        and a linked slot is skipped.
+        """
+        name = config_file.name
+        with FileHelper(backup_dir) as backups, FileHelper(config_file.parent) as installed:
+            try:
+                earlier = backups.read_bytes(name)
+            except (FileNotFoundError, FileHelperError):
+                return  # No earlier backup, or not a regular file.
+            try:
+                if installed.read_bytes(name) == earlier:
+                    return
+            except FileHelperError:
+                pass  # A linked config can't be compared; keep the earlier copy.
+
+            def holds_copy(entry: str) -> bool:
+                if not (entry.isascii() and entry.isdigit()):
+                    return False
+                try:
+                    backups.stat(f"{entry}/{name}")
+                except (FileNotFoundError, NotADirectoryError, FileHelperError):
+                    return False
+                return True
+
+            mode = stat.S_IMODE(backups.stat(name).st_mode)
+            number = max(
+                (int(slot.name) for slot in backups.iterdir(".", select=holds_copy)),
+                default=0,
+            )
+            with contextlib.suppress(OSError, FileHelperError):
+                if backups.read_bytes(f"{number}/{name}") == earlier:
+                    return  # Already kept, e.g. by a remove that then failed.
+            while True:
+                number += 1
+                try:
+                    backups.mkdir(str(number), exist_ok=True)
+                    # Exclusive creation can't overwrite a copy, and also works
+                    # where a no-clobber rename is unsupported (FAT32 and exFAT
+                    # on macOS).
+                    backups.create_bytes(f"{number}/{name}", earlier, mode=mode)
+                    return
+                except (FileExistsError, FileHelperError):
+                    continue  # Taken by a file or a link; try the next number.
+
+    @staticmethod
     def _target_follows_preserved_convention(target_name: str) -> bool:
         """True when a scaffold target survives remove/backup/restore.
 
@@ -3732,6 +3783,19 @@ class ExtensionManager:
                 )
                 for config_file in config_files:
                     backup_path = backup_dir / config_file.name
+                    # A backup left by an earlier remove may hold settings the
+                    # user changed before a reinstall reset them. Keep it in a
+                    # numbered subfolder before overwriting it. The --force
+                    # reinstall restore reads only top-level files, so it never
+                    # brings a numbered copy back as a live config.
+                    # Local overrides can hold credentials, so their backup is
+                    # still replaced rather than kept as older copies.
+                    # Case-insensitive disks load local-config.yml in any case.
+                    lowered = config_file.name.lower()
+                    if lowered != "local-config.yml" and not lowered.endswith(
+                        "-config.local.yml"
+                    ):
+                        self._keep_earlier_backup(backup_dir, config_file)
                     shutil.copy2(config_file, backup_path)
 
             # Remove extension directory
