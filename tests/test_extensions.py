@@ -3457,6 +3457,12 @@ $ARGUMENTS
         assert "Command body" in body
         assert "$ARGUMENTS" in body
 
+    @pytest.mark.parametrize("opening", ["-----", "--- Notes", "\ufeff----"])
+    def test_parse_frontmatter_preserves_markdown_before_separator(self, opening):
+        content = f"{opening}\nReview the changes.\n---\nReport findings.\n"
+
+        assert CommandRegistrar.parse_frontmatter(content) == ({}, content)
+
     def test_parse_frontmatter_no_frontmatter(self):
         """Test parsing content without frontmatter."""
         content = "# Just a command\n$ARGUMENTS"
