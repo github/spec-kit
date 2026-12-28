@@ -95,6 +95,8 @@ Use YAML booleans for `install_allowed`. Quoted `true`, `yes`, `1`, `false`,
 `no` and `0` also work. Numeric values and collections are rejected.
 Write each source explicitly. Project and user configuration reject YAML
 merge keys (`<<`) before expansion.
+Use strings for `url`, `name` and `description`. Quote values such as `'yes'`
+or `'123'` that YAML would otherwise interpret as booleans or numbers.
 
 ### Archive releases
 

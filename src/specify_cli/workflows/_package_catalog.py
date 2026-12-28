@@ -182,6 +182,27 @@ class PackageCatalog:
             return None
         return [entry for _, entry in indexed_entries]
 
+    @staticmethod
+    def _validate_source_fields(item: Any, index: int) -> None:
+        # Formatting a collection can expand a small YAML alias graph many
+        # times. Check types before coercion and keep values out of errors.
+        if not isinstance(item, dict):
+            raise PackageCatalogValidationError(
+                f"Invalid catalog entry at index {index}: "
+                f"expected a mapping, got {type(item).__name__}"
+            )
+        for field in ("url", "name", "description"):
+            if field in item and not isinstance(item[field], str):
+                raise PackageCatalogValidationError(
+                    f"Invalid {field} for catalog at index {index}: expected a string."
+                )
+        if "priority" in item:
+            priority = item["priority"]
+            if isinstance(priority, bool) or not isinstance(priority, (str, int, float)):
+                raise PackageCatalogValidationError(
+                    f"Invalid priority for catalog at index {index}: expected integer."
+                )
+
     def _parse_catalog_config(
         self, data: Any, config_path: Path, *, validate_urls: bool = True
     ) -> list[tuple[int, PackageCatalogEntry]] | None:
@@ -208,44 +229,28 @@ class PackageCatalog:
 
         entries: list[tuple[int, PackageCatalogEntry]] = []
         for idx, item in enumerate(catalogs_data):
-            if not isinstance(item, dict):
-                raise PackageCatalogValidationError(
-                    f"Invalid catalog entry at index {idx}: "
-                    f"expected a mapping, got {type(item).__name__}"
-                )
-            url = str(item.get("url", "")).strip()
+            self._validate_source_fields(item, idx)
+            url = item.get("url", "").strip()
             if not url:
                 continue
             if validate_urls:
                 self._validate_catalog_url(url)
-            raw_priority = item.get("priority", idx + 1)
-            # bool is an int subclass: reject ``priority: true`` explicitly rather
-            # than silently coercing it to 1 (mirrors CatalogStackBase).
-            if isinstance(raw_priority, bool):
-                raise PackageCatalogValidationError(
-                    f"Invalid priority for catalog "
-                    f"'{item.get('name', idx + 1)}': "
-                    f"expected integer, got {raw_priority!r}"
-                )
             try:
-                priority = int(raw_priority)
+                priority = int(item.get("priority", idx + 1))
             except (TypeError, ValueError, OverflowError):
-                # OverflowError: int(float("inf")) — a ``priority: .inf``.
                 raise PackageCatalogValidationError(
-                    f"Invalid priority for catalog "
-                    f"'{item.get('name', idx + 1)}': "
-                    f"expected integer, got {raw_priority!r}"
-                )
+                    f"Invalid priority for catalog at index {idx}: expected integer."
+                ) from None
             install_allowed = self._parse_install_allowed(item.get("install_allowed", False), idx)
             entries.append(
                 (
                     idx,
                     PackageCatalogEntry(
                         url=url,
-                        name=str(item.get("name", f"catalog-{idx + 1}")),
+                        name=item.get("name", f"catalog-{idx + 1}"),
                         priority=priority,
                         install_allowed=install_allowed,
-                        description=str(item.get("description", "")),
+                        description=item.get("description", ""),
                     ),
                 )
             )
@@ -519,7 +524,7 @@ class PackageCatalog:
         url = url.strip()
         self._validate_catalog_url(url)
         config_path = self.project_root / ".specify" / self.config_name
-        normalized_name = str(name).strip() if name is not None else ""
+        normalized_name = name.strip() if name is not None else ""
 
         data: dict[str, Any] = {"catalogs": []}
         try:
@@ -543,12 +548,10 @@ class PackageCatalog:
                 "Catalog config 'catalogs' must be a list."
             )
         for idx, cat in enumerate(catalogs):
-            if (
-                isinstance(cat, dict)
-                and str(cat.get("url", "")).strip() == url
-            ):
+            self._validate_source_fields(cat, idx)
+            if cat.get("url", "").strip() == url:
                 generated_name = f"catalog-{idx + 1}"
-                existing_name = str(cat.get("name") or generated_name).strip()
+                existing_name = (cat.get("name") or generated_name).strip()
                 if not normalized_name or existing_name == normalized_name:
                     self._load_catalog_config(config_path)
                     return "unchanged"
@@ -570,7 +573,6 @@ class PackageCatalog:
             (
                 _coerce_priority(cat.get("priority", idx + 1))
                 for idx, cat in enumerate(catalogs)
-                if isinstance(cat, dict)
             ),
             default=0,
         )

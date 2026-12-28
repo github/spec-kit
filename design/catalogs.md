@@ -154,7 +154,10 @@ phase and accepted values otherwise differ:
   treat it as an empty selected config and fail closed.
 - Step and function catalogs reject YAML merge keys (`<<`) during composition,
   before PyYAML can expand mapping aliases. This applies to both project and
-  user configuration. Plain aliases and quoted `'<<'` strings remain valid.
+  user configuration. Scalar aliases and quoted `'<<'` strings remain valid.
+  When present, `url`, `name` and `description` must be strings. Readers and
+  mutations validate the field types before comparing or displaying values.
+  Errors identify the field and index without rendering YAML collections.
 - Step and function catalogs use the one-based YAML position when `priority`
   is omitted. New sources follow the highest effective priority number.
   Step catalogs retain legacy coercion for `install_allowed`. Only `true`,

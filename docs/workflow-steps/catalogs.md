@@ -44,6 +44,8 @@ before network access. Lower numeric
 priorities win; the first source wins ties. `install_allowed` defaults to false
 in hand-authored configuration. Project and user configuration reject YAML
 merge keys (`<<`) before expansion. Write the fields for each source directly.
+Use strings for `url`, `name` and `description`. Quote values such as `'yes'`
+or `'123'` that YAML would otherwise interpret as booleans or numbers.
 
 `specify workflow step catalog add` creates project entries with installation
 allowed and a priority after existing entries. It does not expose preset-style

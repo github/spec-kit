@@ -101,3 +101,42 @@ def test_step_discovery_retains_fallback_on_bad_source(project_dir, monkeypatch,
 
     monkeypatch.setattr("specify_cli.authentication.http.open_url", fetch)
     assert StepCatalog(project_dir)._get_merged_steps()["text"]["_catalog_name"] == "other"
+
+
+@pytest.mark.parametrize("field", ["url", "name", "description", "priority"])
+def test_invalid_aliased_source_fields_are_never_rendered(catalog, project_dir, field):
+    config = project_dir / ".specify" / catalog.config_name
+    # A small, shared collection is enough to check that the error never
+    # formats its contents. Scalar aliases remain supported.
+    url = "https://team.test"
+    fields = {"url": url, field: "*shared"}
+    source = "\n    ".join(f"{key}: {value}" for key, value in fields.items())
+    config.write_text(f"""values: &values [private-marker]
+shared: &shared [*values, *values]
+catalogs:
+  - {source}
+""")
+    original = config.read_bytes()
+    for operation in (
+        catalog.get_active_catalogs,
+        lambda: catalog.add_catalog(url, "team"),
+        lambda: catalog.add_catalog("https://new.test"),
+        lambda: catalog.remove_catalog(0),
+    ):
+        with pytest.raises(PackageCatalogValidationError, match=field) as error:
+            operation()
+        assert "private-marker" not in str(error.value)
+        assert config.read_bytes() == original
+
+
+@pytest.mark.parametrize("field, value", [
+    ("url", False), ("name", {"key": "value"}), ("description", 42),
+])
+def test_non_string_user_source_fields_are_rejected(catalog, tmp_path, monkeypatch, field, value):
+    home = tmp_path / "home"
+    (home / ".specify").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    config = home / ".specify" / catalog.config_name
+    config.write_text(yaml.safe_dump({"catalogs": [{"url": "https://team.test", field: value}]}))
+    with pytest.raises(PackageCatalogValidationError, match=field):
+        catalog.get_active_catalogs()
