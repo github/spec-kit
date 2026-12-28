@@ -142,7 +142,9 @@ policy.
 ## Actions
 
 - **Accept**
-  1. Save the split plan (format in the policy). On failure, report and stop.
+  1. Run the policy's path safety checks, then save the split plan (format in
+     the policy). On an unsafe destination or a failed save, report and stop;
+     do not resume core.
   2. Tell the user the saved path.
   3. Resume core specify with this handoff as the feature description,
      replacing the original prompt. Sizing does not run again in this run.
@@ -160,7 +162,8 @@ policy.
      or other slices, and must not add excluded behavior to the spec.
   4. When core finishes, write the final recap.
 - **Save**
-  1. Save the split plan. On failure, report the error and stop.
+  1. Run the policy's path safety checks, then save the split plan. On an unsafe
+     destination or a failed save, report the error and stop.
   2. Write the final recap, then the saved path and one line: "Review the
      [saved split plan](<saved path>) and run its first slice prompt with
      specify when ready."

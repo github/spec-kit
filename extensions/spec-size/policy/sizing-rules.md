@@ -125,8 +125,25 @@ Offer no choices and save nothing.
 
 Written only on Accept or Save, to `.specify/spec-sizing-split-plans/<short-name>.md`.
 
-- `<short-name>`: 2–4 word kebab-case name from the original request. Never
-  overwrite; add the shortest numeric suffix (`-2`, `-3`) that is unique.
+**Path safety (do this before any directory listing, `mkdir`, or write):**
+
+- Inspect each existing path component without following links: `.specify`,
+  `.specify/spec-sizing-split-plans`, and the target file. None may be a
+  symlink, junction, or other reparse point, even a dangling one or one that
+  points inside the project.
+- Each existing directory must be a real directory whose resolved path stays
+  inside the resolved project root. A missing plans directory may be created
+  only after `.specify` passes; check it again after creating it.
+- Check the final target name, including any suffix, immediately before writing.
+  A linked target is unsafe, not a name collision: do not try another suffix.
+- If any check fails or cannot be performed, report the unsafe path and stop.
+  Write nothing, do not remove or replace the link, and do not save elsewhere.
+
+File rules:
+
+- `<short-name>`: 2–4 word kebab-case name from the original request, using only
+  `a-z`, `0-9`, and `-`. Never overwrite; add the shortest numeric suffix
+  (`-2`, `-3`) that is unique.
 - Begin with `## Original user prompt` and a fenced `text` block copied
   verbatim from the input, including whitespace and line breaks. Use a fence
   longer than any backtick run in the prompt.

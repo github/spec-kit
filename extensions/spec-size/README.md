@@ -77,6 +77,9 @@ Accept and Save write the original user prompt, preserved verbatim without
 any changes, followed by the ordered slice prompts to
 `.specify/spec-sizing-split-plans/<short-name>.md`. The original prompt is kept
 for reference only; Accept still passes only slice 1 to core.
+Before saving, the agent checks that the destination is inside the project and
+has no symlinks or junctions in its path. An unsafe destination stops the run
+without writing or starting core.
 Save ends the invocation and creates no spec; its final message is the recap
 plus the saved plan link. After control passes to core, core owns the rest of
 the workflow; sizing's read-only and stop restrictions do not apply to core.
@@ -84,8 +87,27 @@ Accept changes only the feature description to slice 1; all core stages and
 completion behavior remain intact. If assessment or plan validation fails,
 the hook reports the error and stops.
 
-The hook is mandatory (`optional: false`) with priority `1`. Decisions are agent
-instructions in the session, not a machine-enforced stage runner.
+The hook is mandatory (`optional: false`). Decisions are agent instructions in
+the session, not a machine-enforced stage runner.
+
+## Hook order
+
+Spec Size must be listed first under `hooks.before_specify` in
+`.specify/extensions.yml`. Core commands run hooks in that listed order, and the
+hook's `priority: 1` does not change it. If a branch-creating hook such as Git's
+runs first, the branch already exists, named from the original prompt, when you
+choose Save, Stop, or Accept.
+
+If Git was installed before Spec Size, reinstall it to move it after sizing.
+Your Git extension config is kept:
+
+```bash
+specify extension add git --force
+```
+
+Installing, updating, or force-reinstalling Spec Size moves its hook to the end
+again, so repeat this afterwards. For other extensions, move the `spec-size`
+entry to the top of `hooks.before_specify`.
 
 ## Sizing policy
 
