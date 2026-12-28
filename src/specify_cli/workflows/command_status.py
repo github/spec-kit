@@ -67,7 +67,7 @@ def workflow_status(
 
         if state.current_step_id:
             cli.console.print(
-                f"  Current:  {cli._escape_markup(state.current_step_id)}"
+                f"  Current:  {cli._escape_markup(state.current_step_id)}", emoji=False
             )
 
         err_msg = cli._failed_step_error(state)
@@ -82,7 +82,8 @@ def workflow_status(
                     s, "white"
                 )
                 cli.console.print(
-                    f"    [{sc}]●[/{sc}] {cli._escape_markup(step_id)}: {s}"
+                    f"    [{sc}]●[/{sc}] {cli._escape_markup(step_id)}: {s}",
+                    emoji=False,
                 )
         if state.execution:
             from ._execution import scope_summaries

@@ -650,6 +650,14 @@ steps:
         with patch.object(Path, "cwd", return_value=project_dir):
             return runner.invoke(app, args, catch_exceptions=False)
 
+    def test_run_preserves_fan_out_step_ids(self, project_dir, package_workflow):
+        run = self._invoke(
+            project_dir, ["workflow", "run", str(package_workflow), "-i", "verdict=approve"]
+        )
+        assert run.exit_code == 0, run.output
+        assert "[release:package:0]" in run.stdout
+        assert "[release:package:1]" in run.stdout
+
     def test_run_json_completed(self, project_dir):
         wf = self._write_wf(project_dir, self._WF_DONE, "done")
         result = self._invoke(project_dir, ["workflow", "run", str(wf), "--json"])
