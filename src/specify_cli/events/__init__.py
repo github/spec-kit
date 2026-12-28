@@ -1263,7 +1263,9 @@ def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
 
     *interpreter* is the string a generated hook command would use, so it
     is resolved the same way the hook command does: a bare name is looked
-    up on ``PATH`` (on Windows, a found name must also pass the Store
+    up on ``PATH`` with relative and empty entries resolved against
+    *project_root*, the directory hooks run from, not the installer's
+    working directory (on Windows, a found name must also pass the Store
     stub probe, matching ``resolve_python_interpreter``); a
     project-relative path is resolved against *project_root*; an absolute
     path must exist. A path that names a file with no execute bit does
@@ -1278,12 +1280,45 @@ def hook_interpreter_available(interpreter: str, project_root: Path) -> bool:
     if "/" in interpreter or "\\" in interpreter:
         resolved = project_root / interpreter
         return _path_is_file(resolved) and _path_is_executable(resolved)
-    found = shutil.which(interpreter)
+    # Hooks run from project_root, so a relative PATH entry (".tools")
+    # or an empty one (the working directory itself) names a directory
+    # under the project, wherever the installer is running from.
+    # Rebase those entries onto project_root and hand shutil.which the
+    # rebased search path; the process cwd never changes. With only
+    # absolute entries (or no PATH at all) the default lookup already
+    # matches the hook's, including its default search path.
+    path_env = os.environ.get("PATH")
+    entries = path_env.split(os.pathsep) if path_env is not None else []
+    search_dirs = [
+        entry if os.path.isabs(entry) else str(project_root / entry)
+        for entry in entries
+    ]
+    if any(not os.path.isabs(entry) for entry in entries):
+        found = shutil.which(interpreter, path=os.pathsep.join(search_dirs))
+    else:
+        found = shutil.which(interpreter)
     if found is None:
         return False
     if sys.platform == "win32":
         from ..integrations.base import IntegrationBase
 
+        # A match through an explicit PATH entry inside the project is
+        # project controlled: it counts for the hook, but the Store
+        # stub probe must not execute it during install. A match only
+        # the implicit current-directory search produced is not a PATH
+        # interpreter at all and does not count.
+        found_dir = Path(
+            os.path.normcase(
+                os.path.abspath(os.path.dirname(found) or os.curdir)
+            )
+        )
+        project_dir = Path(os.path.normcase(os.path.abspath(project_root)))
+        entry_dirs = {
+            Path(os.path.normcase(os.path.abspath(entry)))
+            for entry in search_dirs
+        }
+        if found_dir in entry_dirs and found_dir.is_relative_to(project_dir):
+            return True
         if _found_in_current_directory(found):
             return False
         return IntegrationBase._interpreter_runs(found)

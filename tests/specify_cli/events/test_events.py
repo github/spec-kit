@@ -3869,6 +3869,89 @@ class TestHookInterpreterAvailable:
 
         assert hook_interpreter_available("", tmp_path) is False
 
+    def test_relative_and_empty_path_entries_resolve_against_project_root(
+        self, tmp_path, monkeypatch
+    ):
+        # Hooks run from the project directory, so a relative or empty
+        # PATH entry means a directory under the project, not under
+        # wherever the installer happened to run from. Differing
+        # install and hook directories must not suppress the warning
+        # for an interpreter only the installer can see, nor warn for
+        # one only the hook can see.
+        from specify_cli.events import hook_interpreter_available
+
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        install_dir = tmp_path / "installer"
+        project_root = tmp_path / "new-project"
+        install_dir.mkdir()
+        project_root.mkdir()
+        monkeypatch.chdir(install_dir)
+
+        def make_python3(directory):
+            directory.mkdir(parents=True, exist_ok=True)
+            exe = directory / "python3"
+            exe.write_text("#!/bin/sh\n", encoding="utf-8")
+            os.chmod(exe, 0o755)
+            return exe
+
+        # PATH=.tools with .tools/python3 only beside the installer:
+        # the hook in new-project cannot resolve it.
+        installer_tools_python = make_python3(install_dir / ".tools")
+        monkeypatch.setenv("PATH", ".tools")
+        assert hook_interpreter_available("python3", project_root) is False
+        # The same entry under the project does resolve for the hook.
+        installer_tools_python.unlink()
+        make_python3(project_root / ".tools")
+        assert hook_interpreter_available("python3", project_root) is True
+
+        # An empty PATH entry means the hook's working directory (the
+        # project), not the installer's.
+        make_python3(install_dir)
+        monkeypatch.setenv("PATH", os.pathsep.join([str(tmp_path / "absent"), ""]))
+        assert hook_interpreter_available("python3", project_root) is False
+        make_python3(project_root)
+        assert hook_interpreter_available("python3", project_root) is True
+
+        # The lookup must not move the installer's working directory.
+        assert Path(os.getcwd()) == install_dir
+
+    def test_windows_project_path_entry_is_not_probed(
+        self, tmp_path, monkeypatch
+    ):
+        # A relative PATH entry rebased into the project can select a
+        # project-controlled python.exe on Windows. It counts as
+        # available for the hook, but the install-time check must not
+        # execute it via the Store-stub probe.
+        from specify_cli.events import hook_interpreter_available
+        from specify_cli.integrations.base import IntegrationBase
+        import shutil as _shutil
+
+        install_dir = tmp_path / "installer"
+        project_root = tmp_path / "new-project"
+        install_dir.mkdir()
+        project_root.mkdir()
+        monkeypatch.chdir(install_dir)
+        monkeypatch.setattr("specify_cli.events.sys.platform", "win32")
+        monkeypatch.setenv("PATH", ".tools")
+        found = str(project_root / ".tools" / "python.exe")
+        seen_paths = []
+
+        def fake_which(name, path=None):
+            seen_paths.append(path)
+            return found
+
+        monkeypatch.setattr(_shutil, "which", fake_which)
+        probed = []
+        monkeypatch.setattr(
+            IntegrationBase,
+            "_interpreter_runs",
+            staticmethod(lambda path: probed.append(path) or True),
+        )
+        assert hook_interpreter_available("python", project_root) is True
+        assert probed == []
+        # The relative entry was rebased onto the project directory.
+        assert seen_paths == [str(project_root / ".tools")]
+
 
 class TestInstallWarnsOnMissingHookInterpreter:
     """Install warns (without failing) when the hook interpreter the
