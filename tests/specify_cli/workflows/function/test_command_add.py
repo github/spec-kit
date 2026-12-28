@@ -47,12 +47,16 @@ class TestDevSource:
         assert cli("add", "text", "--dev", str(source)).exit_code == 0
         assert not marker.exists()
 
-    def test_exactly_one_source_is_required(self, cli, project_dir, source):
-        none = cli("add", "text")
-        both = cli("add", "text", "--dev", str(source), "--from", "https://example.com/p.zip")
-        for result in (none, both):
-            assert result.exit_code == 1
-            assert "exactly one of --dev or --from is required" in result.output
+    @pytest.mark.parametrize("flags", [
+        ["--dev", ".", "--from", "https://example.com/p.zip"],
+        ["--dev", ".", "--version", "1"],
+        ["--from", "https://example.com/p.zip", "--version", "1"],
+        ["--version", " "],
+    ])
+    def test_conflicting_source_options(self, cli, project_dir, flags):
+        result = cli("add", "text", *flags)
+        assert result.exit_code == 1
+        assert "--version" in result.output or "mutually exclusive" in result.output
         assert not install_dir(project_dir, "text").exists()
 
     def test_missing_id_argument(self, cli, source):
@@ -309,3 +313,126 @@ class TestSharedUrlFlow:
             commands.console = original
         text = buffer.getvalue()
         assert "Warning: residue at /tmp/x" in text and "Error: boom [red]" in text
+
+
+@pytest.mark.parametrize("flags, expected", [([], "2.0.0"), (["--version", "1.0"], "1.0.0")])
+def test_catalog_install(function_cli, catalog_server, project_dir, flags, expected):
+    _, calls, _ = catalog_server
+    result = function_cli("add", "text", *flags)
+    assert result.exit_code == 0, result.output
+    assert calls[-1] == f"https://example.test/text-{expected}.zip"
+    stored = FunctionRegistry(project_dir).get("text")
+    assert stored["version"] == expected and stored["source"] == "catalog"
+    assert stored["catalog_name"] == "env-override"
+    assert len(stored["sha256"]) == 64
+    assert function_cli("add", "text").exit_code == 1
+    assert len(calls) == 2
+
+
+def test_discovery_winner_blocks_lower_catalog(function_cli, catalog_server, project_dir, monkeypatch):
+    _, calls, responses = catalog_server
+    monkeypatch.delenv("SPECKIT_FUNCTION_CATALOG_URL")
+    (project_dir / ".specify/function-catalogs.yml").write_text("""catalogs:
+  - {name: team, url: https://example.test/functions.json, priority: 2, install_allowed: true}
+  - {name: public, url: https://public.test, priority: 1, install_allowed: false}
+""")
+    responses["https://public.test"] = responses["https://example.test/functions.json"]
+    result = function_cli("info", "text")
+    assert "discovery only" in result.output and "Install with" not in result.output
+    assert "discovery only" in function_cli("search").output
+    result = function_cli("add", "text", "--version", "1.0.0", "--force")
+    assert result.exit_code == 1 and "discovery-only" in result.output
+    assert len(calls) == 2
+    assert not install_dir(project_dir, "text").exists()
+
+
+@pytest.mark.parametrize("patch, message", [
+    ({"sha256": "bad"}, "SHA-256"),
+    ({"id": "other"}, "mismatched"),
+    ({"download_url": "http://localhost/p.zip"}, "HTTPS"),
+    ({"releases": {"2.0": {}}}, "repeats"),
+    ({"releases": {"1.0": {"_install_allowed": True}}}, "invalid release"),
+    ({"releases": {"1.0": {"download_url": "https://example.test/a"}}}, "SHA-256"),
+])
+def test_rejects_invalid_release_before_download(function_cli, catalog_server, patch, message):
+    entry, calls, _ = catalog_server
+    entry.update(patch)
+    result = function_cli("add", "text")
+    assert result.exit_code == 1 and message in result.output
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("version", ["3.0.0", "not-a-version"])
+def test_missing_release_never_downloads(function_cli, catalog_server, version):
+    _, calls, _ = catalog_server
+    result = function_cli("add", "text", "--version", version)
+    assert result.exit_code == 1 and version in result.output
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("field, value, message", [
+    ("sha256", "0" * 64, "SHA-256 mismatch"),
+    ("version", "9.0", "function.yml version"),
+])
+def test_invalid_archive_preserves_existing_install(
+    function_cli, catalog_server, project_dir, source, field, value, message
+):
+    entry, _, _ = catalog_server
+    entry[field] = value
+    assert function_cli("add", "text", "--dev", str(source)).exit_code == 0
+    original = FunctionRegistry(project_dir).get("text")
+    result = function_cli("add", "text", "--force")
+    assert result.exit_code == 1 and message in result.output
+    assert FunctionRegistry(project_dir).get("text") == original
+    assert (install_dir(project_dir, "text") / "__init__.py").read_text() == TRIM_CODE
+
+
+@pytest.mark.parametrize("target", ["catalog", "archive"])
+def test_catalog_download_prevents_http_redirect(function_cli, catalog_server, target):
+    entry, calls, responses = catalog_server
+    url = entry["download_url"] if target == "archive" else "https://example.test/functions.json"
+
+    def redirect(validate):
+        validate(url, "http://example.test/unsafe")
+        pytest.fail("followed a non-HTTPS redirect")
+
+    responses[url] = redirect
+    result = function_cli("add", "text")
+    assert result.exit_code == 1 and calls[-1] == url
+
+
+def test_unavailable_pin_cannot_fall_through(function_cli, catalog_server, project_dir, monkeypatch):
+    entry, calls, responses = catalog_server
+    monkeypatch.delenv("SPECKIT_FUNCTION_CATALOG_URL")
+    (project_dir / ".specify/function-catalogs.yml").write_text("""catalogs:
+  - {name: preferred, url: https://first.test, install_allowed: true}
+  - {name: other, url: https://example.test/functions.json, install_allowed: true}
+""")
+    responses["https://first.test"] = {"functions": {"text": dict(entry, releases={})}}
+    result = function_cli("add", "text", "--version", "1.0.0")
+    assert result.exit_code == 1 and "preferred" in result.output
+    assert len(calls) == 2
+    assert not FunctionRegistry(project_dir).is_installed("text")
+
+
+def test_digest_rejected_before_extraction(function_cli, catalog_server, monkeypatch):
+    entry, _, _ = catalog_server
+    entry["sha256"] = "0" * 64
+    monkeypatch.setattr(
+        "specify_cli.workflows._commands.safe_extract_archive",
+        lambda *a, **kw: pytest.fail("extracted an unverified archive"),
+    )
+    result = function_cli("add", "text")
+    assert result.exit_code == 1 and "SHA-256 mismatch" in result.output
+
+
+def test_catalog_archive_id_must_match(function_cli, catalog_server, tmp_path, project_dir):
+    import hashlib
+
+    entry, _, responses = catalog_server
+    payload = zip_package(write_package(tmp_path / "other", "other", version="2.0.0"))
+    responses[entry["download_url"]] = payload
+    entry["sha256"] = hashlib.sha256(payload).hexdigest()
+    result = function_cli("add", "text")
+    assert result.exit_code == 1 and "does not match" in result.output
+    assert not FunctionRegistry(project_dir).is_installed("text")

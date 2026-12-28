@@ -20,7 +20,7 @@ A package can also be installed from an archive URL:
 specify workflow function add text --from https://example.test/text.zip
 ```
 
-Exactly one of `--dev` and `--from` is required. `--force` replaces an existing
+Omit both source flags to use a catalog. `--force` replaces an existing
 package with the same package ID; it cannot replace a function export owned by
 another package.
 
@@ -40,6 +40,86 @@ a warning; if the directory cannot be deleted, the registry entry is restored.
 reports each export's generic usage form. A package that was copied into
 `.specify/workflows/functions/` by hand is loaded when a workflow runs but is not
 listed, because it has no registry entry.
+
+## Function catalogs
+
+Function packages contain executable Python. Inspect the active sources before
+installing from an unfamiliar project. A project can supply its own catalog
+configuration. Only add sources whose releases you have reviewed.
+
+```bash
+specify workflow function catalog list
+specify workflow function catalog add https://example.test/functions.json --name team
+specify workflow function search text
+specify workflow function info text --versions
+specify workflow function add text --version 1.0.0
+```
+
+Use `catalog remove <index>` with the zero-based index shown by `catalog list`
+to remove a project source. Removing a source leaves installed packages intact.
+Plain `info text` prefers installed metadata and works offline for registered
+packages. `info text --versions` queries the catalog even when `text` is installed.
+
+### Source selection
+
+The first configured level supplies the entire stack, in this order.
+
+1. `SPECKIT_FUNCTION_CATALOG_URL` selects one install-allowed HTTPS source.
+2. `.specify/function-catalogs.yml` selects project sources.
+3. `~/.specify/function-catalogs.yml` selects user sources.
+4. The built-in `workflows/function-catalog.json` allows installation.
+   `workflows/function-catalog.community.json` is discovery-only.
+
+`catalog add` creates an install-allowed project entry. For a discovery-only
+source, set `install_allowed: false` in the YAML file. This is also the default
+when that field is omitted in a hand-written entry.
+
+```yaml
+catalogs:
+  - name: team
+    url: https://example.test/functions.json
+    priority: 1
+    install_allowed: true
+```
+
+Lower numeric priorities win. Declaration order breaks ties. Only the winning
+entry supplies versions for a package ID. If that entry is discovery-only or
+lacks the requested version, installation stops. `--force` cannot override
+the source policy. Catalogs use the same one-hour cache and stale-cache
+fallback as [workflow steps](../workflow-steps/catalogs.md).
+
+### Archive releases
+
+Each version supplies one HTTPS archive and the SHA-256 of its exact bytes.
+Replace the example URLs and digests with those of your published packages.
+
+```json
+{
+  "schema_version": "1.0",
+  "functions": {
+    "text": {
+      "name": "Text helpers",
+      "description": "Trim spaces in workflow inputs",
+      "version": "2.0.0",
+      "download_url": "https://example.test/text-2.0.0.zip",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "releases": {
+        "1.0.0": {
+          "download_url": "https://example.test/text-1.0.0.zip",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      }
+    }
+  }
+}
+```
+
+`add text` selects the top-level release. `--version` selects an exact version
+using the same version normalization as step catalogs. Specify checks the
+digest before extraction and verifies the package ID and version in
+`function.yml` before replacing files. The registry records `source` as
+`catalog` along with the catalog name and digest. Bundle installation of
+function dependencies is outside this command's scope.
 
 ## Manifest
 

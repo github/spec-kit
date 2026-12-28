@@ -29,6 +29,7 @@ from ._domain import (
     _validate_function_id,
     parse_function_manifest,
 )
+from .catalog import FunctionRelease
 
 _MAX_FUNCTION_PACKAGE_FILES = 512
 _MAX_FUNCTION_PACKAGE_BYTES = 50 * 1024 * 1024
@@ -180,14 +181,28 @@ def check_installable(project_root: Path, function_id: str, *, force: bool = Fal
     return location.destination
 
 
-def _metadata(manifest: FunctionManifest, source: str) -> dict[str, Any]:
-    if source not in _SOURCES:
-        raise WorkflowFunctionError("Function install source must be 'local' or 'url'")
+def _metadata(manifest: FunctionManifest, source: str | FunctionRelease) -> dict[str, Any]:
+    from packaging.version import InvalidVersion, Version
+
+    if isinstance(source, FunctionRelease):
+        try:
+            matches = Version(manifest.version) == Version(source.version)
+        except InvalidVersion:
+            matches = False
+        if not matches:
+            raise WorkflowFunctionError(
+                f"function.yml version '{manifest.version}' does not match catalog version '{source.version}'"
+            )
+        provenance = {"source": "catalog", "catalog_name": source.catalog_name, "sha256": source.sha256}
+    elif source in _SOURCES:
+        provenance = {"source": source}
+    else:
+        raise WorkflowFunctionError("Direct function install source must be 'local' or 'url'")
     return {
         "name": manifest.name or manifest.id,
         "version": manifest.version,
         "description": manifest.description,
-        "source": source,
+        **provenance,
         "functions": [
             {
                 "name": export.name,
@@ -206,7 +221,7 @@ def install_function_package(
     function_id: str,
     package_dir: Path,
     *,
-    source: str,
+    source: str | FunctionRelease,
     force: bool = False,
 ) -> dict[str, Any]:
     """Validate, copy, and register a function package without importing it."""

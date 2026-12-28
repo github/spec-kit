@@ -337,6 +337,61 @@ WORKFLOW_TOOLS = (
         network_access="none",
     ),
     WorkflowToolInventory(
+        operation_id="workflow.function.info",
+        cli_path="specify workflow function info",
+        mcp_tool_name="specify_workflow_function_info",
+        disposition_reason=(
+            "Installed/catalog selection and result rendering remain in "
+            "command_info; no shared typed function-info outcome or MCP adapter."
+        ),
+        capabilities=_WRITE_AND_EXECUTION,
+        network_access="optional",
+    ),
+    WorkflowToolInventory(
+        operation_id="workflow.function.search",
+        cli_path="specify workflow function search",
+        mcp_tool_name="specify_workflow_function_search",
+        disposition_reason=(
+            "FunctionCatalog.search supplies function metadata but the CLI maps/renders it; "
+            "no shared typed function-search outcome or MCP adapter."
+        ),
+        capabilities=_WRITE_AND_EXECUTION,
+        network_access="optional",
+    ),
+    WorkflowToolInventory(
+        operation_id="workflow.function.catalog.add",
+        cli_path="specify workflow function catalog add",
+        mcp_tool_name="specify_workflow_function_catalog_add",
+        disposition_reason=(
+            "FunctionCatalog.add_catalog mutates configuration, but its command-level "
+            "request/error/outcome contract and MCP adapter are not defined."
+        ),
+        capabilities=_LOCAL_WRITE,
+        network_access="none",
+    ),
+    WorkflowToolInventory(
+        operation_id="workflow.function.catalog.list",
+        cli_path="specify workflow function catalog list",
+        mcp_tool_name="specify_workflow_function_catalog_list",
+        disposition_reason=(
+            "FunctionCatalog.get_catalog_configs returns dictionaries rendered by the CLI; "
+            "no shared typed function-catalog-list outcome or MCP adapter."
+        ),
+        capabilities=_LOCAL_READ,
+        network_access="none",
+    ),
+    WorkflowToolInventory(
+        operation_id="workflow.function.catalog.remove",
+        cli_path="specify workflow function catalog remove",
+        mcp_tool_name="specify_workflow_function_catalog_remove",
+        disposition_reason=(
+            "FunctionCatalog.remove_catalog edits configuration, but the CLI maps "
+            "arguments/errors; no shared typed removal contract or MCP adapter."
+        ),
+        capabilities=_LOCAL_WRITE,
+        network_access="none",
+    ),
+    WorkflowToolInventory(
         operation_id="workflow.step.add",
         cli_path="specify workflow step add",
         mcp_tool_name="specify_workflow_step_add",

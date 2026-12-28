@@ -214,13 +214,22 @@ For exact-version catalog selection and its digest requirements, see [Catalog re
 ## Workflow Functions
 
 ```bash
+specify workflow function catalog list
+specify workflow function catalog add <https-url> [--name <name>]
+specify workflow function catalog remove <index>
+specify workflow function search [query]
+specify workflow function info <id> [--versions]
+specify workflow function add <id> [--version <version>] [--force]
 specify workflow function add <id> --dev <directory>
 specify workflow function add <id> --from <archive-url>
 specify workflow function list [--json]
 specify workflow function remove <id>
 ```
 
-Exactly one source option is required for `add`. Function packages are Python
+By default, `add` selects the current or requested release from the
+[function catalogs](functions.md#function-catalogs). The `--dev` and `--from`
+options each bypass catalog lookup and cannot be combined with each other
+or with `--version`. Function packages are Python
 code and are loaded before workflow validation; install only packages you have
 reviewed. `list --json` reports registry metadata and generic export usage
 without importing package code.

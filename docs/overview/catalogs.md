@@ -1,7 +1,7 @@
 # Catalogs
 
 Catalogs are indexes that let Specify discover integrations, extensions,
-presets, workflows, workflow step types, and bundles. Spec Kit includes
+presets, workflows, workflow step types, workflow functions, and bundles. Spec Kit includes
 built-in catalogs, including community catalogs where available, and lets a
 project or user add private catalog sources.
 
@@ -20,6 +20,7 @@ specify extension search <query>
 specify preset search <query>
 specify workflow search <query>
 specify workflow step search <query>
+specify workflow function search <query>
 specify bundle search <query>
 ```
 
@@ -31,6 +32,7 @@ specify extension info <id> --versions
 specify preset info <id> --versions
 specify workflow info <id> --versions
 specify workflow step info <id> --versions
+specify workflow function info <id> --versions
 specify bundle info <id> --versions
 ```
 
@@ -60,6 +62,7 @@ project:
 | Presets | `specify preset catalog list` | [Preset catalogs](../presets/catalogs.md) |
 | Workflows | `specify workflow catalog list` | [Workflow catalogs](../workflows/catalogs.md) |
 | Workflow steps | `specify workflow step catalog list` | [Step catalogs](../workflow-steps/catalogs.md) |
+| Workflow functions | `specify workflow function catalog list` | [Function catalogs](../workflows/functions.md#function-catalogs) |
 | Bundles | `specify bundle catalog list` | [Bundle catalogs](../bundles/catalogs.md) |
 
 Each command group also provides `catalog add` and `catalog remove`. Options,
@@ -68,7 +71,7 @@ type, so use the linked reference before changing a catalog stack.
 
 Catalog scope and precedence use two models:
 
-- **Integrations, extensions, presets, workflows, and workflow steps** select
+- **Integrations, extensions, presets, workflows, workflow steps, and workflow functions** select
   one configuration layer. An environment-variable override replaces
   everything; otherwise a project catalog file replaces the user and built-in
   layers, a user file replaces the built-in layer, and built-in catalogs are
@@ -130,11 +133,11 @@ The `catalog add` trust default differs by component type:
 | Presets | Discovery-only; requires `--install-allowed` to enable installation |
 | Workflows | Install-allowed |
 | Workflow steps | Install-allowed |
+| Workflow functions | Install-allowed |
 | Bundles | Install-allowed; use `--policy discovery-only` to restrict it |
 
-Because integration, workflow, workflow-step, and bundle additions can permit
-installation immediately, do not register an unreviewed source and plan to
-approve it later.
+Review a source before adding it. Several commands permit installation as soon
+as you register the source.
 
 Use the component-specific publishing guidance when authoring catalog entries:
 
@@ -145,6 +148,7 @@ Use the component-specific publishing guidance when authoring catalog entries:
 | Presets | [Preset Publishing Guide](../presets/publishing.md) |
 | Workflows | [Workflow publishing](../workflows/publishing.md) |
 | Workflow steps | [Workflow step publishing](../workflow-steps/publishing.md) |
+| Workflow functions | [Archive releases](../workflows/functions.md#archive-releases) |
 | Bundles | [Community bundles](../community/bundles.md) |
 
 For example, a reviewed extension catalog can be registered with:
@@ -157,7 +161,7 @@ specify extension catalog add https://catalog.example.com/extensions.json \
 ```
 
 Use separate catalog files and commands for presets, integrations, workflows,
-workflow steps, and bundles. Their detailed references document the supported
+workflow steps, workflow functions, and bundles. Their detailed references document the supported
 options and expected entry formats.
 
 ## Private and offline environments
