@@ -1620,33 +1620,37 @@ def _warn_if_hook_interpreter_missing(
     interpreter = _resolve_interpreter(project_root)
     if hook_interpreter_available(interpreter, project_root):
         # ``resolve_python_interpreter`` falls back to the running
-        # interpreter when no venv interpreter and no bare name is on
-        # PATH; the generated command then embeds an absolute path that
-        # may belong to an ephemeral environment (a one-time ``uvx``
-        # run), so warn. An empty ``.venv`` directory does not change
-        # the selected interpreter, so it does not suppress the warning.
-        # Check the bare names with the helper, not ``shutil.which``:
-        # a Windows Store stub is found by ``which`` but fails the
-        # helper's run probe, and must not suppress the warning.
+        # interpreter when it selects no venv interpreter and no bare
+        # name; the generated command then embeds that absolute path,
+        # which may belong to an ephemeral environment (a one-time
+        # ``uvx`` run), so warn. Detect the selected fallback directly:
+        # a bare name being available to the hook must not suppress the
+        # warning, because the hook does not use it — with a relative
+        # PATH entry (``.tools``) python3 can exist inside the project
+        # while the resolver, looking from the installer's directory,
+        # still selects the absolute fallback (Copilot review on
+        # #5714). An empty ``.venv`` directory likewise does not change
+        # the selected interpreter.
         if not (
-            Path(interpreter).is_absolute()
-            and not hook_interpreter_available("python3", project_root)
-            and not hook_interpreter_available("python", project_root)
+            Path(interpreter).is_absolute() and interpreter == sys.executable
         ):
             return
         # The fallback does run here, so do not say it could not be
-        # resolved: say why it may stop working instead.
+        # resolved, and do not claim Python is absent from the project's
+        # PATH: say what the hook embeds and why it may stop working.
         # Plain quotes, not !r: repr doubles every backslash in a
         # Windows path, so the warning would name a path that does
         # not exist as printed.
         print(
             f"⚠️  Hook interpreter '{interpreter}' is the Python running "
-            f"Spec Kit right now; no python3 or python is on PATH and there "
-            f"is no project .venv. If this is a temporary environment (for "
+            f"Spec Kit right now; the generated hooks embed that absolute "
+            f"path instead of a python3/python name from PATH or a project "
+            f".venv interpreter. If this is a temporary environment (for "
             f"example a one-time uvx run), the event hooks installed for "
             f"{integration.key} may fail silently once it is gone. Put a "
-            f"Python interpreter on PATH, or create a project .venv and "
-            f"rerun `specify integration upgrade {integration.key}`.",
+            f"Python interpreter on PATH (an absolute entry, so the upgrade "
+            f"resolves it from any directory), or create a project .venv "
+            f"and rerun `specify integration upgrade {integration.key}`.",
             file=sys.stderr,
         )
         return

@@ -4010,6 +4010,42 @@ class TestInstallWarnsOnMissingHookInterpreter:
         assert "Python running Spec Kit" in err
         assert str(fallback) in err
 
+    def test_project_relative_path_python_does_not_suppress_fallback_warning(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        # Copilot review on #5714: with PATH=.tools and python3 only
+        # inside the new project's .tools, the resolver (looking from
+        # the installer's directory) misses it and embeds the running
+        # interpreter's absolute path. That python3 is on the project's
+        # PATH, but the generated hook does not use it, so the
+        # ephemeral-fallback warning must still fire — without claiming
+        # Python is absent from the project's PATH.
+        monkeypatch.setattr("specify_cli.events.sys.platform", "linux")
+        install_dir = tmp_path / "installer"
+        project_root = tmp_path / "new-project"
+        install_dir.mkdir()
+        tools_python = project_root / ".tools" / "python3"
+        tools_python.parent.mkdir(parents=True)
+        tools_python.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(tools_python, 0o755)
+        fallback = tmp_path / "ephemeral" / "bin" / "python"
+        fallback.parent.mkdir(parents=True)
+        fallback.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(fallback, 0o755)
+        monkeypatch.setattr(
+            "specify_cli.integrations.base.sys.executable", str(fallback)
+        )
+        monkeypatch.chdir(install_dir)
+        monkeypatch.setenv("PATH", ".tools")
+        config_path = self._install(project_root)
+        assert config_path.is_file()
+        # The hook embeds the absolute fallback, not the .tools python3.
+        assert str(fallback) in config_path.read_text(encoding="utf-8")
+        err = capsys.readouterr().err
+        assert "Python running Spec Kit" in err
+        assert str(fallback) in err
+        assert "no python3 or python is on PATH" not in err
+
     def test_unresolvable_interpreter_still_says_unresolved(
         self, tmp_path, monkeypatch, capsys
     ):
