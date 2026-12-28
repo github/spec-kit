@@ -48,6 +48,7 @@ Bundle catalogs have no corresponding environment override.
 | `SPECKIT_PRESET_CATALOG_URL` | [Presets](presets/catalogs.md) |
 | `SPECKIT_WORKFLOW_CATALOG_URL` | [Workflows](workflows/catalogs.md) |
 | `SPECKIT_STEP_CATALOG_URL` | [Workflow step types](workflow-steps/catalogs.md) |
+| `SPECKIT_FUNCTION_CATALOG_URL` | [Workflow functions](workflows/functions.md#function-catalogs) |
 
 See [Catalogs](overview/catalogs.md) for precedence and trust policies.
 

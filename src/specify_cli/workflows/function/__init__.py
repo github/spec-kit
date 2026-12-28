@@ -13,7 +13,11 @@ def register(app: typer.Typer) -> None:
     from . import command_add  # noqa: F401
     from . import command_list  # noqa: F401
     from . import command_remove  # noqa: F401
+    from . import command_search  # noqa: F401
+    from . import command_info  # noqa: F401
+    from .catalog import register as register_catalog
 
+    register_catalog(function_app)
     app.add_typer(function_app, name="function")
 
 

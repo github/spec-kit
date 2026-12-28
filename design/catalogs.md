@@ -8,6 +8,7 @@ remote/catalog-backed primitives:
 - integrations
 - workflows
 - workflow step types
+- workflow function packages
 - bundles
 
 It defines the boundary for a future shared catalog layer. It does not require
@@ -36,8 +37,8 @@ The implementations use two source-stack models.
 
 ### Replacement-layer catalogs
 
-Extensions, presets, integrations, workflows, and workflow step types resolve
-exactly one source layer:
+Extensions, presets, integrations, workflows, workflow step types, and workflow
+function packages resolve exactly one source layer:
 
 1. An environment override can replace every configured/default source.
 2. A project config replaces the user and built-in layers when that project
@@ -56,8 +57,8 @@ Configured sources default to discovery-only when `install_allowed` is omitted.
 
 Environment-value normalization is not uniform. Extensions and presets test the
 raw variable for presence and then strip it, so a whitespace-only value selects
-the override path and fails URL validation. Integrations, workflows, and
-workflow steps strip first, so a whitespace-only value is ignored and
+the override path and fails URL validation. Integrations, workflows, workflow
+steps, and workflow functions strip first, so a whitespace-only value is ignored and
 resolution continues to project, user, or built-in configuration.
 
 | Primitive | Environment override | Project config | User config |
@@ -67,6 +68,7 @@ resolution continues to project, user, or built-in configuration.
 | Integrations | `SPECKIT_INTEGRATION_CATALOG_URL` | `.specify/integration-catalogs.yml` | `~/.specify/integration-catalogs.yml` |
 | Workflows | `SPECKIT_WORKFLOW_CATALOG_URL` | `.specify/workflow-catalogs.yml` | `~/.specify/workflow-catalogs.yml` |
 | Workflow steps | `SPECKIT_STEP_CATALOG_URL` | `.specify/step-catalogs.yml` | `~/.specify/step-catalogs.yml` |
+| Workflow functions | `SPECKIT_FUNCTION_CATALOG_URL` | `.specify/function-catalogs.yml` | `~/.specify/function-catalogs.yml` |
 
 The source entry shape is effectively:
 
@@ -108,8 +110,8 @@ catalogs:
 ```
 
 Supported bundle source schemes are `https`, `file`, `builtin`, and local
-filesystem paths. The other five catalog types accept remote HTTPS URLs.
-All six types reject plain HTTP catalog sources, including localhost and
+filesystem paths. The other six catalog types accept remote HTTPS URLs.
+All seven types reject plain HTTP catalog sources, including localhost and
 loopback addresses, before network access. This intentionally removes the
 former local-development HTTP exception so every source layer follows the
 same HTTPS policy. Local HTTPS development servers need a certificate trusted
@@ -120,7 +122,7 @@ and unchanged.
 
 ## Configuration semantics
 
-The active-stack readers for all six primitives reject a non-mapping YAML root,
+The active-stack readers for all seven primitives reject a non-mapping YAML root,
 a non-list non-null `catalogs` value, and non-mapping source entries. Validation
 phase and accepted values otherwise differ:
 
@@ -132,8 +134,8 @@ phase and accepted values otherwise differ:
   while `remove_source()` intentionally filters raw mappings by ID or URL
   without validating their other fields. This lets users remove a hand-edited
   invalid source instead of being trapped by the invalid entry.
-- Workflow and workflow-step catalog removal retains configuration-shape and
-  priority validation, but skips URL validation. Removal never fetches a source,
+- Workflow, step, and function catalog removal retains configuration-shape
+  and priority validation, but skips URL validation. Removal never fetches a source,
   so legacy HTTP entries do not prevent removing either that source or an
   unrelated HTTPS entry. Discovery and fetching still require HTTPS. Removal
   retains priority order, with YAML declaration order breaking ties.
@@ -147,9 +149,23 @@ phase and accepted values otherwise differ:
   the path: catalog commands validate supported schemes and remote security
   before writing, while a hand-edited stack is revalidated by the fetcher when
   used.
-- Presets, workflows, workflow steps, and both bundle readers treat
+- Presets, workflows, workflow steps, workflow functions, and both bundle readers treat
   `catalogs: null` as contributing no entries. Extensions and integrations
   treat it as an empty selected config and fail closed.
+- Step and function catalogs reject YAML merge keys (`<<`) during composition,
+  before PyYAML can expand mapping aliases. This applies to both project and
+  user configuration. Scalar aliases and quoted `'<<'` strings remain valid.
+  When present, `url`, `name` and `description` must be strings. Readers and
+  mutations validate the field types before comparing or displaying values.
+  Errors identify the field and index without rendering YAML collections.
+- Step and function catalogs use the one-based YAML position when `priority`
+  is omitted. New sources follow the highest effective priority number.
+  Step catalogs retain legacy coercion for `install_allowed`. Only `true`,
+  `yes` and `1` strings enable installation after trimming and case folding.
+  Other YAML values retain their Python truth value, including collections.
+  Function catalogs accept only booleans and the strings `true`, `yes`, `1`,
+  `false`, `no` and `0` with the same normalization. Numeric scalars, null,
+  collections and unknown strings fail validation.
 
 The current empty-config behavior is intentionally not uniform:
 
@@ -160,6 +176,7 @@ The current empty-config behavior is intentionally not uniform:
 | Presets | Layer contributes nothing | Layer contributes nothing | Layer contributes nothing |
 | Workflows | Layer contributes nothing | Layer contributes nothing | Error when a non-empty list has no usable URL |
 | Workflow steps | Layer contributes nothing | Layer contributes nothing | Error when a non-empty list has no usable URL |
+| Workflow functions | Layer contributes nothing | Layer contributes nothing | Error when a non-empty list has no usable URL |
 | Bundles, resolution reader | Empty document contributes nothing; explicit `null` is malformed | Contributes nothing | Source validation fails |
 | Bundles, config command reader | Missing/empty document returns an empty project list; explicit `null` is malformed | Returns an empty project list | Source validation occurs when materializing entries |
 
@@ -200,6 +217,10 @@ Current behavior differs by primitive:
   Duplicate JSON fields are re-raised as fatal validation errors before stale
   fallback; a freshly parsed non-object payload is also rejected after the
   fallback boundary.
+- Workflow function search and info use the same discovery cache as steps,
+  in a separate directory. Installation reads each source over HTTPS in
+  priority order until it finds the package. A failed fetch stops installation.
+  Neither fresh nor stale project cache data can authorize a download.
 - Bundle catalog fetchers do not maintain a general remote TTL cache. Built-in
   sources fetch repository catalogs when online and fall back to packaged
   snapshots only for catalog-unavailable failures; malformed or unsafe content
@@ -236,6 +257,8 @@ payload schema and entry semantics:
   metadata
 - workflow catalogs validate workflow records
 - workflow-step catalogs validate step records, including duplicate identifiers
+- workflow-function catalogs validate the functions mapping or list, record
+  shapes and IDs before merging, then validate the winning release metadata
 - bundle catalogs validate their schema version and strongly typed bundle
   entries
 
@@ -264,6 +287,10 @@ usable. Validation errors are not uniformly recoverable:
 - Workflow and step merges count source failures and raise when every source
   fails. Workflow-step duplicate JSON fields and duplicate IDs are fatal
   validation errors rather than skippable source-fetch errors.
+- Function discovery can recover from a transport failure using stale cache
+  data or another source. Invalid UTF-8, malformed JSON, non-object roots and
+  invalid function collections or records stop discovery. Installation uses
+  live sources only and stops at the first failure or matching ID.
 - Workflow and step fetches may use readable stale cache data after broad
   fetch-path failures, including transport errors, bounded-read failures,
   decoding failures, and malformed JSON. All URL-policy rejections bypass
@@ -295,6 +322,8 @@ Malformed entry handling is an established exception:
 
 - Extensions, integrations, workflows, and workflow steps skip non-mapping
   entries during merge, so a well-formed lower-precedence copy can win.
+- Workflow functions reject malformed collections and records before merging.
+  A discovery-only winner blocks installation even with `--force`.
 - Preset search skips non-mapping entries and can show a lower-precedence copy,
   but targeted preset lookup/install treats a malformed matching entry as
   fatal and does not fall through.
@@ -315,7 +344,7 @@ diagnostics. It is not presentation-only metadata.
 
 ## Exact historical release selection
 
-All six primitives support selecting the advertised current version or an
+All seven primitives support selecting the advertised current version or an
 exact historical release from the winning well-formed entry. Selection:
 
 - never falls through to a lower-precedence source
@@ -327,8 +356,8 @@ exact historical release from the winning well-formed entry. Selection:
   requested release
 
 Malformed release history is a validation failure, but its failure phase
-matters. Extensions, presets, workflows, workflow steps, and bundles do not
-consult a lower source after the winning entry fails release selection.
+matters. Extensions, presets, workflows, workflow steps, workflow functions,
+and bundles do not consult a lower source after the winning entry fails release selection.
 Integrations validate history while fetching a source, so the merge can skip
 that source and select a lower copy instead.
 
@@ -337,9 +366,16 @@ that source and select a lower copy instead.
 `src/specify_cli/catalogs.py` already provides a narrow shared starting point:
 `CatalogEntry` and `CatalogStackBase` centralize source-entry fields, remote URL
 validation, and YAML config loading. Extensions and integrations subclass that
-base today. Presets, workflows, workflow steps, and bundles retain independent
-source models and loaders, and fetching, cache, merge, failure, payload, and
-release behavior remains primitive-owned for all six domains.
+base today. Presets, workflows, and bundles retain independent source loaders.
+
+`workflows/_package_catalog.py` provides `PackageCatalog` for steps and
+functions. It owns source resolution, project and user configuration, HTTPS
+fetching, per-URL discovery caches, and priority merging. Project operations
+use `project_files` and user reads use a home-scoped `FileHelper`. Each
+subclass supplies its source names and release rules. `FunctionCatalog`
+resolves installs from live sources and checks the winning policy before
+passing a release to the archive installer. Its SHA-256 verifies archive
+bytes independently of source authorization.
 
 A broader shared catalog domain, whether evolved in `specify_cli.catalogs` or
 split into focused adjacent modules, may own:

@@ -1,4 +1,4 @@
-"""Workflow and step catalog cache confinement regressions."""
+"""Workflow, step and function catalog cache confinement regressions."""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ from typer.testing import CliRunner
 
 from specify_cli import app
 from specify_cli.workflows import _catalog_cache
+from specify_cli.workflows._package_catalog import PackageCatalogEntry, PackageCatalogError
+from specify_cli.workflows.function.catalog import FunctionCatalog
 from specify_cli.workflows.catalog import (
     WorkflowCatalog,
     WorkflowCatalogEntry,
@@ -23,14 +25,13 @@ from specify_cli.workflows.catalog import (
 from specify_cli.workflows.step.catalog import (
     StepCatalog,
     StepCatalogEntry,
-    StepCatalogError,
 )
 
 URL = "https://example.com/catalog.json"
 SENTINEL = "isolated target must remain unchanged\n"
 
 
-@pytest.fixture(params=["workflow", "step"])
+@pytest.fixture(params=["workflow", "step", "function"])
 def catalog_kind(request):
     if request.param == "workflow":
         return (
@@ -39,6 +40,14 @@ def catalog_kind(request):
             "workflows",
             "workflow-catalogs.yml",
             ["workflow", "search"],
+        )
+    if request.param == "function":
+        return (
+            FunctionCatalog,
+            PackageCatalogEntry,
+            "functions",
+            "function-catalogs.yml",
+            ["workflow", "function", "search"],
         )
     return (
         StepCatalog,
@@ -156,6 +165,7 @@ def test_committed_symlink_clone_search_preserves_target(
     assert (clone / link.relative_to(source)).is_symlink()
     monkeypatch.delenv("SPECKIT_WORKFLOW_CATALOG_URL", raising=False)
     monkeypatch.delenv("SPECKIT_STEP_CATALOG_URL", raising=False)
+    monkeypatch.delenv("SPECKIT_FUNCTION_CATALOG_URL", raising=False)
     monkeypatch.chdir(clone)
 
     result = CliRunner().invoke(app, command)
@@ -165,13 +175,19 @@ def test_committed_symlink_clone_search_preserves_target(
     assert victim.read_text() == SENTINEL
 
 
-@pytest.mark.parametrize("ancestor", [".specify", "workflows", "steps", ".cache"])
+@pytest.fixture(params=[".specify", "workflows", "package", ".cache"])
+def ancestor(request, catalog_kind):
+    if request.param != "package":
+        return request.param
+    if catalog_kind[0] is WorkflowCatalog:
+        pytest.skip("Workflow caches have no package directory")
+    return catalog_kind[2]
+
+
 def test_symlinked_cache_ancestor_cannot_redirect_write(
     tmp_path, catalog_kind, fetch, ancestor
 ):
     catalog_cls, entry_cls, *_ = catalog_kind
-    if catalog_cls is WorkflowCatalog and ancestor == "steps":
-        pytest.skip("Workflow caches have no steps ancestor")
     root = tmp_path / "project"
     root.mkdir()
     catalog = catalog_cls(root)
@@ -249,7 +265,7 @@ def test_url_policy_failure_does_not_use_expired_cache(
     data.write_text(json.dumps(payload), encoding="utf-8")
     metadata.write_text(json.dumps({"fetched_at": 0}), encoding="utf-8")
     assert not catalog._is_url_cache_valid(url)
-    error = WorkflowCatalogError if field == "workflows" else StepCatalogError
+    error = WorkflowCatalogError if field == "workflows" else PackageCatalogError
 
     with patch.object(http.urllib.request, "build_opener") as build_opener:
         redirect_parent = MagicMock()
@@ -320,7 +336,7 @@ def test_symlinked_cache_is_not_read(
         monkeypatch.setattr("specify_cli.authentication.http.open_url", unavailable)
         if leaf == "data":
             with pytest.raises(
-                (WorkflowCatalogError, StepCatalogError),
+                (WorkflowCatalogError, PackageCatalogError),
                 match="Failed to fetch catalog",
             ):
                 catalog._fetch_single_catalog(entry_cls(URL, "test", 1, False))
@@ -374,7 +390,6 @@ def test_leaf_swap_at_commit_cannot_redirect_write(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX descriptor swap regression")
-@pytest.mark.parametrize("ancestor", [".specify", "workflows", "steps", ".cache"])
 @pytest.mark.parametrize("leaf", ["data", "metadata"])
 def test_ancestor_swap_at_commit_cannot_redirect_write(
     tmp_path,
@@ -384,8 +399,6 @@ def test_ancestor_swap_at_commit_cannot_redirect_write(
     leaf,
 ):
     catalog_cls, *_ = catalog_kind
-    if catalog_cls is WorkflowCatalog and ancestor == "steps":
-        pytest.skip("Workflow caches have no steps ancestor")
     root = tmp_path / "project"
     root.mkdir()
     path = catalog_cls(root)._get_cache_paths(URL)[leaf == "metadata"]
@@ -499,11 +512,8 @@ def test_path_io_uses_pinned_directory_not_original_alias(tmp_path, catalog_kind
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows handle pinning regression")
-@pytest.mark.parametrize("ancestor", [".specify", "workflows", "steps", ".cache"])
 def test_windows_directory_handle_prevents_swap(tmp_path, catalog_kind, ancestor):
     catalog_cls, *_ = catalog_kind
-    if catalog_cls is WorkflowCatalog and ancestor == "steps":
-        pytest.skip("Workflow caches have no steps ancestor")
     catalog = catalog_cls(tmp_path)
     catalog.cache_dir.mkdir(parents=True)
     parts = catalog.cache_dir.relative_to(tmp_path).parts
@@ -568,7 +578,6 @@ def test_windows_handle_rejects_reparse_points_and_wrong_types(
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows native junction cache regression")
-@pytest.mark.parametrize("ancestor", [".specify", "workflows", "steps", ".cache"])
 def test_windows_junction_ancestor_cannot_redirect_write(
     tmp_path,
     catalog_kind,
@@ -577,8 +586,6 @@ def test_windows_junction_ancestor_cannot_redirect_write(
     ancestor,
 ):
     catalog_cls, entry_cls, *_ = catalog_kind
-    if catalog_cls is WorkflowCatalog and ancestor == "steps":
-        pytest.skip("Workflow caches have no steps ancestor")
     root = tmp_path / "project"
     root.mkdir()
     catalog = catalog_cls(root)

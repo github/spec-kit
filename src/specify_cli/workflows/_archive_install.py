@@ -1,4 +1,4 @@
-"""CLI flow shared by ``workflow step add --from`` and ``workflow function add --from``.
+"""Install workflow step and function archives from direct URLs or catalogs.
 
 Downloading an archive from a URL, confirming trust, extracting it safely and
 handing the package root to the kind's installer is identical for every package
@@ -12,6 +12,7 @@ calls stay CLI-independent.
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,6 +31,8 @@ class ArchiveRequest:
     package_id: str
     url: str
     force: bool = False
+    expected_sha256: str | None = None
+    catalog_authorized: bool = False
 
 
 @dataclass(frozen=True)
@@ -59,14 +62,34 @@ def _cleanup_download_tmp_path(tmp_path: Path | None, spec: PackageSpec) -> None
         )
 
 
+def _confirm_direct_download(spec: PackageSpec, from_url: str) -> None:
+    from rich.panel import Panel
+
+    kind = spec.kind_label.lower()
+    cli.console.print()
+    cli.console.print(
+        Panel(
+            f"[bold]You are installing a workflow {kind} directly from an "
+            f"external URL.\nA {spec.lower} package contains executable Python.[/bold]\n\n"
+            f"URL: {cli._escape_markup(from_url)}\n\n"
+            f"Only install {spec.lower} packages from sources you trust.",
+            title="[bold yellow]⚠ Untrusted Source[/bold yellow]",
+            border_style="yellow",
+            padding=(1, 2),
+        )
+    )
+    cli.console.print()
+    if not cli.typer.confirm("Continue with installation?", default=False):
+        cli.console.print("Cancelled")
+        raise cli.typer.Exit(0)
+
+
 def install_from_archive_url(
     request: ArchiveRequest, spec: PackageSpec, hooks: ArchiveHooks
 ) -> dict[str, Any]:
-    """Install a package archive from a direct URL and return its registry entry."""
+    """Install a package archive and return its registry entry."""
     import tempfile
     from urllib.parse import urlparse
-
-    from rich.panel import Panel
 
     from specify_cli.authentication.github_http import (
         resolve_github_release_asset_api_url as _resolve_gh_asset,
@@ -89,6 +112,10 @@ def install_from_archive_url(
         raise error(f"Invalid URL: {from_url}") from None
     if not hostname:
         raise error(f"Invalid URL: {from_url}")
+    if request.catalog_authorized and request.expected_sha256 is None:
+        raise error("Catalog packages require a SHA-256 digest.")
+    if request.catalog_authorized and parsed.scheme != "https":
+        raise error("Catalog package URLs must use HTTPS.")
     if not cli.is_https_or_localhost_http(from_url):
         raise error(
             "URL must use HTTPS for security. HTTP is only allowed for "
@@ -98,25 +125,15 @@ def install_from_archive_url(
     # Reject before the trust prompt and before any network request.
     hooks.preflight(project_root, package_id, force)
 
-    # Prompt BEFORE any request (and before any spinner) so the user can see
-    # and answer it; a declined prompt issues no request and exits 0.
-    kind = spec.kind_label.lower()
-    cli.console.print()
-    cli.console.print(
-        Panel(
-            f"[bold]You are installing a workflow {kind} directly from an "
-            f"external URL.\nA {spec.lower} package contains executable Python.[/bold]\n\n"
-            f"URL: {cli._escape_markup(from_url)}\n\n"
-            f"Only install {spec.lower} packages from sources you trust.",
-            title="[bold yellow]⚠ Untrusted Source[/bold yellow]",
-            border_style="yellow",
-            padding=(1, 2),
-        )
-    )
-    cli.console.print()
-    if not cli.typer.confirm("Continue with installation?", default=False):
-        cli.console.print("Cancelled")
-        raise cli.typer.Exit(0)
+    # Direct URLs require consent before the first request. Catalog callers
+    # have already checked install_allowed and supply a mandatory digest.
+    if not request.catalog_authorized:
+        _confirm_direct_download(spec, from_url)
+
+    def check_redirect(old_url: str, new_url: str) -> None:
+        cli._reject_insecure_download_redirect(old_url, new_url)
+        if request.catalog_authorized and urlparse(new_url).scheme != "https":
+            raise error("Catalog package redirects must use HTTPS.")
 
     download_url = from_url
     extra_headers = None
@@ -129,7 +146,7 @@ def install_from_archive_url(
             _open_url,
             timeout=30,
             github_hosts=_github_provider_hosts(),
-            redirect_validator=cli._reject_insecure_download_redirect,
+            redirect_validator=check_redirect,
         )
         if resolved_url:
             download_url = resolved_url
@@ -139,9 +156,11 @@ def install_from_archive_url(
             download_url,
             timeout=30,
             extra_headers=extra_headers,
-            redirect_validator=cli._reject_insecure_download_redirect,
+            redirect_validator=check_redirect,
         ) as resp:
             final_url = resp.geturl()
+            if request.catalog_authorized and urlparse(final_url).scheme != "https":
+                raise error("Catalog package redirects must use HTTPS.")
             if not cli.is_https_or_localhost_http(final_url):
                 raise error(f"URL redirected to non-HTTPS: {final_url}")
             content_type = (
@@ -171,6 +190,12 @@ def install_from_archive_url(
                 error_type=ValueError,
                 label=f"{spec.lower} archive download",
             )
+
+        if (
+            request.expected_sha256 is not None
+            and hashlib.sha256(downloaded).hexdigest() != request.expected_sha256
+        ):
+            raise error(f"SHA-256 mismatch for {spec.lower} package '{package_id}'")
 
         with tempfile.NamedTemporaryFile(
             suffix=cli.archive_suffix(archive_format) if archive_format else ".archive",

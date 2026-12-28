@@ -23,6 +23,8 @@ from specify_cli.workflows.catalog import (
     WorkflowCatalogError,
     WorkflowValidationError,
 )
+from specify_cli.workflows._package_catalog import PackageCatalogValidationError
+from specify_cli.workflows.function.catalog import FunctionCatalog
 from specify_cli.workflows.step.catalog import (
     StepCatalog,
     StepCatalogEntry,
@@ -76,6 +78,15 @@ REMOTE_CATALOGS = (
         "workflow-catalogs.yml",
         "SPECKIT_WORKFLOW_CATALOG_URL",
         WorkflowValidationError,
+        False,
+        False,
+    ),
+    RemoteCatalogCase(
+        "workflow-function",
+        FunctionCatalog,
+        "function-catalogs.yml",
+        "SPECKIT_FUNCTION_CATALOG_URL",
+        PackageCatalogValidationError,
         False,
         False,
     ),
