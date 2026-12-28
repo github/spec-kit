@@ -1,5 +1,6 @@
 """Catalog details and installed metadata."""
 
+import os
 import shlex
 
 import pytest
@@ -46,13 +47,20 @@ def test_invalid_registry_entry_is_reported_offline(function_cli, project_dir, c
     assert not calls
 
 
-@pytest.mark.parametrize("fid", ["two words", "-option", "-two words", "it's text"])
+@pytest.mark.parametrize("fid", ["two words", "-option", "-two words", "it's text", "@tools", "@two words", "@it's"])
 def test_install_hint_passes_one_literal_id(function_cli, catalog_server, fid):
     entry, _, responses = catalog_server
     responses["https://example.test/functions.json"] = {"functions": {fid: entry}}
     result = function_cli("info", "--", fid)
     assert result.exit_code == 0, result.output
     command = result.output.split("Install with: ", 1)[1]
+    if os.name == "nt" and "'" in fid:
+        expected = {"it's text": "'it''s text'", "@it's": "'@it''s'"}
+        assert command.strip() == f"specify workflow function add {expected[fid]}"
+        return
+    if fid.startswith("@"):
+        # A bare @name splats a PowerShell variable even though shlex accepts it.
+        assert command.strip().endswith(f"add '{fid}'")
     args = shlex.split(command)
     assert args[:4] == ["specify", "workflow", "function", "add"]
     assert args[4:] == (["--", fid] if fid.startswith("-") else [fid])

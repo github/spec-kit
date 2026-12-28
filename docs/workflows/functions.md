@@ -85,14 +85,16 @@ catalogs:
 Lower numeric priorities win. Declaration order breaks ties. Only the winning
 entry supplies versions for a package ID. If that entry is discovery-only or
 lacks the requested version, installation stops. `--force` cannot override
-the source policy. Search and info use the same one-hour cache and stale-cache
-fallback as [workflow steps](../workflow-steps/catalogs.md). Catalog installation
-always fetches sources over HTTPS in priority order. If a source cannot be
-verified before a match is found, installation stops. Project cache files
-never authorize installation.
+the source policy. Search and info cache results for one hour and can show
+stale results if a source is offline. Malformed catalog responses stop
+discovery. Installation always fetches sources over HTTPS in priority order.
+If a source cannot be verified before a match is found, installation stops.
+Project cache files never authorize installation.
 
 Use YAML booleans for `install_allowed`. Quoted `true`, `yes`, `1`, `false`,
 `no` and `0` also work. Numeric values and collections are rejected.
+Write each source explicitly. Project and user configuration reject YAML
+merge keys (`<<`) before expansion.
 
 ### Archive releases
 

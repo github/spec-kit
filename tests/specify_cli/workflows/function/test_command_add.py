@@ -484,3 +484,38 @@ def test_digest_alone_does_not_grant_catalog_consent(cli, catalog_server, monkey
     result = cli("add", "text", "--from", "https://example.test/text.zip", input="n\n")
     assert result.exit_code == 0 and "Cancelled" in result.output
     assert not calls
+
+
+def test_cached_discovery_cannot_supply_official_install(
+    function_cli, catalog_server, project_dir, monkeypatch, tmp_path,
+):
+    from pathlib import Path
+
+    from specify_cli.workflows._package_catalog import PackageCatalogError
+    from specify_cli.workflows.function import command_add
+
+    entry, calls, responses = catalog_server
+    monkeypatch.delenv("SPECKIT_FUNCTION_CATALOG_URL")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    catalog = FunctionCatalog(project_dir)
+    official = catalog.DEFAULT_CATALOG_URL
+    community = catalog.COMMUNITY_CATALOG_URL
+    cache, meta = catalog._get_cache_paths(official)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({"functions": {"text": entry}}))
+    meta.write_text(json.dumps({"url": official, "fetched_at": time.time()}))
+    responses[official] = {"functions": {}}
+    responses[community] = {"functions": {"text": entry}}
+
+    # Cached metadata can be shown but cannot be passed in as authorization.
+    cached = catalog.get_function_info("text").select(None)
+    assert cached.catalog_name == "default" and calls == [community]
+    with pytest.raises(PackageCatalogError):
+        command_add._install_from_url(project_dir, "text", cached, False)
+
+    calls.clear()
+    result = function_cli("add", "text", "--force")
+    assert result.exit_code == 1 and "discovery-only" in result.output
+    assert calls == [official, community]
+    assert not FunctionRegistry(project_dir).is_installed("text")
+    assert not install_dir(project_dir, "text").exists()

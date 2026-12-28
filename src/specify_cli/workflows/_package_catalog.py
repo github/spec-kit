@@ -30,6 +30,16 @@ class PackageCatalogValidationError(PackageCatalogError):
     """Validation error for package catalog config or package data."""
 
 
+class _CatalogConfigLoader(yaml.SafeLoader):
+    """Reject YAML merges during composition, before mappings are expanded."""
+
+    def compose_node(self, parent, index):
+        node = super().compose_node(parent, index)
+        if node.tag == "tag:yaml.org,2002:merge":
+            raise yaml.YAMLError("YAML merge keys are not supported in catalog configuration.")
+        return node
+
+
 class _CatalogFetchError(PackageCatalogError):
     """A download failure eligible for stale-cache fallback during discovery."""
 
@@ -72,6 +82,8 @@ class PackageCatalog:
     DEFAULT_CATALOG_URL: str
     COMMUNITY_CATALOG_URL: str
     CACHE_DURATION = 3600
+    # Step discovery historically skips malformed responses from a source.
+    STRICT_PAYLOAD = False
 
     def __init__(self, project_root: Path) -> None:
         self.project_root = project_root
@@ -119,16 +131,20 @@ class PackageCatalog:
                 with project_files(self.project_root) as files:
                     relative = path.relative_to(self.project_root)
                     try:
-                        return yaml.safe_load(files.read_text(relative))
+                        text = files.read_text(relative)
                     except FileNotFoundError:
                         # An allowed but dangling link must not select a lower layer.
                         if files.allow_symlinks:
                             with FileHelper(self.project_root) as no_links:
                                 no_links.stat(relative)
                         raise
-            home = Path.home()
-            with FileHelper(home) as files:
-                return yaml.safe_load(files.read_text(path.relative_to(home)))
+            else:
+                home = Path.home()
+                with FileHelper(home) as files:
+                    text = files.read_text(path.relative_to(home))
+            return yaml.load(text, Loader=_CatalogConfigLoader)
+        except RecursionError as exc:
+            raise PackageCatalogValidationError("Catalog configuration is nested too deeply.") from exc
         except (ProjectPolicyError, FileHelperError) as exc:
             raise PackageCatalogValidationError(str(exc)) from exc
 
@@ -400,17 +416,12 @@ class PackageCatalog:
                 entry.url, timeout=30, redirect_validator=_validate_redirect
             ) as resp:
                 _validate_url(resp.geturl())
-                data = json.loads(
-                    read_response_limited(
-                        resp,
-                        max_bytes=self._max_json_catalog_bytes(),
-                        error_type=PackageCatalogError,
-                        label=f"{self.KIND} catalog",
-                    ).decode("utf-8"),
-                    object_pairs_hook=_unique_json_fields,
+                payload = read_response_limited(
+                    resp,
+                    max_bytes=self._max_json_catalog_bytes(),
+                    error_type=PackageCatalogError,
+                    label=f"{self.KIND} catalog",
                 )
-        except _DuplicateCatalogField:
-            raise
         except URLPolicyError as exc:
             raise PackageCatalogError(
                 f"Failed to fetch catalog from {entry.url}: {exc.reason}"
@@ -420,8 +431,15 @@ class PackageCatalog:
                 f"Failed to fetch catalog from {entry.url}: {exc}"
             ) from exc
 
+        try:
+            data = json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_json_fields)
+        except (ValueError, RecursionError) as exc:
+            # A broken function source cannot be replaced by stale data or a
+            # lower-priority source. Preserve the legacy step fallback.
+            error = PackageCatalogValidationError if self.STRICT_PAYLOAD else _CatalogFetchError
+            raise error(f"Failed to fetch catalog from {entry.url}: {exc}") from exc
         if not isinstance(data, dict):
-            raise PackageCatalogError(
+            raise PackageCatalogValidationError(
                 f"Catalog from {entry.url} is not a valid JSON object."
             )
 
@@ -440,7 +458,9 @@ class PackageCatalog:
                 data = self._fetch_single_catalog(entry, force_refresh)
             except _DuplicateCatalogField:
                 raise
-            except PackageCatalogError:
+            except PackageCatalogError as exc:
+                if self.STRICT_PAYLOAD and isinstance(exc, PackageCatalogValidationError):
+                    raise
                 fetch_errors += 1
                 continue
             merged.update(self._source_packages(data, entry))

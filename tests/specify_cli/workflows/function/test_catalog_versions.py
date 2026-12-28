@@ -52,7 +52,7 @@ def test_unavailable_pin_cannot_fall_through(catalog_server, project_dir, monkey
 
 
 @pytest.mark.parametrize("payload", [
-    {}, {"functions": None}, {"functions": "invalid"}, {"functions": {"text": None}},
+    [], None, "not an object", b"{", {}, {"functions": None}, {"functions": "invalid"}, {"functions": {"text": None}},
     {"functions": [None]}, {"functions": [{}]}, {"functions": [{"id": 2}]},
     {"functions": {"other": {"id": "text"}}},
 ])
@@ -67,6 +67,8 @@ def test_malformed_preferred_source_blocks_lower_copy(project_dir, catalog_serve
     catalog = FunctionCatalog(project_dir)
     with pytest.raises(PackageCatalogError):
         catalog.get_function_info("text")
+    with pytest.raises(PackageCatalogError):
+        catalog.search("text")
     calls.clear()
     with pytest.raises(PackageCatalogError):
         catalog.resolve_install("text", None)
@@ -95,3 +97,15 @@ def test_lower_source_requires_verified_absence(project_dir, catalog_server, mon
         with pytest.raises(PackageCatalogError, match="offline"):
             catalog.resolve_install("text", None)
         assert calls == ["https://first.test"]
+
+
+@pytest.mark.parametrize("invalid", [b"{", b"\xff", b"null", b"[]"])
+def test_invalid_response_does_not_reuse_stale_discovery(project_dir, catalog_server, invalid):
+    _, calls, responses = catalog_server
+    catalog = FunctionCatalog(project_dir)
+    source, = catalog.get_active_catalogs()
+    assert catalog.get_function_info("text").install_allowed
+    responses[source.url] = invalid
+    with pytest.raises(PackageCatalogError):
+        catalog._get_merged_packages(force_refresh=True)
+    assert calls == [source.url, source.url]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 
 from .. import _commands as cli
@@ -52,6 +53,9 @@ def workflow_function_info(
         cli.console.print(info.description, markup=False)
     if info.install_allowed:
         argument = shlex.quote(info.id)
+        # PowerShell splats a bare @name and escapes apostrophes by doubling them.
+        if argument.startswith("@") or (os.name == "nt" and argument != info.id):
+            argument = "'" + info.id.replace("'", "''") + "'"
         if info.id.startswith("-"):
             argument = f"-- {argument}"
         cli.console.print(f"Install with: specify workflow function add {argument}", markup=False)

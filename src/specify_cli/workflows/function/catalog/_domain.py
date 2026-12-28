@@ -67,6 +67,7 @@ def _version(value: Any) -> Version:
 
 class FunctionCatalog(PackageCatalog):
     KIND = "function"
+    STRICT_PAYLOAD = True
     LABEL = "function packages"
     ENV_VAR = "SPECKIT_FUNCTION_CATALOG_URL"
     DEFAULT_CATALOG_URL = (

@@ -42,7 +42,8 @@ catalogs:
 `url` requires HTTPS, including for local development; plain HTTP is rejected
 before network access. Lower numeric
 priorities win; the first source wins ties. `install_allowed` defaults to false
-in hand-authored configuration.
+in hand-authored configuration. Project and user configuration reject YAML
+merge keys (`<<`) before expansion. Write the fields for each source directly.
 
 `specify workflow step catalog add` creates project entries with installation
 allowed and a priority after existing entries. It does not expose preset-style

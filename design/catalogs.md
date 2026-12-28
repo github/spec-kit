@@ -152,6 +152,9 @@ phase and accepted values otherwise differ:
 - Presets, workflows, workflow steps, workflow functions, and both bundle readers treat
   `catalogs: null` as contributing no entries. Extensions and integrations
   treat it as an empty selected config and fail closed.
+- Step and function catalogs reject YAML merge keys (`<<`) during composition,
+  before PyYAML can expand mapping aliases. This applies to both project and
+  user configuration. Plain aliases and quoted `'<<'` strings remain valid.
 - Step and function catalogs use the one-based YAML position when `priority`
   is omitted. New sources follow the highest effective priority number.
   Step catalogs retain legacy coercion for `install_allowed`. Only `true`,
@@ -281,6 +284,10 @@ usable. Validation errors are not uniformly recoverable:
 - Workflow and step merges count source failures and raise when every source
   fails. Workflow-step duplicate JSON fields and duplicate IDs are fatal
   validation errors rather than skippable source-fetch errors.
+- Function discovery can recover from a transport failure using stale cache
+  data or another source. Invalid UTF-8, malformed JSON, non-object roots and
+  invalid function collections or records stop discovery. Installation uses
+  live sources only and stops at the first failure or matching ID.
 - Workflow and step fetches may use readable stale cache data after broad
   fetch-path failures, including transport errors, bounded-read failures,
   decoding failures, and malformed JSON. All URL-policy rejections bypass

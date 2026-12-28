@@ -9,22 +9,30 @@ from .. import _archive_install as archive
 from .. import _commands as cli
 from .._package_catalog import PackageCatalogError
 from . import function_app, installer
-from .catalog import FunctionCatalog, FunctionRelease
+from .catalog import FunctionCatalog
 
 
 def _install_from_url(
-    project_root: Path, function_id: str, source: str | FunctionRelease, force: bool,
+    project_root: Path, function_id: str, from_url: str | None, force: bool,
+    *, version: str | None = None,
 ) -> dict:
-    """Share archive handling between direct URLs and selected catalog releases."""
-    if isinstance(source, FunctionRelease):
-        url, digest, provenance = source.download_url, source.sha256, source
+    """Accept only a direct URL or resolve a catalog request from live sources."""
+    if from_url is None:
+        installer.check_installable(project_root, function_id, force=force)
+        release = FunctionCatalog(project_root).resolve_install(function_id, version)
+        request = archive.ArchiveRequest(
+            project_root, function_id, release.download_url, force,
+            catalog_authorized=True, expected_sha256=release.sha256,
+        )
+        provenance = release
+    elif isinstance(from_url, str):
+        request = archive.ArchiveRequest(project_root, function_id, from_url, force)
+        provenance = "url"
     else:
-        url, digest, provenance = source, None, "url"
+        raise PackageCatalogError("Expected a direct URL or a live catalog lookup.")
+
     return archive.install_from_archive_url(
-        archive.ArchiveRequest(
-            project_root, function_id, url, force,
-            catalog_authorized=isinstance(source, FunctionRelease), expected_sha256=digest,
-        ),
+        request,
         installer._function_spec(),
         archive.ArchiveHooks(
             preflight=lambda root, fid, force: installer.check_installable(
@@ -67,12 +75,8 @@ def workflow_function_add(
             installer.install_function_package(
                 project_root, function_id, source, source="local", force=force
             )
-        elif from_url is not None:
-            _install_from_url(project_root, function_id, from_url, force)
         else:
-            installer.check_installable(project_root, function_id, force=force)
-            release = FunctionCatalog(project_root).resolve_install(function_id, version)
-            _install_from_url(project_root, function_id, release, force)
+            _install_from_url(project_root, function_id, from_url, force, version=version)
     except (installer.WorkflowFunctionError, PackageCatalogError) as exc:
         cli._print_package_error(exc)
         raise cli.typer.Exit(1) from exc
