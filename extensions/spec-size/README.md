@@ -143,18 +143,6 @@ To uninstall the extension and remove its hook and generated command:
 specify extension remove spec-size
 ```
 
-## Migrate from the preset or legacy extension
+## Changelog
 
-Remove the old `spec-size` preset and, if installed, the retired `spec-sizing`
-extension before installing this extension. Otherwise duplicate assessments and
-conflicting decisions can occur.
-
-```bash
-specify preset remove spec-size
-# Only if the retired extension is installed:
-specify extension remove spec-sizing
-specify extension add spec-size
-```
-
-Existing specifications and saved split plans are not migrated or deleted. See
-the [changelog](./docs/CHANGELOG.md) for release history.
+See the [changelog](./docs/CHANGELOG.md) for release history.
