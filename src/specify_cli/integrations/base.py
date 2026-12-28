@@ -1128,6 +1128,16 @@ class IntegrationBase(ABC):
             found = shutil.which(name)
             if not found:
                 continue
+            # On Windows, ``shutil.which`` also searches the current
+            # directory, so a repository-local executable can be returned.
+            # Never probe it: the run check below executes the candidate,
+            # so a repo-local ``python.exe`` would run attacker code
+            # during install/refresh (same guard as
+            # ``_found_in_current_directory`` in ``events``).
+            if sys.platform == "win32" and IntegrationBase._found_in_current_directory(
+                found
+            ):
+                continue
             # On Windows, python3/python on PATH may be the Microsoft
             # Store App Execution Alias stub: it exists but only prints
             # an installer hint and exits non-zero, so existence is not
@@ -1178,6 +1188,31 @@ class IntegrationBase(ABC):
             "No runnable script variant for this platform: "
             f"requested {requested!r}; available: {available}"
         )
+
+    @staticmethod
+    def _found_in_current_directory(path: str) -> bool:
+        """Return True when *path* names a file in the working directory.
+
+        On Windows ``shutil.which`` searches the current directory as well
+        as ``PATH``, so a bare name can resolve to a repository-local
+        executable. Such a match is project controlled, not a trusted PATH
+        interpreter, and must never be probed. The comparison is lexical
+        (``abspath`` does no I/O) and case-insensitive on Windows via
+        ``normcase``. Windows path semantics (``ntpath``) are used
+        explicitly on win32: the host's ``os.path`` is POSIX when the
+        platform is mocked in tests, and it would join a ``C:\\...`` match
+        onto the POSIX working directory and misclassify it as local.
+        Mirrors the helper of the same name in ``events``.
+        """
+        if sys.platform == "win32":
+            import ntpath
+
+            found_dir = ntpath.dirname(ntpath.abspath(path))
+            return ntpath.normcase(found_dir) == ntpath.normcase(
+                ntpath.abspath(os.getcwd())
+            )
+        found_dir = os.path.dirname(os.path.abspath(path))
+        return os.path.normcase(found_dir) == os.path.normcase(os.getcwd())
 
     @staticmethod
     def _interpreter_runs(path: str) -> bool:
