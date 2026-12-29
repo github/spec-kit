@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from specify_cli import app
+from specify_cli.integrations.manifest import IntegrationManifest
 from tests.conftest import strip_ansi
 
 
@@ -97,3 +98,21 @@ def _tree(root):
         else:
             files[relative] = (path.read_bytes(), path.stat().st_mode & 0o7777)
     return files, directories
+
+
+def _edit_plan_skill(project):
+    skill = project / ".claude" / "skills" / "speckit-plan" / "SKILL.md"
+    edited = skill.read_bytes() + b"\nMY OWN RULE\n"
+    skill.write_bytes(edited)
+    return skill, edited
+
+
+def _fail_manifest_save(monkeypatch, key):
+    save = IntegrationManifest.save
+
+    def fail_for_key(manifest):
+        if manifest.key == key:
+            raise OSError("disk full")
+        return save(manifest)
+
+    monkeypatch.setattr(IntegrationManifest, "save", fail_for_key)

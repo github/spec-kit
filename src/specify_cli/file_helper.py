@@ -549,8 +549,12 @@ class FileHelper:
 
         This only names a location; operations on it still apply link policy.
         """
+        self._require_open()
+        path = Path(path)
+        if not path.is_absolute():
+            path = self.root / path
         try:
-            return Path(path).resolve().relative_to(self._canonical_root)
+            return path.resolve().relative_to(self._canonical_root)
         except ValueError:
             return None
 

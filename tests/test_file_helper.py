@@ -4842,3 +4842,26 @@ def test_resolved_relative_names_targets_inside_the_root_only(tmp_path):
 
     assert files.resolved_relative(root / "real" / "new.md") == Path("real/new.md")
     assert files.resolved_relative(tmp_path / "outside.md") is None
+
+
+def test_resolved_relative_anchors_relative_paths_and_follows_links(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    (root / "real").mkdir(parents=True)
+    (root / "real" / "new.md").write_text("x", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    files = FileHelper(root)
+
+    assert files.resolved_relative("real/new.md") == Path("real/new.md")
+    try:
+        (root / "inside").symlink_to(root / "real", target_is_directory=True)
+        (root / "leaf.md").symlink_to(root / "real" / "new.md")
+        (root / "escape").symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+    assert files.resolved_relative("inside/new.md") == Path("real/new.md")
+    assert files.resolved_relative("leaf.md") == Path("real/new.md")
+    assert files.resolved_relative("escape/outside.md") is None
+
+    files.close()
+    with pytest.raises(FileHelperError, match="closed"):
+        files.resolved_relative("real/new.md")

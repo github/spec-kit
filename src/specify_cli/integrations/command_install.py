@@ -154,7 +154,6 @@ def integration_install(
                 raw_options=raw_options,
                 events=events_map,
             )
-        _report_kept_files(kept.paths, integration.key)
         manifest.save()
         new_installed = _dedupe_integration_keys([*installed_keys, integration.key])
         new_default = default_key or integration.key
@@ -208,6 +207,7 @@ def integration_install(
         )
         raise typer.Exit(1)
 
+    _report_kept_files(kept.paths, integration.key)
     name = (integration.config or {}).get("name", key)
     lifecycle_success(f"\n[green]✓[/green] Integration '{escape(str(name))}' installed successfully")
     if default_key:

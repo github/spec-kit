@@ -478,6 +478,13 @@ partial and shared files are preserved by manifest-only uninstall.
 `teardown()` preserves modified tracked files by default; `--force` can remove
 them. Keep agent-specific settings and events consistent with that lifecycle.
 
+When `install` or `switch` installs an integration, command writers that pass
+`preserve_existing=True` do not write over an existing command file. A file that
+differs from the final generated content is listed as preserved; the manifest
+records the generated hash (`record_expected()`), so it counts as modified.
+Post-processing changes the generated content, not the file on disk. A failed
+operation leaves these files in place. `init` and `upgrade` are unchanged.
+
 `integration install`, `switch` and `upgrade` call
 `preflight_setup(project_root, parsed_options, *, script_type)` before they
 write shared templates, scripts or integration files. Override it to reject a

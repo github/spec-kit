@@ -11,13 +11,14 @@ from pathlib import Path  # noqa: F401
 import pytest
 
 from specify_cli import app  # noqa: F401
-from specify_cli.integrations.manifest import IntegrationManifest
 from tests.conftest import strip_ansi  # noqa: F401
 from tests.specify_cli.integrations._catalog_helpers import (
     IntegrationCatalogCliTestBase,
     _normalize_cli_output,
 )
 from tests.specify_cli.integrations._helpers import (
+    _edit_plan_skill,
+    _fail_manifest_save,
     _copy_project_template,  # noqa: F401
     _init_project,  # noqa: F401
     _integration_list_row_cells,  # noqa: F401
@@ -1531,24 +1532,6 @@ def test_unregister_agent_keeps_another_agents_resource_with_same_skill_name(tmp
     assert old.read_text() == "reference"
     hashes = manager.registry.get("res")["skill_resource_hashes"]["project"]
     assert old.relative_to(project).as_posix() in hashes
-
-
-def _edit_plan_skill(project):
-    skill = project / ".claude" / "skills" / "speckit-plan" / "SKILL.md"
-    edited = skill.read_bytes() + b"\nMY OWN RULE\n"
-    skill.write_bytes(edited)
-    return skill, edited
-
-
-def _fail_manifest_save(monkeypatch, key):
-    save = IntegrationManifest.save
-
-    def fail_for_key(manifest):
-        if manifest.key == key:
-            raise OSError("disk full")
-        return save(manifest)
-
-    monkeypatch.setattr(IntegrationManifest, "save", fail_for_key)
 
 
 def _leave_with_edit(tmp_path):

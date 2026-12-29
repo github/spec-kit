@@ -251,8 +251,10 @@ The flag does not bypass that validation or a catalog's discovery-only policy.
 See [catalog-installed external adapters](#catalog-installed-external-adapters)
 for the trust requirements.
 
-`switch` preserves a differing command file of the target integration in the
-same way as `install`, including with `--force`.
+When `switch` installs the target integration, it preserves a differing command
+file in the same way as `install`, including with `--force`. Switching to a
+target that is already installed only changes the default and re-registers
+presets, which can rewrite preset-provided skills.
 
 ## Use an Installed Integration
 

@@ -194,11 +194,11 @@ def test_unlink_in_directory_preserves_concurrent_replacements(tmp_path, monkeyp
         assert directory.is_dir()
 
 
-def test_kept_files_skips_identical_and_missing_files(tmp_path):
+def test_kept_files_does_not_report_identical_or_missing_files(tmp_path):
     (tmp_path / "same.md").write_bytes(b"generated")
     kept = _file_changes.KeptFiles(tmp_path)
 
-    assert kept.keep(tmp_path / "same.md", b"generated") is None
+    assert kept.keep(tmp_path / "same.md", b"generated") == "same.md"
     assert kept.keep(tmp_path / "new" / "file.md", b"generated") is None
     assert kept.paths == []
 
@@ -240,6 +240,23 @@ def test_kept_files_post_processing_does_not_write(tmp_path):
         _file_changes.write_bytes(path, b"mine plus a note")
 
     assert path.read_bytes() == b"mine"
+
+
+@pytest.mark.parametrize(
+    "on_disk, reported", [(b"draft\nnote\n", []), (b"draft\n", ["command.md"])]
+)
+def test_kept_files_compares_with_post_processed_content(tmp_path, on_disk, reported):
+    path = tmp_path / "command.md"
+    path.write_bytes(on_disk)
+    kept = _file_changes.KeptFiles(tmp_path)
+    kept.keep(path, b"draft\n")
+
+    with kept.capturing():
+        assert _file_changes.rewrite_generated(path, lambda text: text + "note\n")
+
+    assert path.read_bytes() == on_disk
+    assert kept.generated(path) == ("command.md", b"draft\nnote\n")
+    assert kept.paths == reported
 
 
 def test_kept_files_release_untracks_them(tmp_path):

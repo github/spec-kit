@@ -17,6 +17,8 @@ from tests.specify_cli.integrations._catalog_helpers import (
     _normalize_cli_output,
 )
 from tests.specify_cli.integrations._helpers import (
+    _edit_plan_skill,
+    _fail_manifest_save,
     _copy_project_template,  # noqa: F401
     _init_project,  # noqa: F401
     _integration_list_row_cells,  # noqa: F401
@@ -737,24 +739,6 @@ class TestIntegrationInstallDiagnostics(IntegrationCatalogCliTestBase):
         assert "setup exploded with context" in normalized
 
 
-def _edit_plan_skill(project):
-    skill = project / ".claude" / "skills" / "speckit-plan" / "SKILL.md"
-    edited = skill.read_bytes() + b"\nMY OWN RULE\n"
-    skill.write_bytes(edited)
-    return skill, edited
-
-
-def _fail_manifest_save(monkeypatch, key):
-    save = IntegrationManifest.save
-
-    def fail_for_key(manifest):
-        if manifest.key == key:
-            raise OSError("disk full")
-        return save(manifest)
-
-    monkeypatch.setattr(IntegrationManifest, "save", fail_for_key)
-
-
 def _leave_with_edit(tmp_path):
     project = _init_project(tmp_path, "claude")
     skill, edited = _edit_plan_skill(project)
@@ -824,3 +808,18 @@ def test_install_preserves_command_file_behind_linked_directory(tmp_path, allow_
     assert skill.read_bytes() == edited
     _run_in_project(project, ["integration", "uninstall", "claude"])
     assert (real / "SKILL.md").read_bytes() == edited
+
+
+@pytest.mark.parametrize("key", ["cline", "junie"])
+def test_install_records_post_processed_hash_for_preserved_file(tmp_path, key):
+    project = _init_project(tmp_path, key)
+    manifest = IntegrationManifest.load(key, project)
+    rel = next(r for r in manifest.files if r.endswith(".md") and "plan" in r)
+    generated_hash = manifest.files[rel]
+    command = project / rel
+    command.write_bytes(command.read_bytes() + b"\nMY OWN RULE\n")
+    for action in ("uninstall", "install"):
+        result = _run_in_project(project, ["integration", action, key])
+        assert result.exit_code == 0, result.output
+
+    assert IntegrationManifest.load(key, project).files[rel] == generated_hash

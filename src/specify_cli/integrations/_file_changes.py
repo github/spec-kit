@@ -44,7 +44,12 @@ class KeptFiles:
 
     @property
     def paths(self) -> list[str]:
-        return sorted(self._originals)
+        """Kept files whose content differs from what was generated."""
+        return sorted(
+            key
+            for key, (content, _) in self._originals.items()
+            if content != self._generated[key]
+        )
 
     @contextmanager
     def capturing(self):
@@ -74,8 +79,8 @@ class KeptFiles:
                     content = files.read_bytes(key)
                 except FileNotFoundError:
                     return None
-            if content != generated:
-                self._originals[key] = (content, mode)
+            # Held even when equal: later post-processing decides what "generated" is.
+            self._originals[key] = (content, mode)
         if key not in self._originals:
             return None
         self._generated[key] = generated
@@ -88,14 +93,24 @@ class KeptFiles:
             return None
         return key, self._generated[key]
 
+    def rewrite(self, path: Path, transform: Callable[[str], str]) -> bool:
+        """Apply *transform* to the generated content of a held *path*."""
+        held = self.generated(path)
+        if held is None:
+            return False
+        key, data = held
+        self._generated[key] = transform(data.decode("utf-8")).encode("utf-8")
+        return True
+
     def release(self, manifest) -> None:
         """Untrack kept files so that a rollback's teardown leaves them."""
-        for key in self._originals:
+        for key in self.paths:
             manifest.remove(key)
 
     def restore(self) -> None:
         """Put back kept files that changed. Warns instead of raising."""
-        for key, (content, mode) in self._originals.items():
+        for key in self.paths:
+            content, mode = self._originals[key]
             try:
                 with project_files(self._root) as files:
                     try:
@@ -186,6 +201,22 @@ def write_bytes(path: Path, content: bytes) -> int:
         return len(content)  # post-processing must not touch a kept file
     with changing_file(path):
         return path.write_bytes(content)
+
+
+def rewrite_generated(path: Path, transform: Callable[[str], str]) -> bool:
+    """Post-process a generated command file; True if it needs recording again.
+
+    A held file is left alone on disk and only its generated content changes.
+    """
+    kept = _kept_files.get()
+    if kept is not None and kept.rewrite(path, transform):
+        return True
+    content = path.read_bytes().decode("utf-8")
+    updated = transform(content)
+    if updated == content:
+        return False
+    write_bytes(path, updated.encode("utf-8"))
+    return True
 
 
 def atomic_write_bytes(
