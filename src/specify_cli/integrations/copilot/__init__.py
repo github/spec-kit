@@ -744,7 +744,8 @@ class CopilotIntegration(IntegrationBase):
             )
             dst_name = self.command_filename(src_file.stem)
             dst_file = self.write_file_and_record(
-                processed, dest / dst_name, project_root, manifest
+                processed, dest / dst_name, project_root, manifest,
+                preserve_existing=True,
             )
             created.append(dst_file)
 
@@ -758,6 +759,7 @@ class CopilotIntegration(IntegrationBase):
                 prompts_dir / f"{cmd_name}.prompt.md",
                 project_root,
                 manifest,
+                preserve_existing=True,
             )
             created.append(prompt_file)
 
@@ -804,12 +806,9 @@ class CopilotIntegration(IntegrationBase):
             if path.name != "SKILL.md":
                 continue
 
-            content = path.read_text(encoding="utf-8")
-            updated = self.post_process_skill_content(content)
-            if updated != content:
-                from .._file_changes import write_bytes
+            from .._file_changes import rewrite_generated
 
-                write_bytes(path, updated.encode("utf-8"))
+            if rewrite_generated(path, self.post_process_skill_content):
                 self.record_file_in_manifest(path, project_root, manifest)
 
         return created

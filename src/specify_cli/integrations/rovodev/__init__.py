@@ -136,6 +136,7 @@ class RovodevIntegration(SkillsIntegration):
                 prompts_dir / prompt_filename,
                 project_root,
                 manifest,
+                preserve_existing=True,
             )
             created.append(prompt_file)
 

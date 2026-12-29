@@ -190,7 +190,8 @@ class ForgeIntegration(MarkdownIntegration):
 
             dst_name = self.command_filename(src_file.stem)
             dst_file = self.write_file_and_record(
-                processed, dest / dst_name, project_root, manifest
+                processed, dest / dst_name, project_root, manifest,
+                preserve_existing=True,
             )
             created.append(dst_file)
 

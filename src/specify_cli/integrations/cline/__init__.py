@@ -308,15 +308,9 @@ class ClineIntegration(MarkdownIntegration):
             if path.suffix != ".md":
                 continue
 
-            content_bytes = path.read_bytes()
-            content = content_bytes.decode("utf-8")
+            from .._file_changes import rewrite_generated
 
-            updated = self.post_process_command_content(content)
-
-            if updated != content:
-                from .._file_changes import write_bytes
-
-                write_bytes(path, updated.encode("utf-8"))
+            if rewrite_generated(path, self.post_process_command_content):
                 self.record_file_in_manifest(path, project_root, manifest)
 
         return created

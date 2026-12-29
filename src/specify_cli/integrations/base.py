@@ -954,6 +954,8 @@ class IntegrationBase(ABC):
         src: Path,
         dest_dir: Path,
         filename: str,
+        *,
+        preserve_existing: bool = False,
     ) -> Path:
         """Copy a command template to *dest_dir* with the given *filename*.
 
@@ -962,8 +964,15 @@ class IntegrationBase(ABC):
         recording it in the manifest.
         """
         dst = dest_dir / filename
-        from ._file_changes import after_file_change, before_file_change
+        from ._file_changes import after_file_change, before_file_change, current_kept_files
 
+        kept = current_kept_files() if preserve_existing else None
+        if kept is not None:
+            from ..file_helper import FileHelper
+
+            with FileHelper(src.parent) as templates:
+                if kept.keep(dst, templates.read_bytes(src.name)):
+                    return dst
         before_file_change(dst)
         dest_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
@@ -980,6 +989,13 @@ class IntegrationBase(ABC):
 
         *file_path* must be inside *project_root*.
         """
+        from ._file_changes import current_kept_files
+
+        kept = current_kept_files()
+        held = kept.generated(file_path) if kept is not None else None
+        if held is not None:
+            manifest.record_expected(*held)
+            return
         rel = file_path.resolve().relative_to(project_root.resolve())
         manifest.record_existing(rel)
 
@@ -989,6 +1005,8 @@ class IntegrationBase(ABC):
         dest: Path,
         project_root: Path,
         manifest: IntegrationManifest,
+        *,
+        preserve_existing: bool = False,
     ) -> Path:
         """Write *content* to *dest*, hash it, and record in *manifest*.
 
@@ -996,10 +1014,19 @@ class IntegrationBase(ABC):
         avoid platform newline translation (CRLF on Windows).  Any
         ``\r\n`` sequences in *content* are normalised to ``\n`` before
         writing.  Returns *dest*.
+
+        Pass ``preserve_existing=True`` for a generated command file, so that
+        ``install`` and ``switch`` leave a differing existing *dest* in place.
         """
         normalized = content.replace("\r\n", "\n")
-        from ._file_changes import after_file_change, before_file_change
+        from ._file_changes import after_file_change, before_file_change, current_kept_files
 
+        data = normalized.encode("utf-8")
+        kept = current_kept_files() if preserve_existing else None
+        key = kept.keep(dest, data) if kept is not None else None
+        if key is not None:
+            manifest.record_expected(key, data)
+            return dest
         before_file_change(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(normalized.encode("utf-8"))
@@ -1370,7 +1397,9 @@ class IntegrationBase(ABC):
 
         for src_file in templates:
             dst_name = self.command_filename(src_file.stem)
-            dst_file = self.copy_command_to_directory(src_file, dest, dst_name)
+            dst_file = self.copy_command_to_directory(
+                src_file, dest, dst_name, preserve_existing=True
+            )
             self.record_file_in_manifest(dst_file, project_root, manifest)
             created.append(dst_file)
 
@@ -1553,7 +1582,8 @@ class MarkdownIntegration(IntegrationBase):
             )
             dst_name = self.command_filename(src_file.stem)
             dst_file = self.write_file_and_record(
-                processed, dest / dst_name, project_root, manifest
+                processed, dest / dst_name, project_root, manifest,
+                preserve_existing=True,
             )
             created.append(dst_file)
 
@@ -1778,7 +1808,8 @@ class TomlIntegration(IntegrationBase):
             toml_content = self._render_toml(description, body)
             dst_name = self.command_filename(src_file.stem)
             dst_file = self.write_file_and_record(
-                toml_content, dest / dst_name, project_root, manifest
+                toml_content, dest / dst_name, project_root, manifest,
+                preserve_existing=True,
             )
             created.append(dst_file)
 
@@ -2023,7 +2054,8 @@ class YamlIntegration(IntegrationBase):
             )
             dst_name = self.command_filename(src_file.stem)
             dst_file = self.write_file_and_record(
-                yaml_content, dest / dst_name, project_root, manifest
+                yaml_content, dest / dst_name, project_root, manifest,
+                preserve_existing=True,
             )
             created.append(dst_file)
 
@@ -2333,7 +2365,8 @@ class SkillsIntegration(IntegrationBase):
             skill_dir = skills_dir / skill_name
             skill_file = skill_dir / "SKILL.md"
             dst = self.write_file_and_record(
-                skill_content, skill_file, project_root, manifest
+                skill_content, skill_file, project_root, manifest,
+                preserve_existing=True,
             )
             created.append(dst)
 

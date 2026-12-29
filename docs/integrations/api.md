@@ -308,6 +308,11 @@ Call inherited behavior where appropriate and preserve host-supplied options,
 including `script_type`, `events`, and `force`. Keep generated files under the
 declared agent root; the host owns shared Spec Kit scripts and templates.
 
+When generating a command file with `write_file_and_record()`, pass
+`preserve_existing=True` so that `install` and `switch` leave a differing
+existing file in place. Leave it at the default for content merged from that
+file.
+
 The host supplies an `IntegrationManifest` to setup and teardown. For custom
 writes, use these supported operations:
 

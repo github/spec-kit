@@ -8,6 +8,7 @@ import pytest
 
 from specify_cli.integrations import _file_changes
 from specify_cli.integrations.installer import IntegrationInstallError
+from specify_cli.integrations.manifest import IntegrationManifest
 
 
 @pytest.mark.parametrize("fallback", [False, True])
@@ -191,3 +192,94 @@ def test_unlink_in_directory_preserves_concurrent_replacements(tmp_path, monkeyp
             assert not (tmp_path / "retained" / "SKILL.md").exists()
     elif swap_at in ("after_unlink", "before_rmdir_self") or not descriptor_io:
         assert directory.is_dir()
+
+
+def test_kept_files_does_not_report_identical_or_missing_files(tmp_path):
+    (tmp_path / "same.md").write_bytes(b"generated")
+    kept = _file_changes.KeptFiles(tmp_path)
+
+    assert kept.keep(tmp_path / "same.md", b"generated") == "same.md"
+    assert kept.keep(tmp_path / "new" / "file.md", b"generated") is None
+    assert kept.paths == []
+
+
+def test_kept_files_does_not_adopt_a_file_written_during_setup(tmp_path):
+    path = tmp_path / "new.md"
+    kept = _file_changes.KeptFiles(tmp_path)
+    assert kept.keep(path, b"first") is None
+    path.write_bytes(b"first")
+
+    assert kept.keep(path, b"second") is None
+    assert kept.paths == []
+
+
+def test_kept_files_restores_missing_parent_and_mode_repeatedly(tmp_path):
+    path = tmp_path / "dir" / "command.md"
+    path.parent.mkdir()
+    path.write_bytes(b"mine")
+    path.chmod(0o600)
+    mode = path.stat().st_mode
+    kept = _file_changes.KeptFiles(tmp_path)
+    assert kept.keep(path, b"generated") == "dir/command.md"
+
+    for _ in range(2):
+        path.unlink()
+        path.parent.rmdir()
+        kept.restore()
+        assert path.read_bytes() == b"mine"
+        assert path.stat().st_mode == mode
+
+
+def test_kept_files_post_processing_does_not_write(tmp_path):
+    path = tmp_path / "command.md"
+    path.write_bytes(b"mine")
+    kept = _file_changes.KeptFiles(tmp_path)
+    kept.keep(path, b"generated")
+
+    with kept.capturing():
+        _file_changes.write_bytes(path, b"mine plus a note")
+
+    assert path.read_bytes() == b"mine"
+
+
+@pytest.mark.parametrize(
+    "on_disk, reported", [(b"draft\nnote\n", []), (b"draft\n", ["command.md"])]
+)
+def test_kept_files_compares_with_post_processed_content(tmp_path, on_disk, reported):
+    path = tmp_path / "command.md"
+    path.write_bytes(on_disk)
+    kept = _file_changes.KeptFiles(tmp_path)
+    kept.keep(path, b"draft\n")
+
+    with kept.capturing():
+        assert _file_changes.rewrite_generated(path, lambda text: text + "note\n")
+
+    assert path.read_bytes() == on_disk
+    assert kept.generated(path) == ("command.md", b"draft\nnote\n")
+    assert kept.paths == reported
+
+
+def test_kept_files_release_untracks_them(tmp_path):
+    path = tmp_path / "command.md"
+    path.write_bytes(b"mine")
+    manifest = IntegrationManifest("test", tmp_path)
+    kept = _file_changes.KeptFiles(tmp_path)
+    manifest.record_expected(kept.keep(path, b"generated"), b"generated")
+
+    kept.release(manifest)
+    manifest.uninstall(tmp_path, force=True)
+
+    assert path.read_bytes() == b"mine"
+
+
+def test_kept_files_restore_warns_instead_of_raising(tmp_path, capsys):
+    path = tmp_path / "command.md"
+    path.write_bytes(b"mine")
+    kept = _file_changes.KeptFiles(tmp_path)
+    kept.keep(path, b"generated")
+    path.unlink()
+    path.mkdir()
+
+    kept.restore()
+
+    assert "command.md" in capsys.readouterr().out

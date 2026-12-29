@@ -15,8 +15,9 @@ from ..integration_state import (
     integration_settings as _integration_settings,
 )
 from ._commands import integration_app
+from ._file_changes import KeptFiles
 from ._lifecycle import external_lifecycle, lifecycle_owns_rollback, lifecycle_success
-from ._helpers import _MANIFEST_READ_ERRORS, _SharedTemplateRefreshError, _clear_init_options_for_integration, _cli_error_detail, _cli_phase_label, _get_speckit_version, _preflight_setup_or_exit, _read_integration_json, _register_extensions_for_agent, _register_presets_for_agent, _remove_integration_json, _resync_manifest_after_registration, _resolve_integration_options, _resolve_script_type, _set_default_integration, _set_default_integration_or_exit, _snapshot_manifest_before_registration, _unregister_extensions_for_agent, _unregister_presets_for_agent, _write_integration_json
+from ._helpers import _MANIFEST_READ_ERRORS, _SharedTemplateRefreshError, _clear_init_options_for_integration, _cli_error_detail, _cli_phase_label, _get_speckit_version, _preflight_setup_or_exit, _read_integration_json, _report_kept_files, _register_extensions_for_agent, _register_presets_for_agent, _remove_integration_json, _resync_manifest_after_registration, _resolve_integration_options, _resolve_script_type, _set_default_integration, _set_default_integration_or_exit, _snapshot_manifest_before_registration, _unregister_extensions_for_agent, _unregister_presets_for_agent, _write_integration_json
 
 
 def _missing_required_options(integration, parsed_options) -> list[str]:
@@ -308,14 +309,16 @@ def integration_switch(
         project_root,
         target_parsed_options,
     )
+    kept = KeptFiles(project_root)
     try:
-        target_integration.setup(
-            project_root, manifest,
-            parsed_options=target_parsed_options,
-            script_type=selected_script,
-            raw_options=target_raw_options,
-            events=events_map,
-        )
+        with kept.capturing():
+            target_integration.setup(
+                project_root, manifest,
+                parsed_options=target_parsed_options,
+                script_type=selected_script,
+                raw_options=target_raw_options,
+                events=events_map,
+            )
         manifest.save()
         _set_default_integration(
             project_root,
@@ -330,73 +333,77 @@ def integration_switch(
 
     except Exception as exc:
         if not lifecycle_owns_rollback():
+            kept.release(manifest)
             try:
-                target_integration.teardown(project_root, manifest, force=True)
-            except Exception as rollback_err:
-                # Suppress so the original setup error remains the primary failure
-                _print_cli_warning(
-                    "rollback",
-                    "integration",
-                    target,
-                    rollback_err,
-                    continuing="The original switch failure is still the primary error.",
-                )
-            if installed_keys:
-                fallback_key = installed_keys[0]
-                fallback_integration = get_integration(fallback_key)
-                if fallback_integration is not None:
-                    raw_options, parsed_options = _resolve_integration_options(
-                        fallback_integration, current, fallback_key, None
+                try:
+                    target_integration.teardown(project_root, manifest, force=True)
+                except Exception as rollback_err:
+                    # Suppress so the original setup error remains the primary failure
+                    _print_cli_warning(
+                        "rollback",
+                        "integration",
+                        target,
+                        rollback_err,
+                        continuing="The original switch failure is still the primary error.",
                     )
-                    try:
-                        _set_default_integration(
-                            project_root,
-                            current,
-                            fallback_key,
-                            fallback_integration,
-                            installed_keys,
-                            raw_options=raw_options,
-                            parsed_options=parsed_options,
+                if installed_keys:
+                    fallback_key = installed_keys[0]
+                    fallback_integration = get_integration(fallback_key)
+                    if fallback_integration is not None:
+                        raw_options, parsed_options = _resolve_integration_options(
+                            fallback_integration, current, fallback_key, None
                         )
-                    except _SharedTemplateRefreshError as restore_err:
-                        console.print(
-                            f"[yellow]Warning:[/yellow] Failed to restore default "
-                            f"integration '{fallback_key}': {restore_err}"
-                        )
-                    else:
-                        # Under active-only registration the fallback may never
-                        # have received any extension/preset artifacts (it was
-                        # installed while another integration was active), and
-                        # Phase 1 already unregistered the outgoing agent's
-                        # artifacts. Rescaffold so the restored default is
-                        # actually usable. Both helpers are best-effort and
-                        # cannot raise past this point.
-                        fallback_manifest, unmodified_files = _snapshot_manifest_before_registration(
-                            project_root, fallback_key
-                        )
-                        _register_extensions_for_agent(
-                            project_root,
-                            fallback_key,
-                            continuing="The switch was rolled back; installed extensions may need re-registration.",
-                        )
-                        _register_presets_for_agent(
-                            project_root,
-                            fallback_key,
-                            continuing="The switch was rolled back; installed presets may need re-registration.",
-                        )
-                        if fallback_manifest is not None:
-                            _resync_manifest_after_registration(
-                                fallback_manifest,
+                        try:
+                            _set_default_integration(
+                                project_root,
+                                current,
                                 fallback_key,
-                                unmodified_files=unmodified_files,
-                                continuing="The switch was rolled back, but its manifest hashes may be stale.",
+                                fallback_integration,
+                                installed_keys,
+                                raw_options=raw_options,
+                                parsed_options=parsed_options,
                             )
+                        except _SharedTemplateRefreshError as restore_err:
+                            console.print(
+                                f"[yellow]Warning:[/yellow] Failed to restore default "
+                                f"integration '{fallback_key}': {restore_err}"
+                            )
+                        else:
+                            # Under active-only registration the fallback may never
+                            # have received any extension/preset artifacts (it was
+                            # installed while another integration was active), and
+                            # Phase 1 already unregistered the outgoing agent's
+                            # artifacts. Rescaffold so the restored default is
+                            # actually usable. Both helpers are best-effort and
+                            # cannot raise past this point.
+                            fallback_manifest, unmodified_files = _snapshot_manifest_before_registration(
+                                project_root, fallback_key
+                            )
+                            _register_extensions_for_agent(
+                                project_root,
+                                fallback_key,
+                                continuing="The switch was rolled back; installed extensions may need re-registration.",
+                            )
+                            _register_presets_for_agent(
+                                project_root,
+                                fallback_key,
+                                continuing="The switch was rolled back; installed presets may need re-registration.",
+                            )
+                            if fallback_manifest is not None:
+                                _resync_manifest_after_registration(
+                                    fallback_manifest,
+                                    fallback_key,
+                                    unmodified_files=unmodified_files,
+                                    continuing="The switch was rolled back, but its manifest hashes may be stale.",
+                                )
+                    else:
+                        _write_integration_json(
+                            project_root, fallback_key, installed_keys, _integration_settings(current)
+                        )
                 else:
-                    _write_integration_json(
-                        project_root, fallback_key, installed_keys, _integration_settings(current)
-                    )
-            else:
-                _remove_integration_json(project_root)
+                    _remove_integration_json(project_root)
+            finally:
+                kept.restore()
         console.print(
             f"[red]Error:[/red] Failed to {_cli_phase_label('install', 'integration', target)} "
             f"during switch: {_cli_error_detail(exc)}"
@@ -418,13 +425,17 @@ def integration_switch(
         continuing="The integration switch succeeded, but installed presets may need re-registration.",
     )
 
+    # A preset override may have replaced a kept file during registration.
+    kept.restore()
+    _report_kept_files(kept.paths, target_integration.key)
+
     # The manifest was saved right before registration, so every tracked
-    # file is unmodified; passing them all keeps recovered markers on files
-    # registration didn't change.
+    # file but the user's kept ones is unmodified; passing those keeps
+    # recovered markers on files registration didn't change.
     _resync_manifest_after_registration(
         manifest,
         target,
-        unmodified_files=set(manifest.files),
+        unmodified_files=set(manifest.files) - set(kept.paths),
         continuing="The integration switch succeeded, but its manifest hashes may be stale.",
     )
 

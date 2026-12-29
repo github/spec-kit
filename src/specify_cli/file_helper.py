@@ -544,6 +544,20 @@ class FileHelper:
         else:
             cleanup()
 
+    def resolved_relative(self, path: Path | str) -> Path | None:
+        """Return where *path* leads, relative to the root, or None if outside.
+
+        This only names a location; operations on it still apply link policy.
+        """
+        self._require_open()
+        path = Path(path)
+        if not path.is_absolute():
+            path = self.root / path
+        try:
+            return path.resolve().relative_to(self._canonical_root)
+        except ValueError:
+            return None
+
     def read_bytes(self, path: Path | str) -> bytes:
         destination = self._path(path)
         self._require_file(destination)
