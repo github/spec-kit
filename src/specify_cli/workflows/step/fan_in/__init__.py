@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from specify_cli.workflows.base import StepBase, StepContext, StepResult, StepStatus
+from specify_cli.workflows.composition import require_json
 from specify_cli.workflows.expressions import evaluate_expression
 
 
@@ -126,6 +127,17 @@ class FanInStep(StepBase):
             # Restore previous fan_in state even if evaluation fails
             context.fan_in = prev_fan_in
 
+        # Expressions can produce values that were safe as template strings
+        # but would change or fail when the engine checkpoints the join.
+        try:
+            require_json(resolved_output)
+        except ValueError as exc:
+            return StepResult(
+                status=StepStatus.FAILED,
+                error=f"Fan-in step {config.get('id', '?')!r}: invalid 'output': {exc}",
+                output={"results": []},
+            )
+
         return StepResult(
             status=StepStatus.COMPLETED,
             output=resolved_output,
@@ -148,4 +160,9 @@ class FanInStep(StepBase):
                 f"Fan-in step {config.get('id', '?')!r}: 'output' must be a "
                 f"mapping of key -> expression, got {type(output).__name__}."
             )
+        elif output is not None:
+            try:
+                require_json(output)
+            except ValueError as exc:
+                errors.append(f"Fan-in step {config.get('id', '?')!r}: invalid 'output': {exc}")
         return errors

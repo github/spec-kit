@@ -64,6 +64,66 @@ def probe(monkeypatch):
     return counts
 
 
+@pytest.mark.parametrize("literal", ["2026-01-02", "{1: first, '1': second}", "[.inf]"])
+def test_fan_in_checkpoint_rejects_lossy_literals(tmp_path, probe, literal):
+    join = yaml.safe_load(f"""
+        id: join
+        type: fan-in
+        wait_for: [source]
+        output:
+          report: {literal}
+    """)
+    root = definition("parent", [{"id": "source", "type": "probe"}, join])
+    assert any("join" in error and "JSON" in error for error in validate_workflow(root))
+
+    # Direct execution does not run validation.
+    state = WorkflowEngine(tmp_path).execute(root)
+    saved = RunState.load(state.run_id, tmp_path)
+    assert saved.status == RunStatus.FAILED
+    assert "JSON" in saved.step_results["join"]["error"]
+    assert saved.step_results["join"]["output"] == {"results": []}
+
+
+@pytest.mark.parametrize("payload", ["[1e400]", '[1, {"ok": true}]'])
+def test_fan_in_checkpoint_resolved_output_survives_resume(tmp_path, probe, payload):
+    root = definition(
+        "parent",
+        [
+            {"id": "source", "type": "probe", "value": "ready"},
+            {
+                "id": "join",
+                "type": "fan-in",
+                "wait_for": ["source"],
+                "output": {"report": "{{ inputs.payload | from_json }}"},
+                "continue_on_error": True,
+            },
+            {"id": "wait", "type": "probe", "await": True},
+        ],
+        inputs={
+            "payload": {"type": "string"},
+            "approve": {"type": "boolean", "default": False},
+        },
+    )
+    assert validate_workflow(root) == []
+    engine = WorkflowEngine(tmp_path)
+    state = engine.execute(root, {"payload": payload})
+    saved = RunState.load(state.run_id, tmp_path)
+    assert saved.status == RunStatus.PAUSED
+    result = saved.step_results["join"]
+    if payload == "[1e400]":
+        assert result["status"] == "failed"
+        assert "JSON" in result["error"]
+        assert result["output"] == {"results": []}
+    else:
+        assert result["status"] == "completed"
+        assert result["output"] == {"results": [{"value": "ready"}], "report": [1, {"ok": True}]}
+
+    resumed = engine.resume(state.run_id, {"approve": True, "payload": "[]"})
+    assert resumed.status == RunStatus.COMPLETED
+    assert resumed.step_results["join"] == result
+    assert probe["source"] == 1
+
+
 def test_declared_output_and_scope_isolation(tmp_path, probe):
     child = definition(
         "child",
