@@ -3575,3 +3575,89 @@ def test_null_aliases_recompose_native_skill_after_lower_preset_removal(project_
     content = skill.read_text()
     assert "upper fragment" in content and "Base command" in content
     assert "lower fragment" not in content
+
+
+def _install_aliased_resource_extension(project_dir, temp_dir, aliases):
+    from specify_cli.extensions import ExtensionManager
+
+    ext = temp_dir / "alias-base"
+    (ext / "commands").mkdir(parents=True)
+    (ext / "commands/run.md").write_text("---\ndescription: Base\n---\nBase command")
+    (ext / "resource.txt").write_text("resource")
+    (ext / "extension.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0",
+        "extension": {"id": "res", "name": "Base", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"commands": [{
+            "name": "speckit.res.run", "aliases": aliases,
+            "file": "commands/run.md", "resources": ["resource.txt"],
+        }]},
+    }))
+    ExtensionManager(project_dir).install_from_directory(ext, "0.1.0")
+
+
+def _create_aliased_preset(temp_dir, pack_id, aliases):
+    preset = temp_dir / pack_id
+    (preset / "commands").mkdir(parents=True)
+    (preset / "commands/run.md").write_text(f"---\ndescription: Overlay\n---\n{pack_id} fragment")
+    (preset / "preset.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0",
+        "preset": {"id": pack_id, "name": pack_id, "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"templates": [{
+            "type": "command", "name": "speckit.res.run", "file": "commands/run.md",
+            "strategy": "prepend", "aliases": aliases,
+        }]},
+    }))
+    return preset
+
+
+def test_historical_reconciliation_preserves_alias_the_removed_preset_never_managed(project_dir, temp_dir):
+    options = project_dir / ".specify/init-options.json"
+    options.write_text('{"ai":"codex","ai_skills":true}')
+    skills = project_dir / ".agents/skills"
+    skills.mkdir(parents=True)
+    _install_aliased_resource_extension(project_dir, temp_dir, ["speckit.res.alias"])
+    manager = PresetManager(project_dir)
+    manager.install_from_directory(
+        _create_aliased_preset(temp_dir, "lower", ["speckit.res.alias"]), "0.1.0", priority=20
+    )
+    manager.install_from_directory(_create_aliased_preset(temp_dir, "upper", []), "0.1.0", priority=1)
+    recorded = manager.registry.get("upper")["registered_skills"]
+    assert "speckit-res-alias" not in recorded.get("codex", [])
+
+    # The user replaces the alias, then moves to another agent.
+    alias = skills / "speckit-res-alias/SKILL.md"
+    alias.parent.mkdir(exist_ok=True)
+    alias.write_text("My own alias skill")
+    (project_dir / ".claude/skills").mkdir(parents=True)
+    options.write_text('{"ai":"claude","ai_skills":true}')
+
+    manager.remove("upper")
+
+    assert alias.read_text() == "My own alias skill"
+    primary = (skills / "speckit-res-run/SKILL.md").read_text()
+    assert "lower fragment" in primary and "upper fragment" not in primary
+
+
+@pytest.mark.parametrize("user_owned", [False, True])
+def test_preset_removal_cleans_nested_alias_when_extension_source_is_missing(project_dir, temp_dir, user_owned):
+    (project_dir / ".specify/init-options.json").write_text('{"ai":"codex","ai_skills":false}')
+    skills = project_dir / ".agents/skills"
+    skills.mkdir(parents=True)
+    aliases = ["speckit.res/group.alias"]
+    _install_aliased_resource_extension(project_dir, temp_dir, aliases)
+    manager = PresetManager(project_dir)
+    manager.install_from_directory(_create_aliased_preset(temp_dir, "overlay", aliases), "0.1.0")
+    nested = skills / "speckit-res/group-alias/SKILL.md"
+    assert "overlay fragment" in nested.read_text()
+    if user_owned:
+        nested.write_text("My own nested skill")
+
+    (project_dir / ".specify/extensions/res/commands/run.md").unlink()
+    manager.remove("overlay")
+
+    if user_owned:
+        assert nested.read_text() == "My own nested skill"
+    else:
+        assert not nested.exists()

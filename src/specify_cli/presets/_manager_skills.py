@@ -411,6 +411,7 @@ class _PresetSkillMethods:
                     written = self._register_skills(
                         filtered_manifest, pack_dir,
                         target_dir=skills_dir, target_agent=dir_agent or "",
+                        only_skill_names=managed_names,
                     )
                 if target_agent is None:
                     written_names = {
@@ -682,8 +683,15 @@ class _PresetSkillMethods:
         prefix = get_invocation_prefix(selected_ai, separator == "-")
         return IntegrationBase.resolve_command_refs(body, separator, prefix)
 
-    def _build_extension_skill_restore_index(self, *, include_disabled: bool = False) -> Dict[str, Dict[str, Any]]:
-        """Index extension-backed skill restore data by skill directory name."""
+    def _build_extension_skill_restore_index(
+        self, *, include_disabled: bool = False, require_source: bool = True,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Index extension-backed skill restore data by skill directory name.
+
+        With ``require_source=False`` the index also names commands whose
+        source file is missing. Those entries only validate declared names;
+        nothing can be restored from them.
+        """
         from ..extensions import ExtensionManifest, ValidationError
 
         resolver = PresetResolver(self.project_root)
@@ -719,7 +727,8 @@ class _PresetSkillMethods:
                     continue
 
                 if not source_file.is_file():
-                    continue
+                    if require_source:
+                        continue
 
                 restore_info = {
                     "command_name": cmd_name,
@@ -1210,7 +1219,9 @@ class _PresetSkillMethods:
             return (
                 name.startswith("speckit-") and candidate.as_posix() == name
                 and ".." not in candidate.parts and "\\" not in name
-                and name in self._build_extension_skill_restore_index(include_disabled=True)
+                and name in self._build_extension_skill_restore_index(
+                    include_disabled=True, require_source=False
+                )
             )
         if candidate.name != name:
             return False
