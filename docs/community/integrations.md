@@ -11,9 +11,12 @@ independently maintained external adapters.
 
 ## Available integrations
 
-The [community integration catalog](https://github.com/github/spec-kit/blob/main/integrations/catalog.community.json)
-currently contains no entries. Built-in integrations ship with the CLI and are
-listed separately in the integration directory.
+[!INCLUDE [Community integration directory](../_generated/integration-directory.md)]
+
+This directory is generated from the
+[community integration catalog](https://github.com/github/spec-kit/blob/main/integrations/catalog.community.json).
+Built-in integrations ship with the CLI and are listed separately in the
+[integration directory](../integrations/index.md).
 
 Inspect the sources active in your project and search their metadata:
 

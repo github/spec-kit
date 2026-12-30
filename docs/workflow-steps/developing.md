@@ -59,8 +59,9 @@ Every source is validated identically before anything is committed:
   10 MiB per archive member. Catalog files have a 50 MiB per-response bound.
 - Installation validates and copies the package but does **not** import or
   execute `__init__.py`. Installed custom step modules are loaded during startup
-  of `workflow add`, `workflow run`, and `workflow resume`, before any particular
-  custom step necessarily executes.
+  of `workflow add`, `workflow update`, `workflow run`, and `workflow resume`,
+  even before checking for workflow updates or executing a particular custom
+  step.
 
 > **Security note:** Loading a custom step runs its Python with **your**
 > privileges. Only install and retain step packages from sources you trust.

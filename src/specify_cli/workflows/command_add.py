@@ -95,7 +95,11 @@ def workflow_add(
     )
 
     def _validate_and_install_local(
-        yaml_path: cli.Path, source_label: str, expected_id: str | None = None
+        yaml_path: cli.Path,
+        source_label: str,
+        expected_id: str | None = None,
+        *,
+        preserve_source_mode: bool = True,
     ) -> None:
         """Validate and install a workflow from a local YAML file."""
         try:
@@ -149,7 +153,12 @@ def workflow_add(
         existed_before = dest_dir.is_dir()
 
         try:
-            staged_file = cli._stage_workflow_file(dest_dir)
+            staged_file = cli._stage_workflow_file(
+                dest_dir,
+                use_project_file_mode=(
+                    not preserve_source_mode and not dest_file.exists()
+                ),
+            )
         except OSError as exc:
             cli.console.print(
                 f"[red]Error:[/red] Failed to install workflow "
@@ -161,7 +170,8 @@ def workflow_add(
             # Write the exact bytes parsed above so a concurrent source edit
             # cannot desynchronize installed content from validated metadata.
             staged_file.write_bytes(source_content)
-            staged_file.set_mode(source_mode)
+            if preserve_source_mode:
+                staged_file.set_mode(source_mode)
         except OSError as exc:
             cli._safe_discard_staged_workflow_file(
                 staged_file, dest_dir, existed_before
@@ -447,6 +457,7 @@ def workflow_add(
                     tmp_path,
                     download_url,
                     expected_id=source if from_url else None,
+                    preserve_source_mode=False,
                 )
             else:
                 with tempfile.TemporaryDirectory(

@@ -8,8 +8,6 @@ import pytest
 
 from tests.conftest import requires_bash
 from tests.parity_helpers import (
-    HAS_POWERSHELL,
-    POWERSHELL_EXE,
     bash_cmd,
     break_wrap_layer,
     clean_env,
@@ -24,6 +22,7 @@ from tests.parity_helpers import (
     run,
     write_feature_json,
 )
+from tests.powershell_helpers import HAS_PWSH, PWSH
 
 SCRIPT = "setup-plan"
 TEMPLATE_BODY = "# Plan Template\n\nBody.\n"
@@ -31,7 +30,7 @@ PORTS = [
     pytest.param("bash", marks=requires_bash),
     pytest.param(
         "powershell",
-        marks=pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available"),
+        marks=pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available"),
     ),
     pytest.param("python"),
 ]
@@ -80,7 +79,7 @@ def test_python_json_preserves_non_ascii_feature_on_legacy_stdout(repo: Path) ->
     assert (feature / "plan.md").read_bytes() == template.read_bytes()
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_powershell_json_preserves_non_ascii_feature_on_legacy_stdout(repo: Path) -> None:
     feature = repo / "specs/001-功能"
     feature.mkdir()
@@ -218,7 +217,7 @@ def test_all_variants_materialize_composed_plan_template(tmp_path: Path) -> None
         run(py_cmd(repos[2], SCRIPT, "--json"), repos[2]),
     ]
     checked_repos = [repos[0], repos[2]]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.insert(1, run(ps_cmd(repos[1], SCRIPT, "-Json"), repos[1]))
         checked_repos.insert(1, repos[1])
 
@@ -244,7 +243,7 @@ def test_all_variants_fail_for_broken_plan_composition(tmp_path: Path) -> None:
         run(bash_cmd(repos[0], SCRIPT, "--json"), repos[0]),
         run(py_cmd(repos[2], SCRIPT, "--json"), repos[2]),
     ]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.append(run(ps_cmd(repos[1], SCRIPT, "-Json"), repos[1]))
 
     assert all(result.returncode != 0 for result in results)
@@ -266,7 +265,7 @@ def test_python_existing_plan_matches_bash(repo: Path, args: tuple[str, ...]) ->
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_all_variants_reject_unknown_options(tmp_path: Path) -> None:
     repos = [
         _setup_repo(tmp_path, "bash"),
@@ -371,7 +370,7 @@ def test_all_variants_normalize_or_fallback_for_registry(
     bash = run(bash_cmd(repos[0], SCRIPT, "--json"), repos[0])
     py = run(py_cmd(repos[2], SCRIPT, "--json"), repos[2])
     results = [(bash, repos[0]), (py, repos[2])]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         results.insert(
             1,
             (run(ps_cmd(repos[1], SCRIPT, "-Json"), repos[1]), repos[1]),
@@ -395,7 +394,7 @@ def test_all_variants_normalize_or_fallback_for_registry(
         assert plan.read_text(encoding="utf-8") == expected
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_powershell_broken_registry_fallback_sorts_directories(
     tmp_path: Path,
 ) -> None:
@@ -425,7 +424,7 @@ function Get-ChildItem {{
 Resolve-Template -TemplateName 'plan-template' -RepoRoot '{repo_ps}'
 """
     result = run(
-        [POWERSHELL_EXE, "-NoProfile", "-Command", command],
+        [PWSH, "-NoProfile", "-Command", command],
         repo,
     )
 
@@ -437,7 +436,7 @@ Resolve-Template -TemplateName 'plan-template' -RepoRoot '{repo_ps}'
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 @pytest.mark.parametrize(
     "context", ["missing", "invalid_json", "invalid_utf8", "invalid_init_dir"]
 )
@@ -467,7 +466,7 @@ def test_all_variants_feature_context_error_matches(
 
 
 @requires_bash
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 @pytest.mark.parametrize(
     "registry",
     [
@@ -513,7 +512,7 @@ def test_all_variants_ignore_inactive_preset_template(
         ).read_text(encoding="utf-8") == TEMPLATE_BODY
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_python_json_output_matches_powershell(repo: Path) -> None:
     plan = repo / "specs" / "001-my-feature" / "plan.md"
     plan.write_text("# existing\n", encoding="utf-8")
@@ -549,7 +548,7 @@ def test_all_variants_emit_feature_dir_not_specs_dir(
     suffix = ("specs", "001-my-feature")
 
     commands = [bash_cmd(repo, SCRIPT, *args), py_cmd(repo, SCRIPT, *args)]
-    if HAS_POWERSHELL:
+    if HAS_PWSH:
         commands.append(ps_cmd(repo, SCRIPT, *(("-Json",) if json_mode else ())))
 
     for cmd in commands:

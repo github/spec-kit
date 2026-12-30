@@ -228,10 +228,16 @@ def _filter_to_json(value: Any) -> str:
     surfacing as an ordering ``TypeError`` from ``sort_keys=True`` (mixed key
     types) or as silent ``1`` → ``"1"`` coercion that collides with an existing
     ``"1"`` key.
+
+    Unpaired surrogates accepted by ``from_json`` cannot be encoded as UTF-8,
+    so they are escaped as JSON ``\\uXXXX`` sequences after serialization.
+    The result remains valid JSON and round-trips through ``from_json``, while
+    every ordinarily UTF-8-encodable non-ASCII character remains readable.
     """
     _check_json_keys(value)
     try:
-        return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
+        text = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
+        return text.encode("utf-8", "backslashreplace").decode("utf-8")
     except (TypeError, ValueError) as exc:
         raise ValueError(f"to_json: value is not JSON-serializable: {exc}") from exc
 

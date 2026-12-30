@@ -63,7 +63,7 @@ def test_step_submission_form_and_compiled_workflow_contract():
     assert source["safe-outputs"]["threat-detection"]["continue-on-error"] is False
     outputs = _safe_output_config(compiled)
     assert outputs["create_pull_request"]["allowed_files"] == [
-        "workflows/step-catalog.community.json", "docs/community/workflow-steps.md",
+        "workflows/step-catalog.community.json",
     ]
     assert outputs["create_pull_request"]["draft"] is True
     assert outputs["create_pull_request"]["max"] == 1
@@ -74,7 +74,9 @@ def test_step_submission_form_and_compiled_workflow_contract():
     assert outputs["remove_labels"]["allowed"] == [
         "validation-passed", "validation-failed", "needs-info",
     ]
-    assert REPOSITORY_OWNED_DRAFT_PR_EXEMPTION in " ".join(text.split())
+    assert REPOSITORY_OWNED_DRAFT_PR_EXEMPTION.replace(
+        "catalog/docs file updates", "catalog updates",
+    ) in " ".join(text.split())
     assert "{{#runtime-import .github/workflows/add-community-workflow-step.md}}" in compiled_text
     conclusion = compiled["jobs"]["conclusion"]
     step = source["jobs"]["conclusion"]["pre-steps"][0]
@@ -629,6 +631,26 @@ def catalog_update(file_submission):
     }
     receipt = {"sha256": copy.deepcopy(entry["sha256"]), "bytes": 42}
     return data, original, receipt
+
+
+def test_verified_catalog_alone_generates_the_published_directory(verifier, catalog_update, tmp_path):
+    from docs import generate_workflow_steps
+
+    data, original, receipt = catalog_update
+    del original["steps"]["unrelated"]
+    snapshot = verifier.catalog_snapshot(data, original, receipt)
+    catalog = snapshot["expected_catalog"]
+    verifier.verify_generated_catalog(snapshot, catalog)
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps(catalog), encoding="utf-8")
+    docs = tmp_path / "docs"
+    assert generate_workflow_steps.generate(path, docs) == 1
+    page = (docs / f"community/workflow-steps/{data['step_id']}.md").read_text(encoding="utf-8")
+    for field in ("name", "version", "description", "author", "download_url", "documentation"):
+        assert generate_workflow_steps.escape(data["catalog_entry"][field]) in page
+    workflow = (WORKFLOWS_DIR / "add-community-workflow-step.md").read_text(encoding="utf-8")
+    assert "Do not edit `docs/community/workflow-steps.md`" in workflow
+    assert "Add or update one row" not in workflow
 
 
 @pytest.mark.parametrize("key", [

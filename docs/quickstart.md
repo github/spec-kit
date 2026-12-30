@@ -4,6 +4,8 @@
 
 This guide will help you get started with Spec-Driven Development using Spec Kit. Throughout, we illustrate each step with a running example: **Taskify**, a small team productivity platform.
 
+For a printable overview, see the [Spec Kit cheat sheet](cheat-sheet.md).
+
 Use SDD to build a feature or application from a specification. For a repair,
 follow the [bug-fixing quickstart](guides/bugfix.md); to decide whether an idea
 deserves investment, follow the [idea assessment quickstart](guides/assessment.md).
@@ -11,6 +13,7 @@ These are independent processes, not prerequisites for this guide.
 
 > [!NOTE]
 > Automation scripts are provided as Bash (`.sh`), PowerShell (`.ps1`), and Python (`.py`) variants. Interactive `specify init` prompts you to choose one; non-interactive runs (no TTY, or `--non-interactive`) default to a shell variant for your OS. Pass `--script sh|ps|py` to select explicitly.
+> Running the PowerShell scripts requires [PowerShell 7+](installation.md#installing-powershell-7-or-later).
 
 The process steps here use GitHub Copilot's default skills mode (`/speckit-*`).
 For other agents or modes, see

@@ -33,7 +33,7 @@ There are no integration-specific setup options; see Runtime Options below.
 ## Runtime Options
 
 Command steps can pass per-step runtime configuration to `omp --print` (see
-[Per-Step Integration Configuration](../reference/workflows.md#per-step-integration-configuration)):
+[Per-Step Integration Configuration](../workflow-steps/types.md#per-step-integration-configuration)):
 
 | `integration_options` key | OMP flag     | Value                                                                    |
 | ------------------------- | ------------ | ------------------------------------------------------------------------ |
@@ -52,7 +52,7 @@ Command steps can pass per-step runtime configuration to `omp --print` (see
     profile: work
     thinking: high
     tools: "read,bash"
-  model: "gpt-5"
+  model: "gpt-6.2-sol"
 ```
 
 `tools` selects which tools OMP enables; it is not an exclusive allowlist or a
