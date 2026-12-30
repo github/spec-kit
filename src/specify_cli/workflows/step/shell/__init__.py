@@ -150,7 +150,8 @@ class ShellStep(StepBase):
                         if output_encoding is None
                         else _read_text(data, output_encoding)
                     )
-                except UnicodeDecodeError as exc:
+                # A missing UTF-16/32 byte-order mark raises plain UnicodeError.
+                except UnicodeError as exc:
                     decode_errors.append(f"Shell command {name} could not be decoded: {exc}")
             if decode_errors:
                 return StepResult(
