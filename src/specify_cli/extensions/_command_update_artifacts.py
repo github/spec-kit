@@ -19,6 +19,7 @@ class PreflightResult:
 
     command_names: list[str]
     skill_names: list[str]
+    resource_hashes: dict[str, str]
 
 
 def _archive_extension_directory(source_dir: Path) -> Path:
@@ -49,6 +50,7 @@ def preflight_update_archive(
 ) -> PreflightResult:
     """Validate an update archive before the installed extension is modified."""
     from . import ExtensionManifest
+    from ._skill_rollback import declared_resources
 
     with tempfile.TemporaryDirectory(
         prefix="speckit-update-archive-"
@@ -115,6 +117,7 @@ def preflight_update_archive(
                 "Downloaded extension archive is missing 'extension.yml'"
             )
         manifest_bytes = manifest_path.read_bytes()
+        resource_hashes = declared_resources(manifest_path.parent)
         parsed_manifest = yaml.safe_load(manifest_bytes)
         manifest_data = parsed_manifest if parsed_manifest is not None else {}
         if not isinstance(manifest_data, dict):
@@ -161,4 +164,6 @@ def preflight_update_archive(
             for command_name in command_names
         )
     )
-    return PreflightResult(command_names=command_names, skill_names=skill_names)
+    return PreflightResult(
+        command_names=command_names, skill_names=skill_names, resource_hashes=resource_hashes,
+    )

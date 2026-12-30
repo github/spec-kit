@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import errno
+import functools
 import hashlib
 import json
 import os
@@ -1595,8 +1596,40 @@ class ExtensionManager:
         Returns:
             List of skill names that were created (for registry storage).
         """
-        if not manifest.commands:
+        if not manifest.commands or not self._get_skills_dir():
             return []
+
+        # Take the record lock before the first write: if it is unavailable,
+        # nothing has been generated that a retry would not recognize. Without
+        # a record there is nothing to update, and creating the lock file would
+        # leave it behind when a failed install is rolled back.
+        forgotten: List[tuple[Path, str, List[int | str]] | None] = []
+        has_records = bool(self._load_retained_skill_dirs(manifest.id))
+        with self._retained_skill_dirs_lock() if has_records else contextlib.nullcontext():
+            written = self._write_extension_skills(
+                manifest, extension_dir, forgotten,
+                has_records=has_records, link_outputs=link_outputs, force=force,
+                previous_resource_hashes=previous_resource_hashes,
+                resource_hashes=resource_hashes, overwrite_modified=overwrite_modified,
+            )
+        self._retire_retained_markers(manifest.id, forgotten)
+        return written
+
+    def _write_extension_skills(
+        self,
+        manifest: ExtensionManifest,
+        extension_dir: Path,
+        forgotten: List[tuple[Path, str, List[int | str]] | None],
+        *, has_records: bool, link_outputs: bool, force: bool,
+        previous_resource_hashes: Optional[dict],
+        resource_hashes: Optional[dict],
+        overwrite_modified: bool,
+    ) -> List[str]:
+        """Render the skills, holding the retained-record lock if *has_records*.
+
+        Records dropped for recreated skills are appended to *forgotten*.
+        Without *has_records* the lock is not held, so records are not used.
+        """
         skills_dir = self._get_skills_dir()
         if not skills_dir:
             return []
@@ -1710,12 +1743,13 @@ class ExtensionManager:
                 # removal recorded as retained: its ownership was verified
                 # before its SKILL.md was removed, and only the user's own
                 # files kept it alive, so the skill is recreated beside them.
-                if not self._is_retained_skill_dir(manifest.id, skill_subdir):
+                if not has_records or not self._is_retained_skill_dir(manifest.id, skill_subdir):
                     continue
 
             # Create skill directory; track whether we created it so we can clean
             # up safely if reading the source file subsequently fails.
             created_now = not skill_subdir.exists()
+            skill_preexists = skill_file.exists() or skill_file.is_symlink()
             skill_subdir.mkdir(parents=True, exist_ok=True)
 
             # Parse the command file — guard against IsADirectoryError / decode errors
@@ -1792,7 +1826,18 @@ class ExtensionManager:
                     unlink(skill_file)
                 write_text(skill_file, skill_content, encoding="utf-8")
             # The directory carries its ownership marker again.
-            self._forget_retained_skill_dir(manifest.id, skill_subdir)
+            try:
+                if has_records:
+                    forgotten.append(self._drop_retained_record(manifest.id, skill_subdir))
+            except BaseException:
+                if not skill_preexists:
+                    # Unrecorded output would be skipped by the next attempt
+                    # and then left behind by removal.
+                    unlink(skill_file)
+                    if created_now:
+                        with contextlib.suppress(OSError):
+                            skill_subdir.rmdir()
+                raise
             written.append(skill_name)
             if copy_mode:
                 assert resource_hashes is not None
@@ -2404,30 +2449,26 @@ class ExtensionManager:
     # switching the integration away and back) and can outlive the
     # extension's registry entry (``remove`` followed by ``install``).
 
-    def _retained_skill_dirs_file(self) -> Path:
-        return self.extensions_dir / ".retained-skill-dirs.json"
+    # Each extension has its own file. A rollback journal restores whole files,
+    # so with a shared one another extension's later write would look like a
+    # concurrent edit and block restoring this extension's record.
 
-    def _load_retained_skill_dirs(self) -> Dict[str, Dict[str, List[int | str]]]:
+    def _retained_skill_dirs_file(self, extension_id: str) -> Path:
+        return self.extensions_dir / f".retained-skill-dirs.{extension_id}.json"
+
+    def _load_retained_skill_dirs(self, extension_id: str) -> Dict[str, List[int | str]]:
         """Read the record, tolerating a missing, unreadable, or malformed file."""
         from ..file_helper import FileHelper, FileHelperError
 
         try:
-            name = self._retained_skill_dirs_file().relative_to(self.project_root)
+            name = self._retained_skill_dirs_file(extension_id).relative_to(self.project_root)
             with FileHelper(self.project_root) as files:
                 data = json.loads(files.read_text(name))
         except (OSError, FileHelperError, UnicodeDecodeError, json.JSONDecodeError):
             return {}
         if not isinstance(data, dict):
             return {}
-        return {
-            ext_id: {
-                key: identity
-                for key, identity in entries.items()
-                if self._valid_retained_record(identity)
-            }
-            for ext_id, entries in data.items()
-            if isinstance(entries, dict)
-        }
+        return {key: identity for key, identity in data.items() if self._valid_retained_record(identity)}
 
     @staticmethod
     def _valid_retained_record(identity: object) -> bool:
@@ -2447,7 +2488,7 @@ class ExtensionManager:
         )
 
     def _save_retained_skill_dirs(
-        self, data: Dict[str, Dict[str, List[int | str]]], *, require_safe_destination: bool = False,
+        self, extension_id: str, data: Dict[str, List[int | str]], *, require_safe_destination: bool = False,
     ) -> None:
         from ..file_helper import FileHelper, SymlinkDeniedError
         from ..integrations._file_changes import changing_file
@@ -2459,8 +2500,7 @@ class ExtensionManager:
         )
 
         root = self.project_root
-        path = self._retained_skill_dirs_file()
-        data = {ext_id: entries for ext_id, entries in data.items() if entries}
+        path = self._retained_skill_dirs_file(extension_id)
         try:
             if data:
                 _ensure_safe_shared_directory(root, path.parent)
@@ -2549,8 +2589,7 @@ class ExtensionManager:
                 != (self._retained_birth_time(removed_from) or removed_from.st_ctime_ns)
             ):
                 return
-            data = self._load_retained_skill_dirs()
-            entries = data.setdefault(extension_id, {})
+            entries = self._load_retained_skill_dirs(extension_id)
             old_record = entries.get(key)
             if old_record and self._retained_record_matches(key, entry, old_record):
                 return
@@ -2570,40 +2609,61 @@ class ExtensionManager:
                     marker_entry = files.file_stat(marker)
                 record.extend((token, marker_entry.st_dev, marker_entry.st_ino, marker_entry.st_ctime_ns))
             entries[key] = record
-            self._save_retained_skill_dirs(data, require_safe_destination=True)
+            self._save_retained_skill_dirs(extension_id, entries, require_safe_destination=True)
 
     def _is_retained_skill_dir(self, extension_id: str, skill_subdir: Path) -> bool:
         directory = self._retained_skill_dir(skill_subdir)
         if directory is None:
             return False
         key, entry = directory
-        record = self._load_retained_skill_dirs().get(extension_id, {}).get(key)
+        record = self._load_retained_skill_dirs(extension_id).get(key)
         return record is not None and self._retained_record_matches(key, entry, record)
 
     def _forget_retained_skill_dir(
         self, extension_id: str, skill_subdir: Path
     ) -> None:
-        from ..integrations._lifecycle import after_lifecycle_commit
+        if self._retained_skill_dir(skill_subdir) is None:
+            return
+        with self._retained_skill_dirs_lock():
+            forgotten = self._drop_retained_record(extension_id, skill_subdir)
+        self._retire_retained_markers(extension_id, [forgotten])
+
+    def _retained_skill_dirs_lock(self):
+        """Serialize record updates. The lock is not reentrant."""
         from ..shared_infra import _exclusive_project_lock
 
+        return _exclusive_project_lock(
+            self.project_root, ".retained-skill-dirs.lock", context="retained skill records",
+        )
+
+    def _drop_retained_record(
+        self, extension_id: str, skill_subdir: Path
+    ) -> tuple[Path, str, List[int | str]] | None:
+        """Remove one record while the caller holds the lock, and return it."""
         directory = self._retained_skill_dir(skill_subdir)
         if directory is None:
-            return
+            return None
         key, _ = directory
-        with _exclusive_project_lock(
-            self.project_root, ".retained-skill-dirs.lock", context="retained skill records",
-        ):
-            data = self._load_retained_skill_dirs()
-            record = data.get(extension_id, {}).pop(key, None)
-            if record is None:
-                return
-            self._save_retained_skill_dirs(data)
-        if len(record) == 6:
-            # Rollback can restore the record, but recreating a deleted
-            # marker would change its identity and invalidate that record.
-            after_lifecycle_commit(
-                lambda: self._delete_retained_marker(extension_id, skill_subdir, key, record)
-            )
+        entries = self._load_retained_skill_dirs(extension_id)
+        record = entries.pop(key, None)
+        if record is None:
+            return None
+        self._save_retained_skill_dirs(extension_id, entries)
+        return skill_subdir, key, record
+
+    def _retire_retained_markers(
+        self, extension_id: str, forgotten: Iterable[tuple[Path, str, List[int | str]] | None],
+    ) -> None:
+        """Delete the markers of dropped records after the lock is released."""
+        from ..integrations._lifecycle import after_lifecycle_commit
+
+        for skill_subdir, key, record in filter(None, forgotten):
+            if len(record) == 6:
+                # Rollback can restore the record, but recreating a deleted
+                # marker would change its identity and invalidate that record.
+                after_lifecycle_commit(
+                    functools.partial(self._delete_retained_marker, extension_id, skill_subdir, key, record)
+                )
 
     def _delete_retained_marker(
         self, extension_id: str, skill_subdir: Path, key: str, record: List[int | str],
@@ -2617,7 +2677,7 @@ class ExtensionManager:
             with _exclusive_project_lock(
                 self.project_root, ".retained-skill-dirs.lock", context="retained skill records",
             ):
-                if self._load_retained_skill_dirs().get(extension_id, {}).get(key) == record:
+                if self._load_retained_skill_dirs(extension_id).get(key) == record:
                     # A later removal still needs this marker.
                     return
                 directory = self._retained_skill_dir(skill_subdir)

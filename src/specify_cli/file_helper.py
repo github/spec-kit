@@ -4,6 +4,7 @@ import codecs
 import errno
 import os
 import secrets
+import shutil
 import stat
 import sys
 import tempfile
@@ -526,6 +527,28 @@ class FileHelper:
                 raise UnsupportedPathError(f"Unsupported filesystem object: {candidate}")
             entries.append(returned_parent / name)
         return tuple(entries)
+
+    def restore_missing(self, source: Path, destination: Path | str) -> None:
+        """Copy the entries of a trusted backup that a contained directory lacks.
+
+        Existing entries are never replaced, and links are recreated verbatim
+        rather than followed, so the backup may hold links that do not resolve.
+        """
+        directory = self._path(destination)
+        self._require_directory(directory)
+
+        def existing(current: str, names: list[str]) -> set[str]:
+            target = directory / Path(current).relative_to(source)
+            return {
+                name for name in names
+                if os.path.lexists(target / name)
+                and not (
+                    stat.S_ISDIR((target / name).lstat().st_mode)
+                    and stat.S_ISDIR((Path(current) / name).lstat().st_mode)
+                )
+            }
+
+        shutil.copytree(source, directory, symlinks=True, ignore=existing, dirs_exist_ok=True)
 
     def move_noreplace(self, source: Path | str, destination: Path | str) -> None:
         """Atomically move a staged file or directory without clobbering a destination."""

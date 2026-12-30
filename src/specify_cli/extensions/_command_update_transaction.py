@@ -20,6 +20,7 @@ from . import _commands
 from ._command_update_artifacts import preflight_update_archive
 from ._command_update_discovery import discover_updates
 from ._skill_resources import recorded_resource_hashes, skill_name_parts
+from ._skill_rollback import remove_generated_files, restore_skill_directory, without_user_edits
 
 
 def run_update_command(extension: str | None) -> None:
@@ -119,6 +120,8 @@ def run_update_command(extension: str | None) -> None:
             new_command_dirs_absent_before_update = []
             new_command_paths_absent_before_update = []
             new_skill_names = []
+            # Read from the archive: a failed install may delete its package.
+            generated_resources = {}
             new_skill_paths_absent_before_update = []
             # Validation failures must not rewrite an untouched installation.
             installation_modified = False
@@ -426,6 +429,7 @@ def run_update_command(extension: str | None) -> None:
                     )
                     new_command_names = preflight.command_names
                     new_skill_names = preflight.skill_names
+                    generated_resources = preflight.resource_hashes
 
                     # Command rendering happens before hook registration and
                     # registry.add(). Preserve every candidate output that
@@ -794,19 +798,27 @@ def run_update_command(extension: str | None) -> None:
                     skills_to_remove = list(
                         dict.fromkeys(new_skill_names + new_registered_skills)
                     )
-                    # A write failure can leave a partial skill without valid
-                    # ownership metadata, which the normal conservative
-                    # unregistrar intentionally refuses to delete. Paths that
-                    # were absent at the destructive boundary are safe to
-                    # remove directly during rollback.
+                    # Resources first, so that only the user's own files can
+                    # keep a directory alive when its SKILL.md is removed.
                     for skill_path in new_skill_paths_absent_before_update:
-                        if skill_path.is_symlink() or skill_path.is_file():
-                            skill_path.unlink()
-                        elif skill_path.exists():
-                            shutil.rmtree(skill_path)
+                        remove_generated_files(
+                            project_root, skill_path, generated_resources
+                        )
                     manager._unregister_extension_skills(
                         skills_to_remove, extension_id
                     )
+                    # A write failure can leave a partial skill without valid
+                    # ownership metadata, which the normal conservative
+                    # unregistrar intentionally refuses to delete. A SKILL.md
+                    # whose directory was absent at the destructive boundary
+                    # is safe to remove; files the user added since are kept.
+                    for skill_path in new_skill_paths_absent_before_update:
+                        if skill_path.is_symlink() or skill_path.is_file():
+                            skill_path.unlink()
+                        else:
+                            remove_generated_files(
+                                project_root, skill_path, {}, include_skill=True
+                            )
 
                     # Restore all original registered skill artifacts after
                     # removing skills created by the failed installation.
@@ -818,6 +830,15 @@ def run_update_command(extension: str | None) -> None:
                                 f"'{original_path}'"
                             )
                         original_skill_dir = Path(original_path)
+                        if restore_skill_directory(
+                            project_root, backup_skill_dir,
+                            original_skill_dir, generated_resources,
+                        ):
+                            # It carries its ownership marker again.
+                            manager._forget_retained_skill_dir(
+                                extension_id, original_skill_dir
+                            )
+                            continue
                         if (
                             original_skill_dir.is_symlink()
                             or original_skill_dir.is_file()
@@ -834,7 +855,12 @@ def run_update_command(extension: str | None) -> None:
 
                     if backup_generic_artifacts is not None:
                         manager._restore_generic_refresh_artifacts(
-                            backup_generic_artifacts, extension_id
+                            without_user_edits(
+                                project_root, backup_generic_artifacts,
+                                recorded_resource_hashes(backup_registry_entry),
+                                generated_resources,
+                            ),
+                            extension_id,
                         )
 
                     # Remove empty artifact directories that did not exist at
