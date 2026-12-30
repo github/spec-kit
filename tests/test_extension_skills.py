@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from specify_cli.extensions import (
+    ExtensionError,
     ExtensionManifest,
     ExtensionManager,
 )
@@ -282,6 +283,24 @@ def _can_create_symlink(temp_dir: Path) -> bool:
     except OSError:
         return False
     return link.is_symlink()
+
+
+def _link_registry(project_dir: Path, temp_dir: Path) -> Path:
+    """Move the registry out of the project and leave a symlink to it."""
+    if not _can_create_symlink(temp_dir):
+        pytest.skip("Current platform/user cannot create symlinks")
+    registry = project_dir / ".specify" / "extensions" / ".registry"
+    target = temp_dir / "linked-registry.json"
+    registry.rename(target)
+    registry.symlink_to(target)
+    return target
+
+
+def _tree(root: Path) -> dict:
+    """Map every path under *root* to its content (None for directories)."""
+    return {
+        path: path.read_bytes() if path.is_file() else None for path in root.rglob("*")
+    }
 
 
 # ===== Fixtures =====
@@ -2532,6 +2551,84 @@ class TestExtensionSkillRegistration:
 
         assert manager.remove(extension_id) is True
         assert not copilot_skill.exists()
+
+    @pytest.mark.parametrize("ai_skills", [False, True])
+    def test_unregister_agent_artifacts_refused_for_symlinked_registry(
+        self, project_dir, temp_dir, ai_skills
+    ):
+        """Refusal leaves registered commands, skills and the registry alone."""
+        _create_init_options(project_dir, ai="copilot", ai_skills=ai_skills)
+        _create_skills_dir(project_dir, ai="copilot")
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(
+            _create_extension_dir(temp_dir), "0.1.0", register_commands=False
+        )
+        manager.register_enabled_extensions_for_agent("copilot")
+        metadata = manager.registry.get("test-ext")
+        if ai_skills:
+            assert metadata["registered_skills"]
+        else:
+            assert metadata["registered_commands"]["copilot"]
+        target = _link_registry(project_dir, temp_dir)
+        saved = target.read_bytes()
+        before = _tree(project_dir)
+
+        with pytest.raises(ExtensionError, match="symlinked extension registry"):
+            ExtensionManager(project_dir).unregister_agent_artifacts("copilot")
+
+        assert _tree(project_dir) == before
+        assert target.read_bytes() == saved
+
+    @pytest.mark.parametrize("registered", [False, True], ids=["create", "refresh"])
+    @pytest.mark.parametrize("ai_skills", [False, True], ids=["commands", "skills"])
+    def test_register_enabled_extensions_refused_for_symlinked_registry(
+        self, project_dir, temp_dir, ai_skills, registered
+    ):
+        """Refusal neither creates new agent artifacts nor refreshes old ones."""
+        ext_dir = _create_extension_dir(temp_dir)
+        manifest_path = ext_dir / "extension.yml"
+        data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        data["provides"]["commands"][0]["resources"] = ["references/r.md"]
+        manifest_path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        (ext_dir / "references").mkdir()
+        (ext_dir / "references" / "r.md").write_text("reference", encoding="utf-8")
+
+        _create_init_options(project_dir, ai="copilot", ai_skills=ai_skills)
+        if not registered:
+            # Install for an agent-less project, so nothing is rendered yet.
+            (project_dir / ".specify" / "init-options.json").unlink()
+        ExtensionManager(project_dir).install_from_directory(
+            ext_dir, "0.1.0", register_commands=registered
+        )
+        _create_init_options(project_dir, ai="copilot", ai_skills=ai_skills)
+        # A refresh would now render different content.
+        installed = project_dir / ".specify" / "extensions" / "test-ext"
+        for source in (installed / "commands" / "hello.md", installed / "references" / "r.md"):
+            source.write_text(
+                source.read_text(encoding="utf-8") + "\nUpdated.\n", encoding="utf-8"
+            )
+
+        registry = installed.parent / ".registry"
+        target = _link_registry(project_dir, temp_dir)
+        saved = target.read_bytes()
+        before = _tree(project_dir)
+
+        with pytest.raises(ExtensionError, match="symlinked extension registry"):
+            ExtensionManager(project_dir).register_enabled_extensions_for_agent(
+                "copilot", force=True
+            )
+
+        assert _tree(project_dir) == before
+        assert target.read_bytes() == saved
+
+        # With a regular registry the same call does write artifacts.
+        registry.unlink()
+        target.rename(registry)
+        ExtensionManager(project_dir).register_enabled_extensions_for_agent(
+            "copilot", force=True
+        )
+        after = _tree(project_dir / ".github")
+        assert after != {k: v for k, v in before.items() if k in after}
 
     def test_extension_owned_skill_names_rejects_symlinked_candidate_directory(
         self, project_dir, temp_dir
