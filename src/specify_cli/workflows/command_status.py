@@ -66,7 +66,9 @@ def workflow_status(
         cli.console.print(f"  Updated:  {state.updated_at}")
 
         if state.current_step_id:
-            cli.console.print(f"  Current:  {state.current_step_id}")
+            cli.console.print(
+                f"  Current:  {cli._escape_markup(state.current_step_id)}"
+            )
 
         err_msg = cli._failed_step_error(state)
         if err_msg:
@@ -79,7 +81,9 @@ def workflow_status(
                 sc = {"completed": "green", "failed": "red", "paused": "yellow"}.get(
                     s, "white"
                 )
-                cli.console.print(f"    [{sc}]●[/{sc}] {step_id}: {s}")
+                cli.console.print(
+                    f"    [{sc}]●[/{sc}] {cli._escape_markup(step_id)}: {s}"
+                )
         if state.execution:
             from ._execution import scope_summaries
 
