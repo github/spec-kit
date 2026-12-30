@@ -4569,3 +4569,110 @@ def test_remove_with_unreadable_preset_registry(project_dir, temp_dir, monkeypat
     assert manager.remove("test-ext")
     assert ambiguous.read_text().endswith("keep")
     assert not owned.exists()
+
+
+def _legacy_cache_link(ext, skills, command, content):
+    """Point an installed skill at the pre-relocation render cache in its source tree."""
+    link = skills / command / "SKILL.md"
+    cache = ext / ".specify-dev/agent-commands/claude" / command / "SKILL.md"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(content)
+    link.unlink()
+    link.symlink_to(cache)
+    return link
+
+
+def test_uninstall_legacy_cache_alias_after_source_manifest_edit(project_dir, temp_dir):
+    if not _can_create_symlink(temp_dir):
+        pytest.skip("symlinks unavailable")
+    _create_init_options(project_dir, ai="claude", ai_skills=False)
+    skills = _create_skills_dir(project_dir)
+    ext = _create_extension_dir(temp_dir)
+    manager = ExtensionManager(project_dir)
+    manager.install_from_directory(ext, "1.0.0", link_commands=True)
+    marker = "---\nmetadata:\n  source: extension:test-ext\n---\nrendered"
+    owned = _legacy_cache_link(ext, skills, "speckit-test-ext-hello", marker)
+    data = yaml.safe_load((ext / "extension.yml").read_text())
+    data["extension"]["version"] = "9.9.9"
+    (ext / "extension.yml").write_text(yaml.safe_dump(data))
+
+    assert manager.remove("test-ext")
+    assert not owned.is_symlink()
+
+
+@pytest.mark.parametrize("manifest", ["extension: {id: other-ext}\n", "extension: [", "[]\n"])
+def test_uninstall_preserves_legacy_cache_link_of_another_source(project_dir, temp_dir, manifest):
+    if not _can_create_symlink(temp_dir):
+        pytest.skip("symlinks unavailable")
+    _create_init_options(project_dir, ai="claude", ai_skills=False)
+    skills = _create_skills_dir(project_dir)
+    ext = _create_extension_dir(temp_dir)
+    manager = ExtensionManager(project_dir)
+    manager.install_from_directory(ext, "1.0.0", link_commands=True)
+    marker = "---\nmetadata:\n  source: extension:test-ext\n---\nrendered"
+    link = _legacy_cache_link(ext, skills, "speckit-test-ext-hello", marker)
+    (ext / "extension.yml").write_text(manifest)
+
+    assert manager.remove("test-ext")
+    assert link.is_symlink()
+
+
+@pytest.mark.parametrize("owner", ["preset", "extension"])
+def test_legacy_cache_link_with_another_components_tag_is_not_owned(temp_dir, owner):
+    from specify_cli.agents import CommandRegistrar
+
+    if not _can_create_symlink(temp_dir):
+        pytest.skip("symlinks unavailable")
+    source = temp_dir / "source"
+    output = f"speckit-{owner}-hello"
+    cache = source / ".specify-dev/agent-commands/claude" / output / "SKILL.md"
+    cache.parent.mkdir(parents=True)
+    (source / "extension.yml").write_text(f"extension:\n  id: {owner}\n")
+    link = temp_dir / "SKILL.md"
+    link.symlink_to(cache)
+
+    def owned(marker):
+        cache.write_text(f"---\nmetadata:\n  source: {marker}\n---\nbody")
+        return CommandRegistrar._legacy_dev_cache_is_owned(link, owner, "claude", output)
+
+    assert not owned(f"{owner}:other")
+    assert owned(f"{owner}:commands/hello.md")
+    assert owned(f"extension:{owner}")
+
+
+@pytest.mark.parametrize("registry", [
+    b"{not json", b"\xff\xfe\xff", b"[]", b'{"presets": []}', b'{"presets": {"test-ext": []}}',
+    b'{"presets": {"test-ext": {"registered_commands": []}}}',
+    b'{"presets": {"test-ext": {"registered_commands": {"claude": "damaged"}}}}',
+])
+def test_malformed_preset_registry_preserves_ambiguous_native_skill(project_dir, temp_dir, registry):
+    _create_init_options(project_dir, ai="claude", ai_skills=False)
+    skills = _create_skills_dir(project_dir)
+    presets = project_dir / ".specify/presets"
+    presets.mkdir(parents=True, exist_ok=True)
+    (presets / ".registry").write_bytes(registry)
+    ambiguous = skills / "speckit-test-ext-hello/SKILL.md"
+    ambiguous.parent.mkdir(parents=True)
+    content = "---\nmetadata:\n  source: test-ext:commands/hello.md\n---\nkeep"
+    ambiguous.write_text(content)
+
+    manager = ExtensionManager(project_dir)
+    manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+    assert ambiguous.read_text() == content
+    owned = skills / "speckit-test-ext-world/SKILL.md"
+    owned.write_text("---\nmetadata:\n  source: extension:test-ext\n---\nowned")
+    assert manager.remove("test-ext")
+    assert ambiguous.read_text() == content
+    assert not owned.exists()
+
+
+def test_absent_preset_registry_still_allows_legacy_native_skill_refresh(project_dir, temp_dir):
+    _create_init_options(project_dir, ai="claude", ai_skills=False)
+    skill = _create_skills_dir(project_dir) / "speckit-test-ext-hello/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nmetadata:\n  source: test-ext:commands/hello.md\n---\nold")
+    manager = ExtensionManager(project_dir)
+    manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+    assert not skill.read_text().endswith("old")
+    assert manager.remove("test-ext")
+    assert not skill.exists()

@@ -645,11 +645,31 @@ class CommandRegistrar:
         relative = path.relative_to(project_root.resolve()).as_posix()
         return hashes.get(relative) == hashlib.sha256(path.read_bytes()).hexdigest()
 
+    @staticmethod
+    def _is_legacy_command_source(source: object, extension_id: str) -> bool:
+        """Recognize the untagged ``<id>:<command path>`` marker of older renders."""
+        if not isinstance(source, str):
+            return False
+        owner, _, command_path = source.partition(":")
+        # A tagged component ID takes precedence over a legacy path when
+        # both formats can parse it.
+        if owner in {"extension", "preset"} and re.fullmatch(r"[a-z0-9-]+", command_path):
+            return False
+        return (
+            owner == extension_id
+            and bool(command_path)
+            and not relative_extension_path_violation(command_path)
+        )
+
     @classmethod
     def _legacy_dev_cache_is_owned(
-        cls, link: Path, installed_dir: Path, extension_id: str, agent: str, output: str,
+        cls, link: Path, extension_id: str, agent: str, output: str,
     ) -> bool:
-        """Verify an old source-tree link using its layout, manifest and rendered provenance."""
+        """Verify an old source-tree link using its layout, extension ID and rendered provenance.
+
+        The source tree stays editable after a dev install, so its manifest
+        need not match the installed copy; only the declared ID is stable.
+        """
         from .file_helper import FileHelper
 
         try:
@@ -663,19 +683,20 @@ class CommandRegistrar:
                 if target.parts[-len(relative.parts):] != relative.parts:
                     continue
                 source = target.parents[len(relative.parts) - 1]
-                with FileHelper(source) as original, FileHelper(installed_dir) as installed:
-                    if original.read_bytes("extension.yml") != installed.read_bytes("extension.yml"):
+                with FileHelper(source) as original:
+                    manifest = yaml.safe_load(original.read_text("extension.yml"))
+                    extension = manifest.get("extension") if isinstance(manifest, dict) else None
+                    if not isinstance(extension, dict) or extension.get("id") != extension_id:
                         return False
                     fm, _ = cls.parse_frontmatter(original.read_text(relative, single_link=True))
                 metadata = fm.get("metadata")
                 if not isinstance(metadata, dict):
                     return False
                 provenance = metadata.get("source")
-                if provenance == f"extension:{extension_id}":
-                    return True
-                owner, _, command = provenance.partition(":") if isinstance(provenance, str) else ("", "", "")
-                return owner == extension_id and bool(command) and not relative_extension_path_violation(command)
-        except (OSError, ValueError, RuntimeError):
+                return provenance == f"extension:{extension_id}" or cls._is_legacy_command_source(
+                    provenance, extension_id
+                )
+        except (OSError, ValueError, RuntimeError, yaml.YAMLError):
             return False
         return False
 
@@ -719,7 +740,7 @@ class CommandRegistrar:
                             root_dir / ".specify-dev" / "extension-skills" / output_name / "SKILL.md",
                         )
                     ) or self._legacy_dev_cache_is_owned(
-                        dest_file, source_dir, extension_id, agent_name, output_name
+                        dest_file, extension_id, agent_name, output_name
                     )
             fm, _ = self.parse_frontmatter(content)
         except (OSError, ValueError, RuntimeError):
@@ -728,28 +749,29 @@ class CommandRegistrar:
         source = metadata.get("source") if isinstance(metadata, dict) else None
         if source == f"extension:{extension_id}":
             return True
-        if not isinstance(source, str):
-            return False
-        owner, _, command_path = source.partition(":")
-        # A tagged component ID takes precedence over a legacy path when
-        # both formats can parse it.
-        if owner in {"extension", "preset"} and re.fullmatch(r"[a-z0-9-]+", command_path):
-            return False
-        if owner != extension_id or relative_extension_path_violation(command_path):
+        if not self._is_legacy_command_source(source, extension_id):
             return False
         # Legacy preset provenance can also belong to a different agent
         # that writes to the same native skills directory.
         try:
-            preset = PresetRegistry(project_root / ".specify" / "presets").get(extension_id) or {}
+            presets = PresetRegistry(project_root / ".specify" / "presets")
+            preset = presets.get(extension_id)
         except OSError:
             # Legacy metadata alone cannot distinguish a same-ID preset.
             return False
-        registered = preset.get("registered_commands", {})
-        if isinstance(registered, dict):
+        if presets.is_corrupt or (preset is None and extension_id in presets.data["presets"]):
+            # Damaged metadata may have listed this output; keep it.
+            return False
+        if preset is not None:
+            registered = preset.get("registered_commands", {})
+            if not isinstance(registered, dict):
+                return False
             for owner_agent, names in registered.items():
                 config = self.AGENT_CONFIGS.get(owner_agent, {})
-                if config.get("extension") != "/SKILL.md" or not isinstance(names, list):
+                if config.get("extension") != "/SKILL.md":
                     continue
+                if not isinstance(names, list):
+                    return False
                 directory = self._resolve_agent_dir(owner_agent, config, project_root)
                 if any(
                     isinstance(name, str) and FileHelper.same_existing_file(
