@@ -639,6 +639,12 @@ own `id` (`parallel-impl` above); its ordered item results are available as
 `steps.<fan-out-id>.output.results`. Generated item aliases such as
 `fan:template:0` are reporting-only and are not valid `wait_for` targets.
 
+The engine saves fan-in `output` as JSON so it can restore the same values on
+resume. Use string keys and finite numbers, and quote dates such as
+`"2026-01-02"` to keep them as strings. Validation checks literal values.
+If an expression produces a value that cannot round-trip through JSON, the
+join fails and follows the step's `continue_on_error` setting.
+
 ## Workflow composition
 
 A `workflow` step executes an installed, enabled workflow in the current project
