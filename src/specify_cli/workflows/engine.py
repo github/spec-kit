@@ -422,6 +422,7 @@ def _validate_steps(
     errors: list[str],
     input_defs: dict[str, Any] | None = None,
     inside_fan_out: bool = False,
+    inherited_ids: frozenset[str] = frozenset(),
 ) -> None:
     """Recursively validate a list of steps.
 
@@ -534,7 +535,7 @@ def _validate_steps(
                             f"Fan-in step {step_id!r}: 'wait_for' references "
                             f"itself; a fan-in cannot wait for its own results."
                         )
-                    elif wid not in seen_ids:
+                    elif wid not in seen_ids and wid not in inherited_ids:
                         errors.append(
                             f"Fan-in step {step_id!r}: 'wait_for' references "
                             f"unknown or not-yet-declared step id {wid!r}."
@@ -597,6 +598,7 @@ def _validate_steps(
                     errors,
                     input_defs,
                     inside_fan_out=inside_fan_out,
+                    inherited_ids=inherited_ids,
                 )
 
         # Validate switch cases
@@ -610,6 +612,7 @@ def _validate_steps(
                         errors,
                         input_defs,
                         inside_fan_out=inside_fan_out,
+                        inherited_ids=inherited_ids,
                     )
 
         # Validate switch default
@@ -621,10 +624,12 @@ def _validate_steps(
                 errors,
                 input_defs,
                 inside_fan_out=inside_fan_out,
+                inherited_ids=inherited_ids,
             )
 
-        # Validate fan-out nested step (template — not added to seen_ids
-        # since the engine generates parentId:templateId:index at runtime)
+        # Each item sees a snapshot of earlier results. Keep that separate
+        # from local declarations so templates can reuse names without
+        # exporting them to the parent or waiting on the unfinished fan-out.
         fan_step = step_config.get("step")
         if isinstance(fan_step, dict):
             fan_errors: list[str] = []
@@ -634,6 +639,7 @@ def _validate_steps(
                 fan_errors,
                 input_defs,
                 inside_fan_out=True,
+                inherited_ids=inherited_ids.union(seen_ids) - {step_id},
             )
             errors.extend(fan_errors)
 
