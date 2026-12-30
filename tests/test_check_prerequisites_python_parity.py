@@ -662,6 +662,90 @@ def test_python_normal_mode_persists_feature_json(prereq_repo: Path) -> None:
     assert data["feature_directory"] == "specs/002-other"
 
 
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+@pytest.mark.parametrize(
+    "style",
+    [
+        "mixed",
+        "forward",
+        "native",
+        "boundary",
+        "inside",
+        "drive",
+        "root",
+        "root-slash",
+        "root-repeated",
+        "root-native",
+        "root-mixed",
+    ],
+)
+def test_powershell_persists_local_feature_relative_to_project(
+    tmp_path: Path, style: str
+) -> None:
+    windows_only = ("boundary", "inside", "drive", "root-native", "root-mixed")
+    if style in windows_only and sys.platform != "win32":
+        pytest.skip("Windows separator handling")
+    if style == "drive" and len(tmp_path.drive) != 2:
+        pytest.skip("requires a Windows drive letter")
+
+    repo = tmp_path / "original"
+    _install_scripts(repo)
+    relative = "." if style.startswith("root") else "specs/001-search"
+    feature = repo / relative
+    feature.mkdir(parents=True, exist_ok=True)
+    (feature / "plan.md").write_text("# Plan\n", encoding="utf-8")
+    env = _clean_env()
+    env["SPECIFY_FEATURE_DIRECTORY"] = {
+        "mixed": f"{repo}/{relative}",
+        "forward": feature.as_posix() + "/",
+        "native": str(feature),
+        "boundary": rf"{repo}\\specs\001-search",
+        "inside": rf"{tmp_path}\\original\specs\001-search",
+        "drive": feature.as_posix().replace(":/", "://", 1),
+        "root": str(repo),
+        "root-slash": f"{repo}/",
+        "root-repeated": f"{repo}//",
+        "root-native": f"{repo}\\",
+        "root-mixed": rf"{tmp_path}\\original/\/",
+    }[style]
+
+    first = _run(_ps_cmd(repo, "-Json"), repo, env)
+    assert first.returncode == 0, first.stderr
+    saved = json.loads((repo / ".specify/feature.json").read_text(encoding="utf-8"))
+    if relative == ".":
+        assert saved["feature_directory"] == "."
+    else:
+        assert Path(saved["feature_directory"]) == Path(relative)
+
+    copy = shutil.copytree(repo, tmp_path / "copy")
+    (copy / relative / "research.md").write_text("# Research\n", encoding="utf-8")
+    second = _run(_ps_cmd(copy, "-Json"), copy)
+    assert second.returncode == 0, second.stderr
+    data = _json_stdout(second)
+    assert Path(data["FEATURE_DIR"]) == copy / relative
+    assert data["AVAILABLE_DOCS"] == ["research.md"]
+
+
+@pytest.mark.skipif(not HAS_PWSH, reason="pwsh not available")
+@pytest.mark.parametrize("separator", ["/", "//"])
+def test_powershell_preserves_external_feature_path(
+    tmp_path: Path, separator: str
+) -> None:
+    repo = tmp_path / "project"
+    _install_scripts(repo)
+    feature = tmp_path / "project-archive" / "specs" / "001-search"
+    feature.mkdir(parents=True)
+    (feature / "plan.md").write_text("# Plan\n", encoding="utf-8")
+    env = _clean_env()
+    override = f"{tmp_path.as_posix()}{separator}project-archive/specs/001-search"
+    env["SPECIFY_FEATURE_DIRECTORY"] = override
+
+    result = _run(_ps_cmd(repo, "-Json"), repo, env)
+    assert result.returncode == 0, result.stderr
+    saved = json.loads((repo / ".specify/feature.json").read_text(encoding="utf-8"))
+    assert saved["feature_directory"] == override
+
+
 @requires_bash
 def test_persisted_feature_json_is_lexical_when_specs_is_symlink(
     prereq_repo: Path, tmp_path: Path

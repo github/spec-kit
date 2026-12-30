@@ -118,17 +118,31 @@ function Save-FeatureJson {
         [Parameter(Mandatory = $true)][string]$FeatureDirectory
     )
 
-    # Strip repo root prefix if the value is absolute and under repo root.
-    # Use case-insensitive comparison on Windows only (case-sensitive filesystems elsewhere).
-    $prefix = $RepoRoot + [System.IO.Path]::DirectorySeparatorChar
+    # Persist project-local paths lexically, without resolving links.
     if ($null -ne $IsWindows) { $onWin = $IsWindows } else { $onWin = $true }
+    $separator = [System.IO.Path]::DirectorySeparatorChar
+    $path = $FeatureDirectory
     if ($onWin) {
+        # Collapse separator runs after a non-separator, preserving the leading UNC pair.
+        $repeatedSeparators = '(?<=[^\\/])[\\/]{2,}'
+        $root = ($RepoRoot -replace $repeatedSeparators, '\').Replace('/', '\')
+        $path = $path -replace $repeatedSeparators, '\'
+        $comparisonPath = $path.Replace('/', '\')
         $cmp = [System.StringComparison]::OrdinalIgnoreCase
     } else {
+        $root = $RepoRoot
+        $comparisonPath = $path
         $cmp = [System.StringComparison]::Ordinal
     }
-    if ($FeatureDirectory.StartsWith($prefix, $cmp)) {
-        $FeatureDirectory = $FeatureDirectory.Substring($prefix.Length)
+
+    $root = $root.TrimEnd($separator)
+    $prefix = $root + $separator
+    # Trimming the separator from C:\ must not make the drive-relative C: a match.
+    if ($comparisonPath.TrimEnd($separator).Equals($root, $cmp) -and
+        -not ($onWin -and $comparisonPath -match '^[A-Za-z]:$')) {
+        $FeatureDirectory = '.'
+    } elseif ($comparisonPath.StartsWith($prefix, $cmp)) {
+        $FeatureDirectory = $path.Substring($prefix.Length)
     }
 
     $fjPath = Join-Path (Join-Path $RepoRoot '.specify') 'feature.json'

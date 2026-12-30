@@ -29,6 +29,7 @@ from specify_cli.workflows import _commands, _mcp
 from specify_cli.workflows._operation_list import WORKFLOW_LIST_OPERATION
 from specify_cli.workflows.mcp_list import WorkflowListToolInput, WorkflowListToolResult
 from specify_cli.workflows.step import catalog as step_catalog
+from tests.specify_cli.mcp_schema_helpers import without_titles
 
 
 def _workflow_cli_paths() -> list[str]:
@@ -133,7 +134,9 @@ def _assert_inventory(
             expected_input = WorkflowListToolInput.model_json_schema()
             assert tool.input_schema["properties"] == expected_input["properties"]
             assert tool.input_schema["additionalProperties"] is False
-            assert tool.output_schema == WorkflowListToolResult.model_json_schema()
+            assert without_titles(tool.output_schema) == without_titles(
+                WorkflowListToolResult.model_json_schema()
+            )
         else:
             assert item.contract_version is None, (
                 f"Nonavailable tool has contract version: {item.operation_id}"

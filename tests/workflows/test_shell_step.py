@@ -903,8 +903,15 @@ class TestOutputEncoding:
 
 
 @pytest.mark.parametrize("continue_on_error", [False, True], ids=["halt", "continue"])
-def test_decoding_failure_respects_continue_on_error(project_dir, utf8_locale, continue_on_error):
-    run = _python_run(project_dir, "import os\nos.write(1, bytes([255]))\n")
+@pytest.mark.parametrize(
+    ("encoding", "payload"),
+    [(None, b"\xff"), ("utf-16", b"A\x00")],
+    ids=["invalid-utf8", "missing-utf16-bom"],
+)
+def test_decoding_failure_respects_continue_on_error(
+    project_dir, utf8_locale, continue_on_error, encoding, payload
+):
+    run = _python_run(project_dir, f"import os\nos.write(1, {payload!r})\n")
     definition = WorkflowDefinition.from_string(yaml.safe_dump({
         "schema_version": "1.0",
         "workflow": {
@@ -918,6 +925,7 @@ def test_decoding_failure_respects_continue_on_error(project_dir, utf8_locale, c
                 "type": "shell",
                 "run": run,
                 "continue_on_error": continue_on_error,
+                **({"output_encoding": encoding} if encoding else {}),
             },
             {"id": "after", "type": "shell", "run": "echo did-run"},
         ],
