@@ -2943,6 +2943,52 @@ def test_generic_disable_retires_resource_through_a_symlinked_project_root(tmp_p
     assert not manager.registry.get("sample").get("skill_resource_hashes")
 
 
+@pytest.mark.parametrize("skills", [False, True])
+def test_generic_disable_refused_for_symlinked_registry_changes_nothing(
+    tmp_path, generic_extension, monkeypatch, skills
+):
+    """Refusal comes before any artifact is retired, not from the rollback."""
+    _declare_run_skill_resource(generic_extension)
+    project = generic_project(tmp_path, skills=skills)
+    ExtensionManager(project).install_from_directory(generic_extension, "1.0.0")
+    output = project / ".custom/commands"
+    artifacts = (
+        ["speckit-sample-run/SKILL.md", "speckit-sample-run/scripts/run.sh"]
+        if skills else ["speckit.sample.run.md"]
+    )
+    assert all((output / name).is_file() for name in artifacts)
+
+    registry = project / ".specify/extensions/.registry"
+    target = tmp_path / "linked-registry.json"
+    registry.rename(target)
+    try:
+        registry.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    saved = target.read_bytes()
+    before = {
+        path: path.read_bytes() if path.is_file() else None for path in project.rglob("*")
+    }
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("artifact removal started before the registry was checked")
+
+    monkeypatch.setattr(
+        "specify_cli.extensions._skill_resources.retire_skill_resources", unexpected
+    )
+    monkeypatch.setattr(ExtensionManager, "_remove_generic_artifact_paths", unexpected)
+    manager = ExtensionManager(project)
+    with pytest.raises(ExtensionError, match="^Refusing to write symlinked extension registry"):
+        manager.disable_generic_extension_artifacts("sample")
+
+    assert {
+        path: path.read_bytes() if path.is_file() else None for path in project.rglob("*")
+    } == before
+    assert registry.is_symlink()
+    assert target.read_bytes() == saved
+    assert manager.registry.get("sample")["enabled"] is True
+
+
 def _declare_run_skill_resource(source):
     path = source / "extension.yml"
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
