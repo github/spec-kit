@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 from specify_cli import app
 from specify_cli.mcp_server.server import create_server
 from specify_cli.workflows import _mcp, _operation_list as operation, mcp_list
+from tests.specify_cli.mcp_server.schema_helpers import assert_mcp_output_schema
 
 
 def _run(coro):
@@ -53,7 +54,7 @@ def test_actual_discovery_schema_annotations_and_collision(tmp_path):
         "minimum": 1,
         "maximum": 1000,
     }
-    assert tool.output_schema == mcp_list.WorkflowListToolResult.model_json_schema()
+    assert_mcp_output_schema(tool.output_schema, mcp_list.WorkflowListToolResult)
     assert set(tool.output_schema["properties"]) == {"items", "truncated"}
     assert set(tool.output_schema["required"]) == {"items", "truncated"}
     assert set(tool.output_schema["$defs"]["WorkflowEntryResult"]["properties"]) == {
