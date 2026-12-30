@@ -3450,6 +3450,43 @@ class TestFailedInstallRollsBackNativeOutputs:
         assert manager.registry.is_installed("test-ext")
         assert (skills_dir / "speckit-test-ext-hello/SKILL.md").is_file()
 
+    @pytest.mark.parametrize("journal_uses_alias", [False, True])
+    @pytest.mark.parametrize("fail", [False, True])
+    def test_outer_journal_accepts_another_spelling_of_the_project_root(
+        self, project_dir, temp_dir, journal_uses_alias, fail
+    ):
+        from specify_cli.integrations._lifecycle import _journalled
+
+        if not _can_create_symlink(temp_dir):
+            pytest.skip("symlinks unavailable")
+        canonical = project_dir.resolve()
+        alias = temp_dir.resolve() / "project-alias"
+        alias.symlink_to(canonical, target_is_directory=True)
+        _create_init_options(canonical, ai="claude", ai_skills=False)
+        existing = canonical / ".claude/skills/speckit-test-ext-hello/SKILL.md"
+        existing.parent.mkdir(parents=True)
+        existing.write_text("before")
+        journal_root, manager_root = (alias, canonical) if journal_uses_alias else (canonical, alias)
+        manager = ExtensionManager(manager_root)
+        created = canonical / ".claude/skills/speckit-test-ext-world/SKILL.md"
+
+        def install():
+            with _journalled(journal_root, [], [], {"retained": False}, initial={}):
+                manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+                assert existing.read_text() != "before"
+                assert created.is_file()
+                if fail:
+                    raise RuntimeError("outer failure")
+
+        if fail:
+            with pytest.raises(RuntimeError, match="outer failure"):
+                install()
+            assert existing.read_text() == "before"
+            assert not created.exists()
+        else:
+            install()
+            assert manager.registry.is_installed("test-ext")
+
     @pytest.mark.parametrize("suffix", ["-config.yml", "-config.local.yml"])
     @pytest.mark.parametrize("relative_root", [False, True])
     def test_force_reinstall_preflights_config_before_removing_old_install(

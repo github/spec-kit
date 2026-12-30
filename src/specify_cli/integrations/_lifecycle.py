@@ -202,10 +202,33 @@ class _FileJournal:
 
     def directory_created(self, path: Path) -> None:
         entry = path.lstat()
-        self.created_directories.append((Path(os.path.abspath(path)), (entry.st_dev, entry.st_ino)))
+        path = self._journal_spelling(Path(os.path.abspath(path)))
+        self.created_directories.append((path, (entry.st_dev, entry.st_ino)))
+
+    def _journal_spelling(self, path: Path) -> Path:
+        """Rebase a path given through another alias of the trusted root.
+
+        The journal and the code it observes may each hold a different
+        spelling of the same project root. Only an ancestor that is the root
+        itself is translated; links below it are still rejected.
+        """
+        from ..file_helper import FileHelper
+
+        if path.is_relative_to(self.root) or any(path.is_relative_to(scope) for scope in self.home_scopes):
+            return path
+        with FileHelper(self.root) as journal_root:
+            canonical = journal_root.canonical_root
+        for ancestor in path.parents:
+            try:
+                with FileHelper(ancestor) as candidate:
+                    if candidate.canonical_root == canonical:
+                        return self.root / path.relative_to(ancestor)
+            except (OSError, ValueError, RuntimeError):
+                continue
+        return path
 
     def safe_path(self, path: Path, *, allow_leaf_symlink: bool = True) -> Path:
-        path = path.absolute()
+        path = self._journal_spelling(path.absolute())
         boundary = self.root
         if not path.is_relative_to(boundary):
             if not any(path.is_relative_to(scope) for scope in self.home_scopes):
