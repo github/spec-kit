@@ -6055,6 +6055,56 @@ steps:
             "unknown or not-yet-declared step id 'ghost'" in e for e in errors
         )
 
+    def test_nested_join_reads_inherited_results(self, tmp_path):
+        from specify_cli.workflows.base import RunStatus
+        from specify_cli.workflows.engine import WorkflowDefinition, WorkflowEngine, validate_workflow
+
+        workflow = WorkflowDefinition.from_string("""
+workflow: {id: nested-join, name: Nested}
+steps:
+  - {id: source, type: slot, name: upstream}
+  - id: distribute
+    type: fan-out
+    items: [one, two]
+    max_concurrency: 2
+    step:
+      id: collect
+      type: fan-in
+      wait_for: [source]
+      output:
+        label: "{{ item }}"
+""")
+        state = WorkflowEngine(tmp_path).execute(workflow)
+        assert state.status == RunStatus.COMPLETED
+        assert state.step_results["distribute"]["output"]["results"] == [
+            {"results": [{"slot": "upstream"}], "label": label}
+            for label in ("one", "two")
+        ]
+        assert validate_workflow(workflow) == []
+
+    def test_nested_join_keeps_template_ids_local(self):
+        errors = self._errors("""
+workflow: {id: nested-join, name: Nested}
+steps:
+  - {id: source, type: slot, name: upstream}
+  - {id: prior, type: slot, name: earlier}
+  - id: distribute
+    type: fan-out
+    items: [one]
+    step:
+      id: source
+      type: if
+      condition: "{{ inputs.enabled }}"
+      then:
+        - {id: collect, type: fan-in, wait_for: [prior, later, distribute]}
+  - {id: later, type: fan-in, wait_for: [collect]}
+""")
+        assert not any("Duplicate" in error for error in errors)
+        assert not any("prior" in error for error in errors)
+        assert any("unknown or not-yet-declared step id 'distribute'" in error for error in errors)
+        assert any("unknown or not-yet-declared step id 'later'" in error for error in errors)
+        assert any("unknown or not-yet-declared step id 'collect'" in error for error in errors)
+
     def test_wait_for_declared_earlier_step_passes(self):
         errors = self._errors("""
 workflow:
