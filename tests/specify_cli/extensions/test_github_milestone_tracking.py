@@ -986,6 +986,62 @@ def test_executable_search_ignores_checkout_and_relative_path(tracking_module, p
     assert tracking_module._executable('gh', root) == str((trusted / name).resolve())
 
 
+@pytest.mark.parametrize('entry', ['direct', 'dotdot', 'alias', 'case'])
+def test_executable_search_rejects_checkout_link_to_external_target(
+    tracking_module, project, tmp_path_factory, monkeypatch, entry,
+):
+    root, _ = project
+    outside = tmp_path_factory.mktemp('external-tools')
+    name = 'git.exe' if os.name == 'nt' else 'git'
+    interpreter = outside / 'interpreter'
+    trusted = outside / 'bin' / name
+    trusted.parent.mkdir()
+    for binary in (interpreter, trusted):
+        binary.write_text('test')
+        binary.chmod(0o755)
+    tools = root / 'tools'
+    tools.mkdir()
+    alias = outside / 'alias'
+    try:
+        (tools / name).symlink_to(interpreter)
+        alias.symlink_to(tools, target_is_directory=True)
+    except OSError:
+        pytest.skip('symlinks unavailable')
+    path = {
+        'direct': str(tools),
+        'dotdot': os.path.join(str(outside), 'bin', '..', '..', os.path.relpath(tools, outside.parent)),
+        'alias': str(alias),
+        'case': str(root / 'TOOLS'),
+    }[entry]
+    if not os.path.isdir(path):
+        pytest.skip('case-sensitive filesystem')
+    monkeypatch.setenv('PATH', path)
+    with pytest.raises(tracking_module.TrackingError, match='unavailable outside the project'):
+        tracking_module._executable('git', root)
+    monkeypatch.setenv('PATH', os.pathsep.join([path, str(trusted.parent)]))
+    assert tracking_module._executable('git', root) == str(trusted.resolve())
+
+
+def test_executable_search_accepts_external_package_manager_link(
+    tracking_module, project, tmp_path_factory, monkeypatch,
+):
+    root, _ = project
+    outside = tmp_path_factory.mktemp('package-manager')
+    name = 'gh.exe' if os.name == 'nt' else 'gh'
+    target = outside / 'cellar' / name
+    link = outside / 'bin' / name
+    target.parent.mkdir()
+    link.parent.mkdir()
+    target.write_text('test')
+    target.chmod(0o755)
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip('symlinks unavailable')
+    monkeypatch.setenv('PATH', str(link.parent))
+    assert tracking_module._executable('gh', root) == str(target.resolve())
+
+
 def test_symlinked_git_lock_does_not_touch_target(tracking_module, project):
     root, feature = project
     git_dir = Path(subprocess.check_output(['git', 'rev-parse', '--absolute-git-dir'], cwd=root, text=True).strip())

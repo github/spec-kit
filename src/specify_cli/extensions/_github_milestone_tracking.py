@@ -11,11 +11,12 @@ import re
 import stat
 import secrets
 import subprocess
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
+
+from specify_cli._external_tools import canonical_worktree, captured_stream, find_trusted_executable
 
 VERSION = "<!-- speckit-tracking-version: 1 -->"
 MILESTONE = re.compile(r"## Milestone ([a-z0-9]+(?:-[a-z0-9]+)*)")
@@ -60,24 +61,11 @@ class Issue:
 
 
 def _executable(name: str, root: Path) -> str:
-    """Find a tool on absolute PATH entries outside the untrusted checkout."""
-    checkout = root.resolve()
-    # Include the containing worktree when the Spec Kit project is nested.
-    for directory in (checkout, *checkout.parents):
-        if os.path.lexists(directory / ".git"):
-            checkout = directory
-            break
-    suffix = ".exe" if os.name == "nt" else ""
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if not entry or not os.path.isabs(entry):
-            continue
-        candidate = Path(entry) / (name + suffix)
-        resolved = candidate.resolve()
-        if resolved == checkout or checkout in resolved.parents:
-            continue
-        if resolved.is_file() and os.access(resolved, os.X_OK):
-            return str(resolved)
-    raise TrackingError(f"Required executable {name!r} is unavailable outside the project.")
+    """Find a tool outside the untrusted checkout, or report that none exists."""
+    executable = find_trusted_executable(name, root)
+    if executable is None:
+        raise TrackingError(f"Required executable {name!r} is unavailable outside the project.")
+    return executable
 
 
 # A stuck CLI must not hold the project lock indefinitely. Captured output is
@@ -89,7 +77,7 @@ MAX_COMMAND_OUTPUT_BYTES = 16 * 1024 * 1024
 
 def _run(*args: str, root: Path, payload: str | None = None) -> str:
     try:
-        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors, tempfile.TemporaryFile() as source:
+        with captured_stream() as output, captured_stream() as errors, captured_stream() as source:
             if payload is not None:
                 source.write(payload.encode("utf-8"))
                 source.seek(0)
@@ -383,7 +371,7 @@ def _map_without_urls(text: str, milestones: list[Milestone]) -> str:
 
 
 def _repository_root(root: Path) -> Path:
-    return Path(os.path.realpath(_run("git", "rev-parse", "--show-toplevel", root=root).strip()))
+    return canonical_worktree(_run("git", "rev-parse", "--show-toplevel", root=root).strip())
 
 
 def _feature(root: Path, files=None) -> Path:
