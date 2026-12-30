@@ -113,14 +113,15 @@ is_feature_number_in_range() {
 get_highest_from_specs() {
     local specs_dir="$1"
     local highest=0
+    local dir dirname number
 
     if [ -d "$specs_dir" ]; then
         for dir in "$specs_dir"/*; do
             [ -d "$dir" ] || continue
-            dirname=$(basename "$dir")
+            dirname="${dir##*/}"
             # Match sequential prefixes (>=3 digits), but skip timestamp dirs.
-            if echo "$dirname" | grep -Eq '^[0-9]{3,}-' && ! echo "$dirname" | grep -Eq '^[0-9]{8}-[0-9]{6}-'; then
-                number=$(echo "$dirname" | grep -Eo '^[0-9]+')
+            if ! [[ "$dirname" =~ ^[0-9]{8}-[0-9]{6}- ]] && [[ "$dirname" =~ ^([0-9]{3,})- ]]; then
+                number="${BASH_REMATCH[1]}"
                 if is_feature_number_in_range "$number"; then
                     number=$((10#$number))
                     if [ "$number" -gt "$highest" ]; then

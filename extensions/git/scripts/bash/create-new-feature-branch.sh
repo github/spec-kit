@@ -110,15 +110,15 @@ fi
 get_highest_from_specs() {
     local specs_dir="$1"
     local highest=0
+    local dir dirname number
 
     if [ -d "$specs_dir" ]; then
         for dir in "$specs_dir"/*; do
             [ -d "$dir" ] || continue
-            dirname=$(basename "$dir")
+            dirname="${dir##*/}"
             # Match sequential prefixes (>=3 digits), but skip timestamp dirs.
-            if echo "$dirname" | grep -Eq '^[0-9]{3,}-' && ! echo "$dirname" | grep -Eq '^[0-9]{8}-[0-9]{6}-'; then
-                number=$(echo "$dirname" | grep -Eo '^[0-9]+')
-                number=$((10#$number))
+            if ! [[ "$dirname" =~ ^[0-9]{8}-[0-9]{6}- ]] && [[ "$dirname" =~ ^([0-9]{3,})- ]]; then
+                number=$((10#${BASH_REMATCH[1]}))
                 if [ "$number" -gt "$highest" ]; then
                     highest=$number
                 fi
@@ -139,6 +139,7 @@ get_highest_from_branches() {
 _extract_highest_number() {
     local scope_prefix="${1:-}"
     local highest=0
+    local name number
     while IFS= read -r name; do
         [ -z "$name" ] && continue
         if [ -n "$scope_prefix" ]; then
@@ -148,12 +149,11 @@ _extract_highest_number() {
             esac
         fi
         name="${name##*/}"
-        if echo "$name" | grep -Eq '^[0-9]{3,}-' \
-            && ! echo "$name" | grep -Eq '^[0-9]{8}-[0-9]{6}-' \
-            && ! echo "$name" | grep -Eq '^[0-9]{7}-[0-9]{6}-' \
-            && ! echo "$name" | grep -Eq '^[0-9]{7,8}-[0-9]{6}$'; then
-            number=$(echo "$name" | grep -Eo '^[0-9]{3,}-' | sed -E 's/-$//' || echo "0")
-            number=$((10#$number))
+        if ! [[ "$name" =~ ^[0-9]{8}-[0-9]{6}- ]] \
+            && ! [[ "$name" =~ ^[0-9]{7}-[0-9]{6}- ]] \
+            && ! [[ "$name" =~ ^[0-9]{7,8}-[0-9]{6}$ ]] \
+            && [[ "$name" =~ ^([0-9]{3,})- ]]; then
+            number=$((10#${BASH_REMATCH[1]}))
             if [ "$number" -gt "$highest" ]; then
                 highest=$number
             fi
