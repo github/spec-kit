@@ -275,6 +275,11 @@ class FileHelper:
             object.__setattr__(self, "_windows_root_handle", windows_root_handle)
             object.__setattr__(self, "_root_cleanup", finalize(self, resources.pop_all().close))
 
+    @property
+    def canonical_root(self) -> Path:
+        """Return the resolved identity of the trusted operation root."""
+        return self._canonical_root
+
     def close(self) -> None:
         """Release retained root handles; closing more than once is harmless."""
         self._root_cleanup()
@@ -413,6 +418,13 @@ class FileHelper:
     def _require_directory(path: Path) -> None:
         if not stat.S_ISDIR(path.stat().st_mode):
             raise NotADirectoryError(path)
+
+    def directory_path(self, path: Path | str) -> Path:
+        """Resolve a contained directory, including one yet to be created."""
+        destination = self._path(path, allow_missing=True)
+        if destination.exists():
+            self._require_directory(destination)
+        return destination
 
     def _windows_parent(self, stack: ExitStack, directory: Path) -> int:
         """Pin each resolved directory from the root using parent-relative handles."""
@@ -642,25 +654,28 @@ class FileHelper:
     ) -> None:
         self.create_bytes(path, content.encode(encoding), mode=mode)
 
-    def write_bytes(self, path: Path | str, content: bytes, *, mode: int = 0o644) -> None:
-        """Atomically create/replace a file, preserving any allowed leaf link."""
+    def write_bytes(self, path: Path | str, content: bytes, *, mode: int | None = 0o644) -> None:
+        """Atomically write a file. With mode=None, preserve its mode or use the creation mask."""
         destination = self._path(path, allow_missing=True)
         if destination.exists():
             self._require_file(destination)
+            if mode is None:
+                mode = stat.S_IMODE(destination.stat().st_mode)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
         with ExitStack() as staging:
-            fd, stage, parent_fd = self._open_atomic_stage(destination, flags, mode, staging)
+            stage_mode = 0o666 if mode is None else mode & 0o600
+            fd, stage, parent_fd = self._open_atomic_stage(destination, flags, stage_mode, staging)
             published = False
             try:
                 try:
                     with os.fdopen(fd, "wb", closefd=False) as stream:
                         stream.write(content)
-                    if parent_fd is not None:
+                    if parent_fd is not None and mode is not None:
                         os.fchmod(fd, mode)
                 finally:
                     os.close(fd)
-                if parent_fd is None:
+                if parent_fd is None and mode is not None:
                     stage.chmod(mode)
                 if self._path(path, allow_missing=True) != destination:
                     raise FileHelperError(f"Destination changed during write: {path}")
@@ -676,7 +691,6 @@ class FileHelper:
     def _open_atomic_stage(
         self, destination: Path, flags: int, mode: int, staging: ExitStack,
     ) -> tuple[int, Path, int | None]:
-        mode &= 0o600
         extended_parent = None
         for _ in range(10):
             name = f".{secrets.token_hex(8)}.tmp"
@@ -755,7 +769,7 @@ class FileHelper:
                 raise
 
     def write_text(
-        self, path: Path | str, content: str, *, encoding: str = "utf-8", mode: int = 0o644
+        self, path: Path | str, content: str, *, encoding: str = "utf-8", mode: int | None = 0o644
     ) -> None:
         self.write_bytes(path, content.encode(encoding), mode=mode)
 
