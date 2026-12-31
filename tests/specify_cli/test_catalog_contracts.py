@@ -601,3 +601,38 @@ def test_workflow_catalogs_use_stale_cache_after_malformed_json(
     )
 
     assert catalog._fetch_single_catalog(entry, force_refresh=True) == payload
+
+
+@pytest.mark.parametrize("case", REMOTE_CATALOGS, ids=lambda case: case.name)
+def test_catalog_refreshes_after_clock_rollback(
+    case: RemoteCatalogCase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    url = "https://example.com/catalog.json"
+    monkeypatch.setenv(case.env_var, url)
+    catalog = case.catalog_type(tmp_path)
+    entry = catalog.get_active_catalogs()[0]
+    key = "steps" if case.name == "workflow-step" else f"{case.name}s"
+    payload = {"schema_version": "1.0", key: {}}
+
+    class Response(io.BytesIO):
+        def geturl(self):
+            return url
+
+    fetch = Mock(side_effect=lambda *args, **kwargs: Response(json.dumps(payload).encode()))
+    monkeypatch.setattr("specify_cli.authentication.http.open_url", fetch)
+    catalog._fetch_single_catalog(entry)
+    catalog._fetch_single_catalog(entry)
+    assert fetch.call_count == 1
+
+    # Simulate a machine whose clock was corrected after the first fetch.
+    metadata, = catalog.cache_dir.glob("*-meta*.json")
+    stamp = json.loads(metadata.read_text(encoding="utf-8"))
+    if "fetched_at" in stamp:
+        stamp["fetched_at"] = 4102444800
+    else:
+        stamp["cached_at"] = "2100-01-01T00:00:00+00:00"
+    metadata.write_text(json.dumps(stamp), encoding="utf-8")
+    catalog._fetch_single_catalog(entry)
+    assert fetch.call_count == 2

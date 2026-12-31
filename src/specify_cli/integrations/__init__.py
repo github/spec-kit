@@ -333,7 +333,7 @@ class IntegrationCatalog(CatalogStackBase):
                 if cached_at.tzinfo is None:
                     cached_at = cached_at.replace(tzinfo=timezone.utc)
                 age = (datetime.now(timezone.utc) - cached_at).total_seconds()
-                if age < self.CACHE_DURATION:
+                if 0 <= age < self.CACHE_DURATION:
                     cached = json.loads(cache_file.read_text(encoding="utf-8"))
                     # A poisoned/older-format cache must clear the SAME shape
                     # contract as a fresh fetch (via the shared validator) —

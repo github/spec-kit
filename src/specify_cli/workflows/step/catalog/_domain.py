@@ -325,7 +325,7 @@ class StepCatalog:
             if not isinstance(meta, dict):
                 return False
             fetched_at = float(meta.get("fetched_at", 0))
-            return (time.time() - fetched_at) < self.CACHE_DURATION
+            return 0 <= time.time() - fetched_at < self.CACHE_DURATION
         except (UnicodeError, json.JSONDecodeError, OSError, TypeError, ValueError):
             return False
 

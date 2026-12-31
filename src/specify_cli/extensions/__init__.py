@@ -4990,7 +4990,7 @@ class ExtensionCatalog(CatalogStackBase):
                     if cached_at.tzinfo is None:
                         cached_at = cached_at.replace(tzinfo=timezone.utc)
                     age = (datetime.now(timezone.utc) - cached_at).total_seconds()
-                    is_valid = age < self.CACHE_DURATION
+                    is_valid = 0 <= age < self.CACHE_DURATION
                 except (
                     json.JSONDecodeError,
                     OSError,
@@ -5180,7 +5180,7 @@ class ExtensionCatalog(CatalogStackBase):
             if cached_at.tzinfo is None:
                 cached_at = cached_at.replace(tzinfo=timezone.utc)
             age_seconds = (datetime.now(timezone.utc) - cached_at).total_seconds()
-            return age_seconds < self.CACHE_DURATION
+            return 0 <= age_seconds < self.CACHE_DURATION
         except (
             json.JSONDecodeError,
             OSError,
