@@ -3749,3 +3749,158 @@ class TestNonDestructiveRefresh:
         # The pre-existing config was NOT destroyed before the failure
         # (install handles cleanup atomically; refresh no longer pre-strips).
         assert config_path.read_text() == original
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX script dispatch regression")
+@pytest.mark.parametrize(
+    "requested,variants,have_pwsh,expected",
+    [
+        ("py", ("sh", "ps"), False, "sh"),
+        ("py", ("sh", "ps"), True, "sh"),
+        ("py", ("ps",), True, ""),
+        ("py", ("py", "sh", "ps"), False, "py"),
+        ("sh", ("ps", "py"), True, "ps"),
+        ("ps", ("sh", "ps"), True, "ps"),
+    ],
+)
+def test_dispatcher_script_variant_matches_installed_cli(tmp_path, requested, variants, have_pwsh, expected):
+    """The self-contained dispatcher must select the same variant as Specify."""
+    import subprocess
+    import sys
+    from specify_cli.extensions import ExtensionRegistry
+
+    specify_dir = tmp_path / ".specify"
+    extensions_dir = specify_dir / "extensions"
+    ext_dir = extensions_dir / "variant-probe"
+    command_dir = ext_dir / "commands"
+    command_dir.mkdir(parents=True)
+    (ext_dir / "extension.yml").write_text(
+        "schema_version: '1.0'\n"
+        "extension:\n"
+        "  id: variant-probe\n"
+        "  name: Variant Probe\n"
+        "  version: 1.0.0\n"
+        "  description: Test\n"
+        "requires:\n"
+        "  speckit_version: '>=0.1'\n"
+        "provides:\n"
+        "  commands:\n"
+        "    - name: speckit.variant-probe.probe\n"
+        "      file: commands/probe.md\n"
+        "events:\n"
+        "  session_start:\n"
+        "    command: speckit.variant-probe.probe\n",
+        encoding="utf-8",
+    )
+    ExtensionRegistry(extensions_dir).add("variant-probe", {"enabled": True})
+    (specify_dir / "init-options.json").write_text(
+        json.dumps({"script": requested}), encoding="utf-8"
+    )
+    scripts = ext_dir / "scripts"
+    scripts.mkdir()
+    shell_script = scripts / "probe.sh"
+    shell_script.write_text("#!/bin/sh\nprintf sh\n", encoding="utf-8")
+    shell_script.chmod(0o755)
+    (scripts / "probe.py").write_text("print('py', end='')\n", encoding="utf-8")
+    (scripts / "probe.ps1").write_text("Write-Output ps\n", encoding="utf-8")
+    # Simulate the presence of a PowerShell launcher. It only records the
+    # selected variant; this is not a test of PowerShell syntax or execution.
+    launcher_dir = tmp_path / "launchers"
+    launcher_dir.mkdir()
+    if have_pwsh:
+        pwsh = launcher_dir / "pwsh"
+        pwsh.write_text("#!/bin/sh\nprintf ps\n", encoding="utf-8")
+        pwsh.chmod(0o755)
+    env = dict(os.environ, PATH=str(launcher_dir))
+    suffixes = {"sh": "sh", "ps": "ps1", "py": "py"}
+    (command_dir / "probe.md").write_text(
+        "---\nscripts:\n"
+        + "".join(f"  {v}: scripts/probe.{suffixes[v]}\n" for v in variants)
+        + "---\nProbe\n",
+        encoding="utf-8",
+    )
+    integration = ClaudeIntegration()
+    manifest = IntegrationManifest(integration.key, tmp_path, version="test")
+    events = resolve_events(integration.key, None, tmp_path, None)
+    install_integration_events(integration, tmp_path, manifest, events)
+    config = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    command = config["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    _, *args = shlex.split(command.replace("${CLAUDE_PROJECT_DIR}", str(tmp_path)))
+    # -I discards ambient import paths; -S additionally disables installed
+    # packages, forcing the generated dispatcher's stdlib-only fallback.
+    for flags in (["-I"], ["-I", "-S"]):
+        result = subprocess.run(
+            [sys.executable, *flags, *args], input="{}", capture_output=True,
+            text=True, env=env, cwd=tmp_path, timeout=15,
+        )
+        assert (result.returncode, result.stdout) == (0, expected), (
+            flags, result.stderr
+        )
+
+
+@pytest.mark.parametrize("target_platform", ["Linux", "Windows"])
+def test_dispatcher_variant_selection_parity(tmp_path, monkeypatch, target_platform):
+    """Compare the inline resolver's argv selection on both platform branches.
+
+    Only the resolver's local OS name and launcher lookups are simulated;
+    this does not run Windows shells on POSIX or vice versa.
+    """
+    import itertools
+    import runpy
+    from types import SimpleNamespace
+    from specify_cli.integrations.base import IntegrationBase
+
+    manifest = IntegrationManifest("claude", tmp_path, version="test")
+    install_integration_events(
+        ClaudeIntegration(), tmp_path, manifest,
+        {"session_start": [{"command": "speckit.variant-probe"}]},
+    )
+    dispatcher = runpy.run_path(str(tmp_path / EVENTS_DISPATCHER_REL))
+    resolve_argv = dispatcher["_resolve_argv"]
+    resolve_argv.__globals__["os"] = SimpleNamespace(
+        name="nt" if target_platform == "Windows" else "posix"
+    )
+    resolve_argv.__globals__["shutil"] = SimpleNamespace(which=lambda name: name)
+    monkeypatch.setattr(platform, "system", lambda: target_platform)
+    specify_dir = tmp_path / ".specify"
+    variants = ("sh", "ps", "py")
+    scripts = {v: f"probe-{v}" for v in variants}
+    for path in scripts.values():
+        (specify_dir / path).touch()
+    opts = specify_dir / "init-options.json"
+    template = specify_dir / "variant-probe.md"
+    for requested in variants:
+        opts.write_text(json.dumps({"script": requested}), encoding="utf-8")
+        for size in range(len(variants) + 1):
+            for available in itertools.combinations(variants, size):
+                commands = {v: scripts[v] for v in available}
+                template.write_text(
+                    "---\nscripts:\n"
+                    + "".join(f"  {v}: {command}\n" for v, command in commands.items())
+                    + "---\n",
+                    encoding="utf-8",
+                )
+                try:
+                    expected = IntegrationBase.select_script_variant(requested, commands)
+                except ValueError:
+                    expected = None
+                argv = resolve_argv(template, tmp_path, None)
+                if expected is None:
+                    assert argv is None, (requested, available, argv)
+                else:
+                    assert str(specify_dir / scripts[expected]) in argv, (
+                        requested, available, argv
+                    )
+        # An explicitly selected variant with an empty or unparseable command
+        # must remain a no-op, even when other variants are available.
+        for invalid_command in ("", '"unterminated', "does-not-exist"):
+            template.write_text(
+                "---\nscripts:\n"
+                + "".join(
+                    f"  {v}: {invalid_command if v == requested else command}\n"
+                    for v, command in scripts.items()
+                )
+                + "---\n",
+                encoding="utf-8",
+            )
+            assert resolve_argv(template, tmp_path, None) is None

@@ -243,13 +243,15 @@ def _resolve_argv(template_path, project_root, ext_id):
     if not scripts:
         return None
     requested = _script_variant(project_root)
-    order = (requested,) if requested in scripts else ()
-    fallbacks = (requested, "ps" if requested != "ps" else "sh", "py", "sh")
-    seen = set()
-    for cand in order + fallbacks:
-        if cand in seen:
-            continue
-        seen.add(cand)
+    # Match IntegrationBase.select_script_variant: prefer an explicitly
+    # requested variant, then the native shell. Python projects fall back
+    # only to the native shell, not the other platform's shell.
+    platform_variant = "ps" if os.name == "nt" else "sh"
+    secondary_variant = "sh" if platform_variant == "ps" else "ps"
+    fallbacks = (platform_variant, "py") if requested == "py" else (
+        platform_variant, secondary_variant, "py"
+    )
+    for cand in (requested, *fallbacks):
         if cand in scripts:
             variant = cand
             break
