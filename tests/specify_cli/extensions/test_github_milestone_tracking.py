@@ -1221,3 +1221,59 @@ def test_reused_epic_reports_missing_latest_map_link_without_editing_issue(track
     assert result['issues'][0]['action'] == 'reuse'
     assert any('/blob/HEAD/' in line for line in result['issues'][0]['missing_tracking_links'])
     assert epic['body'] == original
+
+
+@pytest.mark.parametrize('hop', ['executable', 'relative', 'directory', 'dotdot'])
+def test_executable_search_rejects_external_link_through_checkout(
+    tracking_module, project, tmp_path_factory, monkeypatch, hop,
+):
+    """Every link on the way counts, even when both ends are outside the checkout."""
+    root, _ = project
+    outside = tmp_path_factory.mktemp('linked-tools')
+    name = 'gh.exe' if os.name == 'nt' else 'gh'
+    interpreter = outside / 'interpreter' / name
+    link = outside / 'bin' / name
+    tools = root / 'tools'
+    for directory in (interpreter.parent, link.parent, tools):
+        directory.mkdir()
+    interpreter.write_text('test')
+    interpreter.chmod(0o755)
+    try:
+        if hop in ('executable', 'relative'):
+            (tools / name).symlink_to(interpreter)
+            link.symlink_to(
+                tools / name if hop == 'executable' else os.path.relpath(tools / name, link.parent)
+            )
+        elif hop == 'directory':
+            (tools / 'linked').symlink_to(interpreter.parent, target_is_directory=True)
+            link.symlink_to(tools / 'linked' / name)
+        else:
+            link.symlink_to(tools / '..' / '..' / os.path.relpath(interpreter, root.parent))
+    except OSError:
+        pytest.skip('symlinks unavailable')
+    assert link.resolve() == interpreter.resolve()
+    monkeypatch.setenv('PATH', str(link.parent))
+    with pytest.raises(tracking_module.TrackingError, match='unavailable outside the project'):
+        tracking_module._executable('gh', root)
+
+
+@pytest.mark.parametrize(('line', 'visible'), [
+    ('a `<!-- code` b', 'a `<!-- code` b'),
+    ('a <!-- `x --> b` c', 'a  b` c'),
+    ('``a` <!-- b --> c', '``a`  c'),
+    ('``a`b`` <!-- c -->', '``a`b`` '),
+    (r'\`<!-- a -->` b', r'\`` b'),
+    ('`a` `<!--` <!-- b', '`a` `<!--` '),
+])
+def test_comments_are_stripped_outside_code_spans(tracking_module, line, visible):
+    assert [text for _, text in tracking_module._markdown_lines(line)] == [visible]
+
+
+def test_unmatched_backtick_runs_parse_in_linear_time(tracking_module):
+    import time
+
+    line = 'x ' + ' '.join('`' * length for length in range(1, 1400))
+    started = time.perf_counter()
+    assert [text for _, text in tracking_module._markdown_lines(line)] == [line]
+    # The backtracking pattern needed well over ten seconds for this megabyte.
+    assert time.perf_counter() - started < 5

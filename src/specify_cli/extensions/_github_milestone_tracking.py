@@ -124,8 +124,7 @@ def _run(*args: str, root: Path, payload: str | None = None) -> str:
         raise TrackingError(f"Required executable {args[0]!r} is unavailable.") from exc
 
 
-# CommonMark code spans close only at a backtick run of the same length.
-_CODE_SPAN = re.compile(r"(?<![\\`])(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_BACKTICKS = re.compile(r"`+")
 _LIST_MARKER = re.compile(r"^ *(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?=\S)")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
@@ -141,6 +140,55 @@ _HTML_TAG_LINE = re.compile(
     r"""^(?:</[a-z][a-z0-9-]*\s*>|<[a-z][a-z0-9-]*(?:\s+[a-z_:][\w.:_-]*"""
     r"""(?:\s*=\s*(?:'[^']*'|"[^"]*"|[^\s"'=<>`]+))?)*\s*/?>)\s*$""", re.I,
 )
+
+
+def _code_spans(line: str) -> list[tuple[int, int]]:
+    """Return where each backtick run that can open a code span starts and ends it.
+
+    CommonMark code spans close only at the next backtick run of the same
+    length. One backward pass finds it, so unmatched runs stay linear.
+    """
+    spans = []
+    following: dict[int, int] = {}
+    for run in reversed(list(_BACKTICKS.finditer(line))):
+        length = run.end() - run.start()
+        end = following.get(length)
+        if end is not None and line[run.start() - 1:run.start()] != "\\":
+            spans.append((run.start(), end))
+        following[length] = run.end()
+    spans.reverse()
+    return spans
+
+
+def _visible_text(line: str, in_comment: bool) -> tuple[str, bool]:
+    """Drop HTML comments outside code spans, and tell if one is still open."""
+    visible = []
+    spans = _code_spans(line)
+    position = index = 0
+    comment = line.find("<!--")
+    while position < len(line):
+        if in_comment:
+            end = line.find("-->", position)
+            if end == -1:
+                break
+            position = end + len("-->")
+            in_comment = False
+            continue
+        if comment != -1 and comment < position:
+            comment = line.find("<!--", position)
+        while index < len(spans) and spans[index][0] < position:
+            index += 1
+        if index < len(spans) and (comment == -1 or spans[index][0] < comment):
+            visible.append(line[position:spans[index][1]])
+            position = spans[index][1]
+        elif comment == -1:
+            visible.append(line[position:])
+            break
+        else:
+            visible.append(line[position:comment])
+            position = comment + len("<!--")
+            in_comment = True
+    return "".join(visible), in_comment
 
 
 def _markdown_lines(text: str):
@@ -203,24 +251,7 @@ def _markdown_lines(text: str):
                     html_end = None
                 paragraph = False
                 continue
-        visible = []
-        while line:
-            if in_comment:
-                _, end, line = line.partition("-->")
-                if not end:
-                    break
-                in_comment = False
-                continue
-            comment = line.find("<!--")
-            code = _CODE_SPAN.search(line)
-            if code and (comment == -1 or code.start() < comment):
-                visible.append(line[:code.end()])
-                line = line[code.end():]
-            else:
-                before, start, line = line.partition("<!--")
-                visible.append(before)
-                in_comment = bool(start)
-        active = "".join(visible)
+        active, in_comment = _visible_text(line, in_comment)
         if active.strip():
             paragraph = not re.match(r"^ {0,3}#{1,6}(?:\s|$)", active)
             yield number, active
