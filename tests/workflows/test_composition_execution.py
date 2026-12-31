@@ -2674,6 +2674,54 @@ def test_custom_expansion_is_frozen_across_resume(tmp_path, monkeypatch, probe):
     assert probe == {"expand": 1, "prefix-1": 1, "wait": 2}
 
 
+def test_expanded_gate_consumed_verdict_resumes_legacy_enum(tmp_path, monkeypatch):
+    class Expand(StepBase):
+        type_key = "expand"
+
+        def execute(self, config, context):
+            return StepResult(
+                StepStatus.COMPLETED,
+                next_steps=[
+                    {
+                        "id": "review",
+                        "type": "gate",
+                        "message": "First review",
+                        "on_reject": "skip",
+                        "verdict_input": "verdict",
+                    },
+                    {
+                        "id": "second",
+                        "type": "gate",
+                        "message": "Second review",
+                        "verdict_input": "next_verdict",
+                    },
+                ],
+            )
+
+    monkeypatch.setitem(STEP_REGISTRY, "expand", Expand())
+    workflow = definition(
+        "expanded-gate",
+        [{"id": "expand", "type": "expand"}],
+        inputs={
+            "verdict": {"type": "string", "enum": ["approve", "reject"]},
+            "next_verdict": {"type": "string", "default": ""},
+        },
+    )
+    engine = WorkflowEngine(tmp_path)
+    state = engine.execute(workflow, {"verdict": "reject"})
+    assert state.status == RunStatus.PAUSED
+    assert state.inputs["verdict"] == ""
+
+    resumed = engine.resume(state.run_id, {"next_verdict": "approve"})
+    assert resumed.status == RunStatus.COMPLETED
+    assert resumed.inputs["verdict"] == ""
+    assert resumed.step_results["second"]["output"]["choice"] == "approve"
+
+    state = engine.execute(workflow, {"verdict": "reject"})
+    with pytest.raises(ValueError, match="not in allowed values"):
+        engine.resume(state.run_id, {"verdict": "", "next_verdict": "approve"})
+
+
 def test_native_yaml_definition_and_long_id_roundtrip(tmp_path, probe):
     target = "a" * 240
     child = definition(

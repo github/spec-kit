@@ -1308,7 +1308,9 @@ class WorkflowEngine:
         # Merge any newly-supplied inputs over the persisted ones and
         # re-validate through the same typing path as the initial run.
         if inputs:
-            state.inputs = self._merge_inputs(definition, state.inputs, inputs)
+            state.inputs = self._merge_inputs(
+                definition, state.inputs, inputs, state.execution
+            )
 
         # Restore context
         context = StepContext(
@@ -1470,6 +1472,7 @@ class WorkflowEngine:
         definition: WorkflowDefinition,
         previous: dict[str, Any],
         updates: dict[str, Any],
+        execution: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Resolve updates over an existing input snapshot."""
         def bound_verdicts(steps: list[dict[str, Any]]) -> set[str]:
@@ -1497,8 +1500,35 @@ class WorkflowEngine:
                             names.update(bound_verdicts(nested))
             return names
 
+        def expanded_verdicts(seq: dict[str, Any], steps: list[dict[str, Any]]):
+            from ._execution import child_steps
+
+            for step, node in zip(steps, seq["nodes"]):
+                result = node.get("result") or {}
+                choice = result.get("output", {}).get("choice")
+                if (
+                    step.get("type") == "gate"
+                    and step.get("on_reject") in ("retry", "skip")
+                    and isinstance(choice, str)
+                    and choice.lower() in ("reject", "abort")
+                    and isinstance(step.get("verdict_input"), str)
+                ):
+                    yield step["verdict_input"]
+                # Called workflows have private inputs, not the parent's inputs.
+                if step.get("type") != "workflow":
+                    for index, child in enumerate(node.get("children", [])):
+                        yield from expanded_verdicts(
+                            child, child_steps(step, node, index)
+                        )
+
+        bound = bound_verdicts(definition.steps)
+        if execution is not None:
+            from ._execution import steps_of
+
+            seq = execution["sequence"]
+            bound.update(expanded_verdicts(seq, steps_of(seq)))
         consumed = {
-            name for name in bound_verdicts(definition.steps)
+            name for name in bound
             if previous.get(name) == "" and name not in updates
         }
         return self._resolve_inputs(definition, {**previous, **updates}, consumed)
