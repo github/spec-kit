@@ -4728,6 +4728,30 @@ def test_failed_registration_never_cleans_through_a_replaced_package(
     }
 
 
+@pytest.mark.parametrize("names", [("notes.md",), ("site-config.yml", "notes.md")])
+def test_failed_registration_never_cleans_another_directory_at_the_package_path(
+    project_dir, temp_dir, monkeypatch, names,
+):
+    from specify_cli.extensions import HookExecutor
+
+    manager = ExtensionManager(project_dir)
+    package = manager.extensions_dir / "test-ext"
+    unrelated = temp_dir / "unrelated"
+    unrelated.mkdir()
+    for name in names:
+        (unrelated / name).write_text(name)
+
+    def fail(*args):
+        package.rename(temp_dir / "moved-package")
+        unrelated.rename(package)
+        raise RuntimeError("registration failure")
+
+    monkeypatch.setattr(HookExecutor, "register_hooks", fail)
+    with pytest.raises(RuntimeError, match="registration failure"):
+        manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+    assert {path.name: path.read_text() for path in package.iterdir()} == {name: name for name in names}
+
+
 def test_retry_uses_updated_default_beside_a_rescued_config(project_dir, temp_dir, monkeypatch):
     """Only the rescued config survives a failed attempt, not a new unchanged default."""
     manager = ExtensionManager(project_dir)

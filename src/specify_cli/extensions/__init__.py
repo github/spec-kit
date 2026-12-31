@@ -3199,20 +3199,34 @@ class ExtensionManager:
 
             discard_failed_package()
 
-        def discard_failed_package(recovery_paths=()) -> None:
+        copied_package = None
+
+        @contextlib.contextmanager
+        def pinned_package():
+            """Hold the copied directory open so that its identity stays unique."""
+            nonlocal copied_package
             try:
                 package = FileHelper(dest_dir, allow_symlinks=True)
             except (OSError, FileHelperError):
+                yield
                 return
-            with package, FileHelper(self.project_root) as files:
-                try:
-                    # The helper pinned whatever the path named. Go on only if
-                    # that is a real directory of this project: a package
-                    # replaced by a link would expose the target's files.
-                    if not files.directory_exists(dest_dir.relative_to(self.project_root)):
-                        return
-                except (OSError, FileHelperError):
-                    return
+            with package:
+                with contextlib.suppress(OSError, FileHelperError), FileHelper(self.project_root) as files:
+                    copied_package = package, files.stat(dest_dir.relative_to(self.project_root))
+                yield
+
+        def discard_failed_package(recovery_paths=()) -> None:
+            if copied_package is None:
+                return
+            package, identity = copied_package
+            try:
+                # Go on only if the path still names the directory this attempt
+                # copied: a link or another directory there holds other files.
+                with FileHelper(self.project_root) as files:
+                    current = files.stat(dest_dir.relative_to(self.project_root))
+            except (OSError, FileHelperError):
+                return
+            if os.path.samestat(current, identity):
                 discard_package_files(package, recovery_paths)
 
         def discard_package_files(package, recovery_paths) -> None:
@@ -3395,7 +3409,7 @@ class ExtensionManager:
                         discard_failed_package(keep)
                 raise
 
-        with cleanup_native_package_on_failure(), output_journal, track_skill_resource_writes() as attempt_resource_writes:
+        with pinned_package(), cleanup_native_package_on_failure(), output_journal, track_skill_resource_writes() as attempt_resource_writes:
             try:
                 publish_outputs()
             except Exception as exc:
