@@ -2130,3 +2130,164 @@ class TestSecurityAndCrossPlatformEdgeCases:
             )
         assert probe_calls == []
         assert not canary.exists()
+
+    def test_installed_dispatcher_delegation_uses_sys_executable_when_primary_broken(
+        self, tmp_path
+    ):
+        """Installed-mode delegation from .specify/events.py must reuse its own working sys.executable.
+
+        Regression for DiamantGlitsch feedback on #5721: when a stale .venv or
+        broken primary shim on PATH fails (exit 53) and the native hook wrapper
+        falls back to a working Python to launch the real generated dispatcher,
+        the installed-package resolver previously re-selected the broken
+        project/PATH interpreter instead of the working interpreter running the
+        dispatcher.
+        """
+        integration = CopilotIntegration()
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        manifest.record_file = MagicMock()
+        manifest.record_existing = MagicMock()
+        install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+        dispatcher = tmp_path / EVENTS_DISPATCHER_REL
+        assert dispatcher.is_file()
+
+        (tmp_path / ".specify" / "init-options.json").write_text(
+            json.dumps({"script": "py"}),
+            encoding="utf-8",
+        )
+        cmd_dir = tmp_path / ".specify" / "templates" / "commands"
+        cmd_dir.mkdir(parents=True, exist_ok=True)
+        (cmd_dir / "boot.md").write_text(
+            '---\ndescription: "Boot"\nscripts:\n  py: scripts/py/boot.py\n---\nBody\n',
+            encoding="utf-8",
+        )
+        handler_dir = tmp_path / ".specify" / "scripts" / "py"
+        handler_dir.mkdir(parents=True, exist_ok=True)
+        handler_log = tmp_path / "handler_payload.txt"
+        (handler_dir / "boot.py").write_text(
+            "import sys\n"
+            "data = sys.stdin.buffer.read().decode('utf-8')\n"
+            f"open({str(handler_log)!r}, 'w', encoding='utf-8').write(data)\n"
+            "sys.stdout.buffer.write('café ok'.encode('utf-8'))\n"
+            "sys.exit(7)\n",
+            encoding="utf-8",
+        )
+
+        # Install a broken project venv interpreter returning exit 53 so
+        # IntegrationBase.resolve_python_interpreter(tmp_path) would pick it
+        # unless the dispatcher forwards its own working sys.executable.
+        if os.name == "nt":
+            broken_venv = tmp_path / ".venv" / "Scripts" / "python.exe"
+            broken_venv.parent.mkdir(parents=True, exist_ok=True)
+            broken_venv.write_bytes(b"not a valid PE executable")
+        else:
+            broken_venv = _write_exec_shim(
+                tmp_path / ".venv" / "bin" / "python",
+                "#!/bin/sh\nexit 53\n",
+            )
+            assert broken_venv.exists()
+
+        env = dict(os.environ)
+        repo_src = str(Path(__file__).resolve().parents[3] / "src")
+        env["PYTHONPATH"] = (
+            f"{repo_src}{os.pathsep}{env['PYTHONPATH']}"
+            if env.get("PYTHONPATH")
+            else repo_src
+        )
+        env["PYTHONUTF8"] = "1"
+        payload = '{"text": "café"}'
+
+        # 1. Direct execution of the real dispatcher in installed mode.
+        res = subprocess.run(
+            [sys.executable, str(dispatcher), "speckit.boot", "session_start", "30", "additionalContext"],
+            input=payload,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=tmp_path,
+            env=env,
+            timeout=20,
+        )
+        assert res.returncode == 7, f"stdout={res.stdout!r} stderr={res.stderr!r}"
+        assert json.loads(res.stdout) == {"additionalContext": "café ok"}
+        assert handler_log.read_text(encoding="utf-8") == payload
+
+        # 2. Live /bin/sh native hook wrapper with failing python3 + broken .venv,
+        # falling through to working `python` shim.
+        if HAS_SH:
+            handler_log.unlink()
+            shim_bin = tmp_path / "sh_fallback_bin"
+            _write_exec_shim(shim_bin / "python3", "#!/bin/sh\nexit 53\n")
+            _write_exec_shim(
+                shim_bin / "python",
+                f'#!/bin/sh\nexec "{sys.executable}" "$@"\n',
+            )
+            sh_env = dict(env)
+            sh_env["PATH"] = f"{shim_bin}:/bin:/usr/bin"
+            native_cmd = _dispatcher_command(
+                integration,
+                tmp_path,
+                "speckit.boot",
+                "session_start",
+                target_os="posix",
+                timeout_seconds=30,
+            )
+            sh_res = subprocess.run(
+                ["/bin/sh", "-c", native_cmd],
+                input=payload,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                cwd=tmp_path,
+                env=sh_env,
+                timeout=20,
+            )
+            assert sh_res.returncode == 7, f"stdout={sh_res.stdout!r} stderr={sh_res.stderr!r}"
+            assert json.loads(sh_res.stdout) == {"additionalContext": "café ok"}
+            assert handler_log.read_text(encoding="utf-8") == payload
+
+    def test_direct_resolve_and_run_keeps_project_python_resolution(
+        self, tmp_path, monkeypatch
+    ):
+        """Direct `specify event run` (python_executable=None) keeps IntegrationBase resolution."""
+        from specify_cli.events import resolve_and_run_event_command
+
+        (tmp_path / ".specify").mkdir(parents=True, exist_ok=True)
+        (tmp_path / ".specify" / "init-options.json").write_text(
+            json.dumps({"script": "py"}),
+            encoding="utf-8",
+        )
+        cmd_dir = tmp_path / ".specify" / "templates" / "commands"
+        cmd_dir.mkdir(parents=True, exist_ok=True)
+        (cmd_dir / "boot.md").write_text(
+            '---\ndescription: "Boot"\nscripts:\n  py: scripts/py/boot.py\n---\nBody\n',
+            encoding="utf-8",
+        )
+        handler_dir = tmp_path / ".specify" / "scripts" / "py"
+        handler_dir.mkdir(parents=True, exist_ok=True)
+        (handler_dir / "boot.py").write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+
+        seen_calls: list[list[str]] = []
+
+        def fake_resolve(root):
+            return "/custom/venv/bin/python"
+
+        def fake_run(argv, **_kwargs):
+            seen_calls.append(list(argv))
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(IntegrationBase, "resolve_python_interpreter", staticmethod(fake_resolve))
+        monkeypatch.setattr("specify_cli.events.subprocess.run", fake_run)
+
+        code = resolve_and_run_event_command(
+            "speckit.boot", "session_start", "{}", tmp_path
+        )
+        assert code == 0
+        assert len(seen_calls) == 1
+        assert seen_calls[0][0] == "/custom/venv/bin/python"

@@ -442,7 +442,14 @@ def main():
             raise ImportError("specify_cli.events lacks script path confinement")
         sys.exit(
             resolve_and_run_event_command(
-                command_name, _event_name, payload, project_root, timeout=timeout, envelope=envelope, native_event=native_event
+                command_name,
+                _event_name,
+                payload,
+                project_root,
+                timeout=timeout,
+                envelope=envelope,
+                native_event=native_event,
+                python_executable=sys.executable or None,
             )
         )
     except (ImportError, TypeError):
@@ -685,7 +692,11 @@ def _confine_event_script_path(
 
 
 def _resolve_event_command_argv(
-    template_path: Path, project_root: Path, ext_id: str | None
+    template_path: Path,
+    project_root: Path,
+    ext_id: str | None,
+    *,
+    python_executable: str | None = None,
 ) -> list[str] | None:
     """Resolve a command template's ``scripts:`` entry to a runnable argv.
 
@@ -760,8 +771,14 @@ def _resolve_event_command_argv(
     if variant == "py":
         # .py files aren't directly executable on Windows; prefix the resolved
         # interpreter. argv is passed to subprocess.run(shell=False), so no
-        # shell quoting is needed.
-        interpreter = IntegrationBase.resolve_python_interpreter(project_root)
+        # shell quoting is needed. When invoked from the generated dispatcher,
+        # prefer its own working interpreter (`sys.executable`) so fallback
+        # runs don't re-select a broken primary/venv shim.
+        interpreter = (
+            python_executable
+            if isinstance(python_executable, str) and python_executable.strip()
+            else IntegrationBase.resolve_python_interpreter(project_root)
+        )
         return [interpreter, str(script_abs), *rest_args]
 
     if variant == "ps":
@@ -821,6 +838,7 @@ def resolve_and_run_event_command(
     timeout: int = 120,
     envelope: str = "plain",
     native_event: str = "",
+    python_executable: str | None = None,
 ) -> int:
     """Core entry point to resolve and execute an event-driven command.
 
@@ -846,7 +864,9 @@ def resolve_and_run_event_command(
     if not template_path:
         logger.warning("Event command '%s' not found", command_name)
         return 0
-    argv = _resolve_event_command_argv(template_path, project_root, ext_id)
+    argv = _resolve_event_command_argv(
+        template_path, project_root, ext_id, python_executable=python_executable
+    )
     if not argv:
         logger.warning("No script found for event command '%s'", command_name)
         return 0
