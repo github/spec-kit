@@ -38,6 +38,8 @@ from specify_cli.markdown_sections import SectionReplacementError, replace_secti
         (r"[API \``a`](types) `Guide`", "api-a-guide"),
         ("[Read[__Guide__](guide)]", "readguide"),
         ("[`[x]`]()``__init__``", "x__init__"),
+        ("_[API_](types)Guide_", "api_guide"),
+        ("API [_](url)_ Guide", "api-__-guide"),
         ("`[API](url)`", "apiurl"),
         ("_Guide_`__init__`", "guide__init__"),
         ("__Review__ _Guide_", "review-guide"),
