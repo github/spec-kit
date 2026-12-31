@@ -145,9 +145,9 @@ def catalog_remove(
             f"[red]Error:[/red] Removing catalog '{safe_name}' would make "
             f"surviving catalog names ambiguous: {colliding_names} would "
             f"collide between an explicit name and a generated name in "
-            f"{config_label}. Give unnamed entries an explicit 'name' in "
-            f"{config_label}, or remove the conflicting explicit entry first, "
-            f"and try again."
+            f"{config_label}. Give unnamed entries distinct explicit 'name' "
+            f"values (or rename the conflicting explicit entry) in "
+            f"{config_label}, and try again."
         )
         raise typer.Exit(1)
 

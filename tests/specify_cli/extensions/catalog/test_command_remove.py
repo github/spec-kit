@@ -561,7 +561,9 @@ class TestExtensionCatalogRemoveCLI:
         output = _normalize_cli_output(remove.output)
         assert "Removing catalog 'catalog-1' would make surviving catalog names ambiguous" in output
         assert "'catalog-2'" in output
-        assert "Give unnamed entries an explicit 'name'" in output
+        assert "Give unnamed entries distinct explicit 'name' values" in output
+        assert "rename the conflicting explicit entry" in output
+        assert "remove the conflicting explicit entry" not in output
         assert "Removed catalog" not in output
         assert cfg_path.read_bytes() == original
 
@@ -617,6 +619,8 @@ class TestExtensionCatalogRemoveCLI:
         output = _normalize_cli_output(remove.output)
         assert "'catalog-1'" in output
         assert "ambiguous" in output
+        assert "Give unnamed entries distinct explicit 'name' values" in output
+        assert "remove the conflicting explicit entry" not in output
         assert "Removed catalog" not in output
         assert cfg_path.read_bytes() == original
 
@@ -673,6 +677,8 @@ class TestExtensionCatalogRemoveCLI:
         output = _normalize_cli_output(remove.output)
         assert "'catalog-2'" in output
         assert "ambiguous" in output
+        assert "Give unnamed entries distinct explicit 'name' values" in output
+        assert "remove the conflicting explicit entry" not in output
         assert "Removed catalog" not in output
         assert cfg_path.read_bytes() == original
 
@@ -700,5 +706,7 @@ class TestExtensionCatalogRemoveCLI:
         output = _normalize_cli_output(remove.output)
         assert "'catalog-2'" in output
         assert "ambiguous" in output
+        assert "Give unnamed entries distinct explicit 'name' values" in output
+        assert "remove the conflicting explicit entry" not in output
         assert "Removed catalog" not in output
         assert cfg_path.read_bytes() == original
