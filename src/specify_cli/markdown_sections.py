@@ -114,11 +114,13 @@ def _link_labels(
             if depth == 0:
                 # Emphasis cannot cross a link boundary. Normalize the label
                 # on its own, then protect it so surrounding emphasis can wrap
-                # the whole link without pairing delimiters inside it. The
-                # brackets stay as the link's boundary until the final filter.
+                # the whole link without pairing delimiters inside it. A zero
+                # width space marks the link's boundary for emphasis. Unicode
+                # casing ignores it, as it ignored the removed destination,
+                # and the final filter drops it.
                 label = "".join(parts[opening + 1:])
                 del parts[opening:]
-                parts.append(f"[{protect(plain(label))}]")
+                parts.append(f"\u200b{protect(plain(label))}\u200b")
                 # The label collapsed into this slot, so a link it held is
                 # now tracked here as well.
                 if not is_image or last_link_opening > opening:
