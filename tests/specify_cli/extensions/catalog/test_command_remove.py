@@ -675,3 +675,30 @@ class TestExtensionCatalogRemoveCLI:
         assert "ambiguous" in output
         assert "Removed catalog" not in output
         assert cfg_path.read_bytes() == original
+
+    def test_extension_catalog_remove_rejects_unique_survivor_joining_existing_collision(
+        self, tmp_path
+    ):
+        """A previously unique survivor shifting into an already-colliding name fails safely."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"url": "https://example.com/a.json"},
+                    {"url": "https://example.com/b.json"},
+                    {"url": "https://example.com/d.json"},
+                    {"name": "catalog-2", "url": "https://example.com/c.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-1"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert "'catalog-2'" in output
+        assert "ambiguous" in output
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original

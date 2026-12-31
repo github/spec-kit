@@ -16,23 +16,24 @@ from . import catalog_app
 from ._helpers import load_catalog_command_config
 
 
-def _generated_collision_names(
-    entries: list[tuple[bool, str, bool]],
-) -> set[str]:
-    """Return effective names that collide with at least one generated name."""
-    names: dict[str, list[bool]] = {}
+def _generated_collision_entries(
+    entries: list[tuple[int, bool, str, bool]],
+) -> dict[int, str]:
+    """Map colliding entry indices to their effective name when a generated name participates."""
+    names: dict[str, list[tuple[int, bool]]] = {}
     position = 0
-    for has_url, effective_name, is_generated in entries:
+    for index, has_url, effective_name, is_generated in entries:
         if has_url:
             position += 1
             if is_generated:
                 effective_name = f"catalog-{position}"
         if effective_name:
-            names.setdefault(effective_name, []).append(is_generated)
+            names.setdefault(effective_name, []).append((index, is_generated))
     return {
-        effective_name
-        for effective_name, flags in names.items()
-        if len(flags) > 1 and any(flags)
+        index: effective_name
+        for effective_name, members in names.items()
+        if len(members) > 1 and any(is_gen for _, is_gen in members)
+        for index, _ in members
     }
 
 
@@ -122,17 +123,17 @@ def catalog_remove(
             raise typer.Exit(1)
 
     matched_indices = {index for index, _, _ in matches}
-    before_collisions = _generated_collision_names(
-        [(has_url, eff, is_gen) for _, has_url, eff, is_gen in validated_entries]
+    before_colliding = _generated_collision_entries(validated_entries)
+    after_colliding = _generated_collision_entries(
+        [item for item in validated_entries if item[0] not in matched_indices]
     )
-    after_collisions = _generated_collision_names(
-        [
-            (has_url, eff, is_gen)
-            for index, has_url, eff, is_gen in validated_entries
-            if index not in matched_indices
-        ]
+    new_collisions = sorted(
+        {
+            effective_name
+            for index, effective_name in after_colliding.items()
+            if before_colliding.get(index) != effective_name
+        }
     )
-    new_collisions = sorted(after_collisions - before_collisions)
     if new_collisions:
         config_label = _escape_markup(
             str(_commands._display_project_path(project_root, config_path))
