@@ -3200,13 +3200,31 @@ class ExtensionManager:
             discard_failed_package()
 
         def discard_failed_package(recovery_paths=()) -> None:
+            try:
+                package = FileHelper(dest_dir, allow_symlinks=True)
+            except (OSError, FileHelperError):
+                return
+            with package, FileHelper(self.project_root) as files:
+                try:
+                    # The helper pinned whatever the path named. Go on only if
+                    # that is a real directory of this project: a package
+                    # replaced by a link would expose the target's files.
+                    if not files.directory_exists(dest_dir.relative_to(self.project_root)):
+                        return
+                except (OSError, FileHelperError):
+                    return
+                discard_package_files(package, recovery_paths)
+
+        def discard_package_files(package, recovery_paths) -> None:
             preserved = set(stranded_configs)
             if not generic_active:
                 with FileHelper(dest_dir) as files:
                     for entry in files.iterdir(
                         ".", select=lambda name: name.endswith(("-config.yml", "-config.local.yml"))
                     ):
-                        if stranded_configs or entry.name not in package_configs:
+                        # Rescued configs are kept above. An unchanged default
+                        # copied beside them is still this attempt's own output.
+                        if entry.name not in package_configs:
                             preserved.add(entry.name)
                             continue
                         try:
@@ -3232,12 +3250,8 @@ class ExtensionManager:
             preserved.update(recovery_paths)
             if preserved:
                 for child in dest_dir.iterdir():
-                    if child.name in preserved:
-                        continue
-                    if child.is_dir() and not child.is_symlink():
-                        shutil.rmtree(child)
-                    else:
-                        child.unlink()
+                    if child.name not in preserved:
+                        package.delete(child.name, recursive=True)
                 if keep_configs and ".keep-config" not in recovery_paths:
                     with FileHelper(dest_dir) as files:
                         files.write_text(".keep-config", "")

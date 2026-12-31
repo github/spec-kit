@@ -4698,3 +4698,55 @@ def test_failed_registration_preserves_edited_packaged_config(project_dir, temp_
         manager.install_from_directory(ext, "1.0.0")
     assert (package / "user-config.yml").read_text() == "user change"
     assert not (package / "default-config.yml").exists()
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_failed_registration_never_cleans_through_a_replaced_package(
+    project_dir, temp_dir, monkeypatch, outside,
+):
+    from specify_cli.extensions import HookExecutor
+
+    if not _can_create_symlink(temp_dir):
+        pytest.skip("symlinks unavailable")
+    manager = ExtensionManager(project_dir)
+    package = manager.extensions_dir / "test-ext"
+    unrelated = (temp_dir if outside else project_dir) / "unrelated"
+    unrelated.mkdir()
+    for name in ("site-config.yml", "notes.md"):
+        (unrelated / name).write_text(name)
+
+    def fail(*args):
+        package.rename(temp_dir / "moved-package")
+        package.symlink_to(unrelated, target_is_directory=True)
+        raise RuntimeError("registration failure")
+
+    monkeypatch.setattr(HookExecutor, "register_hooks", fail)
+    with pytest.raises(Exception):
+        manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+    assert {path.name: path.read_text() for path in unrelated.iterdir()} == {
+        "site-config.yml": "site-config.yml", "notes.md": "notes.md",
+    }
+
+
+def test_retry_uses_updated_default_beside_a_rescued_config(project_dir, temp_dir, monkeypatch):
+    """Only the rescued config survives a failed attempt, not a new unchanged default."""
+    manager = ExtensionManager(project_dir)
+    ext = _create_extension_dir(temp_dir)
+    (ext / "old-config.yml").write_text("old default")
+    manager.install_from_directory(ext, "1.0.0")
+    package = manager.extensions_dir / "test-ext"
+    (package / "old-config.yml").write_text("user value")
+    manager.remove("test-ext", keep_config=True)
+
+    (ext / "new-config.yml").write_text("first default")
+    with monkeypatch.context() as patch:
+        patch.setattr(manager.registry, "add", lambda *args: (_ for _ in ()).throw(RuntimeError("failed")))
+        with pytest.raises(RuntimeError, match="failed"):
+            manager.install_from_directory(ext, "1.0.0")
+    assert (package / "old-config.yml").read_text() == "user value"
+    assert not (package / "new-config.yml").exists()
+
+    (ext / "new-config.yml").write_text("updated default")
+    ExtensionManager(project_dir).install_from_directory(ext, "1.0.0")
+    assert (package / "old-config.yml").read_text() == "user value"
+    assert (package / "new-config.yml").read_text() == "updated default"

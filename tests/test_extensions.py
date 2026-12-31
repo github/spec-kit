@@ -2549,7 +2549,7 @@ class TestExtensionManager:
     def test_retry_ignores_live_only_packaged_config_after_registry_failure(
         self, extension_dir, project_dir, monkeypatch
     ):
-        """Retry should keep packaged live-only configs that still match source."""
+        """A failed attempt keeps the rescued config and drops its unchanged default."""
         manager = ExtensionManager(project_dir)
 
         packaged_config = extension_dir / "test-ext-config.yml"
@@ -2591,9 +2591,8 @@ class TestExtensionManager:
         assert staging_dir.exists()
         assert (staging_dir / ".rescue-complete").exists()
         assert config_file.read_bytes() == original_bytes
-        assert (
-            ext_dir / "test-ext-config.local.yml"
-        ).read_text() == "new_default: true\n"
+        # The unchanged default belonged to the failed attempt, not the user.
+        assert not (ext_dir / "test-ext-config.local.yml").exists()
 
         manifest = manager.install_from_directory(
             extension_dir, "0.1.0", register_commands=False
