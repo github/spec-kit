@@ -139,6 +139,10 @@ def _link_labels(
                         + protect(label)
                         + _edge(label[-1])
                     )
+                else:
+                    # An empty label still takes a slot, so a following link
+                    # opens after it. An empty-alt image keeps its "!".
+                    parts.append("!" if is_image else "")
                 # The label collapsed into this slot, so a link it held is
                 # now tracked here as well.
                 if not is_image or last_link_opening > opening:

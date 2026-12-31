@@ -44,6 +44,8 @@ from specify_cli.markdown_sections import SectionReplacementError, replace_secti
         ("API[Σ](types)", "apiς"),
         ("API![Σ](types)", "apiσ"),
         ("[Docs](url)_Guide_", "docs_guide_"),
+        ("[](intro)[Guide](docs)", "guide"),
+        ("API![](icon.svg)Σ", "apiσ"),
         ("_Guide_[Docs](url)", "_guide_docs"),
         ("![See [API](types)](img)[Guide](guide)", "see-apiguide"),
         ("a\0b `c`", "ab-c"),
