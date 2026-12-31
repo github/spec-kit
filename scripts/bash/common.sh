@@ -163,8 +163,19 @@ _persist_feature_json() {
     fi
 }
 
-# Set feature path variables in the current shell. Only assign them after resolution succeeds.
+# Populate the caller's variables without interpreting their values as shell source.
 set_feature_paths() {
+    _resolve_feature_paths set "$@"
+}
+
+# Compatibility for callers that consume shell-quoted assignment lines.
+get_feature_paths() {
+    _resolve_feature_paths print "$@"
+}
+
+_resolve_feature_paths() {
+    local output=$1
+    shift
     # Read-only callers (e.g. check-prerequisites.sh --paths-only) pass
     # --no-persist so pure path resolution never writes .specify/feature.json,
     # which would dirty the working tree or overwrite a pinned value (issue #3025).
@@ -227,32 +238,22 @@ set_feature_paths() {
         current_branch="${feature_dir_trimmed##*/}"
     fi
 
-    REPO_ROOT="$repo_root"
-    CURRENT_BRANCH="$current_branch"
-    FEATURE_DIR="$feature_dir"
-    FEATURE_SPEC="$feature_dir/spec.md"
-    IMPL_PLAN="$feature_dir/plan.md"
-    TASKS="$feature_dir/tasks.md"
-    RESEARCH="$feature_dir/research.md"
-    DATA_MODEL="$feature_dir/data-model.md"
-    QUICKSTART="$feature_dir/quickstart.md"
-    CONTRACTS_DIR="$feature_dir/contracts"
-}
+    # Only the fixed names below are assignment targets; paths are always data.
+    set -- \
+        REPO_ROOT "$repo_root" CURRENT_BRANCH "$current_branch" FEATURE_DIR "$feature_dir" \
+        FEATURE_SPEC "$feature_dir/spec.md" IMPL_PLAN "$feature_dir/plan.md" \
+        TASKS "$feature_dir/tasks.md" RESEARCH "$feature_dir/research.md" \
+        DATA_MODEL "$feature_dir/data-model.md" QUICKSTART "$feature_dir/quickstart.md" \
+        CONTRACTS_DIR "$feature_dir/contracts"
 
-# Compatibility for callers that consume shell-quoted assignment lines.
-get_feature_paths() {
-    local REPO_ROOT CURRENT_BRANCH FEATURE_DIR FEATURE_SPEC IMPL_PLAN TASKS RESEARCH DATA_MODEL QUICKSTART CONTRACTS_DIR
-    set_feature_paths "$@" || return 1
-    printf 'REPO_ROOT=%q\n' "$REPO_ROOT"
-    printf 'CURRENT_BRANCH=%q\n' "$CURRENT_BRANCH"
-    printf 'FEATURE_DIR=%q\n' "$FEATURE_DIR"
-    printf 'FEATURE_SPEC=%q\n' "$FEATURE_SPEC"
-    printf 'IMPL_PLAN=%q\n' "$IMPL_PLAN"
-    printf 'TASKS=%q\n' "$TASKS"
-    printf 'RESEARCH=%q\n' "$RESEARCH"
-    printf 'DATA_MODEL=%q\n' "$DATA_MODEL"
-    printf 'QUICKSTART=%q\n' "$QUICKSTART"
-    printf 'CONTRACTS_DIR=%q\n' "$CONTRACTS_DIR"
+    if [[ "$output" == print ]]; then
+        printf '%s=%q\n' "$@"
+    else
+        while (( $# )); do
+            printf -v "$1" '%s' "$2" || return 1
+            shift 2
+        done
+    fi
 }
 
 # Check if jq is available for safe JSON construction

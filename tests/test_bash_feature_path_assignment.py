@@ -62,3 +62,21 @@ def test_missing_feature_context_still_stops_entry_point(tmp_path, script, extra
     assert "Failed to resolve feature paths" in result.stderr
     assert not result.stdout
     assert not (tmp_path / ".specify" / "feature.json").exists()
+
+
+@requires_bash
+def test_legacy_getter_prints_without_assigning_to_callers_variables(tmp_path):
+    (tmp_path / ".specify").mkdir()
+    shutil.copy(SCRIPTS / "common.sh", tmp_path / "common.sh")
+    result = subprocess.run(
+        ["bash", "-c", """source ./common.sh
+readonly REPO_ROOT=keep
+SPECIFY_FEATURE_DIRECTORY="specs/001-team draft"
+get_feature_paths --no-persist"""],
+        cwd=tmp_path, env={k: v for k, v in os.environ.items() if not k.startswith("SPECIFY_")},
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "CURRENT_BRANCH=001-team\\ draft" in result.stdout.splitlines()
+    assert len(result.stdout.splitlines()) == 10
+    assert not (tmp_path / ".specify" / "feature.json").exists()
