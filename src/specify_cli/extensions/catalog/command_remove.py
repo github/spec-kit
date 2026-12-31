@@ -16,6 +16,26 @@ from . import catalog_app
 from ._helpers import load_catalog_command_config
 
 
+def _generated_collision_names(
+    entries: list[tuple[bool, str, bool]],
+) -> set[str]:
+    """Return effective names that collide with at least one generated name."""
+    names: dict[str, list[bool]] = {}
+    position = 0
+    for has_url, effective_name, is_generated in entries:
+        if has_url:
+            position += 1
+            if is_generated:
+                effective_name = f"catalog-{position}"
+        if effective_name:
+            names.setdefault(effective_name, []).append(is_generated)
+    return {
+        effective_name
+        for effective_name, flags in names.items()
+        if len(flags) > 1 and any(flags)
+    }
+
+
 @catalog_app.command("remove")
 def catalog_remove(
     name: str = typer.Argument(help="Catalog name to remove"),
@@ -47,6 +67,7 @@ def catalog_remove(
             )
             raise typer.Exit(1)
     safe_name = _escape_markup(name)
+    validated_entries: list[tuple[int, bool, str, bool]] = []
     matches: list[tuple[int, bool, object]] = []
     active_position = 0
     for index, entry in enumerate(catalogs):
@@ -65,7 +86,8 @@ def catalog_remove(
             )
             raise typer.Exit(1)
         url = str(raw_url).strip()
-        if url:
+        has_url = bool(url)
+        if has_url:
             active_position += 1
             effective_name, is_generated = resolve_catalog_entry_name(
                 entry, active_position
@@ -73,6 +95,7 @@ def catalog_remove(
         else:
             effective_name = str(raw_name).strip() if raw_name is not None else ""
             is_generated = False
+        validated_entries.append((index, has_url, effective_name, is_generated))
         if effective_name and effective_name == name:
             matches.append((index, is_generated, raw_name))
 
@@ -99,6 +122,34 @@ def catalog_remove(
             raise typer.Exit(1)
 
     matched_indices = {index for index, _, _ in matches}
+    before_collisions = _generated_collision_names(
+        [(has_url, eff, is_gen) for _, has_url, eff, is_gen in validated_entries]
+    )
+    after_collisions = _generated_collision_names(
+        [
+            (has_url, eff, is_gen)
+            for index, has_url, eff, is_gen in validated_entries
+            if index not in matched_indices
+        ]
+    )
+    new_collisions = sorted(after_collisions - before_collisions)
+    if new_collisions:
+        config_label = _escape_markup(
+            str(_commands._display_project_path(project_root, config_path))
+        )
+        colliding_names = ", ".join(
+            f"'{_escape_markup(colliding)}'" for colliding in new_collisions
+        )
+        _commands.console.print(
+            f"[red]Error:[/red] Removing catalog '{safe_name}' would make "
+            f"surviving catalog names ambiguous: {colliding_names} would "
+            f"collide between an explicit name and a generated name in "
+            f"{config_label}. Give unnamed entries an explicit 'name' in "
+            f"{config_label}, or remove the conflicting explicit entry first, "
+            f"and try again."
+        )
+        raise typer.Exit(1)
+
     catalogs = [
         entry
         for index, entry in enumerate(catalogs)

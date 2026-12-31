@@ -537,3 +537,141 @@ class TestExtensionCatalogRemoveCLI:
         assert "ambiguous" in output
         assert "Removed catalog" not in output
         assert cfg_path.read_bytes() == original
+
+    def test_extension_catalog_remove_rejects_new_surviving_generated_collision(
+        self, tmp_path
+    ):
+        """Removing an earlier catalog must not renumber a survivor into an explicit name."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"url": "https://example.com/a.json"},
+                    {"name": "catalog-2", "url": "https://example.com/b.json"},
+                    {"url": "https://example.com/c.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-1"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert "Removing catalog 'catalog-1' would make surviving catalog names ambiguous" in output
+        assert "'catalog-2'" in output
+        assert "Give unnamed entries an explicit 'name'" in output
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
+
+    def test_extension_catalog_remove_allows_removing_explicit_conflicting_entry(
+        self, tmp_path
+    ):
+        """Removing explicit ``catalog-2`` succeeds when survivors stay uniquely named."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        first = {"url": "https://example.com/a.json"}
+        third = {"url": "https://example.com/c.json"}
+        cfg_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        first,
+                        {"name": "catalog-2", "url": "https://example.com/b.json"},
+                        third,
+                    ]
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-2"], project)
+        assert remove.exit_code == 0, remove.output
+        assert "Removed catalog 'catalog-2'" in _normalize_cli_output(remove.output)
+        assert yaml.safe_load(cfg_path.read_text(encoding="utf-8")) == {
+            "catalogs": [first, third]
+        }
+
+    def test_extension_catalog_remove_rejects_new_collision_with_empty_url_entry(
+        self, tmp_path
+    ):
+        """Shifting an unnamed active entry into an empty-URL entry's explicit name fails safely."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"name": "first", "url": "https://example.com/a.json"},
+                    {"name": "catalog-1", "url": ""},
+                    {"url": "https://example.com/b.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "first"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert "'catalog-1'" in output
+        assert "ambiguous" in output
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
+
+    def test_extension_catalog_remove_allows_unrelated_removal_with_existing_collision(
+        self, tmp_path
+    ):
+        """A pre-existing unrelated generated collision does not block removing another entry."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        first = {"url": "https://example.com/a.json"}
+        second = {"name": "catalog-1", "url": "https://example.com/b.json"}
+        cfg_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        first,
+                        second,
+                        {"name": "drop", "url": "https://example.com/drop.json"},
+                    ]
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        remove = self._invoke(["extension", "catalog", "remove", "drop"], project)
+        assert remove.exit_code == 0, remove.output
+        assert "Removed catalog 'drop'" in _normalize_cli_output(remove.output)
+        assert yaml.safe_load(cfg_path.read_text(encoding="utf-8")) == {
+            "catalogs": [first, second]
+        }
+
+    def test_extension_catalog_remove_rejects_new_generated_collision_with_duplicate_explicit_names(
+        self, tmp_path
+    ):
+        """Even if explicit ``catalog-2`` was already duplicated, shifting an unnamed entry into it fails."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"url": "https://example.com/a.json"},
+                    {"name": "catalog-2", "url": "https://example.com/b.json"},
+                    {"url": "https://example.com/c.json"},
+                    {"name": "catalog-2", "url": "https://example.com/d.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-1"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert "'catalog-2'" in output
+        assert "ambiguous" in output
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
