@@ -772,13 +772,18 @@ class CommandRegistrar:
                     continue
                 if not isinstance(names, list):
                     return False
-                directory = self._resolve_agent_dir(owner_agent, config, project_root)
-                if any(
-                    isinstance(name, str) and FileHelper.same_existing_file(
-                        directory / self._compute_output_name(owner_agent, name, config) / "SKILL.md", dest_file
-                    )
-                    for name in names
-                ):
+                try:
+                    directory = self._resolve_agent_dir(owner_agent, config, project_root)
+                    if any(
+                        isinstance(name, str) and FileHelper.same_existing_file(
+                            directory / self._compute_output_name(owner_agent, name, config) / "SKILL.md", dest_file
+                        )
+                        for name in names
+                    ):
+                        return False
+                except (OSError, RuntimeError):
+                    # A replaced or inaccessible recorded path leaves the
+                    # owner unknown; keep the destination.
                     return False
         return True
 

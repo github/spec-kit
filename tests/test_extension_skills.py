@@ -4676,3 +4676,36 @@ def test_absent_preset_registry_still_allows_legacy_native_skill_refresh(project
     assert not skill.read_text().endswith("old")
     assert manager.remove("test-ext")
     assert not skill.exists()
+
+
+@pytest.mark.parametrize("error", [None, PermissionError, RuntimeError])
+def test_unusable_recorded_preset_skill_path_preserves_ambiguous_skill(
+    project_dir, temp_dir, monkeypatch, error,
+):
+    """An owner that cannot be checked is unknown, and must not abort the operation."""
+    from specify_cli.file_helper import FileHelper
+
+    _create_init_options(project_dir, ai="claude", ai_skills=False)
+    skills = _create_skills_dir(project_dir)
+    presets = project_dir / ".specify/presets"
+    presets.mkdir(parents=True, exist_ok=True)
+    (presets / ".registry").write_text(json.dumps({
+        "schema_version": "1.0",
+        "presets": {"test-ext": {"registered_commands": {"claude": ["speckit.replaced"]}}},
+    }))
+    # The recorded skill directory is a regular file now.
+    (skills / "speckit-replaced").write_text("not a directory")
+    if error is not None:
+        def unusable(left, right):
+            raise error("unusable path")
+        monkeypatch.setattr(FileHelper, "same_existing_file", staticmethod(unusable))
+    ambiguous = skills / "speckit-test-ext-hello/SKILL.md"
+    ambiguous.parent.mkdir(parents=True)
+    content = "---\nmetadata:\n  source: test-ext:commands/hello.md\n---\nkeep"
+    ambiguous.write_text(content)
+
+    manager = ExtensionManager(project_dir)
+    manager.install_from_directory(_create_extension_dir(temp_dir), "1.0.0")
+    assert ambiguous.read_text() == content
+    assert manager.remove("test-ext")
+    assert ambiguous.read_text() == content
