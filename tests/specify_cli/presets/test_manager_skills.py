@@ -3661,3 +3661,35 @@ def test_preset_removal_cleans_nested_alias_when_extension_source_is_missing(pro
         assert nested.read_text() == "My own nested skill"
     else:
         assert not nested.exists()
+
+
+@pytest.mark.parametrize("pattern", ["resource.txt", "*.txt"])
+@pytest.mark.parametrize("skill_copy", [True, False])
+def test_preset_install_survives_a_missing_extension_resource(project_dir, temp_dir, pattern, skill_copy):
+    (project_dir / ".specify/init-options.json").write_text('{"ai":"codex","ai_skills":true}')
+    skills = project_dir / ".agents/skills"
+    skills.mkdir(parents=True)
+    _install_aliased_resource_extension(project_dir, temp_dir, [])
+    installed = project_dir / ".specify/extensions/res"
+    manifest = yaml.safe_load((installed / "extension.yml").read_text())
+    manifest["provides"]["commands"][0]["resources"] = [pattern]
+    (installed / "extension.yml").write_text(yaml.safe_dump(manifest))
+    (installed / "commands/run.md").write_text("---\ndescription: Base\n---\nRead scripts/run.sh")
+    skill = skills / "speckit-res-run"
+    assert (skill / "resource.txt").read_text() == "resource"
+    (installed / "resource.txt").unlink()
+    if not skill_copy:
+        (skill / "resource.txt").unlink()
+
+    manager = PresetManager(project_dir)
+    manager.install_from_directory(_create_aliased_preset(temp_dir, "overlay", []), "0.1.0")
+
+    assert manager.registry.get("overlay") is not None
+    content = (skill / "SKILL.md").read_text()
+    assert "overlay fragment" in content
+    if skill_copy:
+        # Skill-relative paths are kept only while the skill holds its copy.
+        assert "Read scripts/run.sh" in content
+        assert (skill / "resource.txt").read_text() == "resource"
+    else:
+        assert "Read scripts/run.sh" not in content

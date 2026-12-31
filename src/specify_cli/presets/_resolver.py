@@ -2,7 +2,7 @@
 
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import yaml
 
@@ -797,18 +797,44 @@ class PresetResolver:
         layers = self.collect_all_layers(template_name, template_type)
         return self._compose_layers(template_name, template_type, layers)
 
-    def resolve_copy_mode_skill(self, command_name: str, preset_dir: Path) -> tuple[Optional[str], list[str], list[str]]:
-        """Resolve a preset skill whose effective base ships skill-local resources."""
+    def resolve_copy_mode_skill(self, command_name: str, preset_dir: Path) -> tuple[Optional[str], list[str], Callable[[Path], bool]]:
+        """Resolve a preset skill whose effective base ships skill-local resources.
+
+        The last item tells whether a skill directory holds those resources.
+        """
         layers = self.collect_all_layers(command_name, "command")
         if not layers or not layers[0]["path"].is_relative_to(preset_dir):
-            return None, [], []
+            return None, [], lambda skill_dir: False
         base = next((layer for layer in layers if layer["strategy"] == "replace"), {})
         if not base.get("skill_resources"):
-            return None, [], []
+            return None, [], lambda skill_dir: False
         content = self._compose_layers(command_name, "command", layers, skill_copy_mode=True)
+        from ..extensions import ValidationError
         from ..extensions._skill_resources import resolve_skill_resources
+        from ..file_helper import FileHelper
 
-        return content, base["skill_aliases"], resolve_skill_resources(base["extension_dir"], base["skill_resources"])
+        declared = base["skill_resources"]
+        try:
+            resources = resolve_skill_resources(base["extension_dir"], declared)
+        except ValidationError:
+            # The extension's own copy is gone or damaged. The files beside
+            # SKILL.md are what the skill reads, so match the declarations there.
+            resources = None
+
+        def has_resources(skill_dir: Path) -> bool:
+            if resources is not None:
+                with FileHelper(skill_dir) as files:
+                    return all(files.regular_file_exists(resource) for resource in resources)
+            try:
+                resolve_skill_resources(
+                    skill_dir, declared,
+                    ignore=lambda _, names: {name for name in names if name.casefold() == "skill.md"},
+                )
+            except (OSError, ValidationError):
+                return False
+            return True
+
+        return content, base["skill_aliases"], has_resources
 
     def _compose_layers(
         self,
