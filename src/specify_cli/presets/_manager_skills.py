@@ -1643,6 +1643,11 @@ class _PresetSkillMethods:
                         )
                         continue
                 else:
+                    # As on extension install: a bare scripts/ path belongs to
+                    # the extension, not to the project's core scripts.
+                    frontmatter = registrar._adjust_script_paths(
+                        frontmatter, extension_id=extension_restore["extension_id"]
+                    )
                     body = registrar.rewrite_extension_paths(
                         body, extension_restore["extension_id"],
                         extension_restore["extension_dir"],
@@ -1650,6 +1655,7 @@ class _PresetSkillMethods:
                 if isinstance(selected_ai, str):
                     body = registrar.resolve_skill_placeholders(
                         selected_ai, frontmatter, body, self.project_root,
+                        extension_id=extension_restore["extension_id"],
                         rewrite_paths=not bool(resources),
                     )
                     body = self._resolve_skill_command_refs(
