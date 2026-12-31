@@ -6940,6 +6940,26 @@ steps:
 """)
         assert not any("resets verdict input" in e for e in errors), errors
 
+    def test_selection_only_skip_enum_does_not_need_reset_sentinel(self):
+        errors = self._errors("""
+workflow:
+  id: wf
+  name: wf
+  version: "1.0.0"
+inputs:
+  selection:
+    type: string
+    enum: ["yes", "no"]
+steps:
+  - id: review
+    type: gate
+    message: "Choose"
+    options: ["yes", "no"]
+    on_reject: skip
+    verdict_input: selection
+""")
+        assert not errors, errors
+
     def test_verdict_enum_without_sentinel_passes_when_abort(self):
         # Abort leaves the input unchanged, so the enum need not admit "".
         errors = self._errors("""
@@ -6982,16 +7002,8 @@ steps:
 """)
         assert not any("on_reject='retry'" in e for e in errors), errors
 
-    def test_retry_verdict_enum_wedge_is_reachable_end_to_end(self, tmp_path):
-        """The validation error above guards a real, unrecoverable run state.
-
-        Without the guard this workflow installs and runs fine, then wedges:
-        the retry reset writes "" into the persisted inputs, and the next
-        resume that supplies *any* input re-resolves them and dies on the
-        enum. Only a resume with no inputs at all still works, so the bound
-        verdict can never be delivered.
-        """
-        import pytest
+    def test_retry_verdict_enum_legacy_snapshot_can_resume(self, tmp_path):
+        """A run frozen before enum validation can resume after a reset."""
         import yaml as _yaml
 
         from specify_cli.workflows.engine import WorkflowEngine
@@ -7027,8 +7039,11 @@ steps:
         # The retry reset persisted a value the input's own enum forbids.
         assert state.inputs["spec_verdict"] == ""
 
-        with pytest.raises(ValueError, match="not in allowed values"):
-            engine.resume(state.run_id, inputs={"note": "b"})
+        paused = engine.resume(state.run_id, inputs={"note": "b"})
+        assert paused.status.value == "paused"
+        assert paused.inputs == {"spec_verdict": "", "note": "b"}
+        completed = engine.resume(state.run_id, inputs={"spec_verdict": "approve"})
+        assert completed.status.value == "completed"
 
     def test_verdict_input_in_switch_case(self):
         # Recursion coverage: bad reference inside a switch case must surface.
@@ -12661,6 +12676,46 @@ steps:
         completed = engine.resume(state.run_id, {"spec_verdict": "approve"})
         assert completed.status == RunStatus.COMPLETED
         assert completed.step_results["gate"]["output"]["choice"] == "approve"
+
+    def test_resume_legacy_skip_enum_after_consumed_verdict(self, project_dir):
+        from specify_cli.workflows.base import RunStatus
+        from specify_cli.workflows.engine import WorkflowDefinition
+
+        definition = WorkflowDefinition.from_string("""
+schema_version: "1.0"
+workflow:
+  id: legacy-skip-enum
+  name: Legacy Skip Enum
+  version: "1.0.0"
+inputs:
+  verdict: {type: string, enum: [approve, reject]}
+  next_verdict: {type: string, default: ""}
+steps:
+  - id: first
+    type: gate
+    message: First review
+    options: [approve, reject]
+    on_reject: skip
+    verdict_input: verdict
+  - id: second
+    type: gate
+    message: Second review
+    verdict_input: next_verdict
+""")
+        engine = self._engine(project_dir)
+        state = engine.execute(definition, {"verdict": "reject"})
+        assert state.status == RunStatus.PAUSED
+        assert state.inputs["verdict"] == ""
+        assert state.step_results["first"]["output"]["choice"] == "reject"
+
+        resumed = engine.resume(state.run_id, {"next_verdict": "approve"})
+        assert resumed.status == RunStatus.COMPLETED
+        assert resumed.inputs["verdict"] == ""
+        assert resumed.step_results["second"]["output"]["choice"] == "approve"
+
+        state = engine.execute(definition, {"verdict": "reject"})
+        with pytest.raises(ValueError, match="not in allowed values"):
+            engine.resume(state.run_id, {"verdict": "", "next_verdict": "approve"})
 
 
 

@@ -572,8 +572,15 @@ def _validate_steps(
                         if isinstance(verdict_def, dict)
                         else None
                     )
+                    options = step_config.get("options", ["approve", "reject"])
                     if (
                         step_config.get("on_reject") in ("retry", "skip")
+                        and isinstance(options, list)
+                        and any(
+                            isinstance(option, str)
+                            and option.lower() in ("reject", "abort")
+                            for option in options
+                        )
                         and isinstance(enum_values, list)
                         and "" not in enum_values
                     ):
@@ -1391,6 +1398,7 @@ class WorkflowEngine:
         self,
         definition: WorkflowDefinition,
         provided: dict[str, Any],
+        consumed_verdicts: set[str] | None = None,
     ) -> dict[str, Any]:
         """Resolve workflow inputs against definitions and provided values."""
         resolved: dict[str, Any] = {}
@@ -1449,6 +1457,11 @@ class WorkflowEngine:
                     for key, val in input_def.items()
                     if key != "enum"
                 }
+            elif consumed_verdicts and name in consumed_verdicts and value == "":
+                # Existing run snapshots may have frozen enums from before
+                # gate validation required the empty reset value. Preserve a
+                # consumed verdict when updating unrelated inputs on resume.
+                coerce_input_def = {key: val for key, val in input_def.items() if key != "enum"}
             resolved[name] = self._coerce_input(name, value, coerce_input_def)
         return resolved
 
@@ -1459,7 +1472,36 @@ class WorkflowEngine:
         updates: dict[str, Any],
     ) -> dict[str, Any]:
         """Resolve updates over an existing input snapshot."""
-        return self._resolve_inputs(definition, {**previous, **updates})
+        def bound_verdicts(steps: list[dict[str, Any]]) -> set[str]:
+            names: set[str] = set()
+            for step in steps:
+                if not isinstance(step, dict):
+                    continue
+                if step.get("type") == "gate" and step.get("on_reject") in ("retry", "skip"):
+                    options = step.get("options", ["approve", "reject"])
+                    if isinstance(options, list) and any(
+                        isinstance(option, str) and option.lower() in ("reject", "abort")
+                        for option in options
+                    ):
+                        name = step.get("verdict_input")
+                        if isinstance(name, str):
+                            names.add(name)
+                for key in ("then", "else", "steps", "default"):
+                    nested = step.get(key)
+                    if isinstance(nested, list):
+                        names.update(bound_verdicts(nested))
+                cases = step.get("cases")
+                if isinstance(cases, dict):
+                    for nested in cases.values():
+                        if isinstance(nested, list):
+                            names.update(bound_verdicts(nested))
+            return names
+
+        consumed = {
+            name for name in bound_verdicts(definition.steps)
+            if previous.get(name) == "" and name not in updates
+        }
+        return self._resolve_inputs(definition, {**previous, **updates}, consumed)
 
     def _resolve_default(self, name: str, default: Any) -> Any:
         """Resolve special default sentinels against project state.

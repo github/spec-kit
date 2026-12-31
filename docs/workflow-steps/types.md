@@ -523,8 +523,12 @@ specify workflow resume <run_id> --input spec_verdict=approve
 
 For `on_reject: retry` or `skip`, a bound reject verdict is consumed: the named
 stored input is reset to `""`. With `retry`, the gate pauses for another verdict.
-With `skip`, the gate completes, and a later loop iteration prompts or pauses
-for a fresh verdict. Approve and abort outcomes leave the input unchanged.
+With `skip`, the gate completes, and a later loop iteration in the same
+workflow prompts or pauses for a fresh verdict. A parent workflow that passes
+its own verdict into a child gate must clear or replace the parent's input;
+the child's reset does not change it. An explicit-input resume can also pass
+the parent's stale verdict to an unfinished child call. Approve and abort
+outcomes leave the input unchanged.
 
 The reset also happens in workflows without a loop. After a rejected `skip`
 gate, downstream conditions on `inputs.spec_verdict` see `""`, not `reject`.
@@ -532,10 +536,12 @@ If an existing workflow branches on that input, change the condition to use
 `steps.<gate-id>.output.choice` to read the recorded verdict (for example,
 `steps.review.output.choice == 'reject'` for a gate with `id: review`).
 
-Because of that reset, a verdict input used with `on_reject: retry` or `skip`
-must accept `""`. If it declares an `enum`, include the empty string — otherwise
-the reset value violates the input's own `enum` and some resumes will fail.
-`specify workflow add` reports this as a validation error.
+When a gate has a reject or abort choice, a verdict input used with
+`on_reject: retry` or `skip` must accept `""`. If it declares an `enum`, include
+the empty string. `specify workflow add` reports a missing reset value as a
+validation error. Selection-only gates never reset their verdict and do not
+need the empty value. Runs started before this validation was added can still
+resume after a consumed verdict even if their frozen enum omits `""`.
 
 ```yaml
 inputs:
