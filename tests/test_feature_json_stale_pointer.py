@@ -639,6 +639,87 @@ def test_relative_target_through_intervening_symlink_still_prints_paths(
     assert ACCESS_ERROR_PREFIX not in result.stderr, result.stderr
 
 
+@requires_posix
+@pytest.mark.parametrize("port", [
+    pytest.param("bash", marks=requires_bash),
+    pytest.param("pwsh", marks=requires_pwsh),
+    pytest.param("python"),
+])
+def test_saved_dotdot_after_intervening_symlink_resolves_through_link(
+    project: Path,
+    port: str,
+) -> None:
+    """A saved pointer that itself holds ".." after an intervening symlink
+    still resolves through the link (#5667).
+
+    feature_directory = "specs/via/../001-live" with specs/via ->
+    "../archive/batch" lands on "archive/001-live" when the kernel walks the
+    saved path component by component, so --paths-only must print the paths.
+    PowerShell's Get-Item builds a FileSystemInfo whose path collapses ".."
+    lexically against the link's own directory, probing the nonexistent
+    "specs/001-live" beside the link instead - it exited 1 while bash
+    (stat -L) and python (stat()) exited 0. The POSIX port now answers
+    present/missing from the kernel probe of the saved path (Test-Path) and
+    fetches Get-Item only when the kernel already said no container.
+    POSIX only: Windows parts of the path layer normalize ".." lexically
+    themselves, so there the collapse is the OS semantic, not a divergence
+    (windows-powershell is likewise not in the matrix)."""
+    (project / "archive" / "batch").mkdir(parents=True)
+    (project / "archive" / "001-live").mkdir()
+    specs = project / "specs"
+    specs.mkdir()
+    try:
+        (specs / "via").symlink_to("../archive/batch", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this platform cannot create a symlink here")
+    _point_at(project, "specs/via/../001-live")
+
+    result = _paths_only(project, port)
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    payload = json.loads(result.stdout)
+    expected = project / "specs" / "via" / ".." / "001-live"
+    assert _path(payload["FEATURE_DIR"]) == expected
+    assert ACCESS_ERROR_PREFIX not in result.stderr, result.stderr
+
+
+@requires_posix
+@pytest.mark.parametrize("port", [
+    pytest.param("bash", marks=requires_bash),
+    pytest.param("pwsh", marks=requires_pwsh),
+    pytest.param("python"),
+])
+def test_saved_dotdot_after_intervening_symlink_is_missing_when_only_lexical_dir_exists(
+    project: Path,
+    port: str,
+) -> None:
+    """A saved pointer with ".." after an intervening symlink must not be
+    answered by its lexically collapsed form (#5667).
+
+    With only "specs/001-live" on disk the kernel cannot resolve
+    "specs/via/../001-live" (specs/via -> ../archive/batch walks to
+    "archive/...", which holds no 001-live), so --paths-only must exit 1
+    like bash and python. Get-Item's lexical collapse finds the existing
+    "specs/001-live" beside the link and used to print paths under a
+    directory the saved pointer does not name (exit 0)."""
+    (project / "archive" / "batch").mkdir(parents=True)
+    specs = project / "specs"
+    specs.mkdir()
+    (specs / "001-live").mkdir()
+    try:
+        (specs / "via").symlink_to("../archive/batch", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this platform cannot create a symlink here")
+    _point_at(project, "specs/via/../001-live")
+
+    result = _paths_only(project, port)
+
+    assert result.returncode == 1, result.stderr + result.stdout
+    assert MISSING_POINTER_ERROR in result.stderr, result.stderr
+    # The symptom: a FEATURE_DIR printed under the lexically collapsed dir.
+    assert "FEATURE_DIR" not in result.stdout, result.stdout
+
+
 @pytest.mark.parametrize("port", PORTS)
 def test_two_hop_dangling_chain_is_missing(project: Path, port: str) -> None:
     """A two-hop dangling chain "outer -> inner -> missing-directory" is no

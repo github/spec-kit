@@ -279,47 +279,72 @@ if ($PathsOnly) {
             }
         }
         if ($featureDirState -ne 'access') {
-            try {
-                $featureDirItem = Get-Item -LiteralPath $paths.FEATURE_DIR -Force -ErrorAction Stop
-            } catch [System.Management.Automation.ItemNotFoundException] {
-                $featureDirState = 'missing'
-            } catch [System.IO.DirectoryNotFoundException] {
-                $featureDirState = 'missing'
-            } catch [System.UnauthorizedAccessException] {
-                $featureDirState = 'access'
-                $featureDirAccessReason = $_.Exception.Message
-            } catch [System.IO.IOException] {
-                $featureDirState = 'access'
-                $featureDirAccessReason = $_.Exception.Message
-            } catch {
-                $featureDirState = 'missing'
-            }
-        }
-        # A reparse point (symlink, junction) has to prove that its stored
-        # target chain resolves, and the proof runs regardless of the shape
-        # verdict below: an unresolvable chain (dangling, a cycle) makes
-        # Get-Item hand back the link itself with PSIsContainer $false on
-        # POSIX, so a shape-first check would bury the cycle as a plain
-        # missing pointer before the walk could classify it as access
-        # (#5667). The walk only ever upgrades a verdict to access; it never
-        # rescues a link whose chain fails to prove a container.
-        if ($null -ne $featureDirItem -and
-            [bool]($featureDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
             if ([System.IO.Path]::DirectorySeparatorChar -eq '/') {
-                # POSIX: one kernel-resolved probe of the original link path
-                # (see the platform comment above for why nothing lexical and
-                # why the static .NET metadata APIs cannot be used).
+                # POSIX: the kernel probe of the SAVED path answers present or
+                # missing, before Get-Item is ever consulted. The saved value
+                # itself may hold ".." after an intervening symlink, and
+                # Get-Item builds a FileSystemInfo whose path collapses ".."
+                # lexically against the link's own directory
+                # ("specs/via/../001-live" with specs/via -> ../archive/batch
+                # is probed as "specs/001-live" beside the link), so both its
+                # false present and its false missing name the wrong directory
+                # (#5667). Test-Path's existence machinery resolves component
+                # by component with nothing normalized lexically (see the
+                # platform comment above), exactly like bash's `stat -L` and
+                # the Python twin's stat(). When the kernel says no container,
+                # Get-Item is fetched only to feed the target walk that
+                # upgrades missing to access (a cyclic or inaccessible hop);
+                # a Get-Item that cannot fetch the true first hop (lexical
+                # collapse) leaves the missing verdict standing, which can
+                # only differ from bash when such a chain also has an
+                # inaccessible hop. The Windows verdict and shape demotion
+                # below stay Get-Item-first: Windows path parts normalize
+                # ".." lexically themselves, so there the collapse is the OS
+                # semantic, not a divergence.
                 try {
-                    if (-not (Test-Path -LiteralPath $paths.FEATURE_DIR -PathType Container)) {
+                    if (Test-Path -LiteralPath $paths.FEATURE_DIR -PathType Container) {
+                        $featureDirState = 'present'
+                    } else {
                         # The chain does not resolve to a container: dangling
                         # somewhere, a file at the end, or (see the walk) a
                         # hop that cannot be probed at all.
                         $featureDirState = 'missing'
-                        Test-ReparseTargetChain -StartPath $paths.FEATURE_DIR `
-                            -StartItem $featureDirItem `
-                            -State ([ref]$featureDirState) `
-                            -Reason ([ref]$featureDirAccessReason)
+                        try {
+                            $featureDirItem = Get-Item -LiteralPath $paths.FEATURE_DIR -Force -ErrorAction Stop
+                        } catch [System.UnauthorizedAccessException] {
+                            $featureDirItem = $null
+                            $featureDirState = 'access'
+                            $featureDirAccessReason = $_.Exception.Message
+                        } catch [System.IO.IOException] {
+                            $featureDirItem = $null
+                            $featureDirState = 'access'
+                            $featureDirAccessReason = $_.Exception.Message
+                        } catch {
+                            $featureDirItem = $null
+                        }
+                        if ($null -ne $featureDirItem -and
+                            [bool]($featureDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                            Test-ReparseTargetChain -StartPath $paths.FEATURE_DIR `
+                                -StartItem $featureDirItem `
+                                -State ([ref]$featureDirState) `
+                                -Reason ([ref]$featureDirAccessReason)
+                        }
                     }
+                } catch [System.UnauthorizedAccessException] {
+                    $featureDirState = 'access'
+                    $featureDirAccessReason = $_.Exception.Message
+                } catch [System.IO.IOException] {
+                    $featureDirState = 'access'
+                    $featureDirAccessReason = $_.Exception.Message
+                } catch {
+                    # An unexpected failure of the probe itself must not
+                    # promote anything to present: the kernel never said the
+                    # directory exists (historical boolean behaviour).
+                    $featureDirState = 'missing'
+                }
+            } else {
+                try {
+                    $featureDirItem = Get-Item -LiteralPath $paths.FEATURE_DIR -Force -ErrorAction Stop
                 } catch [System.Management.Automation.ItemNotFoundException] {
                     $featureDirState = 'missing'
                 } catch [System.IO.DirectoryNotFoundException] {
@@ -331,28 +356,37 @@ if ($PathsOnly) {
                     $featureDirState = 'access'
                     $featureDirAccessReason = $_.Exception.Message
                 } catch {
-                    # An unexpected failure of the probe itself must not turn
-                    # a reparse point that Get-Item proved into a missing
-                    # pointer (historical boolean behaviour).
-                    $featureDirState = 'present'
+                    $featureDirState = 'missing'
                 }
-            } else {
-                # Windows: follow the stored target chain one hop at a time
-                # (see the platform comment above).
-                Test-ReparseTargetChain -StartPath $paths.FEATURE_DIR `
-                    -StartItem $featureDirItem `
-                    -State ([ref]$featureDirState) `
-                    -Reason ([ref]$featureDirAccessReason)
+                # A reparse point (symlink, junction) has to prove that its
+                # stored target chain resolves, and the proof runs regardless
+                # of the shape verdict below: an unresolvable chain (dangling,
+                # a cycle) makes Get-Item hand back the link itself with
+                # PSIsContainer $false, so a shape-first check would bury the
+                # cycle as a plain missing pointer before the walk could
+                # classify it as access (#5667). The walk only ever upgrades
+                # a verdict to access; it never rescues a link whose chain
+                # fails to prove a container.
+                if ($null -ne $featureDirItem -and
+                    [bool]($featureDirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                    # Windows: follow the stored target chain one hop at a
+                    # time (see the platform comment above).
+                    Test-ReparseTargetChain -StartPath $paths.FEATURE_DIR `
+                        -StartItem $featureDirItem `
+                        -State ([ref]$featureDirState) `
+                        -Reason ([ref]$featureDirAccessReason)
+                }
+                # Container shape is the last word on a plain present verdict:
+                # an ordinary item that is no directory (or a probe that
+                # returned nothing) is no feature directory. It runs after the
+                # reparse proof so an access verdict from a cycle or an
+                # inaccessible hop is not overwritten, and it only ever
+                # demotes present.
+                if ($featureDirState -eq 'present' -and
+                    ($null -eq $featureDirItem -or -not $featureDirItem.PSIsContainer)) {
+                    $featureDirState = 'missing'
+                }
             }
-        }
-        # Container shape is the last word on a plain present verdict: an
-        # ordinary item that is no directory (or a probe that returned
-        # nothing) is no feature directory. It runs after the reparse proof
-        # so an access verdict from a cycle or an inaccessible hop is not
-        # overwritten, and it only ever demotes present.
-        if ($featureDirState -eq 'present' -and
-            ($null -eq $featureDirItem -or -not $featureDirItem.PSIsContainer)) {
-            $featureDirState = 'missing'
         }
         if ($featureDirState -eq 'access') {
             [Console]::Error.WriteLine("ERROR: Cannot access feature directory $($paths.FEATURE_DIR): $featureDirAccessReason. Fix the permissions or set SPECIFY_FEATURE_DIRECTORY.")
