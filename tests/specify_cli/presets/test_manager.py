@@ -1504,18 +1504,21 @@ class TestPresetSkills(PresetArtifactTestHelpers):
             ["speckit.specify", "speckit.plan"],
         )
         manager = PresetManager(project_dir)
-        original_read_text = Path.read_text
+        from specify_cli.file_helper import FileHelper
 
-        def fail_plan_source(path, *args, **kwargs):
+        original_read_text = FileHelper.read_text
+
+        def fail_plan_source(helper, path, *args, **kwargs):
+            path = helper.root / path
             if (
                 path.name == "speckit.plan.md"
                 and path.parent.name == "commands"
                 and "partial-install-failure-preset" in path.parts
             ):
                 raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")
-            return original_read_text(path, *args, **kwargs)
+            return original_read_text(helper, path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "read_text", fail_plan_source)
+        monkeypatch.setattr(FileHelper, "read_text", fail_plan_source)
         with pytest.raises(UnicodeDecodeError):
             manager.install_from_directory(preset_dir, "0.1.5")
 
@@ -1532,7 +1535,7 @@ class TestPresetSkills(PresetArtifactTestHelpers):
         assert (
             not skill_file.exists()
             or "preset:partial-install-failure-preset"
-            not in original_read_text(skill_file, encoding="utf-8")
+            not in skill_file.read_text(encoding="utf-8")
         ), "rollback must not orphan a skill written before the later failure"
 
 

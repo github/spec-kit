@@ -516,7 +516,7 @@ class _PresetCommandMethods:
                         primary_name = tmpl.get("name")
                         if not isinstance(primary_name, str):
                             continue
-                        for alias in tmpl.get("aliases", []):
+                        for alias in (tmpl.get("aliases") or []):
                             if isinstance(alias, str):
                                 alias_to_primary[alias] = primary_name
 
@@ -1098,7 +1098,7 @@ class _PresetCommandMethods:
                         if _m:
                             for _t in _m.templates:
                                 if _t.get("name") == cmd_name and _t.get("type") == "command":
-                                    for alias in _t.get("aliases", []):
+                                    for alias in (_t.get("aliases") or []):
                                         if isinstance(alias, str):
                                             cmd_names_to_unregister.append(alias)
                                     break
