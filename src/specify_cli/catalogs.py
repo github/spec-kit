@@ -8,9 +8,10 @@ domain-specific validation behavior.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import yaml
 
@@ -24,6 +25,17 @@ class CatalogEntry:
     priority: int
     install_allowed: bool
     description: str = ""
+
+
+def resolve_catalog_entry_name(
+    item: Mapping[str, Any], position: int
+) -> tuple[str, bool]:
+    """Return ``(effective_name, is_generated)`` for a catalog config mapping."""
+    raw_name = item.get("name")
+    name = str(raw_name).strip() if raw_name is not None else ""
+    if name:
+        return name, False
+    return f"catalog-{position}", True
 
 
 class CatalogStackBase:
@@ -173,10 +185,7 @@ class CatalogStackBase:
             else:
                 install_allowed = bool(raw_install)
 
-            raw_name = item.get("name")
-            name = str(raw_name).strip() if raw_name is not None else ""
-            if not name:
-                name = f"catalog-{len(entries) + 1}"
+            name, _ = resolve_catalog_entry_name(item, len(entries) + 1)
 
             entries.append(
                 self._entry(

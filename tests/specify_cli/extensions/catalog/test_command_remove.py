@@ -349,3 +349,364 @@ class TestExtensionCatalogRemoveCLI:
         assert yaml.safe_load(cfg_path.read_text(encoding="utf-8")) == {
             "catalogs": [keep]
         }
+
+    def test_extension_catalog_remove_uses_generated_name_from_list(
+        self, tmp_path, monkeypatch
+    ):
+        """Unnamed entries shown as ``catalog-N`` in list can be removed by that name."""
+        project = self._make_project(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.delenv("SPECKIT_CATALOG_URL", raising=False)
+
+        team = {
+            "name": "team",
+            "url": "https://example.com/team.json",
+            "priority": 9,
+        }
+        extra = {
+            "url": "https://example.com/extra.json",
+            "priority": 1,
+        }
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        cfg_path.write_text(
+            yaml.safe_dump({"catalogs": [team, extra]}, sort_keys=False),
+            encoding="utf-8",
+        )
+
+        listing = self._invoke(["extension", "catalog", "list"], project)
+        assert listing.exit_code == 0, listing.output
+        assert "catalog-2 (priority 1)" in _normalize_cli_output(listing.output)
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-2"], project)
+        assert remove.exit_code == 0, remove.output
+        assert "Removed catalog 'catalog-2'" in _normalize_cli_output(remove.output)
+        assert yaml.safe_load(cfg_path.read_text(encoding="utf-8")) == {
+            "catalogs": [team]
+        }
+
+    def test_extension_catalog_remove_generated_name_skips_empty_url_entries(
+        self, tmp_path
+    ):
+        """Empty-URL entries do not shift generated ``catalog-N`` numbering."""
+        project = self._make_project(tmp_path)
+        team = {"name": "team", "url": "https://example.com/team.json"}
+        no_url = {"name": "placeholder", "url": ""}
+        extra = {"url": "https://example.com/extra.json"}
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        cfg_path.write_text(
+            yaml.safe_dump({"catalogs": [team, no_url, extra]}, sort_keys=False),
+            encoding="utf-8",
+        )
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-2"], project)
+        assert remove.exit_code == 0, remove.output
+        assert yaml.safe_load(cfg_path.read_text(encoding="utf-8")) == {
+            "catalogs": [team, no_url]
+        }
+
+    def test_extension_catalog_remove_rejects_explicit_and_generated_collision(
+        self, tmp_path
+    ):
+        """Ambiguous explicit vs generated ``catalog-N`` names fail without mutating config."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"name": "catalog-2", "url": "https://example.com/first.json"},
+                    {"url": "https://example.com/second.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-2"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert "ambiguous" in output
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
+
+    def test_extension_catalog_remove_empty_name_does_not_match_unnamed_empty_url(
+        self, tmp_path
+    ):
+        """Passing an empty target name must not delete an unnamed empty-URL entry."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {"catalogs": [{"url": ""}]},
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", ""], project)
+        assert remove.exit_code == 1, remove.output
+        assert "Catalog '' not found." in _normalize_cli_output(remove.output)
+        assert cfg_path.read_bytes() == original
+
+    @pytest.mark.parametrize(
+        ("invalid_url", "expected_type"),
+        [
+            (["https://example.com/a.json"], "list"),
+            ({"nested": "value"}, "dict"),
+        ],
+    )
+    def test_extension_catalog_remove_rejects_collection_url_without_mutation(
+        self, tmp_path, invalid_url, expected_type
+    ):
+        """Collection-valued URLs are rejected before str() expansion."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"name": "keep", "url": invalid_url},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "keep"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert (
+            f"Invalid catalog entry at index 0: expected a scalar URL, got {expected_type}"
+            in output
+        )
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
+
+    @pytest.mark.parametrize(
+        ("invalid_name", "expected_type"),
+        [
+            (["team"], "list"),
+            ({"nested": "team"}, "dict"),
+        ],
+    )
+    @pytest.mark.parametrize("url_value", ["https://example.com/a.json", ""])
+    def test_extension_catalog_remove_rejects_collection_name_without_mutation(
+        self, tmp_path, invalid_name, expected_type, url_value
+    ):
+        """Collection-valued names are rejected before str() expansion."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"name": invalid_name, "url": url_value},
+                    {"name": "keep", "url": "https://example.com/keep.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "keep"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert (
+            f"Invalid catalog entry at index 0: expected a scalar name, got {expected_type}"
+            in output
+        )
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
+
+    def test_extension_catalog_remove_rejects_distinct_names_normalizing_identically(
+        self, tmp_path
+    ):
+        """Distinct explicit names that normalize to the same value fail safely."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"name": "team", "url": "https://example.com/a.json"},
+                    {"name": " team ", "url": "https://example.com/b.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "team"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert "ambiguous" in output
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
+
+    def test_extension_catalog_remove_rejects_new_surviving_generated_collision(
+        self, tmp_path
+    ):
+        """Removing an earlier catalog must not renumber a survivor into an explicit name."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"url": "https://example.com/a.json"},
+                    {"name": "catalog-2", "url": "https://example.com/b.json"},
+                    {"url": "https://example.com/c.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-1"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert "Removing catalog 'catalog-1' would make surviving catalog names ambiguous" in output
+        assert "'catalog-2'" in output
+        assert "Give unnamed entries distinct explicit 'name' values" in output
+        assert "rename the conflicting explicit entry" in output
+        assert "remove the conflicting explicit entry" not in output
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
+
+    def test_extension_catalog_remove_allows_removing_explicit_conflicting_entry(
+        self, tmp_path
+    ):
+        """Removing explicit ``catalog-2`` succeeds when survivors stay uniquely named."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        first = {"url": "https://example.com/a.json"}
+        third = {"url": "https://example.com/c.json"}
+        cfg_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        first,
+                        {"name": "catalog-2", "url": "https://example.com/b.json"},
+                        third,
+                    ]
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-2"], project)
+        assert remove.exit_code == 0, remove.output
+        assert "Removed catalog 'catalog-2'" in _normalize_cli_output(remove.output)
+        assert yaml.safe_load(cfg_path.read_text(encoding="utf-8")) == {
+            "catalogs": [first, third]
+        }
+
+    def test_extension_catalog_remove_rejects_new_collision_with_empty_url_entry(
+        self, tmp_path
+    ):
+        """Shifting an unnamed active entry into an empty-URL entry's explicit name fails safely."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"name": "first", "url": "https://example.com/a.json"},
+                    {"name": "catalog-1", "url": ""},
+                    {"url": "https://example.com/b.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "first"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert "'catalog-1'" in output
+        assert "ambiguous" in output
+        assert "Give unnamed entries distinct explicit 'name' values" in output
+        assert "remove the conflicting explicit entry" not in output
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
+
+    def test_extension_catalog_remove_allows_unrelated_removal_with_existing_collision(
+        self, tmp_path
+    ):
+        """A pre-existing unrelated generated collision does not block removing another entry."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        first = {"url": "https://example.com/a.json"}
+        second = {"name": "catalog-1", "url": "https://example.com/b.json"}
+        cfg_path.write_text(
+            yaml.safe_dump(
+                {
+                    "catalogs": [
+                        first,
+                        second,
+                        {"name": "drop", "url": "https://example.com/drop.json"},
+                    ]
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        remove = self._invoke(["extension", "catalog", "remove", "drop"], project)
+        assert remove.exit_code == 0, remove.output
+        assert "Removed catalog 'drop'" in _normalize_cli_output(remove.output)
+        assert yaml.safe_load(cfg_path.read_text(encoding="utf-8")) == {
+            "catalogs": [first, second]
+        }
+
+    def test_extension_catalog_remove_rejects_new_generated_collision_with_duplicate_explicit_names(
+        self, tmp_path
+    ):
+        """Even if explicit ``catalog-2`` was already duplicated, shifting an unnamed entry into it fails."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"url": "https://example.com/a.json"},
+                    {"name": "catalog-2", "url": "https://example.com/b.json"},
+                    {"url": "https://example.com/c.json"},
+                    {"name": "catalog-2", "url": "https://example.com/d.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-1"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert "'catalog-2'" in output
+        assert "ambiguous" in output
+        assert "Give unnamed entries distinct explicit 'name' values" in output
+        assert "remove the conflicting explicit entry" not in output
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
+
+    def test_extension_catalog_remove_rejects_unique_survivor_joining_existing_collision(
+        self, tmp_path
+    ):
+        """A previously unique survivor shifting into an already-colliding name fails safely."""
+        project = self._make_project(tmp_path)
+        cfg_path = project / ".specify" / "extension-catalogs.yml"
+        original = yaml.safe_dump(
+            {
+                "catalogs": [
+                    {"url": "https://example.com/a.json"},
+                    {"url": "https://example.com/b.json"},
+                    {"url": "https://example.com/d.json"},
+                    {"name": "catalog-2", "url": "https://example.com/c.json"},
+                ]
+            },
+            sort_keys=False,
+        ).encode("utf-8")
+        cfg_path.write_bytes(original)
+
+        remove = self._invoke(["extension", "catalog", "remove", "catalog-1"], project)
+        assert remove.exit_code == 1, remove.output
+        output = _normalize_cli_output(remove.output)
+        assert "'catalog-2'" in output
+        assert "ambiguous" in output
+        assert "Give unnamed entries distinct explicit 'name' values" in output
+        assert "remove the conflicting explicit entry" not in output
+        assert "Removed catalog" not in output
+        assert cfg_path.read_bytes() == original
