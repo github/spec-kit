@@ -526,6 +526,12 @@ stored input is reset to `""`. With `retry`, the gate pauses for another verdict
 With `skip`, the gate completes, and a later loop iteration prompts or pauses
 for a fresh verdict. Approve and abort outcomes leave the input unchanged.
 
+The reset also happens in workflows without a loop. After a rejected `skip`
+gate, downstream conditions on `inputs.spec_verdict` see `""`, not `reject`.
+If an existing workflow branches on that input, change the condition to use
+`steps.<gate-id>.output.choice` to read the recorded verdict (for example,
+`steps.review.output.choice == 'reject'` for a gate with `id: review`).
+
 Because of that reset, a verdict input used with `on_reject: retry` or `skip`
 must accept `""`. If it declares an `enum`, include the empty string — otherwise
 the reset value violates the input's own `enum` and some resumes will fail.
