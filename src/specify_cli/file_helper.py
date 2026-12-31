@@ -4,6 +4,7 @@ import codecs
 import errno
 import os
 import secrets
+import shutil
 import stat
 import sys
 import tempfile
@@ -459,6 +460,42 @@ class FileHelper:
         self._require_directory(directory)
         return True
 
+    def directory_stat(self, path: Path | str) -> os.stat_result:
+        """Get stat information for a real directory below this root."""
+        directory = self._path(path)
+        entry = directory.lstat()
+        if not stat.S_ISDIR(entry.st_mode) or (
+            getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise NotADirectoryError(directory)
+        return entry
+
+    def file_stat(self, path: Path | str) -> os.stat_result:
+        """Get stat information for a regular file below this root."""
+        file = self._path(path)
+        entry = file.lstat()
+        if not stat.S_ISREG(entry.st_mode) or (
+            getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise UnsupportedPathError(f"Expected a regular file: {file}")
+        return entry
+
+    def resolve_link_target(self, path: Path | str) -> Path | None:
+        """Resolve a contained symlink's target, or return None for a regular entry.
+
+        The target may be outside the root. This does not open its contents
+        or make it available for other FileHelper operations.
+        """
+        original = Path(path)
+        if original.name in {"", ".."}:
+            raise ValueError(f"Expected a symlink path: {original}")
+        parent = self._path(original.parent)
+        self._require_directory(parent)
+        link = parent / original.name
+        if not stat.S_ISLNK(link.lstat().st_mode):
+            return None
+        return (parent / link.readlink()).resolve()
+
     def mkdir(
         self, path: Path | str, *, parents: bool = False, exist_ok: bool = False
     ) -> None:
@@ -490,6 +527,32 @@ class FileHelper:
                 raise UnsupportedPathError(f"Unsupported filesystem object: {candidate}")
             entries.append(returned_parent / name)
         return tuple(entries)
+
+    def restore_missing(self, source: Path, destination: Path | str) -> None:
+        """Copy the entries of a trusted backup that a contained directory lacks.
+
+        Existing entries are never replaced, and links are recreated verbatim
+        rather than followed, so the backup may hold links that do not resolve.
+        Only real directories are merged: a Windows junction is left as it is.
+        """
+        directory = self._path(destination)
+        self._require_directory(directory)
+
+        def real_directory(path: Path) -> bool:
+            entry = path.lstat()
+            return stat.S_ISDIR(entry.st_mode) and not (
+                getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            )
+
+        def existing(current: str, names: list[str]) -> set[str]:
+            target = directory / Path(current).relative_to(source)
+            return {
+                name for name in names
+                if os.path.lexists(target / name)
+                and not (real_directory(target / name) and real_directory(Path(current) / name))
+            }
+
+        shutil.copytree(source, directory, symlinks=True, ignore=existing, dirs_exist_ok=True)
 
     def move_noreplace(self, source: Path | str, destination: Path | str) -> None:
         """Atomically move a staged file or directory without clobbering a destination."""

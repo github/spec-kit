@@ -36,7 +36,7 @@ def _valid_update_manifest(version="1.1.0", command_name="speckit.test-ext.run")
     }
 
 
-def _write_update_zip(zip_path, *, version="1.1.0", manifest=None):
+def _write_update_zip(zip_path, *, version="1.1.0", manifest=None, files=None):
     """Create the minimal archive required by the update preflight."""
     import zipfile
 
@@ -49,6 +49,8 @@ def _write_update_zip(zip_path, *, version="1.1.0", manifest=None):
                 else _valid_update_manifest(version=version)
             ),
         )
+        for name, content in (files or {}).items():
+            archive.writestr(name, content)
 
 
 def _stub_available_update(monkeypatch, registry_entry):
@@ -2282,7 +2284,11 @@ def test_update_rollback_discards_resource_added_to_a_nested_alias_skill(project
     ExtensionRegistry(project_dir / ".specify/extensions").add("test-ext", entry)
     _stub_available_update(monkeypatch, entry)
     archive = project_dir / "mock.zip"
-    _write_update_zip(archive)
+    manifest = _valid_update_manifest()
+    manifest["provides"]["commands"][0].update(
+        aliases=["speckit.test-ext/group.alias"], resources=["added.txt"],
+    )
+    _write_update_zip(archive, manifest=manifest, files={"added.txt": "new resource"})
     monkeypatch.setattr(ExtensionCatalog, "download_extension", lambda self, ext_id: archive)
     monkeypatch.setattr(ExtensionManager, "remove", lambda *args, **kwargs: None)
 
@@ -2385,7 +2391,9 @@ def test_update_rollback_removes_incoming_native_resources_before_registry(proje
     entry = {"version": "1.0.0", "enabled": True, "registered_commands": {}, "registered_skills": []}
     _stub_available_update(monkeypatch, entry)
     archive = project_dir / "mock.zip"
-    _write_update_zip(archive)
+    manifest = _valid_update_manifest()
+    manifest["provides"]["commands"][0]["resources"] = ["resource.txt"]
+    _write_update_zip(archive, manifest=manifest, files={"resource.txt": "new resource"})
     monkeypatch.setattr(ExtensionCatalog, "download_extension", lambda self, ext_id: archive)
     monkeypatch.setattr(ExtensionManager, "remove", lambda *args, **kwargs: None)
     skill = root / "speckit-test-ext-run"
