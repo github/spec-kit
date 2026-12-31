@@ -533,19 +533,23 @@ class FileHelper:
 
         Existing entries are never replaced, and links are recreated verbatim
         rather than followed, so the backup may hold links that do not resolve.
+        Only real directories are merged: a Windows junction is left as it is.
         """
         directory = self._path(destination)
         self._require_directory(directory)
+
+        def real_directory(path: Path) -> bool:
+            entry = path.lstat()
+            return stat.S_ISDIR(entry.st_mode) and not (
+                getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            )
 
         def existing(current: str, names: list[str]) -> set[str]:
             target = directory / Path(current).relative_to(source)
             return {
                 name for name in names
                 if os.path.lexists(target / name)
-                and not (
-                    stat.S_ISDIR((target / name).lstat().st_mode)
-                    and stat.S_ISDIR((Path(current) / name).lstat().st_mode)
-                )
+                and not (real_directory(target / name) and real_directory(Path(current) / name))
             }
 
         shutil.copytree(source, directory, symlinks=True, ignore=existing, dirs_exist_ok=True)

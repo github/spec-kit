@@ -71,11 +71,11 @@ def without_user_edits(
                     current = hashlib.sha256(files.read_bytes(relative)).hexdigest()
                 except (OSError, ValueError):
                     continue
-                generated = {
-                    value for destination, value in incoming.items()
-                    if f"/{relative}".endswith(destination)
-                }
-                if current != expected and current not in generated:
+                # A resource path may end with another skill's whole destination.
+                destination = max(
+                    (name for name in incoming if f"/{relative}".endswith(name)), key=len, default=None,
+                )
+                if current not in (expected, incoming.get(destination)):
                     edited.append(f"/{relative}")
     # The snapshot spells its paths from the resolved root.
     return {

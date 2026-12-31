@@ -5044,6 +5044,38 @@ def test_failed_update_rollback_scopes_resources_to_their_own_skill(project_dir,
     assert (world_refs / "license.txt").read_text() == "license.txt version 1"
 
 
+@pytest.mark.parametrize("edit", ["user edit", "refs/a.md version 2", None])
+def test_failed_update_rollback_uses_the_most_specific_resource(project_dir, temp_dir, monkeypatch, edit):
+    """A resource path that ends with another skill's destination keeps its own hash."""
+    _create_init_options(project_dir, ai="auggie", ai_skills=True)
+    source = _create_extension_dir(temp_dir)
+    manifest_path = source / "extension.yml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    nested = "speckit-test-ext-world/refs/a.md"
+    hello, world = manifest["provides"]["commands"]
+    hello["resources"], world["resources"] = [nested], ["refs/a.md"]
+
+    def package(version):
+        manifest["extension"]["version"] = f"{version}.0.0"
+        manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+        for name in (nested, "refs/a.md"):
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_text(f"{name} version {version}", encoding="utf-8")
+
+    package(1)
+    ExtensionManager(project_dir).install_from_directory(source, "1.0.0")
+    target = project_dir / ".augment/skills/speckit-test-ext-hello" / nested
+    package(2)
+
+    def during():
+        assert target.read_text() == f"{nested} version 2"
+        if edit is not None:
+            target.write_text(edit, encoding="utf-8")
+
+    _run_failing_update(project_dir, temp_dir, monkeypatch, source, during)
+    assert target.read_text() == (edit or f"{nested} version 1")
+
+
 def test_failed_update_rollback_restores_native_dev_links(project_dir, temp_dir, monkeypatch):
     if not _can_create_symlink(temp_dir):
         pytest.skip("symlinks unavailable")

@@ -4395,6 +4395,45 @@ def test_native_windows_absolute_and_relative_scoping(root):
         files.write_text(root.parent / "outside", "bad")
 
 
+@pytest.mark.parametrize("junction", [False, True])
+def test_restore_missing_does_not_merge_into_a_junction_portably(root, tmp_path, monkeypatch, junction):
+    backup = tmp_path / "backup"
+    (backup / "refs").mkdir(parents=True)
+    (backup / "refs/a.md").write_text("backup")
+    (backup / "top.md").write_text("backup")
+    refs = root / "skill/refs"
+    refs.mkdir(parents=True)
+    (refs / "mine.md").write_text("mine")
+    lstat = Path.lstat
+
+    def as_junction(path, **kwargs):
+        result = lstat(path, **kwargs)
+        if junction and path == refs:
+            return SimpleNamespace(st_mode=result.st_mode, st_file_attributes=0x400)
+        return result
+
+    monkeypatch.setattr(Path, "lstat", as_junction)
+    FileHelper(root).restore_missing(backup, "skill")
+    assert (root / "skill/top.md").read_text() == "backup"
+    assert (refs / "mine.md").read_text() == "mine"
+    assert (refs / "a.md").exists() is not junction
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows junction required")
+def test_restore_missing_does_not_merge_into_a_native_junction(root, tmp_path):
+    import _winapi
+
+    backup = tmp_path / "backup"
+    (backup / "refs").mkdir(parents=True)
+    (backup / "refs/a.md").write_text("backup")
+    (root / "skill").mkdir()
+    target = tmp_path / "target"
+    target.mkdir()
+    _winapi.CreateJunction(str(target), str(root / "skill/refs"))
+    FileHelper(root).restore_missing(backup, "skill")
+    assert list(target.iterdir()) == []
+
+
 @pytest.mark.parametrize("allow", [False, True])
 @pytest.mark.parametrize("recursive", [False, True])
 def test_directory_reparse_entries_rejected_before_traversal_portably(
