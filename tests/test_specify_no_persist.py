@@ -17,7 +17,6 @@ import pytest
 
 from tests.conftest import requires_bash
 from tests.parity_helpers import (
-    HAS_POWERSHELL,
     PROJECT_ROOT,
     bash_cmd,
     clean_env,
@@ -27,6 +26,7 @@ from tests.parity_helpers import (
     py_cmd,
     run,
 )
+from tests.powershell_helpers import HAS_PWSH
 
 SCRIPT = "setup-plan"
 PLAN_TEMPLATE = PROJECT_ROOT / "templates" / "plan-template.md"
@@ -93,7 +93,7 @@ def test_bash_specify_no_persist_does_not_clobber_existing_pin(repo: Path) -> No
     assert _feature_json(repo) == {"feature_directory": "specs/001-a"}
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_ps_specify_no_persist_suppresses_write(repo: Path) -> None:
     (repo / "specs" / "001-a").mkdir(parents=True)
     env = clean_env()
@@ -140,7 +140,7 @@ def test_bash_create_new_feature_no_persist_suppresses_write(tmp_path: Path) -> 
     assert _feature_json(repo) is None
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_ps_create_new_feature_no_persist_suppresses_write(tmp_path: Path) -> None:
     repo = _create_feature_repo(tmp_path)
     env = clean_env()

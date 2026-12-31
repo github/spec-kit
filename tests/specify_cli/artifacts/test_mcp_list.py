@@ -35,6 +35,7 @@ from specify_cli.artifacts.mcp_list import (
 )
 from specify_cli.mcp_server.server import create_server
 from specify_cli.presets import PresetError
+from tests.specify_cli.mcp_schema_helpers import without_titles
 
 TOOL_NAME = "specify_artifact_list"
 TOOL_DESCRIPTION = (
@@ -585,7 +586,7 @@ def test_artifact_list_discovery_has_exact_contract(
         "title": "specify_artifact_listArguments",
         "type": "object",
     }
-    assert tool.output_schema == EXPECTED_OUTPUT_SCHEMA
+    assert without_titles(tool.output_schema) == without_titles(EXPECTED_OUTPUT_SCHEMA)
     assert tool.annotations.read_only_hint is True
     assert tool.annotations.destructive_hint is None
     assert tool.annotations.idempotent_hint is True

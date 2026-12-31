@@ -84,7 +84,8 @@ def extension_search(
                 # Same untrusted-value/Rich-markup hazard as `downloads` above,
                 # in the same joined string.
                 stats.append(f"Stars: {_escape_markup(str(stars))}")
-            if stats:
+            # Community catalog zeroes are placeholders, not measured usage.
+            if stats and not (downloads == 0 and stars == 0):
                 console.print(f"  [dim]{' | '.join(stats)}[/dim]")
 
             # Links

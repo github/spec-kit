@@ -11,15 +11,15 @@ repeatable processes.
 
 ## Available workflows
 
-Entries in the [community workflow catalog](https://github.com/github/spec-kit/blob/main/workflows/catalog.community.json):
+This directory is generated from the
+[community workflow catalog](https://github.com/github/spec-kit/blob/main/workflows/catalog.community.json),
+alphabetically by name. Detail pages show release links, declared requirements,
+and source-review guidance. Integration filters reflect author-declared
+alternatives, not verified compatibility; missing declarations do not imply
+support for every integration. Repository stars are captured at documentation
+build time and are not an endorsement.
 
-| Workflow | Version | Description |
-| --- | --- | --- |
-| [ADO story lifecycle](https://github.com/praveenlavu/spec-kit-ado/tree/v0.4.0/workflows/ado-lifecycle) (`ado-lifecycle`) | 0.4.0 | Takes an Azure DevOps story to an open pull request with a preview, a human gate and an apply for every Azure Boards or PR change |
-| [GitHub issue lifecycle](https://github.com/praveenlavu/spec-kit-ghp/tree/v0.1.2/workflows/ghp-lifecycle) (`ghp-lifecycle`) | 0.1.2 | Takes a GitHub story issue to an open pull request with a preview, a human gate and an apply for every GitHub issue, Project or PR change |
-| [Spec Kit lifecycle for Jira](https://github.com/praveenlavu/spec-kit-jira/tree/v0.1.0/workflows/jira-lifecycle) (`jira-lifecycle`) | 0.1.0 | Takes a Jira Cloud story to an open pull request with a preview, a human gate and an apply for every Jira or PR change |
-| [Guided SDD Pipeline](https://github.com/domattioli/spec-kit-workflow-pipeline) (`pipeline`) | 1.1.0 | Chains specify, clarify, plan, tasks, analyze, implement, and converge, with a clarify gate and post-implementation convergence loop |
-| [Full SDD Cycle - no gates](https://github.com/clintcparker/speckit-addons/tree/yolo-v0.1.0/workflows/yolo) (`yolo`) | 0.1.0 | Runs specify, plan, tasks, and implement without review gates |
+[!INCLUDE [Community workflow directory](../_generated/workflow-directory.md)]
 
 These are community definitions, distinct from the workflows bundled with Spec
 Kit. Inspect active sources and advertised releases:

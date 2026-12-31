@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 
 from specify_cli.integrations.base import IntegrationBase
-from tests.parity_helpers import HAS_POWERSHELL, POWERSHELL_EXE
+from tests.powershell_helpers import HAS_PWSH, PWSH
 
 REPO_ROOT = Path(__file__).parent.parent
 TEMPLATES_DIR = REPO_ROOT / "templates" / "commands"
@@ -158,7 +158,7 @@ def test_spaced_python_interpreter_uses_posix_shell_quoting(monkeypatch):
     ) in result
 
 
-@pytest.mark.skipif(not HAS_POWERSHELL, reason="no PowerShell available")
+@pytest.mark.skipif(not HAS_PWSH, reason="no PowerShell available")
 def test_spaced_python_interpreter_invocation_runs_in_powershell(
     tmp_path, monkeypatch
 ):
@@ -188,7 +188,7 @@ def test_spaced_python_interpreter_invocation_runs_in_powershell(
     content = "---\nscripts:\n  py: probe.py\n---\n{SCRIPT}\n"
     command = IntegrationBase.process_template(content, "agent", "py").splitlines()[-1]
     result = subprocess.run(
-        [POWERSHELL_EXE, "-NoProfile", "-Command", command],
+        [PWSH, "-NoProfile", "-Command", command],
         cwd=tmp_path,
         capture_output=True,
         text=True,

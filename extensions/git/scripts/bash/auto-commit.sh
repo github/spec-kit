@@ -83,6 +83,15 @@ if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     exit 0
 fi
 
+# Drop a trailing YAML comment from a scalar value read on stdin. A "#" inside a
+# quoted value, or not preceded by whitespace, is part of the value.
+_strip_yaml_comment() {
+    sed -E \
+        -e 's/^("([^"\\]|\\.)*")[[:space:]]+#.*$/\1/' \
+        -e "s/^('([^']|'')*')[[:space:]]+#.*\$/\1/" \
+        -e "/^[\"']/!s/(^|[[:space:]]+)#.*\$//"
+}
+
 # Read per-command config from git-config.yml
 _config_file="$REPO_ROOT/.specify/extensions/git/git-config.yml"
 _enabled=false
@@ -126,7 +135,7 @@ if [ -f "$_config_file" ]; then
         if $_in_auto_commit; then
             # Check default key
             if echo "$_line" | grep -Eq "^[[:space:]]+default:[[:space:]]"; then
-                _val=$(echo "$_line" | sed 's/^[^:]*:[[:space:]]*//' | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+                _val=$(echo "$_line" | sed 's/^[^:]*:[[:space:]]*//' | _strip_yaml_comment | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
                 [ "$_val" = "true" ] && _default_enabled=true
             fi
 
@@ -143,18 +152,18 @@ if [ -f "$_config_file" ]; then
                     _in_event=false
                     continue
                 fi
-                if echo "$_line" | grep -Eq '[[:space:]]+enabled:'; then
-                    _val=$(echo "$_line" | sed 's/^[^:]*:[[:space:]]*//' | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+                if echo "$_line" | grep -Eq '^[[:space:]]+enabled:'; then
+                    _val=$(echo "$_line" | sed 's/^[^:]*:[[:space:]]*//' | _strip_yaml_comment | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
                     [ "$_val" = "true" ] && _enabled=true
                     [ "$_val" = "false" ] && _enabled=false
                 fi
-                if echo "$_line" | grep -Eq '[[:space:]]+message:'; then
+                if echo "$_line" | grep -Eq '^[[:space:]]+message:'; then
                     # Trim trailing whitespace before stripping the closing quote:
                     # a value like `message: "Done"  ` (trailing spaces after the
                     # quote) would otherwise leave the quote dangling (`Done"  `),
                     # since the closing-quote strip is anchored to end-of-string.
                     # The PowerShell twin .Trim()s first; match it for parity.
-                    _commit_msg=$(echo "$_line" | sed 's/^[^:]*:[[:space:]]*//' | sed 's/[[:space:]]*$//' | sed 's/^["'\'']//' | sed 's/["'\'']*$//')
+                    _commit_msg=$(echo "$_line" | sed 's/^[^:]*:[[:space:]]*//' | _strip_yaml_comment | sed 's/[[:space:]]*$//' | sed 's/^["'\'']//' | sed 's/["'\'']*$//')
                 fi
             fi
         fi
