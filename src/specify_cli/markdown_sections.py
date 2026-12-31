@@ -6,6 +6,7 @@ import base64
 import json
 import re
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict
 
@@ -55,23 +56,64 @@ def validate_section_selector(strategy: str, selector: object, *, present: bool)
         )
 
 
-_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)")
-_INLINE_LINK = re.compile(r"\[([^\]]*)\]\(")
+# Matched only at the start of a backtick run, so an escaped backtick
+# before the run does not hide its opener.
+_CODE_SPAN = re.compile(r"(`+)(?!`)(.*?)(?<!`)\1(?!`)")
 
 
-def _link_labels(text: str) -> str:
+_WORD_EDGE = "\x03"
+# A protected token, with the edge markers a label token carries.
+_TOKEN = re.compile("[\x03\u200b]?\0(\\d+)Z[\x03\u200b]?")
+
+
+def _edge(char: str) -> str:
+    """The marker for a label edge. A word character, a word-edge marker or
+    the end of a code token reads as a word to the emphasis pass."""
+    word = char == _WORD_EDGE or (char != "\0" and re.match(r"\w", char))
+    return _WORD_EDGE if word else "\u200b"
+
+
+def _link_labels(
+    text: str, protect: Callable[[str], str], plain: Callable[[str], str]
+) -> str:
     parts: list[str] = []
+    openings: list[int] = []
+    last_link_opening = -1
     cursor = 0
     while cursor < len(text):
-        code = _CODE_SPAN.match(text, cursor)
-        if code:
-            parts.append(code[0])
-            cursor = code.end()
+        if text[cursor] == "`":
+            code = _CODE_SPAN.match(text, cursor)
+            if code:
+                parts.append(protect(code[2]))
+                cursor = code.end()
+                continue
+            run = re.match(r"`+", text[cursor:])[0]
+            parts.append(run)
+            cursor += len(run)
             continue
-        link = _INLINE_LINK.match(text, cursor)
-        if link:
+        if text.startswith(("\\!", "\\[", "\\]", "\\`", "\\\\"), cursor):
+            parts.append(text[cursor:cursor + 2])
+            cursor += 2
+            continue
+        # Keep the source opener intact. A previous label may end in "!"
+        # even when the next "[" starts an ordinary link.
+        if text.startswith(("![", "["), cursor):
+            marker = "![" if text[cursor] == "!" else "["
+            openings.append(len(parts))
+            parts.append(marker)
+            cursor += len(marker)
+            continue
+        opening = openings.pop() if text[cursor] == "]" and openings else None
+        # A completed link rules out enclosing links. Images can still
+        # contain a link or be enclosed by one.
+        is_image = opening is not None and parts[opening] == "!["
+        if (
+            opening is not None
+            and (is_image or opening > last_link_opening)
+            and text.startswith("](", cursor)
+        ):
             depth = 1
-            end = link.end()
+            end = cursor + 2
             while end < len(text) and depth:
                 if text[end] == "\\":
                     end += 2
@@ -82,7 +124,29 @@ def _link_labels(text: str) -> str:
                     depth -= 1
                 end += 1
             if depth == 0:
-                parts.append(link[1])
+                # Emphasis cannot cross a link boundary. Normalize the label
+                # on its own, then protect it so surrounding emphasis can wrap
+                # the whole link without pairing delimiters inside it. Each
+                # side gets a marker that reads to emphasis as a word or a
+                # non-word character, like the label's own edge. Expansion
+                # removes the markers; an image keeps its "!".
+                label = plain("".join(parts[opening + 1:]))
+                del parts[opening:]
+                if label:
+                    parts.append(
+                        ("!" if is_image else "")
+                        + _edge(label[0])
+                        + protect(label)
+                        + _edge(label[-1])
+                    )
+                else:
+                    # An empty label still takes a slot, so a following link
+                    # opens after it. An empty-alt image keeps its "!".
+                    parts.append("!" if is_image else "")
+                # The label collapsed into this slot, so a link it held is
+                # now tracked here as well.
+                if not is_image or last_link_opening > opening:
+                    last_link_opening = opening
                 cursor = end
                 continue
         parts.append(text[cursor])
@@ -91,27 +155,42 @@ def _link_labels(text: str) -> str:
 
 
 def _anchor(text: str) -> str:
-    text = _link_labels(text)
-    # Stripping markup cannot create a token with more NULs than the input contains.
-    prefix = "\0" * (text.count("\0") + 1)
-    code_contents: list[str] = []
+    # NUL marks protected tokens. A literal NUL is dropped by the final filter
+    # anyway, so an equally inert control character takes its place.
+    text = text.replace("\0", "\x01").replace(_WORD_EDGE, "\x01")
+    protected: list[str] = []
 
-    def protect_code(match: re.Match[str]) -> str:
-        code_contents.append(match[2])
-        return f"{prefix}{len(code_contents) - 1}Z"
+    def protect(content: str) -> str:
+        protected.append(content)
+        return f"\0{len(protected) - 1}Z"
 
-    text = _CODE_SPAN.sub(protect_code, text)
-    text = re.sub(r"(\*{1,2}|~~)(.*?)\1", r"\2", text)
-    while True:
-        normalized = re.sub(r"(?<!\w)(_+)(?!_)(.*?)(?<!_)\1(?!\w)", r"\2", text)
-        if normalized == text:
-            break
-        text = normalized
-    text = re.sub(
-        re.escape(prefix) + r"(\d+)Z",
-        lambda match: code_contents[int(match[1])],
-        text,
-    )
+    def expand(fragment: str) -> str:
+        # Each token is expanded once, where it is used. A stack instead of
+        # recursion keeps deeply nested labels within Python's call limit.
+        pieces: list[str] = []
+        stack = [enumerate(re.split(_TOKEN, fragment))]
+        while stack:
+            for index, piece in stack[-1]:
+                if index % 2:
+                    stack.append(enumerate(re.split(_TOKEN, protected[int(piece)])))
+                    break
+                pieces.append(piece)
+            else:
+                stack.pop()
+        return "".join(pieces)
+
+    def plain(fragment: str) -> str:
+        fragment = re.sub(r"(\*{1,2}|~~)(.*?)\1", r"\2", fragment)
+        while True:
+            normalized = re.sub(
+                r"(?<![\w\x03])(_+)(?!_)(.*?)(?<!_)\1(?![\w\x03])", r"\2", fragment
+            )
+            if normalized == fragment:
+                break
+            fragment = normalized
+        return fragment
+
+    text = expand(plain(_link_labels(text, protect, plain)))
     return "".join(
         "-" if char == " " else char
         for char in text.lower()
