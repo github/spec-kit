@@ -429,7 +429,7 @@ class PresetCatalog:
             age_seconds = (
                 datetime.now(timezone.utc) - cached_at
             ).total_seconds()
-            return age_seconds < self.CACHE_DURATION
+            return 0 <= age_seconds < self.CACHE_DURATION
         except (
             json.JSONDecodeError,
             OSError,
@@ -630,7 +630,7 @@ class PresetCatalog:
             age_seconds = (
                 datetime.now(timezone.utc) - cached_at
             ).total_seconds()
-            return age_seconds < self.CACHE_DURATION
+            return 0 <= age_seconds < self.CACHE_DURATION
         except (
             json.JSONDecodeError,
             OSError,
