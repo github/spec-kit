@@ -19,7 +19,7 @@ class PreflightResult:
 
     command_names: list[str]
     skill_names: list[str]
-    resource_hashes: dict[str, str]
+    resource_hashes: dict[str, dict[str, str]]
 
 
 def _archive_extension_directory(source_dir: Path) -> Path:

@@ -4972,3 +4972,97 @@ def test_remove_supplemental_skill_resources(project_dir, temp_dir):
     (skill / "references/r.md").write_text("modified")
     assert manager.remove("test-ext")
     assert not skill.exists()
+
+
+def _run_failing_update(project_dir, temp_dir, monkeypatch, source, during):
+    """Update test-ext from *source*, call *during*, then fail before the commit."""
+    import zipfile
+    from unittest.mock import patch
+
+    from typer.testing import CliRunner
+
+    from specify_cli import app
+    from specify_cli.extensions import ExtensionCatalog
+
+    archive = temp_dir / "update.zip"
+    with zipfile.ZipFile(archive, "w") as zip_file:
+        for file in source.rglob("*"):
+            if file.is_file() and ".specify-dev" not in file.parts:
+                zip_file.write(file, file.relative_to(source))
+
+    def fail(self, extension_id):
+        during()
+        raise RuntimeError("configuration scaffolding failed")
+
+    monkeypatch.chdir(project_dir)
+    with (
+        patch.object(ExtensionManager, "scaffold_config", fail),
+        patch.object(ExtensionCatalog, "get_extension_info", return_value={
+            "id": "test-ext", "name": "Test Extension", "version": "2.0.0", "_install_allowed": True,
+        }),
+        patch.object(ExtensionCatalog, "download_extension", return_value=archive),
+    ):
+        result = CliRunner().invoke(app, ["extension", "update", "test-ext"], input="y\n")
+    assert result.exit_code == 1, result.output
+    assert "configuration scaffolding failed" in result.output
+    assert "Rollback successful" in result.output, result.output
+
+
+def test_failed_update_rollback_scopes_resources_to_their_own_skill(project_dir, temp_dir, monkeypatch):
+    """Bytes generated for one destination never vouch for a file at another."""
+    _create_init_options(project_dir, ai="auggie", ai_skills=True)
+    source = _create_extension_dir(temp_dir)
+    manifest_path = source / "extension.yml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    hello, world = manifest["provides"]["commands"]
+    hello["resources"] = ["refs/a.md", "refs/b.md"]
+    world["resources"] = ["refs/license.txt"]
+    (source / "refs").mkdir()
+
+    def package(version):
+        manifest["extension"]["version"] = f"{version}.0.0"
+        manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+        for name in ("a.md", "b.md", "license.txt"):
+            (source / "refs" / name).write_text(f"{name} version {version}", encoding="utf-8")
+
+    package(1)
+    ExtensionManager(project_dir).install_from_directory(source, "1.0.0")
+    skills = project_dir / ".augment/skills"
+    hello_refs = skills / "speckit-test-ext-hello/refs"
+    world_refs = skills / "speckit-test-ext-world/refs"
+    package(2)
+
+    def edit():
+        assert (hello_refs / "a.md").read_text() == "a.md version 2"
+        (hello_refs / "a.md").write_text("b.md version 2", encoding="utf-8")
+        (hello_refs / "license.txt").write_text("license.txt version 2", encoding="utf-8")
+
+    _run_failing_update(project_dir, temp_dir, monkeypatch, source, edit)
+    assert (hello_refs / "a.md").read_text() == "b.md version 2"
+    assert (hello_refs / "license.txt").read_text() == "license.txt version 2"
+    assert (hello_refs / "b.md").read_text() == "b.md version 1"
+    assert (world_refs / "license.txt").read_text() == "license.txt version 1"
+
+
+def test_failed_update_rollback_restores_native_dev_links(project_dir, temp_dir, monkeypatch):
+    if not _can_create_symlink(temp_dir):
+        pytest.skip("symlinks unavailable")
+    _create_init_options(project_dir, ai="claude", ai_skills=False)
+    skills = _create_skills_dir(project_dir)
+    source = _create_extension_dir(temp_dir)
+    ExtensionManager(project_dir).install_from_directory(source, "1.0.0", link_commands=True)
+    skill = skills / "speckit-test-ext-hello"
+    target = os.readlink(skill / "SKILL.md")
+    original = (skill / "SKILL.md").read_bytes()
+    manifest = yaml.safe_load((source / "extension.yml").read_text(encoding="utf-8"))
+    manifest["extension"]["version"] = "2.0.0"
+    (source / "extension.yml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+    _run_failing_update(
+        project_dir, temp_dir, monkeypatch, source,
+        lambda: (skill / "during.md").write_text("during", encoding="utf-8"),
+    )
+    assert os.readlink(skill / "SKILL.md") == target
+    assert (skill / "SKILL.md").read_bytes() == original
+    assert (skill / "during.md").read_text() == "during"
+    assert ExtensionManager(project_dir).registry.get("test-ext")["version"] == "1.0.0"

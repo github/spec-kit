@@ -2285,7 +2285,9 @@ def test_update_rollback_discards_resource_added_to_a_nested_alias_skill(project
     _stub_available_update(monkeypatch, entry)
     archive = project_dir / "mock.zip"
     manifest = _valid_update_manifest()
-    manifest["provides"]["commands"][0]["resources"] = ["added.txt"]
+    manifest["provides"]["commands"][0].update(
+        aliases=["speckit.test-ext/group.alias"], resources=["added.txt"],
+    )
     _write_update_zip(archive, manifest=manifest, files={"added.txt": "new resource"})
     monkeypatch.setattr(ExtensionCatalog, "download_extension", lambda self, ext_id: archive)
     monkeypatch.setattr(ExtensionManager, "remove", lambda *args, **kwargs: None)
