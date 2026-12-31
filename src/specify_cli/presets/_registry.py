@@ -23,6 +23,9 @@ class PresetRegistry:
         """
         self.packs_dir = packs_dir
         self.registry_path = packs_dir / self.REGISTRY_FILE
+        # Set when an existing registry could not be interpreted, so callers
+        # making ownership decisions can tell that apart from "no presets".
+        self.is_corrupt = False
         self.data = self._load()
 
     def _load(self) -> dict:
@@ -38,20 +41,23 @@ class PresetRegistry:
                 data = json.load(f)
             # Validate loaded data is a dict (handles corrupted registry files)
             if not isinstance(data, dict):
+                self.is_corrupt = True
                 return {
                     "schema_version": self.SCHEMA_VERSION,
                     "presets": {}
                 }
             # Normalize presets field (handles corrupted presets value)
             if not isinstance(data.get("presets"), dict):
+                self.is_corrupt = True
                 data["presets"] = {}
             return data
-        except (json.JSONDecodeError, UnicodeDecodeError, FileNotFoundError):
+        except (json.JSONDecodeError, UnicodeDecodeError, FileNotFoundError) as exc:
             # Corrupted or missing registry, start fresh. A registry whose
             # bytes cannot be decoded as UTF-8 is the same corruption class
             # as malformed JSON — only the exception type differs. OSError is
             # deliberately not caught: the data may be intact on disk, and
             # starting fresh would let a later _save() wipe it.
+            self.is_corrupt = not isinstance(exc, FileNotFoundError)
             return {
                 "schema_version": self.SCHEMA_VERSION,
                 "presets": {}

@@ -297,10 +297,10 @@ def test_unreadable_registry_is_not_empty_success(tmp_path, monkeypatch):
     path = _registry(tmp_path, {})
     original = FileHelper.read_bytes
 
-    def denied(files, file):
+    def denied(files, file, **kwargs):
         if files.root / file == path:
             raise PermissionError("private registry details")
-        return original(files, file)
+        return original(files, file, **kwargs)
 
     monkeypatch.setattr(FileHelper, "read_bytes", denied)
     with pytest.raises(operation.WorkflowListError) as exc:

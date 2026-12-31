@@ -414,6 +414,19 @@ class FileHelper:
         if not stat.S_ISDIR(path.stat().st_mode):
             raise NotADirectoryError(path)
 
+    @staticmethod
+    def existing_symlink_target(link: Path) -> Path | None:
+        """Identify a live link target for provenance checks, without modifying it."""
+        return link.resolve(strict=True) if link.is_symlink() else None
+
+    @staticmethod
+    def same_existing_file(left: Path, right: Path) -> bool:
+        """Compare existing filesystem identities, including case aliases."""
+        try:
+            return left.samefile(right)
+        except FileNotFoundError:
+            return False
+
     def _windows_parent(self, stack: ExitStack, directory: Path) -> int:
         """Pin each resolved directory from the root using parent-relative handles."""
         parent = stack.enter_context(_windows_handle(
@@ -544,7 +557,7 @@ class FileHelper:
         else:
             cleanup()
 
-    def read_bytes(self, path: Path | str) -> bytes:
+    def read_bytes(self, path: Path | str, *, single_link: bool = False) -> bytes:
         destination = self._path(path)
         self._require_file(destination)
         with ExitStack() as stack:
@@ -565,13 +578,18 @@ class FileHelper:
                         dir_fd=parent,
                     )
                     stack.callback(os.close, fd)
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode):
                 raise UnsupportedPathError(f"Expected a regular file: {destination}")
+            if single_link and opened.st_nlink != 1:
+                raise UnsupportedPathError(f"Expected a file with one link: {destination}")
             with os.fdopen(fd, "rb", closefd=False) as stream:
                 return stream.read()
 
-    def read_text(self, path: Path | str, *, encoding: str = "utf-8") -> str:
-        return self.read_bytes(path).decode(encoding)
+    def read_text(
+        self, path: Path | str, *, encoding: str = "utf-8", single_link: bool = False,
+    ) -> str:
+        return self.read_bytes(path, single_link=single_link).decode(encoding)
 
     @contextmanager
     def _posix_directory(self, directory: Path, *, unsupported_message: str) -> Iterator[int]:
