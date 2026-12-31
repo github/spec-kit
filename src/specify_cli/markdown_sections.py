@@ -114,11 +114,14 @@ def _link_labels(
             if depth == 0:
                 # Emphasis cannot cross a link boundary. Normalize the label
                 # on its own, then protect it so surrounding emphasis can wrap
-                # the whole link without pairing delimiters inside it.
+                # the whole link without pairing delimiters inside it. The
+                # brackets stay as the link's boundary until the final filter.
                 label = "".join(parts[opening + 1:])
                 del parts[opening:]
-                parts.append(protect(plain(label)))
-                if not is_image:
+                parts.append(f"[{protect(plain(label))}]")
+                # The label collapsed into this slot, so a link it held is
+                # now tracked here as well.
+                if not is_image or last_link_opening > opening:
                     last_link_opening = opening
                 cursor = end
                 continue
@@ -128,13 +131,29 @@ def _link_labels(
 
 
 def _anchor(text: str) -> str:
-    # Stripping markup cannot create a token with more NULs than the input contains.
-    prefix = "\0" * (text.count("\0") + 1)
+    # NUL marks protected tokens. A literal NUL is dropped by the final filter
+    # anyway, so an equally inert control character takes its place.
+    text = text.replace("\0", "\x01")
     protected: list[str] = []
 
     def protect(content: str) -> str:
         protected.append(content)
-        return f"{prefix}{len(protected) - 1}Z"
+        return f"\0{len(protected) - 1}Z"
+
+    def expand(fragment: str) -> str:
+        # Each token is expanded once, where it is used. A stack instead of
+        # recursion keeps deeply nested labels within Python's call limit.
+        pieces: list[str] = []
+        stack = [enumerate(re.split(r"\0(\d+)Z", fragment))]
+        while stack:
+            for index, piece in stack[-1]:
+                if index % 2:
+                    stack.append(enumerate(re.split(r"\0(\d+)Z", protected[int(piece)])))
+                    break
+                pieces.append(piece)
+            else:
+                stack.pop()
+        return "".join(pieces)
 
     def plain(fragment: str) -> str:
         fragment = re.sub(r"(\*{1,2}|~~)(.*?)\1", r"\2", fragment)
@@ -145,13 +164,9 @@ def _anchor(text: str) -> str:
             if normalized == fragment:
                 break
             fragment = normalized
-        return re.sub(
-            re.escape(prefix) + r"(\d+)Z",
-            lambda match: protected[int(match[1])],
-            fragment,
-        )
+        return fragment
 
-    text = plain(_link_labels(text, protect, plain))
+    text = expand(plain(_link_labels(text, protect, plain)))
     return "".join(
         "-" if char == " " else char
         for char in text.lower()
