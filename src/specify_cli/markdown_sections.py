@@ -61,6 +61,18 @@ def validate_section_selector(strategy: str, selector: object, *, present: bool)
 _CODE_SPAN = re.compile(r"(`+)(?!`)(.*?)(?<!`)\1(?!`)")
 
 
+_WORD_EDGE = "\x03"
+# A protected token, with the edge markers a label token carries.
+_TOKEN = re.compile("[\x03\u200b]?\0(\\d+)Z[\x03\u200b]?")
+
+
+def _edge(char: str) -> str:
+    """The marker for a label edge. A word character, a word-edge marker or
+    the end of a code token reads as a word to the emphasis pass."""
+    word = char == _WORD_EDGE or (char != "\0" and re.match(r"\w", char))
+    return _WORD_EDGE if word else "\u200b"
+
+
 def _link_labels(
     text: str, protect: Callable[[str], str], plain: Callable[[str], str]
 ) -> str:
@@ -114,13 +126,19 @@ def _link_labels(
             if depth == 0:
                 # Emphasis cannot cross a link boundary. Normalize the label
                 # on its own, then protect it so surrounding emphasis can wrap
-                # the whole link without pairing delimiters inside it. A zero
-                # width space marks the link's boundary for emphasis. Unicode
-                # casing ignores it, as it ignored the removed destination,
-                # and the final filter drops it.
-                label = "".join(parts[opening + 1:])
+                # the whole link without pairing delimiters inside it. Each
+                # side gets a marker that reads to emphasis as a word or a
+                # non-word character, like the label's own edge. Expansion
+                # removes the markers; an image keeps its "!".
+                label = plain("".join(parts[opening + 1:]))
                 del parts[opening:]
-                parts.append(f"\u200b{protect(plain(label))}\u200b")
+                if label:
+                    parts.append(
+                        ("!" if is_image else "")
+                        + _edge(label[0])
+                        + protect(label)
+                        + _edge(label[-1])
+                    )
                 # The label collapsed into this slot, so a link it held is
                 # now tracked here as well.
                 if not is_image or last_link_opening > opening:
@@ -135,7 +153,7 @@ def _link_labels(
 def _anchor(text: str) -> str:
     # NUL marks protected tokens. A literal NUL is dropped by the final filter
     # anyway, so an equally inert control character takes its place.
-    text = text.replace("\0", "\x01")
+    text = text.replace("\0", "\x01").replace(_WORD_EDGE, "\x01")
     protected: list[str] = []
 
     def protect(content: str) -> str:
@@ -146,11 +164,11 @@ def _anchor(text: str) -> str:
         # Each token is expanded once, where it is used. A stack instead of
         # recursion keeps deeply nested labels within Python's call limit.
         pieces: list[str] = []
-        stack = [enumerate(re.split(r"\0(\d+)Z", fragment))]
+        stack = [enumerate(re.split(_TOKEN, fragment))]
         while stack:
             for index, piece in stack[-1]:
                 if index % 2:
-                    stack.append(enumerate(re.split(r"\0(\d+)Z", protected[int(piece)])))
+                    stack.append(enumerate(re.split(_TOKEN, protected[int(piece)])))
                     break
                 pieces.append(piece)
             else:
@@ -161,7 +179,7 @@ def _anchor(text: str) -> str:
         fragment = re.sub(r"(\*{1,2}|~~)(.*?)\1", r"\2", fragment)
         while True:
             normalized = re.sub(
-                r"(?<!\w)(_+)(?!_)(.*?)(?<!_)\1(?!\w)", r"\2", fragment
+                r"(?<![\w\x03])(_+)(?!_)(.*?)(?<!_)\1(?![\w\x03])", r"\2", fragment
             )
             if normalized == fragment:
                 break
