@@ -163,7 +163,19 @@ _persist_feature_json() {
     fi
 }
 
+# Populate the caller's variables without interpreting their values as shell source.
+set_feature_paths() {
+    _resolve_feature_paths set "$@"
+}
+
+# Compatibility for callers that consume shell-quoted assignment lines.
 get_feature_paths() {
+    _resolve_feature_paths print "$@"
+}
+
+_resolve_feature_paths() {
+    local output=$1
+    shift
     # Read-only callers (e.g. check-prerequisites.sh --paths-only) pass
     # --no-persist so pure path resolution never writes .specify/feature.json,
     # which would dirty the working tree or overwrite a pinned value (issue #3025).
@@ -226,18 +238,22 @@ get_feature_paths() {
         current_branch="${feature_dir_trimmed##*/}"
     fi
 
-    # Use printf '%q' to safely quote values, preventing shell injection
-    # via crafted branch names or paths containing special characters
-    printf 'REPO_ROOT=%q\n' "$repo_root"
-    printf 'CURRENT_BRANCH=%q\n' "$current_branch"
-    printf 'FEATURE_DIR=%q\n' "$feature_dir"
-    printf 'FEATURE_SPEC=%q\n' "$feature_dir/spec.md"
-    printf 'IMPL_PLAN=%q\n' "$feature_dir/plan.md"
-    printf 'TASKS=%q\n' "$feature_dir/tasks.md"
-    printf 'RESEARCH=%q\n' "$feature_dir/research.md"
-    printf 'DATA_MODEL=%q\n' "$feature_dir/data-model.md"
-    printf 'QUICKSTART=%q\n' "$feature_dir/quickstart.md"
-    printf 'CONTRACTS_DIR=%q\n' "$feature_dir/contracts"
+    # Only the fixed names below are assignment targets; paths are always data.
+    set -- \
+        REPO_ROOT "$repo_root" CURRENT_BRANCH "$current_branch" FEATURE_DIR "$feature_dir" \
+        FEATURE_SPEC "$feature_dir/spec.md" IMPL_PLAN "$feature_dir/plan.md" \
+        TASKS "$feature_dir/tasks.md" RESEARCH "$feature_dir/research.md" \
+        DATA_MODEL "$feature_dir/data-model.md" QUICKSTART "$feature_dir/quickstart.md" \
+        CONTRACTS_DIR "$feature_dir/contracts"
+
+    if [[ "$output" == print ]]; then
+        printf '%s=%q\n' "$@"
+    else
+        while (( $# )); do
+            printf -v "$1" '%s' "$2" || return 1
+            shift 2
+        done
+    fi
 }
 
 # Check if jq is available for safe JSON construction
