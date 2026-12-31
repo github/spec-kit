@@ -6,6 +6,7 @@ import base64
 import json
 import re
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 from typing import TypedDict
 
@@ -55,19 +56,26 @@ def validate_section_selector(strategy: str, selector: object, *, present: bool)
         )
 
 
-_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)")
+# Matched only at the start of a backtick run, so an escaped backtick
+# before the run does not hide its opener.
+_CODE_SPAN = re.compile(r"(`+)(?!`)(.*?)(?<!`)\1(?!`)")
 
 
-def _link_labels(text: str) -> str:
+def _link_labels(text: str, protect_code: Callable[[str], str]) -> str:
     parts: list[str] = []
     openings: list[int] = []
     last_link_opening = -1
     cursor = 0
     while cursor < len(text):
-        code = _CODE_SPAN.match(text, cursor)
-        if code:
-            parts.append(code[0])
-            cursor = code.end()
+        if text[cursor] == "`":
+            code = _CODE_SPAN.match(text, cursor)
+            if code:
+                parts.append(protect_code(code[2]))
+                cursor = code.end()
+                continue
+            run = re.match(r"`+", text[cursor:])[0]
+            parts.append(run)
+            cursor += len(run)
             continue
         if text.startswith(("\\!", "\\[", "\\]", "\\`", "\\\\"), cursor):
             parts.append(text[cursor:cursor + 2])
@@ -102,7 +110,9 @@ def _link_labels(text: str) -> str:
                     depth -= 1
                 end += 1
             if depth == 0:
-                parts[opening] = "!" if is_image else ""
+                # Keep the brackets so emphasis and code spans inside the
+                # label keep their boundaries. The punctuation filter drops them.
+                parts.append("]")
                 if not is_image:
                     last_link_opening = opening
                 cursor = end
@@ -113,16 +123,15 @@ def _link_labels(text: str) -> str:
 
 
 def _anchor(text: str) -> str:
-    text = _link_labels(text)
     # Stripping markup cannot create a token with more NULs than the input contains.
     prefix = "\0" * (text.count("\0") + 1)
     code_contents: list[str] = []
 
-    def protect_code(match: re.Match[str]) -> str:
-        code_contents.append(match[2])
+    def protect_code(content: str) -> str:
+        code_contents.append(content)
         return f"{prefix}{len(code_contents) - 1}Z"
 
-    text = _CODE_SPAN.sub(protect_code, text)
+    text = _link_labels(text, protect_code)
     text = re.sub(r"(\*{1,2}|~~)(.*?)\1", r"\2", text)
     while True:
         normalized = re.sub(r"(?<!\w)(_+)(?!_)(.*?)(?<!_)\1(?!\w)", r"\2", text)
