@@ -82,9 +82,9 @@ class ClaudeIntegration(SkillsIntegration):
     # command skills only, since mandatory extension hooks rely on the model
     # invoking the hook skill. Integrations are process-wide singletons, so
     # preset overrides re-registered later in the same run (init, upgrade,
-    # or a switch that installs Claude) see the same value. Commands that
-    # rewrite skills without calling setup() (e.g. ``preset add``,
-    # ``integration use``) get the default.
+    # or a switch that installs Claude) see the same value. Preset lifecycle
+    # operations restore the persisted value while rendering; other commands
+    # that skip setup() (e.g. ``integration use``) get the default.
     _disable_model_invocation: bool = False
 
     @classmethod
@@ -342,7 +342,7 @@ class ClaudeIntegration(SkillsIntegration):
         consistent however the SKILL.md was produced.
 
         ``disable-model-invocation`` is ``true`` for core command skills when
-        the last ``setup()`` in this process was given
+        setup or persisted preset registration options contain
         ``--no-model-invocation``, else ``false``.
         """
         updated = super().post_process_skill_content(content)

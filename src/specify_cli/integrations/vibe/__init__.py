@@ -99,8 +99,8 @@ class VibeIntegration(SkillsIntegration):
     # command skills only, since mandatory extension hooks rely on the model
     # invoking the hook skill. Integrations are process-wide singletons, so
     # preset overrides re-registered later in the same run see the same value.
-    # Commands that rewrite skills without calling ``setup()`` (e.g.
-    # ``preset add``, ``integration use``) get the default.
+    # Preset lifecycle operations restore the persisted value while rendering;
+    # other commands that skip setup() (e.g. ``integration use``) get the default.
     _disable_model_invocation: bool = False
 
     @classmethod
@@ -262,7 +262,7 @@ class VibeIntegration(SkillsIntegration):
         was produced.
 
         ``disable-model-invocation`` is ``true`` for core command skills when
-        the last ``setup()`` in this process was given
+        setup or persisted preset registration options contain
         ``--no-model-invocation``, else ``false``.
         """
         updated = super().post_process_skill_content(content)
