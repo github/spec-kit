@@ -1,5 +1,6 @@
 """Tests for preset skill artifacts in specify_cli.presets._manager_skills."""
 
+import json
 import os
 import shutil
 import warnings
@@ -3341,6 +3342,60 @@ def test_preset_remove_restores_extension_copy_mode_resources(project_dir, temp_
     assert ".specify/extensions/res" not in content
     assert resource.read_text() == "resource"
     assert resource.relative_to(project_dir).as_posix() in ExtensionManager(project_dir).registry.get("res")["skill_resource_hashes"]["project"]
+
+
+@pytest.mark.parametrize(
+    ("script", "body", "expected"),
+    [
+        ("scripts/bash/list.sh", "Run {SCRIPT} --json", ".specify/extensions/paths/scripts/bash/list.sh --json"),
+        ("scripts/bash/list.sh", "Run **{SCRIPT}**", "**.specify/extensions/paths/scripts/bash/list.sh**"),
+        (None, "Run scripts/bash/list.sh", "Run .specify/extensions/paths/scripts/bash/list.sh"),
+    ],
+    ids=["script", "bold", "body-reference"],
+)
+def test_preset_remove_restores_extension_script_path(project_dir, temp_dir, script, body, expected):
+    """A restored extension skill names the same script as the installed one."""
+    from specify_cli.extensions import ExtensionManager
+
+    (project_dir / ".specify/init-options.json").write_text(
+        json.dumps({"ai": "claude", "ai_skills": True, "script": "sh"})
+    )
+    skills_dir = project_dir / ".claude/skills"
+    skills_dir.mkdir(parents=True, exist_ok=True)
+
+    ext = temp_dir / "paths-ext"
+    (ext / "commands").mkdir(parents=True)
+    scripts = f"scripts:\n  sh: {script}\n" if script else ""
+    (ext / "commands/run.md").write_text(f"---\ndescription: Paths\n{scripts}---\n\n{body}\n")
+    (ext / "extension.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0", "extension": {"id": "paths", "name": "Paths", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"commands": [{"name": "speckit.paths.run", "file": "commands/run.md"}]},
+    }))
+    ExtensionManager(project_dir).install_from_directory(ext, "0.1.0")
+
+    preset = temp_dir / "override"
+    (preset / "commands").mkdir(parents=True)
+    (preset / "commands/run.md").write_text("---\ndescription: Override\n---\n\noverride")
+    (preset / "preset.yml").write_text(yaml.safe_dump({
+        "schema_version": "1.0", "preset": {"id": "override", "name": "Override", "version": "1.0.0", "description": "test"},
+        "requires": {"speckit_version": ">=0.1.0"},
+        "provides": {"templates": [{"type": "command", "name": "speckit.paths.run", "file": "commands/run.md"}]},
+    }))
+
+    def run_line():
+        content = (skills_dir / "speckit-paths-run/SKILL.md").read_text()
+        return next((line for line in content.splitlines() if line.startswith("Run ")), None)
+
+    installed = run_line()
+    assert installed is not None and installed.endswith(expected)
+
+    manager = PresetManager(project_dir)
+    manager.install_from_directory(preset, "0.1.0")
+    assert run_line() is None
+
+    manager.remove("override")
+    assert run_line() == installed
 
 
 def test_preset_remove_warns_when_extension_resource_missing(project_dir, temp_dir):
