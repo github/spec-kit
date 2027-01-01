@@ -44,6 +44,15 @@ replace CLI handlers, or import executable package code. External executable
 agent adapters are integrations and follow
 [the separate integration trust model](integration.md#external-adapter-package-contract).
 
+The bundled GitHub milestone command is a core-owned CLI operation gated by an
+enabled declarative extension. Its implementation ships with Spec Kit, not the
+project extension directory; it invokes the installed Git and GitHub CLI tools
+after project policy checks, and requires confirmation before GitHub writes.
+Keeping the operation in the installed CLI applies the CLI's filesystem policy
+without executing project-supplied Python, and lets agent shells use it even when
+their Python environment differs from the one containing Specify. This exception
+does not permit extensions to register or execute Python plugins.
+
 ## Manifest contract
 
 Every extension root contains `extension.yml` with schema version `1.0`. The

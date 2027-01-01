@@ -224,6 +224,8 @@ descriptor-relative or change their documented concurrency limitations.
 
 ## API and failures
 
+- `directory_path(path)` returns the canonical path of an existing directory; non-directories raise `NotADirectoryError` and denied links raise policy errors.
+- `file_identity(path)` yields metadata for a retained regular file; missing and non-regular files raise errors. The retained handle prevents identity reuse but does not lock contents.
 - `close()` releases the helper's retained root handles and is idempotent.
   `with FileHelper(...) as files:` closes on both success and failure. Operations
   on an explicitly closed helper raise `FileHelperError`.
@@ -545,8 +547,13 @@ locally traceable `pathlib` receivers; method names alone do not establish
 filesystem I/O.
 This is not runtime enforcement or whole-program type inference.
 
-Only three modules are exempt: `file_helper.py` implements the primitives,
+Only four modules are exempt: `file_helper.py` implements the primitives,
 `_file_handles.py` provides native filesystem operations, `_file_policy.py`
-establishes trusted roots and bootstraps policy. The deny-mode policy for
+establishes trusted roots and bootstraps policy, and `_external_tools.py` locates
+executables that must lie outside the project, limits their `PATH` to
+directories that do not lead into it, captures their output in
+anonymous temporary files, and resolves the worktree root Git reports. A
+root-scoped helper cannot own these operations, because their paths lie outside
+the project root or contain it. The deny-mode policy for
 `integration_state.py` does not exempt it from this guard. Existing direct calls
 elsewhere are not exempt when their call sites change.

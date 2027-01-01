@@ -459,6 +459,12 @@ class FileHelper:
         self._require_directory(directory)
         return True
 
+    def directory_path(self, path: Path | str) -> Path:
+        """Return a policy-validated canonical path to an existing directory."""
+        destination = self._path(path)
+        self._require_directory(destination)
+        return destination
+
     def mkdir(
         self, path: Path | str, *, parents: bool = False, exist_ok: bool = False
     ) -> None:
@@ -543,6 +549,38 @@ class FileHelper:
             raise
         else:
             cleanup()
+
+    @contextmanager
+    def file_identity(self, path: Path | str) -> Iterator[os.stat_result]:
+        """Retain a regular file while checking its identity across a rename.
+
+        The retained descriptor prevents its file ID from being recycled while
+        the caller compares a later lookup. It does not lock file contents.
+        """
+        destination = self._path(path)
+        self._require_file(destination)
+        with ExitStack() as stack:
+            if os.name == "nt":
+                parent = self._windows_parent(stack, destination.parent)
+                handle = stack.enter_context(_windows_handle(
+                    Path(destination.name), directory=False, parent=parent, pin=False,
+                ))
+                fd = stack.enter_context(windows_read_fd(handle))
+            else:
+                unsupported = "Safe scoped reads are unsupported on this platform"
+                if not getattr(os, "O_NONBLOCK", 0):
+                    raise OSError(errno.ENOTSUP, unsupported)
+                parent = stack.enter_context(self._posix_directory(destination.parent, unsupported_message=unsupported))
+                fd = os.open(
+                    destination.name,
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
+                    dir_fd=parent,
+                )
+                stack.callback(os.close, fd)
+            identity = os.fstat(fd)
+            if not stat.S_ISREG(identity.st_mode):
+                raise UnsupportedPathError(f"Expected a regular file: {destination}")
+            yield identity
 
     def read_bytes(self, path: Path | str) -> bytes:
         destination = self._path(path)

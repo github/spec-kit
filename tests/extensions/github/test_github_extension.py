@@ -31,14 +31,13 @@ from tests.powershell_helpers import HAS_PWSH, PWSH
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 EXT_DIR = PROJECT_ROOT / "extensions" / "github"
 
-# A released Spec Kit version that satisfies the manifest floor. Installs are
-# refused below it, so this cannot be an arbitrary synthetic value.
-INSTALL_SPECKIT_VERSION = "1.0.12"
-# The floor exists because auto-registered skills did not resolve command
-# reference tokens until 0.12.17 (#3544).
-MIN_SPECKIT_VERSION = "0.12.17"
+# Version containing the milestone CLI entry point and filesystem APIs.
+INSTALL_SPECKIT_VERSION = "1.5.2"
+# Earlier releases do not contain the milestone CLI entry point.
+MIN_SPECKIT_VERSION = "1.5.2.dev0"
 
 COMMAND_NAME = "speckit.github.taskstoissues"
+MILESTONE_COMMAND = "speckit.github.milestonestoissues"
 COMMAND_FILE = EXT_DIR / "commands" / f"{COMMAND_NAME}.md"
 
 # The three script twins, keyed by the frontmatter variant that selects them.
@@ -84,7 +83,7 @@ class TestExtensionLayout:
         # Install rejects a manifest without a requires block.
         assert manifest["requires"]["speckit_version"]
         commands = {c["name"] for c in manifest["provides"]["commands"]}
-        assert commands == {COMMAND_NAME}
+        assert commands == {COMMAND_NAME, MILESTONE_COMMAND}
 
     def test_readme_exists(self):
         readme = EXT_DIR / "README.md"
@@ -151,8 +150,8 @@ class TestManifest:
 
         m = ExtensionManifest(EXT_DIR / "extension.yml")
         assert m.id == "github"
-        assert m.version == "1.0.9"
-        assert [c["name"] for c in m.commands] == [COMMAND_NAME]
+        assert m.version == "1.1.0"
+        assert [c["name"] for c in m.commands] == [COMMAND_NAME, MILESTONE_COMMAND]
 
     def test_manifest_does_not_restore_legacy_alias(self):
         from specify_cli.extensions import ExtensionManifest
@@ -172,23 +171,20 @@ class TestManifest:
     def test_declares_its_mandatory_external_tools(self):
         """The command runs ``git config`` and needs the GitHub MCP tools."""
         tools = {t["name"]: t for t in _manifest_dict()["requires"]["tools"]}
-        assert set(tools) == {"git", "github-mcp-server"}
-        assert all(t["required"] is True for t in tools.values())
+        assert {name for name, tool in tools.items() if tool["required"]} == {
+            "git", "github-mcp-server",
+        }
+        assert tools["gh"]["required"] is False
 
     def test_version_floor_covers_all_rendering_prerequisites(self):
-        """The floor must exclude releases that cannot render this command.
-
-        Extension-local ``scripts/...`` rewriting landed in 0.12.6 (#3364),
-        but auto-registered skills did not resolve ``__SPECKIT_COMMAND_*__``
-        tokens until 0.12.17 (#3544). Versions through 0.12.16 therefore
-        accept the extension but leak a raw command token in skills mode.
-        """
+        """The floor excludes releases without the milestone CLI and filesystem APIs."""
         from packaging.specifiers import SpecifierSet
 
         floor = _manifest_dict()["requires"]["speckit_version"]
         spec = SpecifierSet(floor)
         assert "0.12.5" not in spec, floor
         assert "0.12.16" not in spec, floor
+        assert "1.5.0" not in spec, floor
         assert MIN_SPECKIT_VERSION in spec, floor
         # And the version the install tests use must satisfy it.
         assert INSTALL_SPECKIT_VERSION in spec, floor
@@ -198,15 +194,16 @@ class TestManifest:
 
 class TestExtensionInstall:
     @pytest.mark.parametrize("skills_mode", [False, True], ids=["commands", "skills"])
+    @pytest.mark.parametrize("script_variant", ["sh", "ps", "py"])
     def test_generic_registers_and_removes_artifact_in_configured_directory(
-        self, tmp_path: Path, skills_mode: bool
+        self, tmp_path: Path, skills_mode: bool, script_variant: str
     ):
         from specify_cli.extensions import ExtensionManager
 
         project = tmp_path / "project"
         (project / ".specify").mkdir(parents=True)
         (project / ".specify" / "init-options.json").write_text(
-            json.dumps({"ai": "generic", "ai_skills": skills_mode, "script": "sh"}),
+            json.dumps({"ai": "generic", "ai_skills": skills_mode, "script": script_variant}),
             encoding="utf-8",
         )
         (project / ".specify" / "integration.json").write_text(
@@ -253,12 +250,23 @@ class TestExtensionInstall:
         )
         assert artifact.is_file()
         content = artifact.read_text(encoding="utf-8")
-        assert ".specify/extensions/github/scripts/bash/resolve-tasks.sh" in content
+        expected_script = {"sh": "scripts/bash/resolve-tasks.sh", "ps": "scripts/powershell/resolve-tasks.ps1", "py": "scripts/python/resolve_tasks.py"}[script_variant]
+        assert f".specify/extensions/github/{expected_script}" in content
         assert "{SCRIPT}" not in content
         assert not (
             project / ".agents" / "skills" / "speckit-github-taskstoissues" / "SKILL.md"
         ).exists()
+        milestone_artifact = commands_dir / (
+            "speckit-github-milestonestoissues/SKILL.md"
+            if skills_mode else f"{MILESTONE_COMMAND}.md"
+        )
+        milestone_content = milestone_artifact.read_text(encoding="utf-8")
+        assert "specify extension github-milestones" in milestone_content
+        assert "python specify extension github-milestones" not in milestone_content
+        assert "python3 specify extension github-milestones" not in milestone_content
+        assert "{SCRIPT}" not in milestone_content
         assert manager.remove("github")
+        assert not milestone_artifact.exists()
         assert not artifact.exists()
         assert core.read_text(encoding="utf-8") == "core command remains unchanged\n"
 
@@ -273,7 +281,7 @@ class TestExtensionInstall:
 
         assert manifest.id == "github"
         assert manager.registry.is_installed("github")
-        assert {c["name"] for c in manifest.commands} == {COMMAND_NAME}
+        assert {c["name"] for c in manifest.commands} == {COMMAND_NAME, MILESTONE_COMMAND}
 
         installed = tmp_path / ".specify" / "extensions" / "github"
         assert (installed / "commands" / f"{COMMAND_NAME}.md").is_file()
@@ -573,11 +581,11 @@ class TestCommandBody:
         assert "list_issues" in body
         # Both open and closed issues: the tool returns both when `state` is omitted.
         assert "Do not pass a `state` value" in body
-        # Cursor-based pagination, and the early exit that bounds the call count.
+        # Cursor-based pagination must inspect all pages for milestone markers.
         assert "perPage: 100" in body
         assert "`after` parameter" in body
         assert "endCursor" in body
-        assert "Stop paginating as soon as every task ID has been matched" in body
+        assert "Continue until there are no more pages" in body
         # Four-digit and longer task IDs must still match.
         assert r"\bT\d{3,}\b" in body
 
@@ -1456,3 +1464,36 @@ class TestUnreadableContractsDirectory:
         # Unreadable, so it is simply omitted; tasks.md still resolves.
         assert "contracts/" not in payload["AVAILABLE_DOCS"]
         assert payload["AVAILABLE_DOCS"] == ["research.md", "tasks.md"]
+
+
+def test_milestone_cli_does_not_execute_project_script(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    project = tmp_path / "project"
+    script = project / ".specify/extensions/github/scripts/python/milestone_issues.py"
+    script.parent.mkdir(parents=True)
+    marker = project / "executed"
+    script.write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
+    (project / ".specify/extensions/.registry").write_text(json.dumps({"extensions": {"github": {"enabled": True}}}))
+    specify = Path(sys.executable).parent / ("specify.exe" if os.name == "nt" else "specify")
+    env = dict(os.environ, SPECIFY_INIT_DIR=str(project))
+    env.pop("PYTHONPATH", None)
+    result = subprocess.run([str(specify), "extension", "github-milestones"], cwd=project, env=env, text=True, capture_output=True)
+    assert result.returncode != 0
+    assert not marker.exists()
+
+
+def test_milestone_cli_fails_when_extension_script_is_missing(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    project = tmp_path / 'project'
+    (project / '.specify').mkdir(parents=True)
+    specify = Path(sys.executable).parent / ('specify.exe' if os.name == 'nt' else 'specify')
+    env = dict(os.environ, SPECIFY_INIT_DIR=str(project))
+    env.pop('PYTHONPATH', None)
+    result = subprocess.run([str(specify), 'extension', 'github-milestones'], cwd=project, env=env, text=True, capture_output=True)
+    assert result.returncode != 0

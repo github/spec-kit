@@ -14,6 +14,7 @@ LOW_LEVEL_BOUNDARY_ALLOWLIST = {
     "src/specify_cli/file_helper.py",
     "src/specify_cli/_file_handles.py",
     "src/specify_cli/_file_policy.py",
+    "src/specify_cli/_external_tools.py",
 }
 
 DIRECT_PATH_AND_FILE_METHODS = {
