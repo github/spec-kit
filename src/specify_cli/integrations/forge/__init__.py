@@ -10,11 +10,35 @@ Forge has several unique behaviors compared to standard markdown agents:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from ..base import MarkdownIntegration
 from ..manifest import IntegrationManifest
+
+
+def _split_yaml_lines(text: str) -> list[str]:
+    """Split text at the line breaks recognized by PyYAML scanners."""
+    lines: list[str] = []
+    start = 0
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char == "\r" and i + 1 < len(text) and text[i + 1] == "\n":
+            i += 2
+        elif char in "\r\n\x85\u2028\u2029":
+            i += 1
+        else:
+            i += 1
+            continue
+        lines.append(text[start:i])
+        start = i
+    if start < len(text):
+        lines.append(text[start:])
+    return lines
 
 
 def format_forge_command_name(cmd_name: str) -> str:
@@ -203,48 +227,112 @@ class ForgeIntegration(MarkdownIntegration):
         1. Strip 'handoffs' frontmatter key (from Claude Code templates; incompatible with Forge)
         2. Inject 'name' field if missing (using hyphenated format)
         """
-        # Parse frontmatter
-        lines = content.split('\n')
-        if not lines or lines[0].strip() != '---':
+        lines = list(StringIO(content))  # Scan fences on LF; YAML coordinates split below.
+        if not lines or lines[0].rstrip() != "---":
             return content
 
         # Find end of frontmatter
         frontmatter_end = -1
         for i in range(1, len(lines)):
-            if lines[i].strip() == '---':
+            if lines[i].rstrip() == "---":
                 frontmatter_end = i
                 break
 
         if frontmatter_end == -1:
             return content
 
-        frontmatter_lines = lines[1:frontmatter_end]
+        eol = "\r\n" if lines[0].endswith("\r\n") else "\n"
         body_lines = lines[frontmatter_end + 1:]
+        frontmatter_text = "".join(lines[1:frontmatter_end])
+        frontmatter_lines = _split_yaml_lines(frontmatter_text)
 
-        # 1. Strip 'handoffs' key
-        filtered_frontmatter = []
-        skip_until_outdent = False
-        for line in frontmatter_lines:
-            if skip_until_outdent:
-                # Skip indented lines under handoffs:
-                if line and (line[0] == ' ' or line[0] == '\t'):
-                    continue
-                else:
-                    skip_until_outdent = False
+        try:
+            root = yaml.compose(frontmatter_text)
+        except yaml.YAMLError:
+            return content
 
-            if line.strip().startswith('handoffs:'):
-                skip_until_outdent = True
-                continue
+        # Only mapping frontmatter has top-level keys to strip or inject.
+        if root is not None and not isinstance(root, yaml.MappingNode):
+            return content
 
-            filtered_frontmatter.append(line)
+        if isinstance(root, yaml.MappingNode) and root.flow_style:
+            try:
+                data = yaml.safe_load(frontmatter_text)
+                if not isinstance(data, dict):
+                    return content
+                data = {k: v for k, v in data.items() if k != "handoffs"}
+                if "name" not in data:
+                    data = {"name": format_forge_command_name(template_name), **data}
+                dumped = yaml.safe_dump(
+                    data,
+                    sort_keys=False,
+                    allow_unicode=True,
+                    default_flow_style=True,
+                    width=10**9,
+                ).replace("\n", eol)
+            except yaml.YAMLError:
+                return content
+            leading_comments = frontmatter_lines[: root.start_mark.line]
+            new_frontmatter = leading_comments + list(StringIO(dumped))
+            return "".join(
+                [lines[0], *new_frontmatter, lines[frontmatter_end], *body_lines]
+            )
 
-        # 2. Inject 'name' field if missing (using centralized formatter)
-        has_name = any(line.strip().startswith('name:') for line in filtered_frontmatter)
-        if not has_name:
-            # Use centralized formatter to ensure consistent hyphenated format
+        if root is None:
+            # Comment- or blank-only frontmatter: still inject the name key.
             cmd_name = format_forge_command_name(template_name)
-            filtered_frontmatter.insert(0, f'name: {cmd_name}')
+            new_frontmatter = [
+                *frontmatter_lines,
+                f"name: {cmd_name}{eol}",
+            ]
+            return "".join(
+                [lines[0], *new_frontmatter, lines[frontmatter_end], *body_lines]
+            )
 
-        # Reconstruct content
-        result = ['---'] + filtered_frontmatter + ['---'] + body_lines
-        return '\n'.join(result)
+        # 1. Locate top-level keys via the YAML node tree so quoted keys,
+        # whitespace before ':', explicit keys, and indented/flow roots all work.
+        root_key_lines: set[int] = set()
+        handoffs_key_lines: list[int] = []
+        has_name = False
+        for key_node, _value_node in root.value:
+            root_key_lines.add(key_node.start_mark.line)
+            if not isinstance(key_node, yaml.ScalarNode):
+                continue
+            if key_node.value == "name":
+                has_name = True
+            elif key_node.value == "handoffs":
+                handoffs_key_lines.append(key_node.start_mark.line)
+
+        removed = [False] * len(frontmatter_lines)
+        sorted_key_lines = sorted(root_key_lines)
+        for start_line in handoffs_key_lines:
+            next_key_lines = [line for line in sorted_key_lines if line > start_line]
+            end_line = (
+                next_key_lines[0] if next_key_lines else len(frontmatter_lines)
+            )
+            # Keep blank/comment separators trailing the stripped block.
+            while end_line > start_line + 1:
+                text = frontmatter_lines[end_line - 1].strip()
+                if text and not text.startswith("#"):
+                    break
+                end_line -= 1
+            for i in range(start_line, min(end_line, len(frontmatter_lines))):
+                removed[i] = True
+
+        kept = [
+            (i, line)
+            for i, line in enumerate(frontmatter_lines)
+            if not removed[i]
+        ]
+
+        # 2. Inject top-level 'name' field if missing.
+        if not has_name:
+            cmd_name = format_forge_command_name(template_name)
+            insert_line = root.start_mark.line
+            insert_at = sum(1 for i, _ in kept if i < insert_line)
+            root_indent = frontmatter_lines[insert_line][: root.start_mark.column]
+            kept.insert(insert_at, (insert_line, f"{root_indent}name: {cmd_name}{eol}"))
+
+        return "".join(
+            [lines[0], *(line for _, line in kept), lines[frontmatter_end], *body_lines]
+        )

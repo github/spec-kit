@@ -593,3 +593,487 @@ class TestForgeCommandRegistrar:
             "Found '/speckit.specify' (dot notation) in generated Forge git.feature command body. "
             "Forge requires hyphen notation for ZSH compatibility."
         )
+
+
+class TestForgeFrontmatterTransformations:
+    """Regression tests for ForgeIntegration._apply_forge_transformations (#5589)."""
+
+    def test_strips_handoffs_across_blank_lines_producing_valid_yaml(self):
+        import yaml
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\n"
+            "description: Create spec\n"
+            "handoffs:\n"
+            "  - label: Build Technical Plan\n"
+            "    agent: speckit.plan\n"
+            "\n"
+            "  - label: Clarify Spec Requirements\n"
+            "    agent: speckit.clarify\n"
+            "---\n\n"
+            "# Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        parts = transformed.split("---\n", 2)
+        assert len(parts) == 3
+        frontmatter = yaml.safe_load(parts[1])
+        assert frontmatter == {
+            "name": "speckit-specify",
+            "description": "Create spec",
+        }
+        assert "handoffs" not in transformed
+        assert parts[2] == "\n# Body\n"
+
+    def test_strips_handoffs_across_blank_lines_preserving_following_key(self):
+        import yaml
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\n"
+            "description: Create spec\n"
+            "handoffs:\n"
+            "- label: Plan\n"
+            "\n"
+            "- label: Clarify\n"
+            "\n"
+            "category: planning\n"
+            "---\n\n"
+            "# Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "plan")
+        parts = transformed.split("---\n", 2)
+        frontmatter = yaml.safe_load(parts[1])
+        assert frontmatter == {
+            "name": "speckit-plan",
+            "description": "Create spec",
+            "category": "planning",
+        }
+
+    def test_accepts_delimiters_with_trailing_whitespace(self):
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "--- \n"
+            "description: Create spec\n"
+            "handoffs:\n"
+            "  - label: Plan\n"
+            "--- \t\n\n"
+            "# Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        assert transformed == (
+            "--- \n"
+            "name: speckit-specify\n"
+            "description: Create spec\n"
+            "--- \t\n\n"
+            "# Body\n"
+        )
+
+    def test_injects_top_level_name_and_preserves_nested_keys(self):
+        import yaml
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\n"
+            "description: Custom command\n"
+            "metadata:\n"
+            "  name: custom-meta\n"
+            "  handoffs: keep-me\n"
+            "---\n\n"
+            "# Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        parts = transformed.split("---\n", 2)
+        frontmatter = yaml.safe_load(parts[1])
+        assert frontmatter == {
+            "name": "speckit-specify",
+            "description": "Custom command",
+            "metadata": {
+                "name": "custom-meta",
+                "handoffs": "keep-me",
+            },
+        }
+
+    def test_preserves_existing_top_level_name_and_crlf_line_endings(self):
+        import yaml
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\r\n"
+            "name: custom-command\r\n"
+            "description: Custom command\r\n"
+            "handoffs:\r\n"
+            "  - label: Plan\r\n"
+            "\r\n"
+            "  - label: Clarify\r\n"
+            "---\r\n\r\n"
+            "# Body\r\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        assert "\r\n" in transformed
+        parts = transformed.split("---\r\n", 2)
+        frontmatter = yaml.safe_load(parts[1])
+        assert frontmatter == {
+            "name": "custom-command",
+            "description": "Custom command",
+        }
+        assert parts[1].count("name:") == 1
+
+    def test_unicode_separators_do_not_start_frontmatter_keys(self):
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        for separator in ("\u2028", "\u2029", "\x85"):
+            raw = f'---\nname: keep\ndescription: "first{separator}handoffs: second"\n---\nBody\n'
+            assert forge._apply_forge_transformations(raw, "specify") == raw
+
+    def test_uniformly_indented_root_mapping_keeps_valid_yaml_and_existing_name(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\n"
+            "# command metadata\n"
+            "  name: custom-command\n"
+            "  description: Existing name\n"
+            "  handoffs:\n"
+            "    - label: Plan\n"
+            "      agent: speckit.plan\n"
+            "\n"
+            "    - label: Clarify\n"
+            "      agent: speckit.clarify\n"
+            "  category: keep\n"
+            "---\n"
+            "Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        assert transformed == (
+            "---\n"
+            "# command metadata\n"
+            "  name: custom-command\n"
+            "  description: Existing name\n"
+            "  category: keep\n"
+            "---\n"
+            "Body\n"
+        )
+        assert yaml.safe_load(transformed.split("---\n", 2)[1]) == {
+            "name": "custom-command",
+            "description": "Existing name",
+            "category": "keep",
+        }
+
+    def test_uniformly_indented_root_mapping_injects_name_at_root_indent(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\n"
+            "# command metadata\n"
+            "  description: Existing name\n"
+            "  handoffs:\n"
+            "    - label: Plan\n"
+            "      agent: speckit.plan\n"
+            "---\n"
+            "Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        assert transformed == (
+            "---\n"
+            "# command metadata\n"
+            "  name: speckit-specify\n"
+            "  description: Existing name\n"
+            "---\n"
+            "Body\n"
+        )
+        assert yaml.safe_load(transformed.split("---\n", 2)[1]) == {
+            "name": "speckit-specify",
+            "description": "Existing name",
+        }
+
+    def test_comments_between_handoffs_entries_do_not_leave_orphaned_yaml(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\n"
+            "description: Existing name\n"
+            "handoffs:\n"
+            "# between entries\n"
+            "  - label: Plan\n"
+            "    agent: speckit.plan\n"
+            "# next entry\n"
+            "  - label: Clarify\n"
+            "    agent: speckit.clarify\n"
+            "category: keep\n"
+            "---\n"
+            "Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        assert yaml.safe_load(transformed.split("---\n", 2)[1]) == {
+            "name": "speckit-specify",
+            "description": "Existing name",
+            "category": "keep",
+        }
+
+    def test_injects_top_level_name_with_crlf_line_endings(self):
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\r\n"
+            "description: Custom command\r\n"
+            "handoffs:\r\n"
+            "  - label: Plan\r\n"
+            "\r\n"
+            "  - label: Clarify\r\n"
+            "---\r\n\r\n"
+            "# Body\r\n"
+        )
+
+        assert forge._apply_forge_transformations(raw, "specify") == (
+            "---\r\n"
+            "name: speckit-specify\r\n"
+            "description: Custom command\r\n"
+            "---\r\n\r\n"
+            "# Body\r\n"
+        )
+
+    def test_flow_style_root_mapping_strips_handoffs_and_keeps_valid_yaml(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        for raw, expected_name in (
+            (
+                "---\n"
+                "{name: custom, handoffs: [{label: Plan}], description: x}\n"
+                "---\n"
+                "Body\n",
+                "custom",
+            ),
+            (
+                "---\n"
+                "{handoffs: [{label: Plan}], description: x}\n"
+                "---\n"
+                "Body\n",
+                "speckit-specify",
+            ),
+        ):
+            transformed = forge._apply_forge_transformations(raw, "specify")
+            parts = transformed.split("---\n", 2)
+            assert len(parts) == 3
+            frontmatter = yaml.safe_load(parts[1])
+            assert isinstance(frontmatter, dict)
+            assert "handoffs" not in frontmatter
+            assert frontmatter["name"] == expected_name
+            assert frontmatter["description"] == "x"
+            assert parts[2] == "Body\n"
+
+    def test_quoted_and_spaced_top_level_keys_are_recognized(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        fixtures = (
+            (
+                "---\n"
+                '"name": custom\n'
+                '"handoffs":\n'
+                "  - label: Plan\n"
+                "description: x\n"
+                "---\n"
+                "Body\n"
+            ),
+            (
+                "---\n"
+                "name : custom\n"
+                "handoffs :\n"
+                "  - label: Plan\n"
+                "description: x\n"
+                "---\n"
+                "Body\n"
+            ),
+        )
+        for raw in fixtures:
+            transformed = forge._apply_forge_transformations(raw, "specify")
+            frontmatter = yaml.safe_load(transformed.split("---\n", 2)[1])
+            assert frontmatter == {
+                "name": "custom",
+                "description": "x",
+            }
+            assert "handoffs" not in transformed
+            assert transformed.count("custom") == 1
+            assert transformed.count("speckit-specify") == 0
+
+    def test_explicit_top_level_handoffs_key_is_stripped(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\n"
+            "? handoffs\n"
+            ": - label: Plan\n"
+            "? description\n"
+            ": x\n"
+            "---\n"
+            "Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        frontmatter = yaml.safe_load(transformed.split("---\n", 2)[1])
+        assert frontmatter == {
+            "name": "speckit-specify",
+            "description": "x",
+        }
+        assert "handoffs" not in transformed
+
+    def test_non_mapping_yaml_roots_are_not_corrupted(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        for raw in (
+            "---\n- name: custom\n- handoffs:\n    - label: Plan\n---\nBody\n",
+            "---\njust-a-scalar\n---\nBody\n",
+        ):
+            transformed = forge._apply_forge_transformations(raw, "specify")
+            assert transformed == raw
+            yaml.safe_load(raw.split("---\n", 2)[1])
+
+    def test_unicode_yaml_line_breaks_do_not_misalign_handoffs_removal(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        for separator in ("\u2028", "\u2029", "\x85"):
+            raw = (
+                "---\n"
+                f'description: "first{separator}handoffs: second"\n'
+                "handoffs:\n"
+                "  - label: Plan\n"
+                "category: keep\n"
+                "---\n"
+                "Body\n"
+            )
+            transformed = forge._apply_forge_transformations(raw, "specify")
+            parts = transformed.split("---\n", 2)
+            frontmatter = yaml.safe_load(parts[1])
+            assert "handoffs" not in frontmatter
+            assert frontmatter["name"] == "speckit-specify"
+            assert frontmatter["category"] == "keep"
+            assert parts[2] == "Body\n"
+
+    def test_flow_mapping_with_unconstructable_tag_preserves_input(self):
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = "---\n{description: !custom x, handoffs: []}\n---\nBody\n"
+
+        assert forge._apply_forge_transformations(raw, "specify") == raw
+
+    def test_aliased_handoffs_value_is_stripped(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\n"
+            "metadata: &steps [{label: Plan}]\n"
+            "handoffs: *steps\n"
+            "category: keep\n"
+            "---\n"
+            "Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        frontmatter = yaml.safe_load(transformed.split("---\n", 2)[1])
+        assert frontmatter == {
+            "name": "speckit-specify",
+            "metadata": [{"label": "Plan"}],
+            "category": "keep",
+        }
+
+    def test_content_without_complete_frontmatter_unchanged(self):
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        plain = "# Just a heading\n\nNo frontmatter here.\n"
+        unclosed = "---\ndescription: Missing closing fence\n"
+
+        assert forge._apply_forge_transformations(plain, "specify") == plain
+        assert forge._apply_forge_transformations(unclosed, "specify") == unclosed
+
+    def test_setup_writes_valid_yaml_for_blank_handoffs_and_nested_name(
+        self, tmp_path, monkeypatch
+    ):
+        import yaml
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        template_dir = tmp_path / "src_templates"
+        template_dir.mkdir()
+        template_file = template_dir / "custom.md"
+        template_file.write_text(
+            "---\n"
+            "description: Custom workflow\n"
+            "handoffs:\n"
+            "  - label: Step 1\n"
+            "    agent: speckit.plan\n"
+            "\n"
+            "  - label: Step 2\n"
+            "    agent: speckit.tasks\n"
+            "metadata:\n"
+            "  name: team-author\n"
+            "  handoffs: preserved\n"
+            "---\n\n"
+            "Run with $ARGUMENTS\n",
+            encoding="utf-8",
+        )
+
+        project = tmp_path / "project"
+        project.mkdir()
+        forge = ForgeIntegration()
+        monkeypatch.setattr(forge, "list_command_templates", lambda: [template_file])
+        manifest = IntegrationManifest("forge", project)
+        created = forge.setup(project, manifest)
+
+        output_file = project / ".forge" / "commands" / "speckit.custom.md"
+        assert output_file in created
+        written = output_file.read_text(encoding="utf-8")
+        parts = written.split("---\n", 2)
+        frontmatter = yaml.safe_load(parts[1])
+        assert frontmatter == {
+            "name": "speckit-custom",
+            "description": "Custom workflow",
+            "metadata": {
+                "name": "team-author",
+                "handoffs": "preserved",
+            },
+        }
+        assert "{{parameters}}" in parts[2]
