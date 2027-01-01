@@ -559,32 +559,38 @@ def _validate_steps(
                         f"undeclared input {verdict_input!r}."
                     )
                 elif input_defs is not None:
-                    # ``on_reject: retry`` resets the bound input to "" before
-                    # pausing, and every later resume re-resolves the persisted
+                    # ``on_reject: retry`` and ``skip`` reset the bound input to
+                    # "", and every later resume re-resolves the persisted
                     # inputs through ``_coerce_input``. If the input declares an
-                    # ``enum`` that omits "", that reset value is instantly
-                    # illegal: the run pauses fine, but the next resume that
-                    # supplies any input raises "value '' not in allowed
-                    # values", and no verdict can be routed through the gate
-                    # again. Require the enum to admit the sentinel so the
-                    # retry cycle the field advertises is actually reachable.
+                    # ``enum`` that omits "", that reset value is illegal:
+                    # a later resume that changes another input fails while
+                    # re-resolving the persisted verdict. Require the enum
+                    # to admit the sentinel for the next review cycle.
                     verdict_def = input_defs.get(verdict_input)
                     enum_values = (
                         verdict_def.get("enum")
                         if isinstance(verdict_def, dict)
                         else None
                     )
+                    options = step_config.get("options", ["approve", "reject"])
                     if (
-                        step_config.get("on_reject") == "retry"
+                        step_config.get("on_reject") in ("retry", "skip")
+                        and isinstance(options, list)
+                        and any(
+                            isinstance(option, str)
+                            and option.lower() in ("reject", "abort")
+                            for option in options
+                        )
                         and isinstance(enum_values, list)
                         and "" not in enum_values
                     ):
                         errors.append(
-                            f"Gate step {step_id!r}: on_reject='retry' resets "
+                            f"Gate step {step_id!r}: on_reject="
+                            f"{step_config['on_reject']!r} resets "
                             f"verdict input {verdict_input!r} to '' when the "
                             f"gate is rejected, but that input's 'enum' does "
                             f"not allow ''. Add '' to the enum or use "
-                            f"on_reject='abort'/'skip'."
+                            f"on_reject='abort'."
                         )
 
         # Recursively validate nested steps
@@ -1302,7 +1308,9 @@ class WorkflowEngine:
         # Merge any newly-supplied inputs over the persisted ones and
         # re-validate through the same typing path as the initial run.
         if inputs:
-            state.inputs = self._merge_inputs(definition, state.inputs, inputs)
+            state.inputs = self._merge_inputs(
+                definition, state.inputs, inputs, state.execution
+            )
 
         # Restore context
         context = StepContext(
@@ -1392,6 +1400,7 @@ class WorkflowEngine:
         self,
         definition: WorkflowDefinition,
         provided: dict[str, Any],
+        consumed_verdicts: set[str] | None = None,
     ) -> dict[str, Any]:
         """Resolve workflow inputs against definitions and provided values."""
         resolved: dict[str, Any] = {}
@@ -1450,6 +1459,11 @@ class WorkflowEngine:
                     for key, val in input_def.items()
                     if key != "enum"
                 }
+            elif consumed_verdicts and name in consumed_verdicts and value == "":
+                # Existing run snapshots may have frozen enums from before
+                # gate validation required the empty reset value. Preserve a
+                # consumed verdict when updating unrelated inputs on resume.
+                coerce_input_def = {key: val for key, val in input_def.items() if key != "enum"}
             resolved[name] = self._coerce_input(name, value, coerce_input_def)
         return resolved
 
@@ -1458,9 +1472,67 @@ class WorkflowEngine:
         definition: WorkflowDefinition,
         previous: dict[str, Any],
         updates: dict[str, Any],
+        execution: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Resolve updates over an existing input snapshot."""
-        return self._resolve_inputs(definition, {**previous, **updates})
+        def reset_binding(step: dict[str, Any]) -> str | None:
+            if step.get("type") != "gate" or step.get("on_reject") not in (
+                "retry",
+                "skip",
+            ):
+                return None
+            options = step.get("options", ["approve", "reject"])
+            if not isinstance(options, list) or not any(
+                isinstance(option, str) and option.lower() in ("reject", "abort")
+                for option in options
+            ):
+                return None
+            name = step.get("verdict_input")
+            return name if isinstance(name, str) else None
+
+        def bound_verdicts(steps: list[dict[str, Any]]) -> set[str]:
+            names: set[str] = set()
+            for step in steps:
+                if not isinstance(step, dict):
+                    continue
+                if (name := reset_binding(step)) is not None:
+                    names.add(name)
+                for key in ("then", "else", "steps", "default"):
+                    nested = step.get(key)
+                    if isinstance(nested, list):
+                        names.update(bound_verdicts(nested))
+                cases = step.get("cases")
+                if isinstance(cases, dict):
+                    for nested in cases.values():
+                        if isinstance(nested, list):
+                            names.update(bound_verdicts(nested))
+            return names
+
+        def expanded_verdicts(seq: dict[str, Any], steps: list[dict[str, Any]]):
+            from ._execution import child_steps
+
+            for step, node in zip(steps, seq["nodes"]):
+                if node.get("result") is not None:
+                    if (name := reset_binding(step)) is not None:
+                        yield name
+                # Called workflows have private inputs, not the parent's inputs.
+                if step.get("type") != "workflow":
+                    for index, child in enumerate(node.get("children", [])):
+                        yield from expanded_verdicts(
+                            child, child_steps(step, node, index)
+                        )
+
+        bound = bound_verdicts(definition.steps)
+        if execution is not None:
+            from ._execution import steps_of
+
+            seq = execution["sequence"]
+            bound.update(expanded_verdicts(seq, steps_of(seq)))
+        consumed = {
+            name for name in bound
+            if previous.get(name) == "" and name not in updates
+        }
+        return self._resolve_inputs(definition, {**previous, **updates}, consumed)
 
     def _resolve_default(self, name: str, default: Any) -> Any:
         """Resolve special default sentinels against project state.
