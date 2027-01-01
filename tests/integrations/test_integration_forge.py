@@ -858,6 +858,113 @@ class TestForgeFrontmatterTransformations:
             "# Body\r\n"
         )
 
+    def test_flow_style_root_mapping_strips_handoffs_and_keeps_valid_yaml(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        for raw, expected_name in (
+            (
+                "---\n"
+                "{name: custom, handoffs: [{label: Plan}], description: x}\n"
+                "---\n"
+                "Body\n",
+                "custom",
+            ),
+            (
+                "---\n"
+                "{handoffs: [{label: Plan}], description: x}\n"
+                "---\n"
+                "Body\n",
+                "speckit-specify",
+            ),
+        ):
+            transformed = forge._apply_forge_transformations(raw, "specify")
+            parts = transformed.split("---\n", 2)
+            assert len(parts) == 3
+            frontmatter = yaml.safe_load(parts[1])
+            assert isinstance(frontmatter, dict)
+            assert "handoffs" not in frontmatter
+            assert frontmatter["name"] == expected_name
+            assert frontmatter["description"] == "x"
+            assert parts[2] == "Body\n"
+
+    def test_quoted_and_spaced_top_level_keys_are_recognized(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        fixtures = (
+            (
+                "---\n"
+                '"name": custom\n'
+                '"handoffs":\n'
+                "  - label: Plan\n"
+                "description: x\n"
+                "---\n"
+                "Body\n"
+            ),
+            (
+                "---\n"
+                "name : custom\n"
+                "handoffs :\n"
+                "  - label: Plan\n"
+                "description: x\n"
+                "---\n"
+                "Body\n"
+            ),
+        )
+        for raw in fixtures:
+            transformed = forge._apply_forge_transformations(raw, "specify")
+            frontmatter = yaml.safe_load(transformed.split("---\n", 2)[1])
+            assert frontmatter == {
+                "name": "custom",
+                "description": "x",
+            }
+            assert "handoffs" not in transformed
+            assert transformed.count("custom") == 1
+            assert transformed.count("speckit-specify") == 0
+
+    def test_explicit_top_level_handoffs_key_is_stripped(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\n"
+            "? handoffs\n"
+            ": - label: Plan\n"
+            "? description\n"
+            ": x\n"
+            "---\n"
+            "Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        frontmatter = yaml.safe_load(transformed.split("---\n", 2)[1])
+        assert frontmatter == {
+            "name": "speckit-specify",
+            "description": "x",
+        }
+        assert "handoffs" not in transformed
+
+    def test_non_mapping_yaml_roots_are_not_corrupted(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        for raw in (
+            "---\n- name: custom\n- handoffs:\n    - label: Plan\n---\nBody\n",
+            "---\njust-a-scalar\n---\nBody\n",
+        ):
+            transformed = forge._apply_forge_transformations(raw, "specify")
+            assert transformed == raw
+            yaml.safe_load(raw.split("---\n", 2)[1])
+
     def test_content_without_complete_frontmatter_unchanged(self):
         from specify_cli.integrations.forge import ForgeIntegration
 
