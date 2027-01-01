@@ -57,6 +57,7 @@ def validate_section_selector(strategy: str, selector: object, *, present: bool)
 
 _CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)")
 _INLINE_LINK = re.compile(r"\[([^\]]*)\]\(")
+_ANGLE_DESTINATION = re.compile(r"[ \t]*<(?:\\.|[^\\<>])*>")
 
 
 def _link_labels(text: str) -> str:
@@ -71,7 +72,9 @@ def _link_labels(text: str) -> str:
         link = _INLINE_LINK.match(text, cursor)
         if link:
             depth = 1
-            end = link.end()
+            # Parentheses inside an angle-bracketed destination are literal.
+            destination = _ANGLE_DESTINATION.match(text, link.end())
+            end = destination.end() if destination else link.end()
             while end < len(text) and depth:
                 if text[end] == "\\":
                     end += 2
