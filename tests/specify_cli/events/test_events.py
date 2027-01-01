@@ -3749,3 +3749,260 @@ class TestNonDestructiveRefresh:
         # The pre-existing config was NOT destroyed before the failure
         # (install handles cleanup atomically; refresh no longer pre-strips).
         assert config_path.read_text() == original
+
+
+# -- Native event config version validation (#5727) --------------------------
+
+class TestNativeEventVersionValidation:
+    """#5727: validate top-level version on versioned native hook JSON files."""
+
+    @pytest.mark.parametrize(
+        "events_format, expected",
+        [
+            ("copilot-json", 1),
+            ("json-flat", 1),
+            ("json-nested", None),
+            ("json-root-nested", None),
+            ("ts-plugin", None),
+            ("toml", None),
+            ("toml-vibe", None),
+            (None, None),
+            ("unknown-format", None),
+        ],
+    )
+    def test_expected_native_event_version_by_format(self, events_format, expected):
+        from specify_cli.events import expected_native_event_version
+
+        assert expected_native_event_version(events_format) == expected
+
+    @pytest.mark.parametrize(
+        "bad_version",
+        [0, 2, -1, "1", 1.0, True, False, None, [], {}],
+    )
+    def test_validate_rejects_invalid_version(self, tmp_path, bad_version):
+        from specify_cli.events import validate_native_event_version
+
+        path = tmp_path / ".cursor" / "hooks.json"
+        error = validate_native_event_version(
+            {"version": bad_version, "hooks": {}},
+            expected_version=1,
+            path=path,
+        )
+        assert error is not None
+        assert repr(bad_version) in error
+        assert str(path) in error
+        assert "integer 1" in error
+
+    def test_validate_missing_version_strict_by_default(self, tmp_path):
+        from specify_cli.events import validate_native_event_version
+
+        path = tmp_path / ".github" / "hooks" / "speckit.json"
+        error = validate_native_event_version(
+            {"hooks": {}},
+            expected_version=1,
+            path=path,
+        )
+        assert error is not None
+        assert "Missing top-level 'version'" in error
+        assert str(path) in error
+        assert (
+            validate_native_event_version(
+                {"hooks": {}},
+                expected_version=1,
+                path=path,
+                allow_missing=True,
+            )
+            is None
+        )
+
+    def test_validate_accepts_expected_int_or_unversioned(self):
+        from specify_cli.events import validate_native_event_version
+
+        assert validate_native_event_version({"version": 1}, expected_version=1) is None
+        assert validate_native_event_version({"version": 0}, expected_version=None) is None
+        assert validate_native_event_version({}, expected_version=None) is None
+
+    @pytest.mark.parametrize(
+        "integration_cls, rel_path",
+        [
+            (CursorAgentIntegration, ".cursor/hooks.json"),
+            (CopilotIntegration, ".github/hooks/speckit.json"),
+        ],
+    )
+    @pytest.mark.parametrize("bad_version", [0, 2, "1", 1.0, True, None])
+    def test_invalid_version_skips_merge_preserves_file_and_warns(
+        self, tmp_path, caplog, integration_cls, rel_path, bad_version
+    ):
+        integration = integration_cls()
+        config_path = tmp_path / rel_path
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": bad_version,
+            "hooks": {"sessionStart": [{"command": "user.sh"}]},
+        }
+        original = json.dumps(payload, indent=2) + "\n"
+        config_path.write_text(original, encoding="utf-8")
+
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        manifest.record_file = MagicMock()
+        manifest.record_existing = MagicMock()
+
+        with caplog.at_level("WARNING", logger="specify_cli.events"):
+            created = install_integration_events(
+                integration,
+                tmp_path,
+                manifest,
+                {"session_start": [{"command": "speckit.boot"}]},
+            )
+
+        assert config_path.read_text(encoding="utf-8") == original
+        assert config_path not in created
+        recorded_rels = [c.args[0] for c in manifest.record_existing.call_args_list]
+        assert str(config_path.relative_to(tmp_path)) not in recorded_rels
+        assert any(
+            repr(bad_version) in rec.message
+            and str(config_path) in rec.message
+            and "update 'version' to 1" in rec.message
+            for rec in caplog.records
+        )
+
+    @pytest.mark.parametrize(
+        "integration_cls, rel_path",
+        [
+            (CursorAgentIntegration, ".cursor/hooks.json"),
+            (CopilotIntegration, ".github/hooks/speckit.json"),
+        ],
+    )
+    def test_missing_version_is_populated_and_user_hooks_preserved(
+        self, tmp_path, integration_cls, rel_path
+    ):
+        integration = integration_cls()
+        config_path = tmp_path / rel_path
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(
+            json.dumps({"hooks": {"sessionStart": [{"command": "user.sh"}]}}),
+            encoding="utf-8",
+        )
+
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        manifest.record_file = MagicMock()
+        manifest.record_existing = MagicMock()
+
+        created = install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        assert config_path in created
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+        assert data["version"] == 1
+        assert len(data["hooks"]["sessionStart"]) == 2
+        assert data["hooks"]["sessionStart"][0] == {"command": "user.sh"}
+        assert data["hooks"]["sessionStart"][1]["__speckit_event__"] is True
+
+    @pytest.mark.parametrize(
+        "integration_cls, rel_path",
+        [
+            (CursorAgentIntegration, ".cursor/hooks.json"),
+            (CopilotIntegration, ".github/hooks/speckit.json"),
+        ],
+    )
+    def test_valid_version_merges_and_preserves_user_hooks(
+        self, tmp_path, integration_cls, rel_path
+    ):
+        integration = integration_cls()
+        config_path = tmp_path / rel_path
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(
+            json.dumps({"version": 1, "hooks": {"sessionStart": [{"command": "user.sh"}]}}),
+            encoding="utf-8",
+        )
+
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        manifest.record_file = MagicMock()
+        manifest.record_existing = MagicMock()
+
+        created = install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        assert config_path in created
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+        assert data["version"] == 1
+        assert len(data["hooks"]["sessionStart"]) == 2
+        assert data["hooks"]["sessionStart"][0] == {"command": "user.sh"}
+        assert data["hooks"]["sessionStart"][1]["__speckit_event__"] is True
+
+    def test_unversioned_json_nested_ignores_user_version(self, tmp_path):
+        integration = ClaudeIntegration()
+        config_path = tmp_path / ".claude/settings.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"version": 0, "hooks": {}}), encoding="utf-8")
+
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        manifest.record_file = MagicMock()
+        manifest.record_existing = MagicMock()
+
+        created = install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"session_start": [{"command": "speckit.boot"}]},
+        )
+
+        assert config_path in created
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+        assert data["version"] == 0
+        assert "SessionStart" in data["hooks"]
+
+    def test_unversioned_json_root_nested_ignores_user_version(self, tmp_path):
+        from specify_cli.integrations.devin import DevinIntegration
+
+        integration = DevinIntegration()
+        config_path = tmp_path / ".devin/hooks.v1.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"version": 0}), encoding="utf-8")
+
+        manifest = MagicMock(spec=IntegrationManifest)
+        manifest.files = {}
+        manifest.record_file = MagicMock()
+        manifest.record_existing = MagicMock()
+
+        created = install_integration_events(
+            integration,
+            tmp_path,
+            manifest,
+            {"pre_tool_use": [{"command": "speckit.boot"}]},
+        )
+
+        assert config_path in created
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+        assert data["version"] == 0
+        assert "PreToolUse" in data
+
+    def test_merge_json_fragment_honors_explicit_expected_version(self, tmp_path, caplog):
+        from specify_cli.events import _merge_json_fragment
+
+        dst = tmp_path / "hooks.json"
+        dst.write_text('{"version": 1, "hooks": {}}\n', encoding="utf-8")
+
+        with caplog.at_level("WARNING", logger="specify_cli.events"):
+            assert _merge_json_fragment(dst, {"sessionStart": []}, version=2) is False
+
+        assert dst.read_text(encoding="utf-8") == '{"version": 1, "hooks": {}}\n'
+        assert any("expected integer 2" in rec.message for rec in caplog.records)
+
+        dst.write_text('{"version": 2, "hooks": {}}\n', encoding="utf-8")
+        assert _merge_json_fragment(dst, {"sessionStart": [{"command": "x"}]}, version=2) is True
+        data = json.loads(dst.read_text(encoding="utf-8"))
+        assert data["version"] == 2
+        assert data["hooks"]["sessionStart"] == [{"command": "x"}]
