@@ -722,7 +722,10 @@ The script uses `SPECIFY_FEATURE_DIRECTORY` first, then falls back to
 saved selection intact and skips file checks, so `before_plan` can resolve
 the directory before `plan.md` exists. Check any files the hook needs.
 
-If neither source selects a feature, the script exits with an error.
+If `SPECIFY_FEATURE_DIRECTORY` is unset and `.specify/feature.json` is
+missing, the script exits with an error. Use a nonempty path string for
+`feature_directory`, since the scripts handle `null` differently.
+
 `before_specify` runs before the new feature exists, so a saved selection
 can still point to the previous feature. Use `after_specify` for work that
 needs the new directory.
