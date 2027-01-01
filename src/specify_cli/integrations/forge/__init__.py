@@ -20,6 +20,27 @@ from ..base import MarkdownIntegration
 from ..manifest import IntegrationManifest
 
 
+def _split_yaml_lines(text: str) -> list[str]:
+    """Split text at the line breaks recognized by PyYAML scanners."""
+    lines: list[str] = []
+    start = 0
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char == "\r" and i + 1 < len(text) and text[i + 1] == "\n":
+            i += 2
+        elif char in "\r\n\x85\u2028\u2029":
+            i += 1
+        else:
+            i += 1
+            continue
+        lines.append(text[start:i])
+        start = i
+    if start < len(text):
+        lines.append(text[start:])
+    return lines
+
+
 def format_forge_command_name(cmd_name: str) -> str:
     """Convert command name to Forge-compatible hyphenated format.
 
@@ -206,7 +227,7 @@ class ForgeIntegration(MarkdownIntegration):
         1. Strip 'handoffs' frontmatter key (from Claude Code templates; incompatible with Forge)
         2. Inject 'name' field if missing (using hyphenated format)
         """
-        lines = list(StringIO(content))  # Unicode separators are data, not YAML line breaks.
+        lines = list(StringIO(content))  # Scan fences on LF; YAML coordinates split below.
         if not lines or lines[0].rstrip() != "---":
             return content
 
@@ -221,9 +242,9 @@ class ForgeIntegration(MarkdownIntegration):
             return content
 
         eol = "\r\n" if lines[0].endswith("\r\n") else "\n"
-        frontmatter_lines = lines[1:frontmatter_end]
         body_lines = lines[frontmatter_end + 1:]
-        frontmatter_text = "".join(frontmatter_lines)
+        frontmatter_text = "".join(lines[1:frontmatter_end])
+        frontmatter_lines = _split_yaml_lines(frontmatter_text)
 
         try:
             root = yaml.compose(frontmatter_text)
@@ -235,19 +256,22 @@ class ForgeIntegration(MarkdownIntegration):
             return content
 
         if isinstance(root, yaml.MappingNode) and root.flow_style:
-            data = yaml.safe_load(frontmatter_text)
-            if not isinstance(data, dict):
+            try:
+                data = yaml.safe_load(frontmatter_text)
+                if not isinstance(data, dict):
+                    return content
+                data = {k: v for k, v in data.items() if k != "handoffs"}
+                if "name" not in data:
+                    data = {"name": format_forge_command_name(template_name), **data}
+                dumped = yaml.safe_dump(
+                    data,
+                    sort_keys=False,
+                    allow_unicode=True,
+                    default_flow_style=True,
+                    width=10**9,
+                ).replace("\n", eol)
+            except yaml.YAMLError:
                 return content
-            data = {k: v for k, v in data.items() if k != "handoffs"}
-            if "name" not in data:
-                data = {"name": format_forge_command_name(template_name), **data}
-            dumped = yaml.safe_dump(
-                data,
-                sort_keys=False,
-                allow_unicode=True,
-                default_flow_style=True,
-                width=10**9,
-            ).replace("\n", eol)
             leading_comments = frontmatter_lines[: root.start_mark.line]
             new_frontmatter = leading_comments + list(StringIO(dumped))
             return "".join(
@@ -268,26 +292,24 @@ class ForgeIntegration(MarkdownIntegration):
         # 1. Locate top-level keys via the YAML node tree so quoted keys,
         # whitespace before ':', explicit keys, and indented/flow roots all work.
         root_key_lines: set[int] = set()
-        handoffs_keys: list[tuple[int, yaml.Node]] = []
+        handoffs_key_lines: list[int] = []
         has_name = False
-        for key_node, value_node in root.value:
+        for key_node, _value_node in root.value:
             root_key_lines.add(key_node.start_mark.line)
             if not isinstance(key_node, yaml.ScalarNode):
                 continue
             if key_node.value == "name":
                 has_name = True
             elif key_node.value == "handoffs":
-                handoffs_keys.append((key_node.start_mark.line, value_node))
+                handoffs_key_lines.append(key_node.start_mark.line)
 
         removed = [False] * len(frontmatter_lines)
-        for start_line, value_node in handoffs_keys:
-            end_mark = value_node.end_mark
-            if end_mark.line >= len(frontmatter_lines):
-                end_line = len(frontmatter_lines)
-            elif end_mark.line in root_key_lines and end_mark.line != start_line:
-                end_line = end_mark.line
-            else:
-                end_line = end_mark.line + 1
+        sorted_key_lines = sorted(root_key_lines)
+        for start_line in handoffs_key_lines:
+            next_key_lines = [line for line in sorted_key_lines if line > start_line]
+            end_line = (
+                next_key_lines[0] if next_key_lines else len(frontmatter_lines)
+            )
             # Keep blank/comment separators trailing the stripped block.
             while end_line > start_line + 1:
                 text = frontmatter_lines[end_line - 1].strip()

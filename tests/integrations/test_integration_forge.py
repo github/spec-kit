@@ -965,6 +965,61 @@ class TestForgeFrontmatterTransformations:
             assert transformed == raw
             yaml.safe_load(raw.split("---\n", 2)[1])
 
+    def test_unicode_yaml_line_breaks_do_not_misalign_handoffs_removal(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        for separator in ("\u2028", "\u2029", "\x85"):
+            raw = (
+                "---\n"
+                f'description: "first{separator}handoffs: second"\n'
+                "handoffs:\n"
+                "  - label: Plan\n"
+                "category: keep\n"
+                "---\n"
+                "Body\n"
+            )
+            transformed = forge._apply_forge_transformations(raw, "specify")
+            parts = transformed.split("---\n", 2)
+            frontmatter = yaml.safe_load(parts[1])
+            assert "handoffs" not in frontmatter
+            assert frontmatter["name"] == "speckit-specify"
+            assert frontmatter["category"] == "keep"
+            assert parts[2] == "Body\n"
+
+    def test_flow_mapping_with_unconstructable_tag_preserves_input(self):
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = "---\n{description: !custom x, handoffs: []}\n---\nBody\n"
+
+        assert forge._apply_forge_transformations(raw, "specify") == raw
+
+    def test_aliased_handoffs_value_is_stripped(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\n"
+            "metadata: &steps [{label: Plan}]\n"
+            "handoffs: *steps\n"
+            "category: keep\n"
+            "---\n"
+            "Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        frontmatter = yaml.safe_load(transformed.split("---\n", 2)[1])
+        assert frontmatter == {
+            "name": "speckit-specify",
+            "metadata": [{"label": "Plan"}],
+            "category": "keep",
+        }
+
     def test_content_without_complete_frontmatter_unchanged(self):
         from specify_cli.integrations.forge import ForgeIntegration
 
