@@ -10,6 +10,7 @@ from __future__ import annotations
 import errno
 import os
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 
@@ -34,8 +35,17 @@ def _passes_through(path: Path, directory: Path) -> bool:
     ``Path.resolve()`` drops intermediate links, so a link outside the checkout
     that reaches an external target through one inside it would look external.
     """
+    def is_checkout(step: Path) -> bool:
+        # Each parent of a step was itself a step, so comparing one is enough.
+        try:
+            return os.path.samefile(step, directory)
+        except OSError:
+            return False
+
     pending = list(reversed(path.parts[1:]))
     current = Path(path.anchor)
+    if is_checkout(current):
+        return True
     links = 0
     while pending:
         part = pending.pop()
@@ -43,7 +53,7 @@ def _passes_through(path: Path, directory: Path) -> bool:
             current = current.parent
             continue
         current /= part
-        if _is_within(current, directory):
+        if is_checkout(current):
             return True
         try:
             target = Path(os.readlink(current))
@@ -62,6 +72,65 @@ def _passes_through(path: Path, directory: Path) -> bool:
     return False
 
 
+def _containing_checkout(root: Path) -> Path:
+    """Include the containing worktree when the Spec Kit project is nested."""
+    checkout = root.resolve()
+    for directory in (checkout, *checkout.parents):
+        if os.path.lexists(directory / ".git"):
+            return directory
+    return checkout
+
+
+def _external_directories(checkout: Path) -> Iterator[Path]:
+    """Yield the absolute PATH entries that do not lie in or lead through *checkout*."""
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        directory = Path(entry)
+        try:
+            if _passes_through(directory, checkout) or any(
+                _is_within(path, checkout)
+                for path in (directory, Path(os.path.normpath(entry)), directory.resolve())
+            ):
+                continue
+        except (OSError, RuntimeError):
+            # An unusable entry, such as a symlink loop, provides no tool.
+            continue
+        yield directory
+
+
+def _links_through(directory: Path, checkout: Path) -> bool:
+    """Report whether any link in *directory* leads through *checkout*."""
+    with os.scandir(directory) as entries:
+        links = [entry.path for entry in entries if entry.is_symlink()]
+    for link in links:
+        try:
+            if _passes_through(Path(link), checkout):
+                return True
+        except OSError:
+            continue  # A symlink loop cannot be executed.
+    return False
+
+
+def trusted_environment(root: Path) -> dict[str, str]:
+    """Copy the environment with a PATH that cannot select checkout files.
+
+    A trusted tool still looks up its interpreter and helpers itself. An entry
+    that offers any of them through the checkout is dropped as a whole, because
+    PATH cannot exclude a single name.
+    """
+    checkout = _containing_checkout(root)
+    entries = []
+    for directory in _external_directories(checkout):
+        try:
+            if not _links_through(directory, checkout):
+                entries.append(str(directory))
+        except OSError:
+            continue
+    # An empty PATH would mean the working directory, which is the checkout.
+    return {**os.environ, "PATH": os.pathsep.join(entries) or os.devnull}
+
+
 def find_trusted_executable(name: str, root: Path) -> str | None:
     """Find a tool on absolute PATH entries outside the untrusted checkout.
 
@@ -69,28 +138,17 @@ def find_trusted_executable(name: str, root: Path) -> str | None:
     executable, nor that executable may lie in the checkout. Checking only the
     target would accept a checkout-provided link to an external interpreter.
     """
-    checkout = root.resolve()
-    # Include the containing worktree when the Spec Kit project is nested.
-    for directory in (checkout, *checkout.parents):
-        if os.path.lexists(directory / ".git"):
-            checkout = directory
-            break
+    checkout = _containing_checkout(root)
     suffix = ".exe" if os.name == "nt" else ""
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if not entry or not os.path.isabs(entry):
-            continue
-        directory = Path(entry)
+    for directory in _external_directories(checkout):
+        candidate = directory / (name + suffix)
         try:
-            resolved = (directory / (name + suffix)).resolve()
-            if _passes_through(directory / (name + suffix), checkout) or any(
-                _is_within(path, checkout)
-                for path in (directory, Path(os.path.normpath(entry)), directory.resolve(), resolved)
-            ):
+            resolved = candidate.resolve()
+            if _passes_through(candidate, checkout) or _is_within(resolved, checkout):
                 continue
             if resolved.is_file() and os.access(resolved, os.X_OK):
                 return str(resolved)
         except (OSError, RuntimeError):
-            # An unusable entry, such as a symlink loop, provides no tool.
             continue
     return None
 

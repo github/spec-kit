@@ -1257,6 +1257,48 @@ def test_executable_search_rejects_external_link_through_checkout(
         tracking_module._executable('gh', root)
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX script interpreters required')
+@pytest.mark.parametrize('entry', ['none', 'direct', 'relative', 'empty', 'alias', 'link'])
+def test_tools_never_find_interpreters_or_helpers_in_the_checkout(
+    tracking_module, project, tmp_path_factory, monkeypatch, entry,
+):
+    """An external tool looks up its interpreter and helpers on PATH itself."""
+    root, _ = project
+    outside = tmp_path_factory.mktemp('script-tools')
+
+    def script(path, text):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+        path.chmod(0o755)
+
+    for directory, origin in ((root, 'checkout'), (root / 'tools', 'checkout'), (outside / 'safe', 'external')):
+        script(directory / 'fake-interpreter', f'#!/bin/sh\necho {origin} interpreter\nexec /bin/sh "$@"\n')
+        script(directory / 'fake-helper', f'#!/bin/sh\necho {origin} helper\n')
+    script(outside / 'bin/gh', '#!/usr/bin/env fake-interpreter\nfake-helper\n')
+    (outside / 'alias').symlink_to(root / 'tools', target_is_directory=True)
+    (outside / 'linked').mkdir()
+    for name in ('fake-interpreter', 'fake-helper'):
+        (outside / 'linked' / name).symlink_to(root / 'tools' / name)
+    first = {
+        'none': [], 'direct': [str(root / 'tools')], 'relative': ['tools'], 'empty': [''],
+        'alias': [str(outside / 'alias')], 'link': [str(outside / 'linked')],
+    }[entry]
+    monkeypatch.setenv('PATH', os.pathsep.join([*first, str(outside / 'bin'), str(outside / 'safe')]))
+    assert tracking_module._run('gh', root=root).split('\n')[:2] == ['external interpreter', 'external helper']
+
+
+def test_child_path_without_trusted_entries_does_not_mean_the_checkout(project, monkeypatch):
+    from specify_cli._external_tools import trusted_environment
+
+    root, _ = project
+    monkeypatch.setenv('PATH', os.pathsep.join([str(root), '.', '']))
+    monkeypatch.setenv('UNRELATED', 'kept')
+    environment = trusted_environment(root)
+    assert environment['PATH'] == os.devnull
+    assert environment['UNRELATED'] == 'kept'
+    assert os.environ['PATH'] != os.devnull
+
+
 @pytest.mark.parametrize(('line', 'visible'), [
     ('a `<!-- code` b', 'a `<!-- code` b'),
     ('a <!-- `x --> b` c', 'a  b` c'),

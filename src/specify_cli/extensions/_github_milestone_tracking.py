@@ -16,7 +16,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
-from specify_cli._external_tools import canonical_worktree, captured_stream, find_trusted_executable
+from specify_cli._external_tools import (
+    canonical_worktree, captured_stream, find_trusted_executable, trusted_environment,
+)
 
 VERSION = "<!-- speckit-tracking-version: 1 -->"
 MILESTONE = re.compile(r"## Milestone ([a-z0-9]+(?:-[a-z0-9]+)*)")
@@ -84,7 +86,7 @@ def _run(*args: str, root: Path, payload: str | None = None) -> str:
             process = subprocess.Popen(
                 (_executable(args[0], root), *args[1:]), cwd=root,
                 stdin=source if payload is not None else subprocess.DEVNULL,
-                stdout=output, stderr=errors,
+                stdout=output, stderr=errors, env=trusted_environment(root),
             )
             deadline = time.monotonic() + COMMAND_TIMEOUT_SECONDS
             try:
