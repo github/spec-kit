@@ -1661,6 +1661,25 @@ def _remove_native_event_hooks(
     if not config_path.exists():
         return
     _ensure_safe_destination(config_path)
+    expected_version = expected_native_event_version(fmt)
+    if expected_version is not None:
+        existing = _load_user_json(config_path)
+        if existing is not None:
+            error = validate_native_event_version(
+                existing,
+                expected_version=expected_version,
+                path=config_path,
+                allow_missing=True,
+            )
+            if error is not None:
+                logger.warning(
+                    "%s Skipping event-config cleanup to preserve user content; "
+                    "stale managed hooks may require manual cleanup.",
+                    error,
+                )
+                # Do not let a later forced teardown delete the preserved file.
+                manifest.remove(config_file)
+                return
     if fmt == "copilot-json":
         _remove_copilot_entries(config_path)
     elif fmt == "toml":
