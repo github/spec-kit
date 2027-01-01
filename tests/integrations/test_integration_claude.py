@@ -4,6 +4,8 @@ import json
 import os
 import shutil
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -866,6 +868,44 @@ class TestClaudeNoModelInvocationOption:
             assert _skill_frontmatter(skill_file)["disable-model-invocation"] is False
         finally:
             integration._disable_model_invocation = False
+
+    def test_concurrent_preset_add_keeps_project_options_separate(self, tmp_path, monkeypatch):
+        from specify_cli.presets._manager import PresetManager
+        from tests.specify_cli.integrations._helpers import _init_project
+
+        roots = [tmp_path / name for name in ("enabled", "default")]
+        for root in roots:
+            root.mkdir()
+        enabled = _init_project(roots[0], "claude", "--no-model-invocation")
+        default = _init_project(roots[1], "claude")
+        integration = get_integration("claude")
+        integration._disable_model_invocation = False
+
+        barrier = threading.Barrier(2, timeout=10)
+        visited = threading.local()
+        original_render = integration.post_process_skill_content
+
+        def overlap_first_render(content):
+            if not getattr(visited, "first_render", False):
+                visited.first_render = True
+                barrier.wait()
+            return original_render(content)
+
+        monkeypatch.setattr(integration, "post_process_skill_content", overlap_first_render)
+
+        def install(project):
+            PresetManager(project).install_from_directory(
+                REPO_ROOT / "presets" / "lean", "1.0.0"
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(install, project) for project in (enabled, default)]
+            for future in futures:
+                future.result()
+
+        for project, expected in ((enabled, True), (default, False)):
+            skill = project / ".claude" / "skills" / "speckit-plan" / "SKILL.md"
+            assert _skill_frontmatter(skill)["disable-model-invocation"] is expected
 
     def test_extension_hook_skills_stay_model_invocable_after_upgrade(self, tmp_path):
         """``integration upgrade`` re-registers extension skills in the same

@@ -10,6 +10,7 @@ from ..base import (
     IntegrationOption,
     SkillsIntegration,
     check_dispatch_settings,
+    model_invocation_disabled,
     requested_dispatch_settings,
 )
 from ..manifest import IntegrationManifest
@@ -80,11 +81,8 @@ class ClaudeIntegration(SkillsIntegration):
 
     # Set by ``setup()`` from ``--no-model-invocation``; applies to core
     # command skills only, since mandatory extension hooks rely on the model
-    # invoking the hook skill. Integrations are process-wide singletons, so
-    # preset overrides re-registered later in the same run (init, upgrade,
-    # or a switch that installs Claude) see the same value. Preset lifecycle
-    # operations restore the persisted value while rendering; other commands
-    # that skip setup() (e.g. ``integration use``) get the default.
+    # invoking the hook skill. Preset lifecycle rendering reads a context-local
+    # override from this project's persisted options.
     _disable_model_invocation: bool = False
 
     @classmethod
@@ -348,7 +346,7 @@ class ClaudeIntegration(SkillsIntegration):
         updated = super().post_process_skill_content(content)
         updated = self._inject_frontmatter_flag(updated, "user-invocable")
         name = self._skill_name_from_content(updated)
-        disable = self._disable_model_invocation and self._is_core_command_skill(name)
+        disable = model_invocation_disabled(self) and self._is_core_command_skill(name)
         updated = self._inject_frontmatter_flag(
             updated, "disable-model-invocation", "true" if disable else "false"
         )

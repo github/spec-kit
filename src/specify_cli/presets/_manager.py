@@ -43,6 +43,7 @@ def _persisted_model_invocation_options(project_root: Path):
     """Use installed integration options while a preset rewrites skills."""
     from ..integration_state import try_read_integration_json
     from ..integrations import get_integration
+    from ..integrations.base import model_invocation_overrides
 
     state, error = try_read_integration_json(project_root)
     if state is None or error is not None:
@@ -50,19 +51,14 @@ def _persisted_model_invocation_options(project_root: Path):
         return
 
     settings = state.get("integration_settings", {})
-    previous = []
-    try:
-        for key in ("claude", "copilot", "droid", "vibe"):
-            integration = get_integration(key)
-            if integration is None or key not in settings:
-                continue
-            options = settings[key].get("parsed_options", {})
-            previous.append((integration, integration._disable_model_invocation))
-            integration._disable_model_invocation = options.get("no_model_invocation") is True
+    overrides = {}
+    for key in ("claude", "copilot", "droid", "vibe"):
+        if get_integration(key) is None or key not in settings:
+            continue
+        options = settings[key].get("parsed_options", {})
+        overrides[key] = options.get("no_model_invocation") is True
+    with model_invocation_overrides(overrides):
         yield
-    finally:
-        for integration, value in previous:
-            integration._disable_model_invocation = value
 
 
 def _with_persisted_model_invocation_options(method):
