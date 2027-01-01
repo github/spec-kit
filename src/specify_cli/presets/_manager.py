@@ -4,6 +4,8 @@ import hashlib
 import json
 import shutil
 import tempfile
+from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -34,6 +36,38 @@ from ._resolver import PresetResolver
 
 _CONSTITUTION_PROVENANCE_FILE = ".constitution-template.json"
 _CONSTITUTION_SYNC_PRESET_ID = "constitution-sync"
+
+
+@contextmanager
+def _persisted_model_invocation_options(project_root: Path):
+    """Use installed integration options while a preset rewrites skills."""
+    from ..integration_state import try_read_integration_json
+    from ..integrations import get_integration
+    from ..integrations.base import model_invocation_overrides
+
+    state, error = try_read_integration_json(project_root)
+    if state is None or error is not None:
+        yield
+        return
+
+    settings = state.get("integration_settings", {})
+    overrides = {}
+    for key in ("claude", "copilot", "droid", "vibe"):
+        if get_integration(key) is None or key not in settings:
+            continue
+        options = settings[key].get("parsed_options", {})
+        overrides[key] = options.get("no_model_invocation") is True
+    with model_invocation_overrides(overrides):
+        yield
+
+
+def _with_persisted_model_invocation_options(method):
+    @wraps(method)
+    def invoke(self, *args, **kwargs):
+        with _persisted_model_invocation_options(self.project_root):
+            return method(self, *args, **kwargs)
+
+    return invoke
 
 
 def _content_sha256(content: bytes) -> str:
@@ -361,6 +395,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
 
         return unmet
 
+    @_with_persisted_model_invocation_options
     def install_from_directory(
         self,
         source_dir: Path,
@@ -669,6 +704,7 @@ class PresetManager(_PresetCommandMethods, _PresetSkillMethods):
             expected_version=expected_version,
         )
 
+    @_with_persisted_model_invocation_options
     def remove(self, pack_id: str) -> bool:
         """Remove an installed preset.
 

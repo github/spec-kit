@@ -22,6 +22,8 @@ import subprocess
 import sys
 from abc import ABC
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -57,6 +59,28 @@ _CORE_COMMAND_TEMPLATE_ORDER = (
 _CORE_COMMAND_TEMPLATE_RANK = {
     command: index for index, command in enumerate(_CORE_COMMAND_TEMPLATE_ORDER)
 }
+
+_model_invocation_overrides: ContextVar[dict[str, bool] | None] = ContextVar(
+    "model_invocation_overrides", default=None
+)
+
+
+@contextmanager
+def model_invocation_overrides(options: dict[str, bool]):
+    """Scope persisted preset rendering options to the current operation."""
+    token = _model_invocation_overrides.set(options)
+    try:
+        yield
+    finally:
+        _model_invocation_overrides.reset(token)
+
+
+def model_invocation_disabled(integration: IntegrationBase) -> bool:
+    """Use a preset override when present, otherwise the setup option."""
+    options = _model_invocation_overrides.get()
+    if options is not None and integration.key in options:
+        return options[integration.key]
+    return integration._disable_model_invocation
 
 
 def yaml_quote(value: str) -> str:

@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from ..base import IntegrationOption, SkillsIntegration
+from ..base import IntegrationOption, SkillsIntegration, model_invocation_disabled
 from .._file_changes import unlink as _unlink_file, write_bytes as _write_bytes
 from ..manifest import IntegrationManifest
 from ..._toml_string import escape_toml_basic
@@ -97,10 +97,8 @@ class VibeIntegration(SkillsIntegration):
 
     # Set by ``setup()`` from ``--no-model-invocation``; applies to core
     # command skills only, since mandatory extension hooks rely on the model
-    # invoking the hook skill. Integrations are process-wide singletons, so
-    # preset overrides re-registered later in the same run see the same value.
-    # Commands that rewrite skills without calling ``setup()`` (e.g.
-    # ``preset add``, ``integration use``) get the default.
+    # invoking the hook skill. Preset lifecycle rendering reads a context-local
+    # override from this project's persisted options.
     _disable_model_invocation: bool = False
 
     @classmethod
@@ -262,12 +260,12 @@ class VibeIntegration(SkillsIntegration):
         was produced.
 
         ``disable-model-invocation`` is ``true`` for core command skills when
-        the last ``setup()`` in this process was given
+        setup or persisted preset registration options contain
         ``--no-model-invocation``, else ``false``.
         """
         updated = super().post_process_skill_content(content)
         updated = self._inject_frontmatter_flag(updated, "user-invocable")
-        disable = self._disable_model_invocation and self._is_core_command_skill(updated)
+        disable = model_invocation_disabled(self) and self._is_core_command_skill(updated)
         updated = self._inject_frontmatter_flag(
             updated, "disable-model-invocation", "true" if disable else "false"
         )

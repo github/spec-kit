@@ -53,15 +53,13 @@ descriptions stay out of its context.
   example `--integration-options="--events false --no-model-invocation"`);
   `--integration-options=""` clears them. Re-running `specify init` likewise
   stores only the options passed to it.
-- Core command skills that a preset overrides, or stops overriding, are reverted
-  to the default by commands that re-register preset skills without reinstalling
-  Claude: commands that install, remove or update presets (including `specify
-  bundle` commands that carry presets), `specify integration use claude`, and
-  `specify integration switch claude` when Claude is installed but not the
-  default. To reapply the option, run `specify integration upgrade claude
-  --force` while Claude is the default integration (`--force` is needed because
-  those commands modify installed skill files, and it overwrites local edits to
-  Spec Kit-managed files).
+- Preset installation, removal, and updates retain the recorded option when
+  re-rendering core command skills, including presets installed through bundles.
+  `specify integration use claude` and `specify integration switch claude`
+  can still revert those skills when they re-register presets without reinstalling
+  the integration. Run `specify integration upgrade claude --force` to
+  reapply the option in that case; `--force` overwrites local edits to
+  Spec Kit-managed files.
 
 ## Runtime Events and Workflow Dispatch
 

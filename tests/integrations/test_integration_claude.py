@@ -4,6 +4,8 @@ import json
 import os
 import shutil
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -791,9 +793,7 @@ class TestClaudeNoModelInvocationOption:
         assert "parsed_options" not in state["integration_settings"]["claude"]
 
     def test_upgrade_reapplies_option_to_preset_overrides(self, tmp_path):
-        """``preset add`` runs without ``setup()`` (documented limitation);
-        ``integration upgrade claude --force`` reapplies the option to the
-        core-command skills a preset overrides."""
+        """Preset overrides retain the installed option across fresh commands."""
         from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
 
         project = _init_project(tmp_path, "claude", "--no-model-invocation")
@@ -807,16 +807,14 @@ class TestClaudeNoModelInvocationOption:
         assert result.exit_code == 0, result.output
         fm = _skill_frontmatter(skill_file)
         assert fm["metadata"]["source"] == "preset:lean"
-        # Documented in docs/reference/integrations.md; update the docs if
-        # preset commands start honouring the option.
-        assert fm["disable-model-invocation"] is False
+        assert fm["disable-model-invocation"] is True
 
         # The docs say ``--force`` is needed here: preset add modified
         # installed skill files, so a plain upgrade refuses.
         result = _run_in_project(project, ["integration", "upgrade", "claude"])
         assert result.exit_code != 0
         assert "modified since installation" in result.output
-        assert _skill_frontmatter(skill_file)["disable-model-invocation"] is False
+        assert _skill_frontmatter(skill_file)["disable-model-invocation"] is True
 
         get_integration("claude")._disable_model_invocation = False
         result = _run_in_project(project, ["integration", "upgrade", "claude", "--force"])
@@ -824,6 +822,90 @@ class TestClaudeNoModelInvocationOption:
         fm = _skill_frontmatter(skill_file)
         assert fm["metadata"]["source"] == "preset:lean"
         assert fm["disable-model-invocation"] is True
+
+    @pytest.mark.parametrize("agent", ["claude", "copilot", "droid", "vibe"])
+    @pytest.mark.parametrize("operation", ["add", "remove"])
+    def test_preset_add_remove_retains_installed_option(self, tmp_path, agent, operation):
+        from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
+
+        project = _init_project(tmp_path, agent, "--no-model-invocation")
+        integration = get_integration(agent)
+        skill_dir = Path(
+            ".github/skills" if agent == "copilot" else integration.registrar_config["dir"]
+        )
+        skill_file = project / skill_dir / "speckit-plan" / "SKILL.md"
+        assert _skill_frontmatter(skill_file)["disable-model-invocation"] is True
+
+        try:
+            integration._disable_model_invocation = False  # fresh CLI process
+            result = _run_in_project(
+                project, ["preset", "add", "--dev", str(REPO_ROOT / "presets" / "lean")]
+            )
+            assert result.exit_code == 0, result.output
+            if operation == "add":
+                assert _skill_frontmatter(skill_file)["disable-model-invocation"] is True
+
+            integration._disable_model_invocation = False
+            if operation == "remove":
+                result = _run_in_project(project, ["preset", "remove", "lean"])
+                assert result.exit_code == 0, result.output
+                assert _skill_frontmatter(skill_file)["disable-model-invocation"] is True
+        finally:
+            integration._disable_model_invocation = False
+
+    def test_preset_add_uses_default_when_option_not_recorded(self, tmp_path):
+        from tests.specify_cli.integrations._helpers import _init_project, _run_in_project
+
+        project = _init_project(tmp_path, "claude")
+        integration = get_integration("claude")
+        skill_file = project / ".claude" / "skills" / "speckit-plan" / "SKILL.md"
+        try:
+            integration._disable_model_invocation = True  # stale state from another project
+            result = _run_in_project(
+                project, ["preset", "add", "--dev", str(REPO_ROOT / "presets" / "lean")]
+            )
+            assert result.exit_code == 0, result.output
+            assert _skill_frontmatter(skill_file)["disable-model-invocation"] is False
+        finally:
+            integration._disable_model_invocation = False
+
+    def test_concurrent_preset_add_keeps_project_options_separate(self, tmp_path, monkeypatch):
+        from specify_cli.presets._manager import PresetManager
+        from tests.specify_cli.integrations._helpers import _init_project
+
+        roots = [tmp_path / name for name in ("enabled", "default")]
+        for root in roots:
+            root.mkdir()
+        enabled = _init_project(roots[0], "claude", "--no-model-invocation")
+        default = _init_project(roots[1], "claude")
+        integration = get_integration("claude")
+        integration._disable_model_invocation = False
+
+        barrier = threading.Barrier(2, timeout=10)
+        visited = threading.local()
+        original_render = integration.post_process_skill_content
+
+        def overlap_first_render(content):
+            if not getattr(visited, "first_render", False):
+                visited.first_render = True
+                barrier.wait()
+            return original_render(content)
+
+        monkeypatch.setattr(integration, "post_process_skill_content", overlap_first_render)
+
+        def install(project):
+            PresetManager(project).install_from_directory(
+                REPO_ROOT / "presets" / "lean", "1.0.0"
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(install, project) for project in (enabled, default)]
+            for future in futures:
+                future.result()
+
+        for project, expected in ((enabled, True), (default, False)):
+            skill = project / ".claude" / "skills" / "speckit-plan" / "SKILL.md"
+            assert _skill_frontmatter(skill)["disable-model-invocation"] is expected
 
     def test_extension_hook_skills_stay_model_invocable_after_upgrade(self, tmp_path):
         """``integration upgrade`` re-registers extension skills in the same

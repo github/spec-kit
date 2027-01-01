@@ -58,15 +58,13 @@ model's context.
   `upgrade` replaces all stored options;
   `--integration-options=""` clears them. Re-running `specify init` likewise
   stores only the options passed to it.
-- Core command skills that a preset overrides, or stops overriding, are reverted
-  to the default by commands that re-register preset skills without reinstalling
-  Copilot: commands that install, remove or update presets (including `specify
-  bundle` commands that carry presets), `specify integration use copilot`, and
-  `specify integration switch copilot` when Copilot is installed but not the
-  default. To reapply the option, run `specify integration upgrade copilot
-  --force` while Copilot is the default integration (`--force` is needed because
-  those commands modify installed skill files, and it overwrites local edits to
-  Spec Kit-managed files).
+- Preset installation, removal, and updates retain the recorded option when
+  re-rendering core command skills, including presets installed through bundles.
+  `specify integration use copilot` and `specify integration switch copilot`
+  can still revert those skills when they re-register presets without reinstalling
+  the integration. Run `specify integration upgrade copilot --force` to
+  reapply the option in that case; `--force` overwrites local edits to
+  Spec Kit-managed files.
 
 ## Commands Layout
 
