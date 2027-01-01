@@ -288,21 +288,27 @@ if ($PathsOnly) {
                 # ("specs/via/../001-live" with specs/via -> ../archive/batch
                 # is probed as "specs/001-live" beside the link), so both its
                 # false present and its false missing name the wrong directory
-                # (#5667). Test-Path's existence machinery resolves component
-                # by component with nothing normalized lexically (see the
-                # platform comment above), exactly like bash's `stat -L` and
-                # the Python twin's stat(). When the kernel says no container,
-                # Get-Item is fetched only to feed the target walk that
-                # upgrades missing to access (a cyclic or inaccessible hop);
-                # a Get-Item that cannot fetch the true first hop (lexical
-                # collapse) leaves the missing verdict standing, which can
-                # only differ from bash when such a chain also has an
-                # inaccessible hop. The Windows verdict and shape demotion
-                # below stay Get-Item-first: Windows path parts normalize
-                # ".." lexically themselves, so there the collapse is the OS
+                # (#5667). On Unix, pwsh's Test-Path -LiteralPath also
+                # normalizes a literal path lexically, exactly like
+                # Get-Item does (retested on pwsh 7.4.22), so it answers
+                # about the wrong directory too, the opposite of bash's
+                # `stat -L` and the Python twin's stat(). The kernel is
+                # therefore asked directly through a constant /bin/sh
+                # command; the path travels only as an argument and is
+                # never interpolated into the command text. When the
+                # kernel says no container, Get-Item is fetched only to
+                # feed the target walk that upgrades missing to access (a
+                # cyclic or inaccessible hop); a Get-Item that cannot
+                # fetch the true first hop (lexical collapse) leaves the
+                # missing verdict standing, which can only differ from
+                # bash when such a chain also has an inaccessible hop.
+                # The Windows verdict and shape demotion below stay
+                # Get-Item-first: Windows path parts normalize ".."
+                # lexically themselves, so there the collapse is the OS
                 # semantic, not a divergence.
                 try {
-                    if (Test-Path -LiteralPath $paths.FEATURE_DIR -PathType Container) {
+                    $featureDirPresent = & /bin/sh -c 'if [ -d "$1" ]; then printf present; fi' sh $paths.FEATURE_DIR
+                    if ($featureDirPresent -ceq 'present') {
                         $featureDirState = 'present'
                     } else {
                         # The chain does not resolve to a container: dangling
