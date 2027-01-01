@@ -54,3 +54,14 @@ def test_stock_checklist_links_to_feature_spec(
     assert link is not None
     assert link[1] == "../spec.md"
     assert (checklists / link[1]).samefile(spec)
+
+
+def test_specify_command_checklist_links_to_sibling_spec() -> None:
+    command = (PROJECT_ROOT / "templates" / "commands" / "specify.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert "SPECIFY_FEATURE_DIRECTORY/checklists/requirements.md" in command
+    assert re.findall(r"^\s*\*\*Feature\*\*: (.+)$", command, re.MULTILINE) == [
+        "[spec.md](../spec.md)"
+    ]
