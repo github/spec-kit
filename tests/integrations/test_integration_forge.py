@@ -738,6 +738,103 @@ class TestForgeFrontmatterTransformations:
             raw = f'---\nname: keep\ndescription: "first{separator}handoffs: second"\n---\nBody\n'
             assert forge._apply_forge_transformations(raw, "specify") == raw
 
+    def test_uniformly_indented_root_mapping_keeps_valid_yaml_and_existing_name(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\n"
+            "# command metadata\n"
+            "  name: custom-command\n"
+            "  description: Existing name\n"
+            "  handoffs:\n"
+            "    - label: Plan\n"
+            "      agent: speckit.plan\n"
+            "\n"
+            "    - label: Clarify\n"
+            "      agent: speckit.clarify\n"
+            "  category: keep\n"
+            "---\n"
+            "Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        assert transformed == (
+            "---\n"
+            "# command metadata\n"
+            "  name: custom-command\n"
+            "  description: Existing name\n"
+            "  category: keep\n"
+            "---\n"
+            "Body\n"
+        )
+        assert yaml.safe_load(transformed.split("---\n", 2)[1]) == {
+            "name": "custom-command",
+            "description": "Existing name",
+            "category": "keep",
+        }
+
+    def test_uniformly_indented_root_mapping_injects_name_at_root_indent(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\n"
+            "# command metadata\n"
+            "  description: Existing name\n"
+            "  handoffs:\n"
+            "    - label: Plan\n"
+            "      agent: speckit.plan\n"
+            "---\n"
+            "Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        assert transformed == (
+            "---\n"
+            "# command metadata\n"
+            "  name: speckit-specify\n"
+            "  description: Existing name\n"
+            "---\n"
+            "Body\n"
+        )
+        assert yaml.safe_load(transformed.split("---\n", 2)[1]) == {
+            "name": "speckit-specify",
+            "description": "Existing name",
+        }
+
+    def test_comments_between_handoffs_entries_do_not_leave_orphaned_yaml(self):
+        import yaml
+
+        from specify_cli.integrations.forge import ForgeIntegration
+
+        forge = ForgeIntegration()
+        raw = (
+            "---\n"
+            "description: Existing name\n"
+            "handoffs:\n"
+            "# between entries\n"
+            "  - label: Plan\n"
+            "    agent: speckit.plan\n"
+            "# next entry\n"
+            "  - label: Clarify\n"
+            "    agent: speckit.clarify\n"
+            "category: keep\n"
+            "---\n"
+            "Body\n"
+        )
+
+        transformed = forge._apply_forge_transformations(raw, "specify")
+        assert yaml.safe_load(transformed.split("---\n", 2)[1]) == {
+            "name": "speckit-specify",
+            "description": "Existing name",
+            "category": "keep",
+        }
+
     def test_injects_top_level_name_with_crlf_line_endings(self):
         from specify_cli.integrations.forge import ForgeIntegration
 

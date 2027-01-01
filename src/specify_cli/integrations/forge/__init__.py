@@ -222,42 +222,69 @@ class ForgeIntegration(MarkdownIntegration):
         frontmatter_lines = lines[1:frontmatter_end]
         body_lines = lines[frontmatter_end + 1:]
 
-        # 1. Strip top-level 'handoffs' key and its block (including blank lines
-        # separating entries and zero-indent YAML sequence items).
+        # YAML allows the whole root mapping to share a leading indentation.
+        root_indent = ""
+        for line in frontmatter_lines:
+            text = line.rstrip("\r\n")
+            content = text.lstrip(" \t")
+            if content and not content.startswith("#"):
+                root_indent = text[: len(text) - len(content)]
+                break
+
+        def root_content(text: str) -> str | None:
+            if not text.startswith(root_indent):
+                return None
+            content = text[len(root_indent):]
+            return None if content[:1] in (" ", "\t") else content
+
+        # 1. Strip top-level 'handoffs' key and its block. Deeper-indented lines
+        # and sequence items at root indentation belong to the block; comments
+        # and blank lines before the next root key are preserved with that key.
         filtered_frontmatter: list[str] = []
         skip_until_outdent = False
-        pending_blanks: list[str] = []
+        pending_separators: list[str] = []
         for line in frontmatter_lines:
             stripped = line.rstrip("\r\n")
+            content = stripped.lstrip(" \t")
             if skip_until_outdent:
-                if stripped.strip() == "":
-                    pending_blanks.append(line)
+                if not content or content.startswith("#"):
+                    pending_separators.append(line)
                     continue
-                if (
-                    stripped[0] in (" ", "\t")
-                    or stripped == "-"
-                    or stripped.startswith(("- ", "-\t"))
+                at_root = root_content(stripped)
+                if stripped.startswith((f"{root_indent} ", f"{root_indent}\t")) or (
+                    at_root is not None
+                    and (at_root == "-" or at_root.startswith(("- ", "-\t")))
                 ):
-                    pending_blanks.clear()
+                    pending_separators.clear()
                     continue
-                filtered_frontmatter.extend(pending_blanks)
-                pending_blanks.clear()
+                filtered_frontmatter.extend(pending_separators)
+                pending_separators.clear()
                 skip_until_outdent = False
 
-            if not stripped[:1].isspace() and stripped.startswith("handoffs:"):
+            at_root = root_content(stripped)
+            if at_root is not None and at_root.startswith("handoffs:"):
                 skip_until_outdent = True
                 continue
 
             filtered_frontmatter.append(line)
+        if skip_until_outdent:
+            filtered_frontmatter.extend(pending_separators)
 
         # 2. Inject top-level 'name' field if missing (using centralized formatter)
         has_name = any(
-            not line[:1].isspace() and line.startswith("name:")
+            (at_root := root_content(line.rstrip("\r\n"))) is not None
+            and at_root.startswith("name:")
             for line in filtered_frontmatter
         )
         if not has_name:
             # Use centralized formatter to ensure consistent hyphenated format
             cmd_name = format_forge_command_name(template_name)
-            filtered_frontmatter.insert(0, f"name: {cmd_name}{eol}")
+            insert_at = 0
+            while insert_at < len(filtered_frontmatter):
+                leading = filtered_frontmatter[insert_at].strip()
+                if leading and not leading.startswith("#"):
+                    break
+                insert_at += 1
+            filtered_frontmatter.insert(insert_at, f"{root_indent}name: {cmd_name}{eol}")
 
         return "".join([lines[0], *filtered_frontmatter, lines[frontmatter_end], *body_lines])
