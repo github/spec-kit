@@ -1475,20 +1475,28 @@ class WorkflowEngine:
         execution: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Resolve updates over an existing input snapshot."""
+        def reset_binding(step: dict[str, Any]) -> str | None:
+            if step.get("type") != "gate" or step.get("on_reject") not in (
+                "retry",
+                "skip",
+            ):
+                return None
+            options = step.get("options", ["approve", "reject"])
+            if not isinstance(options, list) or not any(
+                isinstance(option, str) and option.lower() in ("reject", "abort")
+                for option in options
+            ):
+                return None
+            name = step.get("verdict_input")
+            return name if isinstance(name, str) else None
+
         def bound_verdicts(steps: list[dict[str, Any]]) -> set[str]:
             names: set[str] = set()
             for step in steps:
                 if not isinstance(step, dict):
                     continue
-                if step.get("type") == "gate" and step.get("on_reject") in ("retry", "skip"):
-                    options = step.get("options", ["approve", "reject"])
-                    if isinstance(options, list) and any(
-                        isinstance(option, str) and option.lower() in ("reject", "abort")
-                        for option in options
-                    ):
-                        name = step.get("verdict_input")
-                        if isinstance(name, str):
-                            names.add(name)
+                if (name := reset_binding(step)) is not None:
+                    names.add(name)
                 for key in ("then", "else", "steps", "default"):
                     nested = step.get(key)
                     if isinstance(nested, list):
@@ -1504,16 +1512,9 @@ class WorkflowEngine:
             from ._execution import child_steps
 
             for step, node in zip(steps, seq["nodes"]):
-                result = node.get("result") or {}
-                choice = result.get("output", {}).get("choice")
-                if (
-                    step.get("type") == "gate"
-                    and step.get("on_reject") in ("retry", "skip")
-                    and isinstance(choice, str)
-                    and choice.lower() in ("reject", "abort")
-                    and isinstance(step.get("verdict_input"), str)
-                ):
-                    yield step["verdict_input"]
+                if node.get("result") is not None:
+                    if (name := reset_binding(step)) is not None:
+                        yield name
                 # Called workflows have private inputs, not the parent's inputs.
                 if step.get("type") != "workflow":
                     for index, child in enumerate(node.get("children", [])):

@@ -2722,6 +2722,56 @@ def test_expanded_gate_consumed_verdict_resumes_legacy_enum(tmp_path, monkeypatc
         engine.resume(state.run_id, {"verdict": "", "next_verdict": "approve"})
 
 
+def test_expanded_retry_gate_preserves_consumed_legacy_verdict_across_resumes(
+    tmp_path, monkeypatch
+):
+    class Expand(StepBase):
+        type_key = "expand"
+
+        def execute(self, config, context):
+            return StepResult(
+                StepStatus.COMPLETED,
+                next_steps=[
+                    {
+                        "id": "review",
+                        "type": "gate",
+                        "message": "Review",
+                        "on_reject": "retry",
+                        "verdict_input": "verdict",
+                    }
+                ],
+            )
+
+    monkeypatch.setitem(STEP_REGISTRY, "expand", Expand())
+    workflow = definition(
+        "expanded-retry",
+        [{"id": "expand", "type": "expand"}],
+        inputs={
+            "verdict": {"type": "string", "enum": ["approve", "reject"]},
+            "other": {"type": "string", "default": "initial"},
+        },
+    )
+    engine = WorkflowEngine(tmp_path)
+    state = engine.execute(workflow, {"verdict": "reject"})
+    assert state.status == RunStatus.PAUSED
+    assert state.inputs["verdict"] == ""
+
+    state = engine.resume(state.run_id, {"other": "first"})
+    assert state.status == RunStatus.PAUSED
+    assert state.inputs["verdict"] == ""
+
+    state = engine.resume(state.run_id, {"other": "second"})
+    assert state.status == RunStatus.PAUSED
+    assert state.inputs["verdict"] == ""
+
+    with pytest.raises(ValueError, match="not in allowed values"):
+        engine.resume(state.run_id, {"verdict": ""})
+
+    state = engine.resume(state.run_id, {"verdict": "approve"})
+    assert state.status == RunStatus.COMPLETED
+    assert state.step_results["review"]["output"]["choice"] == "approve"
+
+
 def test_native_yaml_definition_and_long_id_roundtrip(tmp_path, probe):
     target = "a" * 240
     child = definition(
