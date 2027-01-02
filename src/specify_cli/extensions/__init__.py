@@ -2513,6 +2513,41 @@ class ExtensionManager:
         # Check compatibility
         self.check_compatibility(manifest, speckit_version)
 
+        # A local source at or inside the install destination would be
+        # deleted during replacement (issue #2990). Check before suggesting
+        # removal of an existing installation, since that advice is unsafe
+        # when the requested source is part of the installed package.
+        from ..file_helper import directory_is_within
+
+        dest_dir = self.extensions_dir / manifest.id
+        backup_dir = self.extensions_dir / ".backup" / manifest.id
+        rescue_dir = self._rescue_staging_dir(manifest.id)
+        package_paths = (dest_dir, backup_dir, rescue_dir)
+        for managed_path in package_paths:
+            # Configuration backups are retired only for an existing install.
+            # A fresh install can read a separate source there without deletion.
+            if managed_path == backup_dir and not self.registry.is_installed(manifest.id):
+                continue
+            try:
+                inside_destination = directory_is_within(source_dir, managed_path)
+            except (OSError, RuntimeError) as error:
+                raise ValidationError(
+                    f"Cannot verify extension source is outside the managed directory "
+                    f"'{managed_path}' for '{manifest.id}': {error}. Install from a "
+                    "copy in a different location instead."
+                ) from error
+            if inside_destination:
+                label = (
+                    "install destination" if managed_path == dest_dir
+                    else "managed replacement directory"
+                )
+                raise ValidationError(
+                    f"Source path is the {label} for '{manifest.id}' ({managed_path}) "
+                    "or a directory inside it. Refusing to proceed to avoid deleting "
+                    "the extension source. Install from a copy in a different "
+                    "location instead."
+                )
+
         # Preserve ownership across a force reinstall, whose removal precedes rendering.
         from ._skill_resources import recorded_resource_hashes
 
@@ -2619,28 +2654,8 @@ class ExtensionManager:
                     f"artifact or directory '{target}' cannot be replaced safely"
                 )
 
-        # Refuse to install an extension from its own install destination — with
-        # --force this would delete the source before copying it (issue #2990).
-        dest_dir = self.extensions_dir / manifest.id
-        try:
-            same_location = source_dir.resolve(strict=False) == dest_dir.resolve(
-                strict=False
-            )
-        except (OSError, RuntimeError):
-            same_location = source_dir.absolute() == dest_dir.absolute()
-        if same_location:
-            raise ValidationError(
-                f"Source path is the install destination for '{manifest.id}' "
-                f"({dest_dir}). Refusing to proceed to avoid deleting the "
-                f"extension. Install from a copy in a different location instead."
-            )
-
         from ..integrations._file_changes import after_file_change, before_file_change, changing_file
 
-        package_paths = (
-            dest_dir, self.extensions_dir / ".backup" / manifest.id,
-            self._rescue_staging_dir(manifest.id),
-        )
         for package_path in package_paths:
             before_file_change(package_path, removal=True)
 

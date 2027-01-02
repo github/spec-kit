@@ -515,6 +515,12 @@ Linked command directories and development-mode registration remain dependent
 stages. Tree copying is deferred: install callers must retain selection of
 included entries and establish separate trusted source and destination
 boundaries. Non-atomic configuration writes preserve legacy metadata semantics.
+The observational `directory_is_within` helper compares two explicit directory
+paths for equality or ancestry, including filesystem aliases, to reject a local
+install source in its own replacement tree. It returns only a point-in-time
+comparison, not a resolved path or an operation owner, and does not authorize or
+protect subsequent I/O. Callers must still carry the appropriate roots and
+filesystem policy into their operations.
 `overwrite_text` keeps the resolved directory/file objects open, but does not
 freeze directory membership on POSIX: an opened directory or file may be
 renamed, and the operation continues against that opened object. The trusted

@@ -50,6 +50,77 @@ def link(root):
     return create
 
 
+@pytest.mark.parametrize("kind", ["exact", "descendant", "sibling", "missing-destination"])
+def test_directory_is_within(tmp_path, kind):
+    destination = tmp_path / "installed"
+    child = destination / "working-copy"
+    sibling = tmp_path / "installed-copy"
+    child.mkdir(parents=True)
+    sibling.mkdir()
+    source, target, expected = {
+        "exact": (destination, destination, True),
+        "descendant": (child, destination, True),
+        "sibling": (sibling, destination, False),
+        "missing-destination": (sibling, tmp_path / "not-installed", False),
+    }[kind]
+    assert file_helper.directory_is_within(source, target) is expected
+
+
+def test_directory_is_within_through_alias(root, link):
+    destination = root / "installed"
+    child = destination / "working-copy"
+    child.mkdir(parents=True)
+    alias = link(root / "alias", child)
+    assert file_helper.directory_is_within(alias, destination)
+    dest_alias = link(root / "dest-alias", destination)
+    assert file_helper.directory_is_within(child, dest_alias)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink-parent traversal")
+def test_directory_is_within_resolves_original_source_spelling(root, link):
+    destination = root / "installed"
+    child = destination / "nested" / "child"
+    child.mkdir(parents=True)
+    (child.parent / "work").mkdir()
+    external = root / "external"
+    (external / "work").mkdir(parents=True)
+    alias = link(external / "alias", child)
+    assert file_helper.directory_is_within(alias / ".." / "work", destination)
+
+
+def test_directory_is_within_uses_identity_when_paths_differ(root, link, monkeypatch):
+    destination = root / "installed"
+    child = destination / "working-copy"
+    child.mkdir(parents=True)
+    alias = link(root / "alias", destination)
+    original_resolve = Path.resolve
+
+    def preserve_alias(path, *args, **kwargs):
+        # Model a filesystem that retains alternate spellings on resolution.
+        if path == alias:
+            return path
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", preserve_alias)
+    assert file_helper.directory_is_within(child, alias)
+
+
+def test_directory_is_within_propagates_unexpected_resolution_error(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    destination = tmp_path / "installed"
+    original_resolve = Path.resolve
+
+    def fail_source(path, *args, **kwargs):
+        if path == source:
+            raise PermissionError("cannot resolve source")
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", fail_source)
+    with pytest.raises(PermissionError, match="cannot resolve source"):
+        file_helper.directory_is_within(source, destination)
+
+
 @pytest.fixture
 def windows_delete_model(monkeypatch):
     locations = {}

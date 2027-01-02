@@ -76,6 +76,40 @@ def _windows_extended_path(path: _PathType) -> _PathType:
     return type(path)("\\\\?\\" + raw)
 
 
+def directory_is_within(source: Path, destination: Path) -> bool:
+    """Compare two explicit directory paths for install-source overlap.
+
+    Include equality and ancestry, through lexical paths, link aliases, or
+    alternate spellings of the same filesystem object. The source must exist;
+    a not-yet-created destination is allowed. Return a comparison only: this
+    does not establish a trusted root, authorize I/O, or protect later I/O
+    against changes to the filesystem.
+    """
+    source_path = Path(os.path.abspath(source))
+    dest_path = Path(os.path.abspath(destination))
+    if source_path.is_relative_to(dest_path):
+        return True
+
+    # Resolve the original spelling, not abspath(): a symlink followed by
+    # ".." can reach a different directory from lexical normalization.
+    resolved_source = source.resolve(strict=True)
+    resolved_dest = destination.resolve(strict=False)
+    if resolved_source.is_relative_to(resolved_dest):
+        return True
+
+    try:
+        dest_stat = resolved_dest.stat()
+    except FileNotFoundError:
+        return False
+
+    # Compare source ancestors by identity for filesystems with more than
+    # one spelling of a directory (for example, case-insensitive volumes).
+    return any(
+        os.path.samestat(parent.stat(), dest_stat)
+        for parent in (resolved_source, *resolved_source.parents)
+    )
+
+
 class FileHelperError(ValueError):
     """An operation violates the scoped filesystem contract."""
 

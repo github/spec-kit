@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +40,99 @@ from tests.specify_cli.extensions._helpers import (
 
 class TestExtensionAddCLI:
     """CLI tests for ``specify extension add``."""
+
+    @pytest.mark.parametrize("registered", [False, True])
+    @pytest.mark.parametrize("source_kind", ["exact", "nested", "linked-nested"])
+    @pytest.mark.parametrize("force", [False, True])
+    def test_self_or_nested_install_rejected_before_removal_advice(
+        self, extension_dir, project_dir, monkeypatch, registered, source_kind, force
+    ):
+        manager = ExtensionManager(project_dir)
+        destination = manager.extensions_dir / "test-ext"
+        if registered:
+            manager.install_from_directory(extension_dir, "1.0.0", register_commands=False)
+        source = destination if source_kind == "exact" else destination / "working-copy"
+        if not source.exists():
+            shutil.copytree(extension_dir, source)
+        command = source / "commands" / "hello.md"
+        command.write_text("---\ndescription: Hello\n---\nLocal edit\n", encoding="utf-8")
+        before_files = {
+            path.relative_to(destination): path.read_bytes()
+            for path in destination.rglob("*")
+            if path.is_file()
+        }
+        registry = manager.registry.registry_path
+        before_registry = registry.read_bytes() if registry.is_file() else None
+        source_arg = source
+        if source_kind == "linked-nested":
+            if not can_create_symlink(project_dir):
+                pytest.skip("symlinks are unavailable")
+            source_arg = project_dir / "source-link"
+            source_arg.symlink_to(source, target_is_directory=True)
+        args = ["extension", "add", "--dev", str(source_arg)]
+        if force:
+            args.append("--force")
+        with monkeypatch.context() as context:
+            context.chdir(project_dir)
+            result = CliRunner().invoke(app, args)
+        output = strip_ansi(result.output)
+        assert result.exit_code == 1, output
+        assert {
+            path.relative_to(destination): path.read_bytes()
+            for path in destination.rglob("*")
+            if path.is_file()
+        } == before_files
+        assert (registry.read_bytes() if registry.is_file() else None) == before_registry
+        assert "install destination" in output
+        assert "remove test-ext" not in output
+
+    @pytest.mark.parametrize("managed_dir", ["backup", "rescue"])
+    @pytest.mark.parametrize("registered", [False, True])
+    @pytest.mark.parametrize("force", [False, True])
+    def test_install_source_inside_managed_replacement_directories(
+        self, extension_dir, project_dir, monkeypatch, managed_dir, registered, force
+    ):
+        manager = ExtensionManager(project_dir)
+        if registered:
+            manager.install_from_directory(extension_dir, "1.0.0", register_commands=False)
+        parent = (
+            manager.extensions_dir / ".backup" / "test-ext"
+            if managed_dir == "backup"
+            else manager._rescue_staging_dir("test-ext")
+        )
+        source = parent / "working-copy"
+        shutil.copytree(extension_dir, source)
+        (source / "commands" / "hello.md").write_text(
+            "---\ndescription: Hello\n---\nLocal edit\n", encoding="utf-8"
+        )
+        before_files = {
+            path.relative_to(manager.extensions_dir): path.read_bytes()
+            for path in manager.extensions_dir.rglob("*")
+            if path.is_file()
+        }
+        args = ["extension", "add", "--dev", str(source)]
+        if force:
+            args.append("--force")
+        with monkeypatch.context() as context:
+            context.chdir(project_dir)
+            result = CliRunner().invoke(app, args)
+        output = strip_ansi(result.output)
+        if managed_dir == "backup" and not registered:
+            assert result.exit_code == 0, output
+            for path, content in before_files.items():
+                assert (manager.extensions_dir / path).read_bytes() == content
+            assert ExtensionManager(project_dir).registry.is_installed("test-ext")
+            assert (manager.extensions_dir / "test-ext" / "commands" / "hello.md").read_bytes() == (
+                source / "commands" / "hello.md"
+            ).read_bytes()
+            return
+        assert result.exit_code == 1, output
+        assert {
+            path.relative_to(manager.extensions_dir): path.read_bytes()
+            for path in manager.extensions_dir.rglob("*")
+            if path.is_file()
+        } == before_files
+        assert "managed replacement directory" in output
 
     @pytest.mark.parametrize(
         ("agent", "skills_dir"),
