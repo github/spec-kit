@@ -121,6 +121,53 @@ def test_directory_is_within_propagates_unexpected_resolution_error(tmp_path, mo
         file_helper.directory_is_within(source, destination)
 
 
+def test_directory_is_within_unlinks_leaf_without_following_target(root, link):
+    source = root / "outside-source"
+    source.mkdir()
+    cleanup_link = link(root / "backup", source)
+    assert not file_helper.directory_is_within(source, cleanup_link, unlink_leaf=True)
+    assert file_helper.directory_is_within(cleanup_link, cleanup_link, unlink_leaf=True)
+    indirect = link(root / "indirect", cleanup_link)
+    assert file_helper.directory_is_within(indirect, cleanup_link, unlink_leaf=True)
+
+
+def test_directory_is_within_detects_simulated_descendant_alias(root, monkeypatch):
+    destination = root / "installed"
+    child = destination / "nested"
+    child.mkdir(parents=True)
+    outside = root / "outside-source"
+    outside.mkdir()
+    # Model a bind alias by making the source directory's stat return the
+    # actual nested directory's identity, without creating any mounts.
+    child_stat = child.stat()
+    original_stat = Path.stat
+
+    def aliased_stat(path, *args, **kwargs):
+        if path == outside:
+            return child_stat
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", aliased_stat)
+    assert file_helper.directory_is_within(outside, destination)
+
+
+def test_directory_is_within_recursive_scan_skips_links(root, link, monkeypatch):
+    destination = root / "installed"
+    destination.mkdir()
+    outside = root / "outside-source"
+    outside.mkdir()
+    link(destination / "link", outside)
+    actual_scan = os.scandir
+
+    def no_follow_outside(path):
+        assert Path(path) != destination / "link"
+        assert Path(path) != outside
+        return actual_scan(path)
+
+    monkeypatch.setattr(os, "scandir", no_follow_outside)
+    assert not file_helper.directory_is_within(outside, destination)
+
+
 @pytest.fixture
 def windows_delete_model(monkeypatch):
     locations = {}

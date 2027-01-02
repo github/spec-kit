@@ -2270,14 +2270,14 @@ class ExtensionManager:
                 except OSError:
                     pass
 
-    def _unregister_extension_skills(
+    def _extension_skill_cleanup_targets(
         self,
         skill_names: List[str],
         extension_id: str,
         skills_dir: Optional[Path] = None,
         generic_hashes: Optional[Dict[str, str]] = None,
-    ) -> None:
-        """Remove SKILL.md directories for extension skills.
+    ) -> Iterable[tuple[Path, bool]]:
+        """Yield owned skill cleanup targets and whether removal is recursive.
 
         Called during extension removal to clean up skill files that
         were created by ``_register_extension_skills()``.
@@ -2298,8 +2298,6 @@ class ExtensionManager:
                 every configured agent's skills directory is scanned
                 instead of resolving just the currently active one.
         """
-        from ..integrations._file_changes import changing_file, unlink
-
         generic_roots = {
             Path(path).parent.parent
             for path in (generic_hashes or {})
@@ -2326,12 +2324,32 @@ class ExtensionManager:
                         skill_file.read_bytes()
                     ).hexdigest():
                         continue
-                    unlink(skill_file)
-                    try:
-                        skill_subdir.rmdir()
-                    except OSError:
-                        pass
+                    yield skill_subdir, False
                     continue
+            yield skill_subdir, True
+
+    def _unregister_extension_skills(
+        self,
+        skill_names: List[str],
+        extension_id: str,
+        skills_dir: Optional[Path] = None,
+        generic_hashes: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Remove outputs according to the same ownership plan as preflight."""
+        from ..integrations._file_changes import changing_file, unlink
+
+        for skill_subdir, recursive in self._extension_skill_cleanup_targets(
+            skill_names, extension_id, skills_dir=skills_dir,
+            generic_hashes=generic_hashes,
+        ):
+            if not recursive:
+                skill_file = skill_subdir / "SKILL.md"
+                unlink(skill_file)
+                try:
+                    skill_subdir.rmdir()
+                except OSError:
+                    pass
+                continue
             with changing_file(skill_subdir, removal=True):
                 shutil.rmtree(skill_subdir)
 
@@ -2523,13 +2541,27 @@ class ExtensionManager:
         backup_dir = self.extensions_dir / ".backup" / manifest.id
         rescue_dir = self._rescue_staging_dir(manifest.id)
         package_paths = (dest_dir, backup_dir, rescue_dir)
-        for managed_path in package_paths:
-            # Configuration backups are retired only for an existing install.
-            # A fresh install can read a separate source there without deletion.
-            if managed_path == backup_dir and not self.registry.is_installed(manifest.id):
-                continue
+        replacement_paths = [dest_dir, rescue_dir]
+        if self.registry.is_installed(manifest.id):
+            replacement_paths.append(backup_dir)
+            previous_metadata = self.registry.get(manifest.id) or {}
+            skill_names = self._valid_name_list(previous_metadata.get("registered_skills"))
+            replacement_paths.extend(
+                skill_dir
+                for skill_dir, recursive in self._extension_skill_cleanup_targets(
+                    skill_names, manifest.id,
+                    generic_hashes=previous_metadata.get("generic_artifact_hashes"),
+                )
+                if recursive
+            )
+        # Fresh installs do not remove a pre-existing configuration backup.
+        # The backup and recovery cleanup may unlink (not traverse) a leaf link.
+        for managed_path in replacement_paths:
             try:
-                inside_destination = directory_is_within(source_dir, managed_path)
+                inside_destination = directory_is_within(
+                    source_dir, managed_path,
+                    unlink_leaf=managed_path in (backup_dir, rescue_dir),
+                )
             except (OSError, RuntimeError) as error:
                 raise ValidationError(
                     f"Cannot verify extension source is outside the managed directory "
