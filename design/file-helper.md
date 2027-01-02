@@ -515,6 +515,16 @@ Linked command directories and development-mode registration remain dependent
 stages. Tree copying is deferred: install callers must retain selection of
 included entries and establish separate trusted source and destination
 boundaries. Non-atomic configuration writes preserve legacy metadata semantics.
+The observational `directory_is_within` helper compares a local install source
+against its actual replacement directory, including original path lookup through
+links and alternate directory identities. A leaf symlink that cleanup only
+unlinks is compared as an entry, not by its target. For a distinct real recursive
+replacement tree the helper compares directory identities with source ancestors
+and lookup dependencies; this requires one read-only directory traversal and
+skips symlinks and reparse directories. It returns only a point-in-time
+comparison, not a resolved path or an operation owner, and does not authorize or
+protect subsequent I/O. Callers must still carry the appropriate roots and
+filesystem policy into their operations.
 `overwrite_text` keeps the resolved directory/file objects open, but does not
 freeze directory membership on POSIX: an opened directory or file may be
 renamed, and the operation continues against that opened object. The trusted

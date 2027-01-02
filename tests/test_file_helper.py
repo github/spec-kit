@@ -50,6 +50,135 @@ def link(root):
     return create
 
 
+@pytest.mark.parametrize("kind", ["exact", "descendant", "sibling", "missing-destination"])
+def test_directory_is_within(tmp_path, kind):
+    destination = tmp_path / "installed"
+    child = destination / "working-copy"
+    sibling = tmp_path / "installed-copy"
+    child.mkdir(parents=True)
+    sibling.mkdir()
+    source, target, expected = {
+        "exact": (destination, destination, True),
+        "descendant": (child, destination, True),
+        "sibling": (sibling, destination, False),
+        "missing-destination": (sibling, tmp_path / "not-installed", False),
+    }[kind]
+    assert file_helper.directory_is_within(source, target) is expected
+
+
+def test_directory_is_within_through_alias(root, link):
+    destination = root / "installed"
+    child = destination / "working-copy"
+    child.mkdir(parents=True)
+    alias = link(root / "alias", child)
+    assert file_helper.directory_is_within(alias, destination)
+    dest_alias = link(root / "dest-alias", destination)
+    assert file_helper.directory_is_within(child, dest_alias)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink-parent traversal")
+def test_directory_is_within_resolves_original_source_spelling(root, link):
+    destination = root / "installed"
+    child = destination / "nested" / "child"
+    child.mkdir(parents=True)
+    (child.parent / "work").mkdir()
+    external = root / "external"
+    (external / "work").mkdir(parents=True)
+    alias = link(external / "alias", child)
+    assert file_helper.directory_is_within(alias / ".." / "work", destination)
+
+
+def test_directory_is_within_uses_identity_when_paths_differ(root, link, monkeypatch):
+    destination = root / "installed"
+    child = destination / "working-copy"
+    child.mkdir(parents=True)
+    alias = link(root / "alias", destination)
+    original_resolve = Path.resolve
+
+    def preserve_alias(path, *args, **kwargs):
+        # Model a filesystem that retains alternate spellings on resolution.
+        if path == alias:
+            return path
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", preserve_alias)
+    assert file_helper.directory_is_within(child, alias)
+
+
+def test_directory_is_within_propagates_unexpected_resolution_error(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    destination = tmp_path / "installed"
+    original_resolve = Path.resolve
+
+    def fail_source(path, *args, **kwargs):
+        if path == source:
+            raise PermissionError("cannot resolve source")
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", fail_source)
+    with pytest.raises(PermissionError, match="cannot resolve source"):
+        file_helper.directory_is_within(source, destination)
+
+
+def test_directory_is_within_unlinks_leaf_without_following_target(root, link):
+    source = root / "outside-source"
+    source.mkdir()
+    cleanup_link = link(root / "backup", source)
+    assert not file_helper.directory_is_within(source, cleanup_link, unlink_leaf=True)
+    assert file_helper.directory_is_within(cleanup_link, cleanup_link, unlink_leaf=True)
+    indirect = link(root / "indirect", cleanup_link)
+    assert file_helper.directory_is_within(indirect, cleanup_link, unlink_leaf=True)
+
+
+def test_same_link_entry_handles_unlisted_alternate_leaf_spelling(root, link):
+    source = root / "outside-source"
+    source.mkdir()
+    cleanup_link = link(root / "backup", source)
+    entry = cleanup_link.lstat()
+    # Model an alternate spelling which the filesystem lookup has already
+    # established refers to this inode, despite only one listed entry name.
+    alternate = cleanup_link.with_name("BACKUP")
+    assert file_helper._same_link_entry(alternate, entry, cleanup_link, entry)
+
+
+def test_directory_is_within_detects_simulated_descendant_alias(root, monkeypatch):
+    destination = root / "installed"
+    child = destination / "nested"
+    child.mkdir(parents=True)
+    outside = root / "outside-source"
+    outside.mkdir()
+    # Model a bind alias by making the source directory's stat return the
+    # actual nested directory's identity, without creating any mounts.
+    child_stat = child.stat()
+    original_stat = Path.stat
+
+    def aliased_stat(path, *args, **kwargs):
+        if path == outside:
+            return child_stat
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", aliased_stat)
+    assert file_helper.directory_is_within(outside, destination)
+
+
+def test_directory_is_within_recursive_scan_skips_links(root, link, monkeypatch):
+    destination = root / "installed"
+    destination.mkdir()
+    outside = root / "outside-source"
+    outside.mkdir()
+    link(destination / "link", outside)
+    actual_scan = os.scandir
+
+    def no_follow_outside(path):
+        assert Path(path) != destination / "link"
+        assert Path(path) != outside
+        return actual_scan(path)
+
+    monkeypatch.setattr(os, "scandir", no_follow_outside)
+    assert not file_helper.directory_is_within(outside, destination)
+
+
 @pytest.fixture
 def windows_delete_model(monkeypatch):
     locations = {}

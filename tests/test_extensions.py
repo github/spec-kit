@@ -2937,6 +2937,256 @@ class TestExtensionManager:
         assert (install_dir / "extension.yml").exists()
         assert (install_dir / "commands" / "hello.md").exists()
 
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX symlink-parent traversal")
+    def test_force_install_from_safe_reverse_symlink_parent_source(
+        self, extension_dir, project_dir, temp_dir
+    ):
+        """A normalized lexical path must not falsely claim a physical outside source."""
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        install_dir = manager.extensions_dir / "test-ext"
+        external_parent = temp_dir / "external-parent"
+        child = external_parent / "child"
+        child.mkdir(parents=True)
+        source = external_parent / "test-ext" / "working-copy"
+        if not source.exists():
+            shutil.copytree(extension_dir, source)
+        edited = b"---\ndescription: Hello\n---\nIndependent source edit\n"
+        (source / "commands" / "hello.md").write_bytes(edited)
+        alias = install_dir.parent / "alias"
+        try:
+            alias.symlink_to(child, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"directory symlinks unavailable: {exc}")
+        arg = alias / ".." / "test-ext" / "working-copy"
+        assert Path(os.path.abspath(arg)).is_relative_to(install_dir)
+        assert arg.resolve(strict=True) == source.resolve(strict=True)
+        assert not source.resolve(strict=True).is_relative_to(install_dir.resolve(strict=True))
+
+        before_source = {
+            path.relative_to(source): path.read_bytes()
+            for path in source.rglob("*") if path.is_file()
+        }
+        manifest = manager.install_from_directory(
+            arg, "0.1.0", register_commands=False, force=True,
+        )
+
+        assert {
+            path.relative_to(source): path.read_bytes()
+            for path in source.rglob("*") if path.is_file()
+        } == before_source
+        assert manifest.id == "test-ext"
+        assert manager.registry.is_installed("test-ext")
+        assert (source / "commands" / "hello.md").read_bytes() == edited
+        assert (install_dir / "commands" / "hello.md").read_bytes() == edited
+        assert alias.is_symlink()
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX path traversal")
+    @pytest.mark.parametrize("kind", ["parent", "symlink-parent", "indirect-chain"])
+    def test_force_install_rejects_source_path_depending_on_removed_tree(
+        self, extension_dir, project_dir, temp_dir, kind
+    ):
+        """Outside resolved sources can still depend on a soon-removed directory."""
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        install_dir = manager.extensions_dir / "test-ext"
+        if kind == "parent":
+            source = install_dir.parent / "outside-source"
+            arg = install_dir / ".." / source.name
+        elif kind == "indirect-chain":
+            source = temp_dir / "outside-source"
+            hop = install_dir / "hop"
+            arg = temp_dir / "outside-alias"
+            try:
+                hop.symlink_to(source, target_is_directory=True)
+                arg.symlink_to(hop, target_is_directory=True)
+            except OSError as exc:
+                pytest.skip(f"directory symlinks unavailable: {exc}")
+        else:
+            source = temp_dir / "outside-source"
+            child = temp_dir / "safe-parent" / "child"
+            child.mkdir(parents=True)
+            hop = install_dir / "hop"
+            try:
+                hop.symlink_to(child, target_is_directory=True)
+            except OSError as exc:
+                pytest.skip(f"directory symlinks unavailable: {exc}")
+            arg = hop / ".." / ".." / source.name
+        shutil.copytree(extension_dir, source)
+        edited = b"---\ndescription: Hello\n---\nIndependent source edit\n"
+        (source / "commands" / "hello.md").write_bytes(edited)
+        assert not Path(os.path.abspath(arg)).is_relative_to(install_dir)
+        assert arg.resolve(strict=True) == source.resolve(strict=True)
+        assert not source.resolve(strict=True).is_relative_to(install_dir.resolve(strict=True))
+        before = {
+            path.relative_to(project_dir): path.read_bytes()
+            for path in (project_dir / ".specify").rglob("*")
+            if path.is_file()
+        }
+
+        with pytest.raises(ValidationError, match="install destination"):
+            manager.install_from_directory(
+                arg, "0.1.0", register_commands=False, force=True,
+            )
+
+        assert {
+            path.relative_to(project_dir): path.read_bytes()
+            for path in (project_dir / ".specify").rglob("*")
+            if path.is_file()
+        } == before
+        assert (source / "commands" / "hello.md").read_bytes() == edited
+        assert arg.exists()
+        assert manager.registry.is_installed("test-ext")
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX hard links to symlink entries")
+    @pytest.mark.parametrize("kind", ["sibling", "other-parent", "case-distinct", "indirect"])
+    def test_force_install_from_distinct_hardlink_to_backup_symlink(
+        self, extension_dir, project_dir, temp_dir, kind
+    ):
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        backup = manager.extensions_dir / ".backup" / "test-ext"
+        backup.parent.mkdir()
+        if kind == "sibling":
+            alias = backup.parent / "separate-source"
+        elif kind == "case-distinct":
+            alias = backup.parent / backup.name.upper()
+        else:
+            alias = temp_dir / backup.name
+            if alias == extension_dir:
+                alias = temp_dir / "alias-parent" / backup.name
+                alias.parent.mkdir()
+        try:
+            backup.symlink_to(extension_dir, target_is_directory=True)
+            os.link(backup, alias, follow_symlinks=False)
+        except (NotImplementedError, OSError) as exc:
+            pytest.skip(f"hard-linked symlink entries unavailable: {exc}")
+        if not alias.is_symlink():
+            pytest.skip("hard link follows the source symlink on this filesystem")
+        assert os.path.samestat(alias.lstat(), backup.lstat())
+        requested = alias
+        if kind == "indirect":
+            requested = temp_dir / "indirect-source"
+            requested.symlink_to(alias, target_is_directory=True)
+        edited = b"---\ndescription: Hello\n---\nLocal edit\n"
+        (extension_dir / "commands" / "hello.md").write_bytes(edited)
+        before_source = {
+            path.relative_to(extension_dir): path.read_bytes()
+            for path in extension_dir.rglob("*") if path.is_file()
+        }
+
+        manifest = manager.install_from_directory(
+            requested, "0.1.0", register_commands=False, force=True
+        )
+
+        assert manifest.id == "test-ext"
+        assert manager.registry.is_installed("test-ext")
+        assert alias.is_symlink()
+        assert requested.is_dir()
+        assert not backup.is_symlink()
+        assert {
+            path.relative_to(extension_dir): path.read_bytes()
+            for path in extension_dir.rglob("*") if path.is_file()
+        } == before_source
+        assert (manager.extensions_dir / "test-ext" / "commands" / "hello.md").read_bytes() == edited
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX symlink directory aliases")
+    @pytest.mark.parametrize("kind", ["parent-alias", "indirect"])
+    def test_force_install_rejects_alternate_lookup_of_same_backup_link(
+        self, extension_dir, project_dir, temp_dir, kind
+    ):
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        backup = manager.extensions_dir / ".backup" / "test-ext"
+        backup.parent.mkdir()
+        try:
+            backup.symlink_to(extension_dir, target_is_directory=True)
+            alias = temp_dir / "alternate"
+            if kind == "parent-alias":
+                alias.symlink_to(backup.parent, target_is_directory=True)
+                requested = alias / backup.name
+            else:
+                alias.symlink_to(backup, target_is_directory=True)
+                requested = alias
+        except OSError as exc:
+            pytest.skip(f"directory symlinks unavailable: {exc}")
+        before_project = {
+            path.relative_to(project_dir): path.read_bytes()
+            for path in (project_dir / ".specify").rglob("*") if path.is_file()
+        }
+        before_source = {
+            path.relative_to(extension_dir): path.read_bytes()
+            for path in extension_dir.rglob("*") if path.is_file()
+        }
+
+        with pytest.raises(ValidationError, match="managed replacement directory"):
+            manager.install_from_directory(
+                requested, "0.1.0", register_commands=False, force=True
+            )
+
+        assert backup.is_symlink()
+        assert alias.is_symlink()
+        assert requested.is_dir()
+        assert {
+            path.relative_to(project_dir): path.read_bytes()
+            for path in (project_dir / ".specify").rglob("*") if path.is_file()
+        } == before_project
+        assert {
+            path.relative_to(extension_dir): path.read_bytes()
+            for path in extension_dir.rglob("*") if path.is_file()
+        } == before_source
+
+    @pytest.mark.parametrize("failure", ["resolve", "stat"])
+    def test_force_install_reports_unverifiable_external_source_without_mutation(
+        self, extension_dir, project_dir, monkeypatch, failure
+    ):
+        manager = ExtensionManager(project_dir)
+        manager.install_from_directory(extension_dir, "0.1.0", register_commands=False)
+        destination = manager.extensions_dir / "test-ext"
+        edited = b"---\ndescription: Hello\n---\nExternal source edit\n"
+        (extension_dir / "commands" / "hello.md").write_bytes(edited)
+
+        def snapshot(root):
+            return {
+                path.relative_to(root): path.read_bytes()
+                for path in root.rglob("*")
+                if path.is_file()
+            }
+
+        before_project = snapshot(project_dir / ".specify")
+        before_source = snapshot(extension_dir)
+        source_real = extension_dir.resolve(strict=True)
+        destination_real = destination.resolve(strict=True)
+        if failure == "resolve":
+            original = Path.resolve
+
+            def fail_lookup(path, *args, **kwargs):
+                if path in {extension_dir, source_real}:
+                    raise PermissionError("cannot resolve synthetic source")
+                return original(path, *args, **kwargs)
+
+            method = "resolve"
+        else:
+            original = Path.stat
+
+            def fail_lookup(path, *args, **kwargs):
+                if path in {destination, destination_real}:
+                    raise PermissionError("cannot stat synthetic destination")
+                return original(path, *args, **kwargs)
+
+            method = "stat"
+
+        with monkeypatch.context() as context:
+            context.setattr(Path, method, fail_lookup)
+            with pytest.raises(ValidationError, match="Cannot verify extension source") as exc:
+                manager.install_from_directory(
+                    extension_dir, "0.1.0", register_commands=False, force=True,
+                )
+        assert isinstance(exc.value.__cause__, PermissionError)
+        assert snapshot(project_dir / ".specify") == before_project
+        assert snapshot(extension_dir) == before_source
+        assert manager.registry.is_installed("test-ext")
+
     def test_install_zip_force_reinstall(self, extension_dir, project_dir):
         """Test force-reinstalling from ZIP when already installed."""
         import zipfile

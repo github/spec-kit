@@ -76,6 +76,158 @@ def _windows_extended_path(path: _PathType) -> _PathType:
     return type(path)("\\\\?\\" + raw)
 
 
+def _lookup_prefixes(source: Path) -> Iterator[tuple[Path, os.stat_result]]:
+    """Observe original lookup entries, including the targets of any links."""
+    pending = [source]
+    seen: set[Path] = set()
+    seen_links: set[Path] = set()
+    while pending:
+        path = pending.pop()
+        if not path.is_absolute():
+            path = Path.cwd() / path
+        for prefix in (*reversed(path.parents), path):
+            if prefix in seen:
+                continue
+            seen.add(prefix)
+            entry = prefix.lstat()
+            yield prefix, entry
+            if stat.S_ISLNK(entry.st_mode):
+                link = prefix.parent.resolve(strict=True) / prefix.name
+                if link in seen_links:
+                    continue
+                seen_links.add(link)
+                target = prefix.readlink()
+                pending.append(target if target.is_absolute() else link.parent / target)
+
+
+def _same_link_entry(
+    path: Path, entry: os.stat_result, destination: Path, dest_entry: os.stat_result
+) -> bool:
+    """Compare addressed symlink entries, not only the symlink's identity.
+
+    Hard-linked symlinks are separate directory entries. Alternative parent
+    spellings still address the same entry when the parent identities and
+    leaf name match. For different leaf spellings, look at the addressed
+    parent's names: distinct actual names prove separate entries, while an
+    alternative spelling that does not name a separate entry is kept
+    conservative.
+    """
+    if not os.path.samestat(entry, dest_entry):
+        return False
+    if not os.path.samestat(path.parent.stat(), destination.parent.stat()):
+        return False
+    if path.name == destination.name:
+        return True
+
+    names = {path.name, destination.name}
+    with os.scandir(destination.parent) as entries:
+        for child in entries:
+            names.discard(child.name)
+            if not names:
+                return False
+    return True
+
+
+def _contains_directory_identity(
+    destination: Path, source_identities: set[tuple[int, int]]
+) -> bool:
+    """Compare directories in a recursive replacement tree, without following links."""
+    pending = [destination]
+    seen: set[tuple[int, int]] = set()
+    while pending:
+        directory = pending.pop()
+        entry = directory.lstat()
+        if not stat.S_ISDIR(entry.st_mode) or (
+            getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            continue
+        identity = (entry.st_dev, entry.st_ino)
+        if identity in source_identities:
+            return True
+        if identity in seen:
+            continue
+        seen.add(identity)
+        with os.scandir(directory) as children:
+            pending.extend(
+                Path(child.path) for child in children if child.is_dir(follow_symlinks=False)
+            )
+    return False
+
+
+def directory_is_within(
+    source: Path, destination: Path, *, unlink_leaf: bool = False
+) -> bool:
+    """Compare a source lookup path against a managed replacement directory.
+
+    Check equality, ancestry, and original path dependencies even when the
+    final source resolves elsewhere. If cleanup merely unlinks a destination
+    symlink, only a lookup depending on that entry conflicts, not an
+    independently addressed source at its target. For a real recursive tree
+    that is otherwise distinct, compare its directory identities to source
+    lookup and ancestor identities to detect descendant aliases. This costs
+    one directory traversal, without descending into symlinks or reparse
+    directories. Return a point-in-time comparison only, not a trusted root,
+    I/O authorization, or protection against concurrent filesystem changes.
+    """
+    source_path = source if source.is_absolute() else Path.cwd() / source
+    dest_path = destination if destination.is_absolute() else Path.cwd() / destination
+    # Without parent traversal, a path through the destination necessarily
+    # depends on it. Do not normalize '..' before resolving link semantics.
+    if (
+        not unlink_leaf
+        and ".." not in source_path.parts and ".." not in dest_path.parts
+        and source_path.is_relative_to(dest_path)
+    ):
+        return True
+
+    resolved_source = source.resolve(strict=True)
+    try:
+        dest_entry = destination.lstat()
+    except FileNotFoundError:
+        return False
+    if unlink_leaf and stat.S_ISLNK(dest_entry.st_mode):
+        return any(
+            _same_link_entry(prefix, entry, destination, dest_entry)
+            for prefix, entry in _lookup_prefixes(source)
+        )
+
+    resolved_dest = destination.resolve(strict=False)
+    if resolved_source.is_relative_to(resolved_dest):
+        return True
+    try:
+        dest_stat = resolved_dest.stat()
+    except FileNotFoundError:
+        return False
+
+    # Compare source ancestors by identity for alternate filesystem spellings.
+    source_identities = set()
+    dest_identity = (dest_stat.st_dev, dest_stat.st_ino)
+    for parent in (resolved_source, *resolved_source.parents):
+        info = parent.stat()
+        identity = (info.st_dev, info.st_ino)
+        if identity == dest_identity:
+            return True
+        source_identities.add(identity)
+
+    # An original lookup may cross a managed tree before '..' or a symlink
+    # leads outside it. Such a source path stops working when that tree goes.
+    for prefix, _ in _lookup_prefixes(source):
+        resolved_prefix = prefix.resolve(strict=True)
+        if resolved_prefix.is_relative_to(resolved_dest):
+            return True
+        info = resolved_prefix.stat()
+        identity = (info.st_dev, info.st_ino)
+        if identity == dest_identity:
+            return True
+        source_identities.add(identity)
+
+    # A descendant aliased elsewhere (for example via a bind mount) need not
+    # include the destination root among its ancestors. Scan only this actual
+    # recursive replacement directory, never a leaf link's target.
+    return stat.S_ISDIR(dest_entry.st_mode) and _contains_directory_identity(
+        destination, source_identities
+    )
+
 class FileHelperError(ValueError):
     """An operation violates the scoped filesystem contract."""
 
