@@ -131,6 +131,17 @@ def test_directory_is_within_unlinks_leaf_without_following_target(root, link):
     assert file_helper.directory_is_within(indirect, cleanup_link, unlink_leaf=True)
 
 
+def test_same_link_entry_handles_unlisted_alternate_leaf_spelling(root, link):
+    source = root / "outside-source"
+    source.mkdir()
+    cleanup_link = link(root / "backup", source)
+    entry = cleanup_link.lstat()
+    # Model an alternate spelling which the filesystem lookup has already
+    # established refers to this inode, despite only one listed entry name.
+    alternate = cleanup_link.with_name("BACKUP")
+    assert file_helper._same_link_entry(alternate, entry, cleanup_link, entry)
+
+
 def test_directory_is_within_detects_simulated_descendant_alias(root, monkeypatch):
     destination = root / "installed"
     child = destination / "nested"

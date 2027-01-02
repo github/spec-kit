@@ -100,6 +100,34 @@ def _lookup_prefixes(source: Path) -> Iterator[tuple[Path, os.stat_result]]:
                 pending.append(target if target.is_absolute() else link.parent / target)
 
 
+def _same_link_entry(
+    path: Path, entry: os.stat_result, destination: Path, dest_entry: os.stat_result
+) -> bool:
+    """Compare addressed symlink entries, not only the symlink's identity.
+
+    Hard-linked symlinks are separate directory entries. Alternative parent
+    spellings still address the same entry when the parent identities and
+    leaf name match. For different leaf spellings, look at the addressed
+    parent's names: distinct actual names prove separate entries, while an
+    alternative spelling that does not name a separate entry is kept
+    conservative.
+    """
+    if not os.path.samestat(entry, dest_entry):
+        return False
+    if not os.path.samestat(path.parent.stat(), destination.parent.stat()):
+        return False
+    if path.name == destination.name:
+        return True
+
+    names = {path.name, destination.name}
+    with os.scandir(destination.parent) as entries:
+        for child in entries:
+            names.discard(child.name)
+            if not names:
+                return False
+    return True
+
+
 def _contains_directory_identity(
     destination: Path, source_identities: set[tuple[int, int]]
 ) -> bool:
@@ -146,7 +174,8 @@ def directory_is_within(
     # Without parent traversal, a path through the destination necessarily
     # depends on it. Do not normalize '..' before resolving link semantics.
     if (
-        ".." not in source_path.parts and ".." not in dest_path.parts
+        not unlink_leaf
+        and ".." not in source_path.parts and ".." not in dest_path.parts
         and source_path.is_relative_to(dest_path)
     ):
         return True
@@ -158,8 +187,8 @@ def directory_is_within(
         return False
     if unlink_leaf and stat.S_ISLNK(dest_entry.st_mode):
         return any(
-            os.path.samestat(entry, dest_entry)
-            for _, entry in _lookup_prefixes(source)
+            _same_link_entry(prefix, entry, destination, dest_entry)
+            for prefix, entry in _lookup_prefixes(source)
         )
 
     resolved_dest = destination.resolve(strict=False)
